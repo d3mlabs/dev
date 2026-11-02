@@ -194,6 +194,10 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  prefix write; every other spawn (brew queries, gem/bundler checks) runs in
  a mode that writes nothing there — a tool's default run is not a read.
  → .cursor/skills/learnings/shared-prefix-reads-never-write/
+- [architecture/sudo-crosses-home] Every sudo dev emits as another host
+ identity carries `-H`: brew's trust store, cache and brew.env are per
+ user under HOME, and macOS sudo keeps the caller's HOME.
+ → .cursor/skills/learnings/sudo-crosses-home/
 
 ## ruby
 
