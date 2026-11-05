@@ -218,6 +218,10 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  `__shadowenv_data` for the child, or the inner dev loses the checkout's
  gem paths and dies at `require "sorbet-runtime"`.
  → .cursor/skills/learnings/nested-shadowenv-exec-in-tests/
+- [toolchain/psych-workflow-on-key] Psych reads a GitHub workflow's bare
+ `on:` key as YAML 1.1's `true`; a reader keyed on the string `"on"`
+ silently finds no trigger in any workflow.
+ → .cursor/skills/learnings/psych-workflow-on-key/
 
 ## org tier
 
