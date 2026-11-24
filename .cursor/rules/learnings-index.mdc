@@ -36,6 +36,10 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  a fixture identity passed explicitly, and an object whose default reads
  the machine built in `When` (a `Then` stub arms before When, not Given).
  → .cursor/skills/learnings/machine-facts-enter-a-test-by-name/
+- [testing/unknown-grammar-stand-in] A fixture standing for a key "this
+ dev cannot read" must be one no issue will ever add (`level: 9`), never
+ the next roadmap option — it parses the day that option ships.
+ → .cursor/skills/learnings/unknown-grammar-stand-in/
 
 ## process
 
