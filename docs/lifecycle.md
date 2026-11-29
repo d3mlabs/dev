@@ -202,7 +202,9 @@ the build's entry — the asset's name, digest and build id — is recorded
 on the release's `release.json`, read back and rewritten in place. The
 artifact is also in that host's store, as any package's is; `--fetch`
 brings it here all the same. Under `--runner` the flag rides to the
-runner as part of the verb; the runner's `gh` identity is what uploads.
+runner as part of the verb, and the job's own token is what uploads:
+the shipped workflow grants it `contents: write` and sets it as
+`GH_TOKEN` on the verbs step ([Where a verb runs](#where-a-verb-runs)).
 
 ## `dev deploy <channel>`
 
@@ -887,7 +889,7 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | `deploy gh --release V` | the above; release `V` immutable; `contents: write` for the series tag and the latest designation | a store artifact is refused naming `dev release`; a mutable release is refused naming the repository setting; a refused ref write is the heads' error |
 | `deploy --release V` | the above for every channel | stops at the first channel that refuses; name the channels to ship the rest |
 | `deploy status` | a channel; a repo `gh` reaches | the forge's refusal is the command's error |
-| `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here and on each host that packages; a terminal or `--yes` | refuses before anything moves; packages each release build at the tag and attaches it from the host that packaged, so staleness cannot arise and no store is a waypoint; a build the draft's `release.json` does not carry at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
+| `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; packages each release build at the tag and attaches it from the host that packaged, so staleness cannot arise and no store is a waypoint; a build the draft's `release.json` does not carry at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
 
 ## Where a verb runs
 
@@ -1024,6 +1026,19 @@ the container on a Mac, by `docker cp`. On a Linux host the container's
 data root is the host's, so the artifact is already there. A release
 needs none of this: `package --attach` puts the archive on the GitHub
 release from the host that packaged it, and `release` reads the forge.
+
+**What a job writes to the forge, it writes as the job.** The host's
+gh identity — a box's runner user, a Mac slot's `.env` — is a machine
+user's that reads the private pins the lock names and writes nowhere
+([runners.md](runners.md#linux-the-runner-user)), and `dev up` runs
+under it. The verbs step runs under the job's own token instead: the
+shipped workflow declares `permissions: contents: write` and sets
+`GH_TOKEN: ${{ github.token }}` on that step alone, so `package
+--attach`'s uploads and `deploy gh`'s ref writes land on this
+repository as the job, and a token that can write is minted only by a
+`workflow_dispatch` the operator asked for. A project carrying a copy of
+the workflow from before this grant sees the upload refused with the
+forge's 403; the remedy is copying the shipped file over it again.
 
 **A verb inside an Actions job never dispatches to a runner.** The
 resolver does not read `lifecycle.runner` or look the enrolled runner up
