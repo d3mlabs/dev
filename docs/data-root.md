@@ -44,9 +44,9 @@ Design notes:
 | `venv/<project>/<host\|container>/<keg>/` | Project venvs |
 | `cache/<sha256>` | Content-addressed downloads (tarballs, mod archives) |
 | `tool-caches/<tool>/` | Download caches handed to bundler, brew and pip |
-| `artifacts/<project>/<build>/` | `install/`, the archive, and `build-id.json` from `dev build` / `dev package` |
+| `artifacts/<project>/<build>/` | The lifecycle store: a build's stage, archive and `build-id.json` ([below](#the-lifecycle-store)) |
 | `artifacts/<project>/.<channel>/` | A deploy channel's scratch |
-| `artifacts/<project>/.releases/v<version>/` | Verified downloads of a release's archives |
+| `artifacts/<project>/.releases/v<version>/` | A release's assets as the forge has them |
 
 Trees are keyed by version and immutable: two projects locking the same
 release share one tree, and switching branches never reinstalls. A tree is
@@ -59,17 +59,78 @@ Tool caches are the tool's: dev names the location (`BUNDLE_USER_CACHE`,
 gem the host fetched is already cached when the container's `bundle
 install` runs.
 
+## The lifecycle store
+
+The lifecycle verbs ([Lifecycle](lifecycle.md)) keep their state under
+`artifacts/<project>/`, keyed by the project's dev.yml `name`, so one host
+serves every checkout of a project:
+
+```
+artifacts/<project>/
+  <build>/                       one directory per build, overwritten in place
+    stage/                       the builder's output, what the packager reads
+    <build>.<ext>                the archive (zip, tar.zst, gem, …)
+    <build>.tar.zst.00, .01, …   a split archive's parts, and
+    <build>.MANIFEST             the part list that stands for the archive
+    build-id.json                what the archive was packaged from
+  .<channel>/                    a publisher's scratch
+  .releases/v<version>/          a release's assets as the forge has them
+    <build>-<version>.<ext>      the archives under their release names
+    release.json
+```
+
+What each verb reads and writes there:
+
+| Verb | Reads | Writes |
+|---|---|---|
+| `build` | — | `<build>/stage/`, emptied first |
+| `package` | `build-id.json` (to skip the build when current), `stage/` | the archive, then `build-id.json` last — a directory without one is unpackaged |
+| `deploy <channel>` | the archive, `build-id.json` | `.<channel>/` as its publisher needs |
+| `deploy <channel> --release V` | `.releases/vV/`: what is there and verifies is not downloaded | `.releases/vV/`: `release.json` fresh, the missing or failing archives |
+| `release V` | `stage/` and `build-id.json` through `package` | `.releases/vV/`: the archives hard-linked under their release names, `release.json` beside |
+| `package --fetch` | — | the archive and `build-id.json`, from the remote host's store |
+
+An artifact is **current** when `build-id.json` says it was packaged from
+a clean tree at the commit the checkout is at now. `package` skips the
+build and re-archives the stage for a current artifact, so the stage is
+the product of the current build rather than scrap; `deploy` refuses a
+stale one without `--allow-stale`. A dirty tree is never current.
+
+`.releases/v<version>/` is a cache of the GitHub release: `release` links
+the archives there as it attaches them (a hard link to the slot's file —
+zero bytes, and the slot's next packaging replaces its file rather than
+rewriting it, so the release keeps what was attached), and `deploy
+--release` downloads there what is missing and verifies every file against
+`release.json`, so a release fanned out over several channels, or deployed
+from the host that cut it, crosses the wire at most once. A file that does
+not verify is deleted and fetched again.
+
+A store an earlier dev wrote keeps each build's old stage at
+`<build>/install/`, which nothing reads now; reclaim it by hand.
+
 ## dev cache gc
 
 ```bash
 dev cache gc [--keep N] [--tool-caches]
 ```
 
-Reclaims what no current lock names:
+Reclaims what no current lock names and what the checkout is past:
 
 - **Store trees** — versions not in the lock and not mounted by a running
   container, keeping the newest `N`. Orphaned staging directories from a
   killed install are always removed.
+- **Artifacts** — a build directory whose `build-id.json` is not of a
+  clean tree at the checkout's commit (another commit, or a dirty tree),
+  removed whole, stage and archive: the next `package` empties it anyway.
+  A directory named for a build no target declares (a renamed or removed
+  target) is removed too. The **current** artifact is kept whole, stage
+  included — `package` at the same commit reuses it and skips the compile
+  — and so is a stage no `build-id.json` vouches for either way (`dev
+  build` done, `package --no-build` still to come). Outside a checkout
+  nothing is known to be stale and every artifact is kept.
+- **Release downloads** — `.releases/<tag>/`, keeping the newest `N` by
+  when they were last written. Each is the GitHub release's assets, which
+  `deploy --release` downloads and verifies again when needed.
 - **Image tags** — every tag of a pinned image's repository other than the
   lock's, unless a running container uses it.
 - **Stale prefix volumes** — Linuxbrew volumes whose name carries no host
@@ -81,6 +142,25 @@ Reclaims what no current lock names:
   container mounts the checkout and mints none). An `origin` that cannot
   be reached is reported and skipped.
 
-Venvs are not lock-named and are left alone. A workflow or cron only
-schedules `dev cache gc`; a self-hosted runner typically runs it at the end
-of each job with `--keep N`.
+Nothing gc reclaims is warmth: a toolchain's incremental state is in the
+checkout (`Intermediate/`, the persisted container) or in a locked tree,
+both of which gc leaves alone. Venvs, gem homes and a channel's scratch
+(`.<channel>/`) are not lock-named and are left alone; a project whose
+dev.yml declares no `targets:` has no store, and its artifacts half does
+not run.
+
+A workflow or cron only schedules `dev cache gc`. The lifecycle workflow
+dev ships (`share/workflows/dev-lifecycle.yml`) ends every job with it,
+`if: always()`, since the run is the moment the host's store grew — a box
+that runs only lifecycle dispatches is trimmed by nothing else. A
+hand-written CI job on a self-hosted runner does the same with `--keep N`.
+
+### WSL2 gives the space back only after a trim
+
+On WSL2 the distribution's disk is a VHDX on the Windows side that grows
+on demand and never shrinks on its own: after a gc reclaims hundreds of
+gigabytes inside the distribution, the file on the host is as large as
+before. The reclaim is real on the Windows side only after `sudo fstrim /`
+in the distribution and a compaction of the VHDX (`wsl --manage <distro>
+--set-sparse true`, or `Optimize-VHD` from an elevated PowerShell with the
+distribution shut down).

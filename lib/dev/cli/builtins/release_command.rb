@@ -4,7 +4,6 @@
 require "pathname"
 require "stringio"
 require "time"
-require "tmpdir"
 require "uri"
 require "dev/cli/build_listing"
 require "dev/cli/command"
@@ -51,7 +50,9 @@ module Dev
       # builders and packagers run inside it, so a failure there leaves the
       # tag pushed and the release uncreated for the retry to resume.
       # `after`, under a `Publishing` frame, gathers the assets under their
-      # release names (ReleaseAssets), writes `release.json`
+      # release names (ReleaseAssets) into the store's `.releases/<tag>/`
+      # — where `deploy --release` looks before downloading — writes
+      # `release.json` there
       # (Manifest::Release: the tag, its commit, the archives with their
       # build ids), creates the GitHub release when missing and uploads,
       # replacing any asset a failed run half-attached; then the epilogue
@@ -236,24 +237,27 @@ module Dev
           ui = context.ui
           artifacts = env.artifacts!
           sha = @cut.sha(env.tag)
-          Dir.mktmpdir("dev-release-") do |tmp|
-            dir = Pathname(tmp)
-            gathered = artifacts.map { |artifact| Lifecycle::ReleaseAssets.new(dir:).gather(artifact, tag: env.tag) }
-            manifest = Lifecycle::Manifest::Release.new(
-              stamp: Lifecycle::Manifest::Stamp.now(now: @clock.call), tag: env.tag.name, sha:, archives: gathered.map(&:archive),
-            )
-            url = ui.frame("Publishing #{env.tag}") do
-              ui.spin("Writing #{manifest.file_name}") { manifest.write(dir) }
-              page = find_or_create(env, ui:)
-              files = gathered.flat_map(&:files) + [dir / manifest.file_name]
-              ui.spin("Attaching #{files.map { |file| file.basename.to_s }.join(", ")}") { @releases.upload(env.tag, files) }
-              # Last, so the asset list a repository with immutable releases
-              # freezes at publish is the complete one (dev#679).
-              ui.spin("Publishing GitHub release #{env.tag}") { @releases.publish(env.tag, latest: @designates_latest) } if page.draft
-              page.url
-            end
-            report(env, sha, url, manifest, facts: @releases.facts(env.tag), ui:)
+          # Gathered where `deploy --release` looks for the release's assets,
+          # so on the host that cut it the deploy downloads nothing: the
+          # archives hard-linked to the slots' (the same filesystem, zero
+          # bytes), release.json beside them, exactly what the forge holds.
+          dir = @store.release_dir(env.tag)
+          dir.mkpath
+          gathered = artifacts.map { |artifact| Lifecycle::ReleaseAssets.new(dir:).gather(artifact, tag: env.tag) }
+          manifest = Lifecycle::Manifest::Release.new(
+            stamp: Lifecycle::Manifest::Stamp.now(now: @clock.call), tag: env.tag.name, sha:, archives: gathered.map(&:archive),
+          )
+          url = ui.frame("Publishing #{env.tag}") do
+            ui.spin("Writing #{manifest.file_name}") { manifest.write(dir) }
+            page = find_or_create(env, ui:)
+            files = gathered.flat_map(&:files) + [dir / manifest.file_name]
+            ui.spin("Attaching #{files.map { |file| file.basename.to_s }.join(", ")}") { @releases.upload(env.tag, files) }
+            # Last, so the asset list a repository with immutable releases
+            # freezes at publish is the complete one (dev#679).
+            ui.spin("Publishing GitHub release #{env.tag}") { @releases.publish(env.tag, latest: @designates_latest) } if page.draft
+            page.url
           end
+          report(env, sha, url, manifest, facts: @releases.facts(env.tag), ui:)
         end
 
         private

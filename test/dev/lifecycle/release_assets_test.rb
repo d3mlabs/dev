@@ -49,9 +49,10 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     When
     gathered = Dev::Lifecycle::ReleaseAssets.new(dir: @gather).gather(zipped, tag: TAG)
 
-    Then
+    Then "the asset is the store's file under another name — one inode, zero bytes"
     gathered.files == [@gather / "cellbound-3d-win64-release-1.2.0.zip"]
-    (@gather / "cellbound-3d-win64-release-1.2.0.zip").symlink?
+    !(@gather / "cellbound-3d-win64-release-1.2.0.zip").symlink?
+    (@gather / "cellbound-3d-win64-release-1.2.0.zip").stat.ino == zipped.archive.stat.ino
     (@gather / "cellbound-3d-win64-release-1.2.0.zip").read == "zip bytes"
     gathered.archive.to_json_hash == {
       "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip",
@@ -121,5 +122,18 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
 
     Then
     (@gather / "rspock-1.2.0.zip").read == "new"
+  end
+
+  test "the store replacing its archive leaves the gathered asset's bytes intact: the release keeps what was attached" do
+    Given "an asset gathered, then the build packaged again at another commit (the packager deletes and rewrites)"
+    first = artifact("rspock", archive: "rspock.zip", files: { "rspock.zip" => "released" })
+    Dev::Lifecycle::ReleaseAssets.new(dir: @gather).gather(first, tag: TAG)
+
+    When
+    (first.dir / "rspock.zip").delete
+    (first.dir / "rspock.zip").write("the next build")
+
+    Then
+    (@gather / "rspock-1.2.0.zip").read == "released"
   end
 end

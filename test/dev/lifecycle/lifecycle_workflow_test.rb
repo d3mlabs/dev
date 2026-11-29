@@ -89,7 +89,17 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     job.fetch("runs-on") == ["self-hosted", "${{ inputs.runner }}"]
     job.fetch("steps").map { |step| step["uses"] }.compact == ["actions/checkout@v4", "actions/upload-artifact@v4"]
     job.fetch("steps").any? { |step| step["id"] == "verbs" && step.dig("env", "DEV_LIFECYCLE_VERBS") == "${{ inputs.verbs }}" }
-    job.fetch("steps").last.fetch("with").fetch("name") == "${{ steps.verbs.outputs.artifact }}"
-    job.fetch("steps").last.fetch("with").fetch("path") == "${{ steps.verbs.outputs.artifact_files }}"
+    job.fetch("steps")[-2].fetch("with").fetch("name") == "${{ steps.verbs.outputs.artifact }}"
+    job.fetch("steps")[-2].fetch("with").fetch("path") == "${{ steps.verbs.outputs.artifact_files }}"
+  end
+
+  test "the shipped workflow ends with `dev cache gc`, whatever the verbs concluded: the lifecycle run is the moment the store grew" do
+    Given
+    shipped = YAML.safe_load(Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source.read)
+    last = shipped.fetch("jobs").values.first.fetch("steps").last
+
+    Expect
+    last.fetch("run") == "dev cache gc"
+    last.fetch("if") == "always()"
   end
 end

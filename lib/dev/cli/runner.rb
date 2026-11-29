@@ -441,6 +441,10 @@ module Dev
       end
       def build_builtins(manifest, project, dependency_service, help:, complete:, bindings:, ui:, hosts:)
         install_deps = Builtins::InstallDepsCommand.new
+        # One store under the data root for the lifecycle verbs and `cache
+        # gc` alike, so they agree on every name; a project declaring no
+        # targets has none.
+        store = manifest.targets.any? ? Lifecycle::Store.new(project_name: project.name, targets: manifest.targets.values) : nil
 
         # The project's service dependencies — what `dev up` brings up after
         # the install and `dev down` takes down in reverse — as their ports,
@@ -482,11 +486,13 @@ module Dev
               "path" => Builtins::DepsPathCommand.new,
             },
           ),
+          # `gc` collects the project's artifact store too, when the
+          # project has one: the store exists iff `targets:` does.
           "cache" => CommandGroup.new(
             path: ["cache"],
             desc: "Manage host caches",
             category: Command::Category::Workflow,
-            children: { "gc" => Builtins::CacheGcCommand.new },
+            children: { "gc" => Builtins::CacheGcCommand.new(store:) },
           ),
           # Hidden plumbing for a target's `packager:` script: dev's own
           # archive forms over any directory.
@@ -507,8 +513,8 @@ module Dev
         # asked, so the rest of the tree — `up` first — serves a dev.yml
         # written for a newer dev (dev#689).
         fault = manifest.lifecycle_fault
-        if manifest.targets.any?
-          builtins.merge!(lifecycle_builtins(manifest, project, bindings, ui:, hosts:))
+        if store
+          builtins.merge!(lifecycle_builtins(manifest, project, bindings, store:, ui:, hosts:))
         elsif fault
           builtins.merge!(fault.verbs.to_h { |verb| [verb, Builtins::FaultedVerbCommand.new(verb:, fault:)] })
         end
@@ -557,14 +563,15 @@ module Dev
       # @param manifest [ProjectManifest]
       # @param project [ProjectContext]
       # @param bindings [Bindings]
+      # @param store [Lifecycle::Store] the project's store, shared with `cache gc`
       # @param ui [Ui]
       # @param hosts [RemoteHosts] the project's container and the sync step to it
       # @return [Hash{String => Command}]
       sig do
-        params(manifest: ProjectManifest, project: ProjectContext, bindings: Bindings, ui: Ui, hosts: RemoteHosts)
+        params(manifest: ProjectManifest, project: ProjectContext, bindings: Bindings, store: Lifecycle::Store, ui: Ui, hosts: RemoteHosts)
           .returns(T::Hash[String, Command])
       end
-      def lifecycle_builtins(manifest, project, bindings, ui:, hosts:)
+      def lifecycle_builtins(manifest, project, bindings, store:, ui:, hosts:)
         targets = manifest.targets.values
         selector = BuildSelector.new(targets:)
         remotes = RemoteDispatches.new(root: project.root, ui:, out: @out, sync_for: hosts.sync_for, containers: hosts.containers)
@@ -572,7 +579,6 @@ module Dev
         dispatcher = BuildDispatcher.new(placements: bindings.targets, resolver:)
         listing = BuildListing.new(targets:, dispatcher:)
         ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers)
-        store = Lifecycle::Store.new(project_name: project.name, targets:)
         # A channel bound with a fault has no publisher to show a tree to;
         # `deploy <channel>` is what refuses it.
         with_protocol = bindings.channels.values.select { |bound| bound.fault.nil? }.map(&:channel)

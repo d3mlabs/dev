@@ -14,7 +14,9 @@ module Dev
     # The built-in `as-is` packager: the stage already is the archive
     # (Alpakit's per-target zip, `gem build`'s `.gem`), so the one file the
     # builder left in the stage is copied under the build's name with its
-    # own extension. Copied, not moved: the stage stays the builder's.
+    # own extension. Copied, not moved: the stage stays the builder's. A
+    # previous archive is replaced, never rewritten in place: a release
+    # holds a hard link to it, and keeps the bytes it attached.
     class AsIsPackager
       extend T::Sig
       include Packager
@@ -30,7 +32,7 @@ module Dev
       # @param build [Build] unused: the adopted file carries its own extension
       # @param stage [Pathname] the directory holding exactly one file
       # @param archive [Pathname] the path without extension; its directory
-      #   is created if absent
+      #   is created if absent, and its previous output replaced
       # @param acceptance [Acceptance] unused: a file is adopted, there is no tree to present
       # @return [PackedArchive]
       # @raise [NoStageFileError]
@@ -41,6 +43,9 @@ module Dev
         source = the_one_file(stage)
         target = Pathname("#{archive}#{extension_of(source)}")
         target.dirname.mkpath
+        # Unlinked first: `cp` over an existing file writes into its inode,
+        # which a release's hard link shares.
+        FileUtils.rm_f(target)
         FileUtils.cp(source, target)
         PackedArchive.new(archive: target)
       end

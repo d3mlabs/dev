@@ -39,6 +39,27 @@ class Dev::Lifecycle::AsIsPackagerTest < Minitest::Test
     "payload"              | "rspock"
   end
 
+  test "packaging again replaces the archive rather than rewriting it, so a release's hard link to the previous one keeps its bytes" do
+    Given "an archive packaged and attached to a release by hard link, then a new build in the stage"
+    root = Pathname(Dir.mktmpdir("as-is-"))
+    stage = root / "stage"
+    stage.mkpath
+    (stage / "rspock-1.0.0.gem").write("released")
+    packed = Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    (root / "rspock-1.0.0.gem").make_link(packed.archive)
+    (stage / "rspock-1.0.0.gem").write("the next build")
+
+    When
+    Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+
+    Then
+    packed.archive.read == "the next build"
+    (root / "rspock-1.0.0.gem").read == "released"
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   test "a stage with no file has nothing to adopt: #{description}" do
     Given
     root = Pathname(Dir.mktmpdir("as-is-"))

@@ -268,7 +268,20 @@ module Dev
         # Packaged from a clean tree at the commit the tree is at now.
         sig(:final) { override.params(state: GitState).returns(T::Boolean) }
         def current?(state)
-          @state.clean? && @state == state
+          state.clean? && clean_at?(state.sha)
+        end
+
+        # Packaged from a clean tree at a given commit — what the next clean
+        # `package` at that commit reuses, whatever the tree carries now.
+        # The half of `current?` that is the artifact's own: `dev cache gc`
+        # keeps by it, since the operator's uncommitted edits are not the
+        # artifact's staleness.
+        #
+        # @param sha [String, nil] a commit; nil (no checkout) is clean at nothing
+        # @return [Boolean]
+        sig(:final) { params(sha: T.nilable(String)).returns(T::Boolean) }
+        def clean_at?(sha)
+          @state.clean? && @state.sha == sha
         end
 
         sig(:final) { override.returns(JsonHash) }

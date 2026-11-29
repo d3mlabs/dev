@@ -14,12 +14,18 @@ module Dev
     # The assets a release attaches for one artifact: the archive under its
     # release name, `<build>-<version>.<ext>`, gathered into one directory
     # the upload reads from. The archive is never copied or rewritten: the
-    # asset is a symlink to the file in the store and its digest is the one
-    # `build-id.json` stamped. For the split tar form the parts are linked
-    # under their release names and a MANIFEST naming them is written
-    # beside, so what a reader downloads reads as one set.
+    # asset is a hard link to the file in the store — the same bytes at no
+    # cost, and its digest is the one `build-id.json` stamped. For the
+    # split tar form the parts are linked under their release names and a
+    # MANIFEST naming them is written beside, so what a reader downloads
+    # reads as one set.
     #
-    # The gathering directory is the caller's; nothing here persists.
+    # A hard link, not a symlink, so the gathering directory can outlive
+    # the slot: `release` gathers into the store's `.releases/<tag>/`,
+    # where `deploy --release` looks before downloading, and the slot's
+    # next packaging replaces its files (deletes, then writes) rather than
+    # rewriting them, leaving the release's inode as attached. The
+    # gathering directory must therefore be on the store's filesystem.
     class ReleaseAssets
       extend T::Sig
 
@@ -98,12 +104,12 @@ module Dev
 
       # @param source [Pathname] a file in the store
       # @param name [String] its release name
-      # @return [Pathname] the link in the gathering directory
+      # @return [Pathname] the hard link in the gathering directory
       sig { params(source: Pathname, name: String).returns(Pathname) }
       def link(source, name)
         asset = @dir / name
         asset.delete if asset.symlink? || asset.file?
-        asset.make_symlink(source.expand_path)
+        asset.make_link(source.expand_path)
         asset
       end
     end
