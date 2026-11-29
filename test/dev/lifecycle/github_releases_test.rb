@@ -180,13 +180,19 @@ class Dev::Lifecycle::GithubReleasesTest < Minitest::Test
   test "upload attaches every file, replacing an asset of the same name so a resumed run heals a half-attached one" do
     Given
     gh = FakeGh.new.answers(["release", "upload"], with: "")
-    files = [Pathname("/tmp/x/rspock-1.2.0.zip"), Pathname("/tmp/x/release.json")]
+    dir = Pathname(Dir.mktmpdir("github-releases-"))
+    files = [dir / "rspock-1.2.0.zip", dir / "release.json"]
+    files.each { |file| file.write(file.basename.to_s) }
 
     When
     releases(gh).upload(TAG, files)
 
-    Then
-    gh.calls.map(&:argv) == [["release", "upload", "v1.2.0", "/tmp/x/rspock-1.2.0.zip", "/tmp/x/release.json", "--clobber"]]
+    Then "one upload of every file with --clobber; the forge holds them as uploaded"
+    gh.calls.map(&:argv) == [["release", "upload", "v1.2.0", (dir / "rspock-1.2.0.zip").to_s, (dir / "release.json").to_s, "--clobber"]]
+    gh.assets("v1.2.0") == { "rspock-1.2.0.zip" => "rspock-1.2.0.zip", "release.json" => "release.json" }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a refused upload is the archive's error, carrying gh's words" do

@@ -82,18 +82,24 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "files already there before the script ran are not what it wrote" do
-    Given "a previous packaging's zip beside the new one"
+  test "a previous packaging's <archive>.* files are removed before the script runs: what is read back is this run's, under the same name or another (dev#755)" do
+    Given "a previous packaging's archive, which a release hard-links"
     root = Pathname(Dir.mktmpdir("script-packager-"))
     (root / "store").mkpath
     (root / "store/rspock.old").write("stale")
+    (root / "store/rspock.gem").write("previous")
+    (root / "release").mkpath
+    (root / "release/rspock-1.0.gem").make_link(root / "store/rspock.gem")
     packager = Dev::Lifecycle::ScriptPackager.new(command: 'printf g > "$DEV_ARTIFACT.gem"', project_root: root)
 
     When
     packed = packager.package(build("rspock"), root / "stage", root / "store/rspock")
 
-    Then
+    Then "the archive is this run's, the stale extension gone, the release's copy untouched"
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/rspock.gem")
+    packed.archive.read == "g"
+    !(root / "store/rspock.old").exist?
+    (root / "release/rspock-1.0.gem").read == "previous"
 
     Cleanup
     FileUtils.rm_rf(root)
