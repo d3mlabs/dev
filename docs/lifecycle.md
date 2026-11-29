@@ -439,10 +439,15 @@ release is never cut on an assumed yes.
    `<build>-<version>.<ext>` (`cellbound-3d-win64-release-1.2.0.zip`; a
    split set's parts as `<build>-<version>.tar.zst.00`, … with a
    rewritten `<build>-<version>.MANIFEST`) with `--clobber`, and records
-   the build's entry on the draft's `release.json`. Nothing crosses back
-   from a remote host but those facts: this machine's store is no
-   waypoint, and a build placed on another host, or runner-only, is
-   released from here all the same. The bump commit makes every earlier
+   the build's entry on the draft's `release.json`. The assets are
+   gathered under those names in *that host's* store, `.releases/v<version>/`
+   — each archive a hard link to the slot's file, so the release costs
+   no bytes and keeps what was attached when the slot is next packaged
+   — which is where `deploy --release` on that host looks before
+   downloading. Nothing crosses back from a remote host but the forge's
+   facts: this machine's store is no waypoint, and a build placed on
+   another host, or runner-only, is released from here all the same. The
+   bump commit makes every earlier
    artifact stale, which is why the cut comes first and why the build ids
    read `1.2.0+<tag sha>`.
 5. `release.json` is read back from the draft and each release build is

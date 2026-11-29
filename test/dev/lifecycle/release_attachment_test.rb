@@ -146,7 +146,8 @@ class Dev::Lifecycle::ReleaseAttachmentTest < Minitest::Test
     @gh.calls.map { |call| call.argv.first(2) } == [["release", "upload"], ["release", "view"], ["release", "upload"]]
     @gh.calls[0].argv.map { |word| File.basename(word) } == ["release", "upload", "v1.2.0", "cellbound-3d-win64-release-1.2.0.zip", "--clobber"]
 
-    And "the assets were gathered in this host's store, where `deploy --release` here looks first (dev#751): the archive hard-linked to the slot's, the ledger beside it"
+    # the assets were gathered in this host's store, where `deploy --release` here looks first (dev#751): the archive
+    # hard-linked to the slot's, the ledger beside it
     released = store.release_dir(TAG)
     released.children.map { |file| file.basename.to_s }.sort == ["cellbound-3d-win64-release-1.2.0.zip", "release.json"]
     (released / "cellbound-3d-win64-release-1.2.0.zip").stat.ino == zipped.archive.stat.ino
