@@ -125,6 +125,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
 
 ## toolchain
 
+- [toolchain/nested-shadowenv-exec-in-tests] A test that spawns bin/dev
+ (or any `shadowenv exec --dir <other>`) from under `dev test` must unset
+ `__shadowenv_data` for the child, or the inner dev loses the checkout's
+ gem paths and dies at `require "sorbet-runtime"`.
+ → .cursor/skills/learnings/nested-shadowenv-exec-in-tests/
 
 ## org tier
 
