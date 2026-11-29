@@ -5,7 +5,9 @@ require "digest"
 require "fileutils"
 require "pathname"
 require "shellwords"
+require "dev/platform"
 require "dev/shadowenv_path"
+require_relative "asset_pattern"
 require_relative "brew_integration"
 require_relative "bundler_integration"
 require_relative "integration"
@@ -24,9 +26,20 @@ module Dev
     #
     # Prebuilt release assets (declared with assets:):
     #   1. Skip when the marker file already records the locked tag (idempotent)
-    #   2. Download assets via `gh release download` into a staging dir
-    #   3. Verify each asset's SHA256 against the digest locked at resolve time
-    #   4. Extract (a zip, or a .tar.zst — split parts concatenated) and publish
+    #   2. Expand the asset pattern for this host (AssetPattern: `{os}` and
+    #      `{arch}` filled from the platform, a plain glob as written) and
+    #      download what it selects via `gh release download` into a staging dir
+    #   3. Verify each selected asset's SHA256 against the digest locked at
+    #      resolve time — the lock holds every asset of the tag, so each host
+    #      verifies its own against the digest locked for it
+    #   4. Extract by extension (a zip, a .tar.gz, or a .tar.zst — split parts
+    #      concatenated; a single-file archive lands as <tree>/<file>) and publish
+    #
+    # A platform-keyed pattern (one with a placeholder) publishes a
+    # platform-keyed tree — `~/.dev/gh/<owner>/<repo>/<platform>/<tag>/`
+    # (TreeKey#platform) — so a Mac and the container it mounts the data
+    # root into each hold the build that runs on them. The platform is the
+    # installing process's (Dev::Platform.current), injectable for a test.
     #
     # Build from source (declared with build:, e.g. stock UE which Epic ships as
     # source only) — the only shape a commit pin (sha:) can take, since a bare
@@ -81,13 +94,35 @@ module Dev
 
         # A gh tree lives at `~/.dev/gh/<owner>/<repo>/<version>`: the repo
         # slug the lock records is the identity, the tag — or the commit SHA
-        # of a sha: pin — the version.
+        # of a sha: pin — the version. A platform-keyed asset pattern places
+        # it under this process's platform ({.tree_key_on}): the tree a
+        # host built from its own asset is that host's, and `dev deps path`
+        # and `dev cache gc` on each side see their own.
         #
         # @param dep [Dependency] a locked gh dependency
         # @return [TreeKey]
         sig { override.params(dep: Dependency).returns(TreeKey) }
         def tree_key(dep)
-          TreeKey.new(base: tree_base(dep.metadata.fetch("repo")), version: dep.version, marker: MARKER_FILE)
+          tree_key_on(dep, platform: Platform.current)
+        end
+
+        # The placement rule with the platform named: {.tree_key} on a
+        # platform of the caller's choosing. The platform enters the key
+        # only for a pattern that names it; every other pin's key is as it
+        # was before patterns could.
+        #
+        # @param dep [Dependency] a locked gh dependency
+        # @param platform [String] a Dev::Platform key, e.g. "linux-x86_64"
+        # @return [TreeKey]
+        sig { params(dep: Dependency, platform: String).returns(TreeKey) }
+        def tree_key_on(dep, platform:)
+          keyed = AssetPattern.from_lock(dep.metadata)&.platform_keyed?
+          TreeKey.new(
+            base: tree_base(dep.metadata.fetch("repo")),
+            version: dep.version,
+            marker: MARKER_FILE,
+            platform: keyed ? platform : nil,
+          )
         end
 
         # The base every version of one repo's trees sits under — what a
@@ -108,6 +143,9 @@ module Dev
       # @param brew [BrewIntegration, nil] what installs a tool tree's locked
       #   Ruby keg; nil for a brew of no project — the keg activates in no
       #   shadowenv and is retained for no one, the tree runs it by path
+      # @param platform [String] the installing host's Dev::Platform key —
+      #   what a platform-keyed asset pattern expands for, and the tree is
+      #   placed under; this process's unless a test says otherwise
       # @param ui [Ui] what the install says its work through
       sig do
         params(
@@ -115,13 +153,15 @@ module Dev
           store: T.nilable(ArtifactStore),
           project_root: T.nilable(T.any(String, Pathname)),
           brew: T.nilable(BrewIntegration),
+          platform: String,
           ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root: nil, brew: nil, ui: NoUi.new)
+      def initialize(repository:, store:, project_root: nil, brew: nil, platform: Platform.current, ui: NoUi.new)
         super(repository: repository, store: store, ui: ui)
         @project_root = T.let(project_root && Pathname(project_root), T.nilable(Pathname))
         @brew = T.let(brew || BrewIntegration.new(repository: nil, store:, ui:), BrewIntegration)
+        @platform = platform
       end
 
       # Install all gh dependencies, then activate what installed — even
@@ -142,6 +182,16 @@ module Dev
 
       sig { returns(T.nilable(Pathname)) }
       attr_reader :project_root
+
+      # The placement rule on this integration's platform — the same key
+      # {.tree_key} answers in production, where both read this process's.
+      #
+      # @param dep [Dependency]
+      # @return [TreeKey]
+      sig { params(dep: Dependency).returns(TreeKey) }
+      def tree_key(dep)
+        self.class.tree_key_on(dep, platform: @platform)
+      end
 
       # Put each published tree's `bin` on the project PATH through
       # shadowenv. A tree without one contributes nothing; the provide record
@@ -169,25 +219,28 @@ module Dev
         bin&.directory? ? bin.to_s : nil
       end
 
-      # Dispatch on the declared materialization: an asset glob means the
+      # Dispatch on the declared materialization: an asset pattern means the
       # prebuilt shape, a build recipe means build-from-source. The pin's
       # "assets" fact list can be present either way (the tag's release
-      # publishes what it publishes); what the declaration MEANT is the glob.
+      # publishes what it publishes); what the declaration MEANT is the pattern.
       #
       # @param dep [Dependency]
       sig { params(dep: Dependency).void }
       def install(dep)
-        dep.metadata["asset_pattern"] ? install_prebuilt(dep) : install_from_source(dep)
+        pattern = AssetPattern.from_lock(dep.metadata)
+        pattern ? install_prebuilt(dep, pattern) : install_from_source(dep)
       end
 
       # An installed tree is a fact. A missing one: two steps — `gh release
       # download` and the extraction pipeline each run with the terminal —
       # with the digest check, in-process, under a spin between them; then
-      # the fact of where it landed.
+      # the fact of where it landed. The pattern is expanded once, for this
+      # host, and the same glob drives the download and the verification.
       #
       # @param dep [Dependency]
-      sig { params(dep: Dependency).void }
-      def install_prebuilt(dep)
+      # @param pattern [AssetPattern] the pin's asset pattern
+      sig { params(dep: Dependency, pattern: AssetPattern).void }
+      def install_prebuilt(dep, pattern)
         key = tree_key(dep)
         label = "#{dep.name}@#{dep.version}"
         if (installed = store!.tree(key))
@@ -195,14 +248,15 @@ module Dev
           return
         end
 
+        glob = pattern.expand(platform: @platform)
         published = store!.publish_tree(key) do |staging|
           archives_dir = staging / "archives"
           extracted_dir = staging / "extracted"
           FileUtils.mkdir_p(archives_dir)
           FileUtils.mkdir_p(extracted_dir)
 
-          @ui.step("Downloading #{label} from #{dep.metadata["repo"]}") { download_assets(dep, archives_dir) }
-          @ui.spin("Verifying #{label}") { verify_assets(dep, archives_dir) }
+          @ui.step("Downloading #{label} from #{dep.metadata["repo"]}") { download_assets(dep, glob, archives_dir) }
+          @ui.spin("Verifying #{label}") { verify_assets(dep, glob, archives_dir) }
           @ui.step("Extracting #{label}") { extract_archives(archives_dir, extracted_dir) }
           converge_self_contained(label, extracted_dir)
           extracted_dir
@@ -378,18 +432,19 @@ module Dev
         ["sh", "-c", build]
       end
 
-      # Download the locked release assets. Isolated so tests can stub the
-      # gh CLI boundary.
+      # Download the release assets a glob selects. Isolated so tests can
+      # stub the gh CLI boundary.
       #
       # @param dep [Dependency]
+      # @param glob [String] the asset pattern, expanded for this host
       # @param archives_dir [Pathname] destination for downloaded assets
       # @raise [DownloadError] if gh release download fails
-      sig { params(dep: Dependency, archives_dir: Pathname).void }
-      def download_assets(dep, archives_dir)
+      sig { params(dep: Dependency, glob: String, archives_dir: Pathname).void }
+      def download_assets(dep, glob, archives_dir)
         success = system(
           "gh", "release", "download", dep.version,
           "--repo", dep.metadata["repo"],
-          "--pattern", dep.metadata["asset_pattern"],
+          "--pattern", glob,
           "--dir", archives_dir.to_s,
         )
         return if success
@@ -402,17 +457,18 @@ module Dev
       # Assets locked without a digest (older releases) are skipped.
       #
       # Only glob-matched assets are verified: the lock records every asset
-      # the release publishes (facts), while the declared pattern says which
-      # of them this dep materializes — the same selection `gh release
+      # the release publishes (facts), while the expanded pattern says which
+      # of them this host materializes — the same selection `gh release
       # download --pattern` applied to the download.
       #
       # @param dep [Dependency]
+      # @param glob [String] the asset pattern, expanded for this host
       # @param archives_dir [Pathname]
       # @raise [DownloadError] if a locked asset is missing from the download
       # @raise [IntegrityError] if a digest does not match
-      sig { params(dep: Dependency, archives_dir: Pathname).void }
-      def verify_assets(dep, archives_dir)
-        matching_assets(dep).each do |asset|
+      sig { params(dep: Dependency, glob: String, archives_dir: Pathname).void }
+      def verify_assets(dep, glob, archives_dir)
+        matching_assets(dep, glob).each do |asset|
           path = archives_dir / asset["name"]
           raise DownloadError, "expected asset #{asset["name"]} was not downloaded" unless path.file?
 
@@ -427,38 +483,50 @@ module Dev
         end
       end
 
-      # The locked assets the declared glob selects.
+      # The locked assets a glob selects.
       #
       # @param dep [Dependency]
+      # @param glob [String] the asset pattern, expanded for this host
       # @return [Array<Hash>] matching locked asset entries
       # @raise [NoMatchingAssetsError] if the glob selects nothing — the tag's
-      #   release publishes no matching asset, or the tag has no release
-      sig { params(dep: Dependency).returns(T::Array[T::Hash[String, T.untyped]]) }
-      def matching_assets(dep)
-        pattern = dep.metadata["asset_pattern"]
-        matching = (dep.metadata["assets"] || []).select { |asset| File.fnmatch(pattern, asset["name"]) }
+      #   release publishes no matching asset (none for this platform, under
+      #   a pattern that names it), or the tag has no release
+      sig { params(dep: Dependency, glob: String).returns(T::Array[T::Hash[String, T.untyped]]) }
+      def matching_assets(dep, glob)
+        matching = (dep.metadata["assets"] || []).select { |asset| File.fnmatch(glob, asset["name"]) }
         return matching unless matching.empty?
 
         raise NoMatchingAssetsError,
-          "no locked assets matching #{pattern.inspect} for #{dep.metadata["repo"]}@#{dep.version} " \
-          "— check the assets: glob, or run dev deps update"
+          "no locked assets matching #{glob.inspect} for #{dep.metadata["repo"]}@#{dep.version} " \
+          "(assets: #{dep.metadata[AssetPattern::PATTERN_KEY].inspect} on #{@platform}) " \
+          "— check the assets: pattern, or run dev deps update"
       end
 
-      # Extract all downloaded archives into extracted_dir: the two forms
-      # the archive packager writes, a zip or a zstd tarball. Split tarballs
-      # (name.tar.zst.00, .01, ...) are grouped by base name and concatenated
-      # in part order before decompression.
+      # Extract all downloaded archives into extracted_dir, each by its
+      # extension: a zip, a gzip tarball, or a zstd tarball — the forms the
+      # archive packager writes plus the one most third-party releases ship.
+      # Split zstd tarballs (name.tar.zst.00, .01, ...) are grouped by base
+      # name and concatenated in part order before decompression. Every
+      # extractor keeps the modes the packager wrote, so a prebuilt binary
+      # at an archive's root comes out executable at <tree>/<file>.
       #
       # @param archives_dir [Pathname]
       # @param extracted_dir [Pathname]
+      # @raise [UnsupportedArchiveError] for an archive in none of the three forms
+      # @raise [ExtractionError] if an extractor fails
       sig { params(archives_dir: Pathname, extracted_dir: Pathname).void }
       def extract_archives(archives_dir, extracted_dir)
         groups = archives_dir.children.select(&:file?).group_by { |path| archive_base_name(path) }
         groups.each do |base_name, parts|
           if base_name.end_with?(".zip")
             extract_zip(T.must(parts.first), extracted_dir)
-          else
+          elsif base_name.end_with?(".tar.gz")
+            extract_gzip_tarball(T.must(parts.first), extracted_dir)
+          elsif base_name.end_with?(".tar.zst")
             extract_zstd_tarball(base_name, parts.sort, extracted_dir)
+          else
+            raise UnsupportedArchiveError,
+              "unsupported archive #{base_name} — only .zip, .tar.gz or .tar.zst[.NN] is supported"
           end
         end
       end
@@ -472,6 +540,18 @@ module Dev
       sig { params(archive: Pathname, dest_dir: Pathname).void }
       def extract_zip(archive, dest_dir)
         return if system("unzip", "-q", "-o", archive.to_s, "-d", dest_dir.to_s)
+
+        raise ExtractionError, "extraction failed for #{archive.basename}"
+      end
+
+      # Untar one gzip tarball into dest_dir.
+      #
+      # @param archive [Pathname]
+      # @param dest_dir [Pathname]
+      # @raise [ExtractionError] if tar fails
+      sig { params(archive: Pathname, dest_dir: Pathname).void }
+      def extract_gzip_tarball(archive, dest_dir)
+        return if system("tar", "-xzf", archive.to_s, "-C", dest_dir.to_s)
 
         raise ExtractionError, "extraction failed for #{archive.basename}"
       end
@@ -492,15 +572,9 @@ module Dev
       # @param base_name [String] logical archive name (for error messages)
       # @param parts [Array<Pathname>] archive parts in concatenation order
       # @param dest_dir [Pathname] extraction destination
-      # @raise [UnsupportedArchiveError] for an archive in neither form
       # @raise [ExtractionError] if the pipeline fails
       sig { params(base_name: String, parts: T::Array[Pathname], dest_dir: Pathname).void }
       def extract_zstd_tarball(base_name, parts, dest_dir)
-        unless base_name.end_with?(".tar.zst")
-          raise UnsupportedArchiveError,
-            "unsupported archive #{base_name} — only .zip or .tar.zst[.NN] is supported"
-        end
-
         pipeline = "cat #{parts.map(&:to_s).shelljoin} | zstd -d | " \
                    "tar -xf - -C #{dest_dir.to_s.shellescape}"
         success = system("sh", "-c", pipeline)

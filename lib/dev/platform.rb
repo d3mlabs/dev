@@ -23,6 +23,15 @@ module Dev
       T::Hash[String, String],
     )
 
+    # The OS spellings {.os} answers with — the key's first half.
+    OSES = T.let(%w[darwin linux windows].freeze, T::Array[String])
+
+    # The architecture spellings a key carries — {ARCHES}' one side.
+    ARCH_NAMES = T.let(ARCHES.values.uniq.freeze, T::Array[String])
+
+    # What joins a key's two halves. Neither half carries it.
+    SEPARATOR = "-"
+
     class << self
       extend T::Sig
 
@@ -32,6 +41,16 @@ module Dev
       sig { returns(String) }
       def current
         key(ruby_platform: RUBY_PLATFORM, host_cpu: RbConfig::CONFIG.fetch("host_cpu"))
+      end
+
+      # A key's two halves, as {.key} joined them.
+      #
+      # @param key [String] e.g. "linux-x86_64"
+      # @return [Array(String, String)] the OS and the architecture
+      sig { params(key: String).returns([String, String]) }
+      def parts(key)
+        os, arch = key.split(SEPARATOR, 2)
+        [os.to_s, arch.to_s]
       end
 
       # This process's OS, the key's first half on its own — what the
@@ -56,7 +75,7 @@ module Dev
       # @return [String]
       sig { params(ruby_platform: String, host_cpu: String).returns(String) }
       def key(ruby_platform:, host_cpu:)
-        "#{os(ruby_platform:)}-#{ARCHES.fetch(host_cpu, host_cpu)}"
+        "#{os(ruby_platform:)}#{SEPARATOR}#{ARCHES.fetch(host_cpu, host_cpu)}"
       end
 
       # The key for a docker platform string (`<os>/<arch>`, as `FROM
@@ -67,7 +86,7 @@ module Dev
       sig { params(docker_platform: String).returns(String) }
       def from_docker(docker_platform)
         os, arch = docker_platform.split("/", 2)
-        "#{os}-#{ARCHES.fetch(arch.to_s, arch.to_s)}"
+        "#{os}#{SEPARATOR}#{ARCHES.fetch(arch.to_s, arch.to_s)}"
       end
     end
   end

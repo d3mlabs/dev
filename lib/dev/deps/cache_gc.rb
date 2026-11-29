@@ -131,71 +131,88 @@ module Dev
         end
       end
 
-      # Per locked base, keep the locked version + in-use versions + the
-      # newest others up to `keep`; remove the rest and any orphan staging
-      # dirs. One frame per base with something to reclaim.
+      # Per locked base (and platform, for a platform-keyed tree), keep the
+      # locked version + in-use versions + the newest others up to `keep`;
+      # remove the rest and any orphan staging dirs. One frame per base with
+      # something to reclaim.
       #
       # @param keep   [Integer]
       # @param in_use [Set<String>] absolute host paths mounted by live containers
       # @return [void]
       sig { params(keep: Integer, in_use: T::Set[String]).void }
       def gc_trees(keep:, in_use:)
-        locked_versions_by_base.each do |base, locked|
-          orphans = @store.remove_orphan_staging(base)
-          stale = stale_versions(base, locked: locked, keep: keep, in_use: in_use)
+        locked_versions_by_base.each do |(base, platform), locked|
+          orphans = @store.remove_orphan_staging(base, platform:)
+          stale = stale_versions(base, platform, locked: locked, keep: keep, in_use: in_use)
           next if orphans.empty? && stale.empty?
 
-          @ui.frame("Trees under #{base}: #{stale.size} stale") do
+          @ui.frame("Trees under #{[base, platform].compact.join("/")}: #{stale.size} stale") do
             orphans.each { |staging| @ui.note("{{v}} removed orphan staging #{staging}") }
             stale.each do |version|
-              @ui.spin("Removing #{tree_path(base, version)}") { @store.remove_tree(TreeKey.new(base:, version:)) }
+              @ui.spin("Removing #{tree_path(base, platform, version)}") do
+                @store.remove_tree(TreeKey.new(base:, platform:, version:))
+              end
             end
           end
         end
       end
 
       # The lock's tree deps grouped by where their integration places them:
-      # one base per identity, however many names the lock gives it. The
-      # version is the key's, not the pin's: a url source is keyed by its
-      # digest while its pin version is a display label, or nothing.
+      # one base per identity, however many names the lock gives it — and,
+      # for a platform-keyed tree, the platform under the base, which is a
+      # directory of versions and never a version itself: this host's gc
+      # walks the subtree this host publishes to, and another platform's
+      # subtree beside it is nothing to reclaim. The version is the key's,
+      # not the pin's: a url source is keyed by its digest while its pin
+      # version is a display label, or nothing.
       #
-      # @return [Hash{String => Set<String>}] tree base => locked versions
-      sig { returns(T::Hash[String, T::Set[String]]) }
+      # @return [Hash{Array(String, String|nil) => Set<String>}] [base, platform] => locked versions
+      sig { returns(T::Hash[[String, T.nilable(String)], T::Set[String]]) }
       def locked_versions_by_base
         @lockfile.read.each_with_object({}) do |dep, acc|
           integration = TREE_INTEGRATIONS[dep.integration]
           next unless integration
 
           key = integration.tree_key(dep)
-          (acc[key.base] ||= Set.new) << key.version
+          (acc[[key.base, key.platform]] ||= Set.new) << key.version
         end
       end
 
-      # The versions of a base to remove: neither locked, nor among the
-      # newest `keep`, nor mounted by a live container.
+      # The versions under a base (and platform) to remove: neither locked,
+      # nor among the newest `keep`, nor mounted by a live container.
       #
-      # @param base   [String] tree base
-      # @param locked [Set<String>]
-      # @param keep   [Integer]
-      # @param in_use [Set<String>]
+      # @param base     [String] tree base
+      # @param platform [String, nil] the platform under it, for a platform-keyed tree
+      # @param locked   [Set<String>]
+      # @param keep     [Integer]
+      # @param in_use   [Set<String>]
       # @return [Array<String>] newest first
-      sig { params(base: String, locked: T::Set[String], keep: Integer, in_use: T::Set[String]).returns(T::Array[String]) }
-      def stale_versions(base, locked:, keep:, in_use:)
+      sig do
+        params(
+          base: String,
+          platform: T.nilable(String),
+          locked: T::Set[String],
+          keep: Integer,
+          in_use: T::Set[String],
+        ).returns(T::Array[String])
+      end
+      def stale_versions(base, platform, locked:, keep:, in_use:)
         # Newest first, so the retained "others" are the most recently used.
-        versions = @store.tree_versions(base).sort_by { |v| -File.mtime(tree_path(base, v)).to_f }
+        versions = @store.tree_versions(base, platform:).sort_by { |v| -File.mtime(tree_path(base, platform, v)).to_f }
 
         keepers = Set.new(locked)
         versions.each { |v| keepers << v if keepers.size < keep }
 
-        versions.reject { |version| keepers.include?(version) || mounted?(tree_path(base, version).to_s, in_use) }
+        versions.reject { |version| keepers.include?(version) || mounted?(tree_path(base, platform, version).to_s, in_use) }
       end
 
       # @param base [String] tree base
+      # @param platform [String, nil]
       # @param version [String]
       # @return [Pathname]
-      sig { params(base: String, version: String).returns(Pathname) }
-      def tree_path(base, version)
-        @store.tree_path(TreeKey.new(base:, version:))
+      sig { params(base: String, platform: T.nilable(String), version: String).returns(Pathname) }
+      def tree_path(base, platform, version)
+        @store.tree_path(TreeKey.new(base:, platform:, version:))
       end
 
       # Whether path is mounted by a live container (exact dir or an ancestor).

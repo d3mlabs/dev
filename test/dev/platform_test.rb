@@ -45,6 +45,25 @@ class Dev::PlatformTest < Minitest::Test
     "x64-mingw-ucrt"    | "windows"
   end
 
+  test "parts splits a key back into the halves key joined: #{key} -> #{expected}" do
+    Expect
+    Dev::Platform.parts(key) == expected
+
+    Where
+    key              | expected
+    "linux-x86_64"   | ["linux", "x86_64"]
+    "darwin-arm64"   | ["darwin", "arm64"]
+    "windows-x86_64" | ["windows", "x86_64"]
+  end
+
+  test "OSES and ARCH_NAMES are the spellings a key is made of" do
+    Expect "every key composes from them"
+    Dev::Platform::OSES == ["darwin", "linux", "windows"]
+    Dev::Platform::ARCH_NAMES == ["x86_64", "arm64"]
+    Dev::Platform.parts(Dev::Platform.key(ruby_platform: "aarch64-linux", host_cpu: "aarch64")) ==
+      [Dev::Platform::OSES[1], Dev::Platform::ARCH_NAMES[1]]
+  end
+
   test "current describes this process's platform" do
     Expect "an os-arch pair"
     Dev::Platform.current.match?(/\A(darwin|linux|windows)-(x86_64|arm64)\z/)

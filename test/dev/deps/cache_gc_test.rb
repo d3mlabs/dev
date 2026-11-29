@@ -118,6 +118,42 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "gc walks a platform-keyed base under this host's platform: versions there are reclaimed, another platform's subtree is not a version" do
+    Given "a per-platform tool locked, three versions under this platform, one under another's"
+    dir = Dir.mktmpdir("dev-cache-gc-test-")
+    base = File.join(dir, "gh", "SteamRE", "DepotDownloader")
+    mine = Dev::Platform.current
+    other = mine == "linux-x86_64" ? "darwin-arm64" : "linux-x86_64"
+    seed_versions(File.join(base, mine), "DepotDownloader_3.2.0", "DepotDownloader_3.3.0", "DepotDownloader_3.4.0")
+    seed_versions(File.join(base, other), "DepotDownloader_3.4.0")
+    lockfile = Dev::Deps::Lockfile.new(dir: dir)
+    lockfile.lock([
+      Dev::Deps::Dependency.new(name: "DepotDownloader", integration: :gh, group: :app,
+        version: "DepotDownloader_3.4.0", hash: nil,
+        metadata: { "repo" => "SteamRE/DepotDownloader", "asset_pattern" => "DepotDownloader-{os}-{arch}.zip",
+                    "asset_os" => { "darwin" => "macos" }, "asset_arch" => { "x86_64" => "x64" } }),
+    ])
+    ui = RecordingUi.new
+    gc = build_gc(dir, lockfile, ui: ui)
+
+    When "collecting with keep: 1"
+    gc.gc(keep: 1)
+
+    Then "this platform keeps the locked version alone; the other platform's subtree is untouched, " \
+         "and neither platform directory was taken for a stale version of the base"
+    Dir.children(File.join(base, mine)) == ["DepotDownloader_3.4.0"]
+    Dir.children(File.join(base, other)) == ["DepotDownloader_3.4.0"]
+    Dir.children(base).sort == [mine, other].sort
+    ui.rows == [
+      [:frame, "Trees under ~/.dev/gh/SteamRE/DepotDownloader/#{mine}: 2 stale", 0],
+      [:spin, "Removing #{base}/#{mine}/DepotDownloader_3.3.0", 1],
+      [:spin, "Removing #{base}/#{mine}/DepotDownloader_3.2.0", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "gc keeps a cmake source by the version its tree is keyed on, not the pin's label" do
     Given "a url source published under its digest beside two older digests, locked under a display label"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
