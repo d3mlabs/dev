@@ -116,6 +116,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  owns it; a path dev wrote in the store is not aliased — the docs name it
  for `rm -rf`, gc reclaims only what it placed.
  → .cursor/skills/learnings/one-release-alias/
+- [architecture/tree-key-segment-walks-the-store] When a tree's placement
+ gains a segment between base and version (a `TreeKey#platform` for a pin
+ kind that left it nil), every walker that lists versions (gc, path) must
+ group and ask the store by the same segments, or a sibling segment is
+ listed as a stale version and reclaimed whole.
+ → .cursor/skills/learnings/tree-key-segment-walks-the-store/
 
 ## toolchain
 
