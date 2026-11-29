@@ -38,7 +38,7 @@ flowchart TD
 
 **A language runtime's own packages take its verb.** A Ruby library is `gem`, a Python one `pip`, a Lua one `luarocks`, whatever else might carry it.
 
-**A supported channel's verb wins over a new one.** The supported channels: `brew`/`cask` (tap-pinned, keg-verified), `gem`, `pip`, `luarocks`, `gh` releases, `cmake` (git and url), `steam`, `ficsit`, and the two vendor channels `xcode` and `wwise`. If the thing you need is in one of them, that verb is the answer, including when a release in our own tap or repo also carries it.
+**A supported channel's verb wins over a new one.** The supported channels: `brew`/`cask` (tap-pinned, keg-verified), `gem`, `pip`, `luarocks`, `gh` releases (an asset set per tag, or one prebuilt archive per platform — a zip, `.tar.gz` or `.tar.zst` selected by `assets:` with `{os}`/`{arch}`, [below](#the-gh-channel-a-prebuilt-tool-per-platform)), `cmake` (git and url), `steam`, `ficsit`, and the two vendor channels `xcode` and `wwise`. If the thing you need is in one of them, that verb is the answer, including when a release in our own tap or repo also carries it.
 
 **Growing a verb needs a channel that passes the admission test** — what every `Repository` already has to provide, stated as criteria:
 
@@ -74,6 +74,19 @@ The consumer's leg is the lock. A `gh` pin records the tag's commit as its `sour
 The producer's leg is the repository's **immutable releases** setting (Settings → General → Releases → Immutable releases). With it on, every release cut from then on is frozen: its tag, its assets and its existence can no longer change, and only the notes and the latest designation stay editable. The flag is permanent per release, and GitHub reports it back on the release as `immutable: true`. Releases cut before the setting was enabled stay mutable.
 
 The setting is what keeps a series' **readers** safe. A lock has a digest to check; a workflow's `uses: …@v1` takes whatever the series tag points at and has none, and a lock on `^1` re-locks from the same tag ([Lifecycle](lifecycle.md#gh)). So a gh channel's head may only point at a frozen release: `dev deploy gh` refuses a mutable release before anything moves, naming the setting, and `dev release` warns at the cut when the release it created comes out mutable. Enable the setting on every repository whose releases are a gh channel's heads before its first deploy; a release cut mutable can never be deployed as a head, so cut the next one after enabling.
+
+## The gh channel: a prebuilt tool per platform
+
+A third party's release ships one archive per platform — `DepotDownloader-linux-x64.zip`, `DepotDownloader-macos-arm64.zip`, … — and the right one depends on the installing host. The `gh` verb covers that shape with two placeholders in `assets:`, filled at install from the host's platform in dev's spelling (`darwin`/`linux`/`windows`, `x86_64`/`arm64`), and a per-value alias map for an upstream that spells them its own way:
+
+```ruby
+gh "DepotDownloader", github: "SteamRE/DepotDownloader", tag: "DepotDownloader_3.4.0",
+  assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }
+```
+
+Resolution is unchanged: the lock records every asset of the tag, with its digest. At install each host expands the pattern for itself, downloads the one asset it names, verifies it against the digest locked for that asset, unpacks it by extension (a zip, a `.tar.gz`, or a `.tar.zst` whole or split; the modes the archive carries are kept, so a binary at the archive's root comes out executable at `<tree>/<file>`), and publishes it under the host's platform — `gh/<owner>/<repo>/<platform>/<tag>/` — so a Mac and its container each hold their own; `dev deps path gh DepotDownloader` on each side answers that side's tree. A pattern without a placeholder is the glob it always was, in a tree keyed as before.
+
+Two placeholders and their aliases are the whole language. An upstream whose naming needs more (`framework-dependent` against `self-contained` variants) is declared literally per host group rather than by growing the pattern; a release with no asset for the host fails loudly at install, naming the expanded glob and the platform.
 
 ## Brew, specifically
 

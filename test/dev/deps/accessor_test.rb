@@ -293,6 +293,40 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "path gh for a platform-keyed tree answers this platform's tree — each side of a build container its own" do
+    Given "a per-platform prebuilt tool locked, installed under this process's platform and under another"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    lockfile = Dev::Deps::Lockfile.new(dir: dir)
+    lockfile.lock([
+      Dev::Deps::Dependency.new(
+        name: "DepotDownloader", integration: :gh, group: :app,
+        version: "DepotDownloader_3.4.0", hash: nil,
+        metadata: {
+          "repo" => "SteamRE/DepotDownloader",
+          "asset_pattern" => "DepotDownloader-{os}-{arch}.zip",
+          "asset_os" => { "darwin" => "macos" }, "asset_arch" => { "x86_64" => "x64" },
+        },
+      ),
+    ])
+    base = File.join(dir, "gh", "SteamRE", "DepotDownloader")
+    other = Dev::Platform.current == "linux-x86_64" ? "darwin-arm64" : "linux-x86_64"
+    [Dev::Platform.current, other].each do |platform|
+      version_dir = File.join(base, platform, "DepotDownloader_3.4.0")
+      FileUtils.mkdir_p(version_dir)
+      File.write(File.join(version_dir, Dev::Deps::GhIntegration::MARKER_FILE), "DepotDownloader_3.4.0")
+    end
+    accessor = Dev::Deps::Accessor.new(lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir))
+
+    When "asking for the tool's path"
+    result = accessor.path("gh", "DepotDownloader")
+
+    Then "the tree under this process's platform, never the other's or a platform-less one"
+    result == Pathname(File.join(base, Dev::Platform.current, "DepotDownloader_3.4.0"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "path gh raises NotInstalledError when the version dir is absent" do
     Given "a locked but uninstalled gh engine"
     dir = Dir.mktmpdir("dev-accessor-test-")

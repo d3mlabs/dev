@@ -508,6 +508,77 @@ class Dev::Deps::DSLTest < Minitest::Test
     raises Dev::Deps::GroupDSL::AssetsAtCommitError
   end
 
+  test "gh() with {os}/{arch} in assets: carries the pattern and the upstream's spellings as install instruction" do
+    When "declaring a per-platform prebuilt tool"
+    config = Dev::Deps.define do
+      group :app do
+        gh "DepotDownloader", github: "SteamRE/DepotDownloader", tag: "DepotDownloader_3.4.0",
+          assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }
+      end
+    end
+
+    Then "the materialization is the pattern's lock shape; the declaration's options carry none of it"
+    decl = config.declarations.first
+    decl.source == "SteamRE/DepotDownloader"
+    decl.requirement == Requirement::Exact.new(version: "DepotDownloader_3.4.0")
+    decl.options == {}
+    decl.materialization == {
+      "asset_pattern" => "DepotDownloader-{os}-{arch}.zip",
+      "asset_os" => { "darwin" => "macos" },
+      "asset_arch" => { "x86_64" => "x64" },
+    }
+    Dev::Deps::AssetPattern.from_lock(decl.materialization).expand(platform: "darwin-arm64") == "DepotDownloader-macos-arm64.zip"
+  end
+
+  test "gh() without placeholders in assets: is the materialization it always was — no spelling keys" do
+    When
+    config = Dev::Deps.define do
+      group :build do
+        gh "UnrealEngine", github: "d3mlabs/unreal-engine", tag: "5.8.0-wine-8",
+          assets: "UnrealEngine-Wine-Editor-Linux.tar.zst.*"
+      end
+    end
+
+    Then
+    config.declarations.first.materialization == { "asset_pattern" => "UnrealEngine-Wine-Editor-Linux.tar.zst.*" }
+  end
+
+  test "gh rejects os:/arch: without assets: — a source build selects no asset to spell" do
+    When
+    Dev::Deps.define do
+      group :app do
+        gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none, os: { darwin: "macos" }
+      end
+    end
+
+    Then
+    raises Dev::Deps::GroupDSL::SpellingWithoutAssetsError
+  end
+
+  test "gh refuses a placeholder the host cannot fill, at definition" do
+    When
+    Dev::Deps.define do
+      group :app do
+        gh "tool", github: "o/tool", tag: "v1", assets: "tool-{platform}.zip"
+      end
+    end
+
+    Then
+    raises Dev::Deps::AssetPattern::UnknownPlaceholderError
+  end
+
+  test "gh refuses a spelling for a placeholder assets: does not use, at definition" do
+    When
+    Dev::Deps.define do
+      group :app do
+        gh "tool", github: "o/tool", tag: "v1", assets: "tool-{os}.zip", arch: { x86_64: "x64" }
+      end
+    end
+
+    Then
+    raises Dev::Deps::AssetPattern::AliasWithoutPlaceholderError
+  end
+
   test "gh rejects tag: alongside sha: — an address forgoes the selection a requirement asks for" do
     When "stating both"
     Dev::Deps.define do

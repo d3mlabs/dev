@@ -46,6 +46,7 @@ Design notes:
 | Path | Contents |
 |---|---|
 | `gh/<owner>/<repo>/<version>/` | GitHub release trees |
+| `gh/<owner>/<repo>/<platform>/<version>/` | GitHub release trees of a per-platform asset (`assets:` with `{os}`/`{arch}`): one per host platform, `linux-x86_64`, `darwin-arm64` |
 | `steam/<app id>/<version>/` | Steam depots |
 | `wwise/<sdk>/` | Wwise SDK cache |
 | `cmake/<host>/<path>/<sha>/` | CMake source checkouts, linked from `build/_deps/<name>-src` |

@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require_relative "../data_root"
 require_relative "../environment_image"
 require_relative "../lifecycle/platform"
+require_relative "asset_pattern"
 require_relative "build_patch_tool"
 require_relative "declaration"
 require_relative "formula_spec"
@@ -618,6 +619,11 @@ module Dev
       # build: alone.
       class AssetsAtCommitError < StandardError; end
 
+      # `os:` or `arch:` on a gh dep without `assets:`. The two spell an
+      # asset pattern's placeholders for an upstream; a source build selects
+      # no asset and has nothing to spell.
+      class SpellingWithoutAssetsError < StandardError; end
+
       # `install_dir:` on a tree dep (gh, steam, wwise). The store places a
       # tree from its identity, so the manifest does not say where. Refused
       # rather than ignored, because a project still saying it has a tree at
@@ -796,7 +802,20 @@ module Dev
 
       # Declare a GitHub dependency, materialized one of two ways:
       #   - assets:  download prebuilt release asset(s) matching a glob (e.g. the CSS
-      #              engine tarball). Prebuilt path.
+      #              engine tarball) — a zip, a `.tar.gz`, or a `.tar.zst` whole or
+      #              split. Prebuilt path. For a release that ships one archive per
+      #              platform, the glob names the installing host with `{os}` and
+      #              `{arch}` (Dev::Platform's spelling: darwin/linux/windows,
+      #              x86_64/arm64), and os:/arch: map dev's spelling to the
+      #              upstream's where they differ:
+      #                gh "DepotDownloader", github: "SteamRE/DepotDownloader",
+      #                   tag: "DepotDownloader_3.4.0",
+      #                   assets: "DepotDownloader-{os}-{arch}.zip",
+      #                   os: { darwin: "macos" }, arch: { x86_64: "x64" }
+      #              Each host installs its own asset and keeps its own tree
+      #              (placed under its platform in the store); the lock still
+      #              records every asset of the tag. A glob without a
+      #              placeholder is the glob it always was.
       #   - build:   fetch the tag's source archive and build it (e.g. stock UE, which
       #              Epic ships as source only). Pass a project-relative script path or
       #              an inline shell string; :none extracts source with no build step
@@ -824,7 +843,9 @@ module Dev
       # @param sha [String, nil] full 40-char commit SHA to pin instead of a tag
       # @param github [String, nil] "owner/repo" slug (shorthand; makes the first arg the name)
       # @param repo [String, nil] alias for github:
-      # @param assets [String, nil] glob selecting prebuilt release assets
+      # @param assets [String, nil] glob selecting prebuilt release assets, `{os}` / `{arch}` allowed
+      # @param os [Hash{Symbol, String => String}, nil] the upstream's spelling of `{os}` per dev spelling
+      # @param arch [Hash{Symbol, String => String}, nil] the upstream's spelling of `{arch}` per dev spelling
       # @param build [String, Symbol, nil] build-from-source recipe (script path / shell / :none)
       # @param spec [Hash] additional options
       # @return [void]
@@ -832,6 +853,10 @@ module Dev
       # @raise [TwoRequirementsError] if both the positional and tag: are given
       # @raise [InvalidRevisionError] if sha: is not a full 40-char SHA
       # @raise [AssetsAtCommitError] if assets: is combined with sha:
+      # @raise [SpellingWithoutAssetsError] if os: or arch: is given without assets:
+      # @raise [AssetPattern::UnknownPlaceholderError] if assets: names a placeholder other than the two
+      # @raise [AssetPattern::AliasWithoutPlaceholderError] if os:/arch: spells a placeholder assets: lacks
+      # @raise [AssetPattern::UnknownPlatformSpellingError] if os:/arch: is keyed on a spelling that is not dev's
       sig do
         params(
           name_or_slug: T.any(String, Symbol),
@@ -841,11 +866,14 @@ module Dev
           github: T.nilable(String),
           repo: T.nilable(String),
           assets: T.nilable(String),
+          os: T.nilable(T::Hash[T.any(String, Symbol), T.any(String, Symbol)]),
+          arch: T.nilable(T::Hash[T.any(String, Symbol), T.any(String, Symbol)]),
           build: T.nilable(T.any(String, Symbol)),
           spec: T.untyped,
         ).void
       end
-      def gh(name_or_slug, requirement = nil, tag: nil, sha: nil, github: nil, repo: nil, assets: nil, build: nil, **spec)
+      def gh(name_or_slug, requirement = nil, tag: nil, sha: nil, github: nil, repo: nil, assets: nil, os: nil, arch: nil,
+        build: nil, **spec)
         slug = (github || repo || name_or_slug).to_s
         name = (github || repo) ? name_or_slug.to_s : T.must(slug.split("/").last)
         reject_install_dir!("gh", name, spec, place: "gh/#{slug}")
@@ -854,6 +882,10 @@ module Dev
           raise ArgumentError,
             "gh #{name.inspect}: provide exactly one of assets: (prebuilt release asset) " \
             "or build: (build from source)"
+        end
+        if assets.nil? && (os || arch)
+          raise SpellingWithoutAssetsError,
+            "gh #{name.inspect}: os:/arch: spell an assets: pattern's {os}/{arch} for the upstream, and there is no assets:"
         end
         asked = one_requirement("gh", name, requirement, "tag:", tag && Requirement::Exact.new(version: tag))
         if asked.any? && sha.nil?
@@ -869,11 +901,13 @@ module Dev
 
         # Sorted into fields: the slug is the source coordinate, the tag is
         # the requirement (or the sha the revision — Declaration refuses
-        # both), and how to materialize (which assets to fetch or how to
-        # build) is install instruction — the repository never sees any of
-        # it. Where it lands is the store's: ~/.dev/gh/<slug>/<tag-or-sha>.
-        materialization = {}
-        materialization["asset_pattern"] = assets if assets
+        # both), and how to materialize (which assets to fetch, in which
+        # spelling per host, or how to build) is install instruction — the
+        # repository never sees any of it. Where it lands is the store's:
+        # ~/.dev/gh/<slug>/<tag-or-sha>, under the host's platform when the
+        # pattern names it.
+        materialization = T.let({}, T::Hash[String, T.untyped])
+        materialization.merge!(AssetPattern.new(glob: assets, os: os || {}, arch: arch || {}).to_lock) if assets
         materialization["build"] = build.to_s if build
         add_declaration(name, :gh, spec, requirement: asked, source: slug, revision: sha, materialization: materialization)
       end

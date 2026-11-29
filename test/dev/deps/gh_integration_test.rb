@@ -10,23 +10,26 @@ require "digest"
 require "support/recording_ui"
 require "tmpdir"
 
-# GhIntegration with the gh CLI download boundary replaced by copying
-# pre-built fixture archives. Everything else (verification, extraction,
+# GhIntegration with the gh CLI download boundary replaced by copying the
+# pre-built fixture archives the glob selects — the selection `gh release
+# download --pattern` makes. Everything else (verification, extraction,
 # markers) runs for real against the filesystem.
 class FixtureGhIntegration < Dev::Deps::GhIntegration
-  attr_reader :download_count
+  attr_reader :download_count, :downloaded_globs
 
   def initialize(fixture_files:, **kwargs)
     super(**kwargs)
     @fixture_files = fixture_files
     @download_count = 0
+    @downloaded_globs = []
   end
 
   private
 
-  def download_assets(_dep, archives_dir)
+  def download_assets(_dep, glob, archives_dir)
     @download_count += 1
-    @fixture_files.each { |file| FileUtils.cp(file, archives_dir) }
+    @downloaded_globs << glob
+    @fixture_files.select { |file| File.fnmatch(glob, File.basename(file)) }.each { |file| FileUtils.cp(file, archives_dir) }
   end
 end unless defined?(FixtureGhIntegration)
 
@@ -149,14 +152,247 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     )
   end
 
-  def build_integration(fixture_files, data_root, ui: RecordingUi.new)
+  def build_integration(fixture_files, data_root, ui: RecordingUi.new, platform: "linux-x86_64")
     FixtureGhIntegration.new(
       fixture_files: fixture_files,
       repository: Dev::Deps::GhRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: data_root),
+      platform: platform,
       ui: ui,
     )
   end
+
+  # --- a per-platform prebuilt tool (dev#469) --------------------------------
+
+  DEPOT_TAG = "DepotDownloader_3.4.0"
+  DEPOT_PLATFORMS = %w[linux-x64 linux-arm64 macos-arm64 macos-x64].freeze
+
+  # One zip per platform, as SteamRE/DepotDownloader releases them: the
+  # executable at the archive's root beside a LICENSE, nothing under bin/.
+  #
+  # @return [Array<Pathname>] the zips, one per DEPOT_PLATFORMS entry
+  def build_depot_release(dir)
+    DEPOT_PLATFORMS.map do |platform|
+      content_dir = File.join(dir, "content-#{platform}")
+      FileUtils.mkdir_p(content_dir)
+      File.write(File.join(content_dir, "DepotDownloader"), "#!/bin/sh\necho #{platform}\n")
+      FileUtils.chmod(0o755, File.join(content_dir, "DepotDownloader"))
+      File.write(File.join(content_dir, "LICENSE"), "GPL")
+      archive = Pathname(File.join(dir, "DepotDownloader-#{platform}.zip"))
+      system("zip", "-q", archive.to_s, "DepotDownloader", "LICENSE", chdir: content_dir) || raise("fixture build failed")
+      archive
+    end
+  end
+
+  # The pin `dev deps update` writes for the declaration in dev#469: every
+  # asset of the tag locked, the pattern and its spellings as install instruction.
+  def depot_dependency(zips, sha256_overrides: {})
+    locked = build_dependency(zips, tag: DEPOT_TAG, sha256_overrides:, asset_pattern: "DepotDownloader-{os}-{arch}.zip")
+    locked.with(name: "DepotDownloader", metadata: locked.metadata.merge(
+      "repo" => "SteamRE/DepotDownloader",
+      "asset_os" => { "darwin" => "macos" },
+      "asset_arch" => { "x86_64" => "x64" },
+    ))
+  end
+
+  test "a platform-keyed pattern installs the host's asset under the host's platform: #{platform} takes #{asset}" do
+    Given "the DepotDownloader release, locked whole, and an integration on one platform"
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    dep = depot_dependency(zips)
+    integration = build_integration(zips, dir, platform:)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "only that platform's asset was asked of gh; the tree sits under <repo>/<platform>/<tag>, " \
+         "the binary at its root, executable; no other platform's tree exists"
+    integration.downloaded_globs == ["DepotDownloader-#{asset}.zip"]
+    tree = Pathname(dir) / "gh/SteamRE/DepotDownloader" / platform / DEPOT_TAG
+    (tree / "DepotDownloader").executable?
+    (tree / "DepotDownloader").read == "#!/bin/sh\necho #{asset}\n"
+    (tree / ".dev-gh-release").read == DEPOT_TAG
+    !File.exist?(File.join(dir, "gh/SteamRE/DepotDownloader", DEPOT_TAG))
+    Dir.children(File.join(dir, "gh/SteamRE/DepotDownloader")) == [platform]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    platform        | asset
+    "linux-x86_64"  | "linux-x64"
+    "linux-arm64"   | "linux-arm64"
+    "darwin-arm64"  | "macos-arm64"
+    "darwin-x86_64" | "macos-x64"
+  end
+
+  test "two platforms installing from one lock each hold their own tree beside the other's" do
+    Given "a Mac and the amd64 container it mounts the data root into, one lock"
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    dep = depot_dependency(zips)
+    mac = build_integration(zips, dir, platform: "darwin-arm64")
+    container = build_integration(zips, dir, platform: "linux-x86_64")
+
+    When "each side installs"
+    mac.install_all([dep])
+    container.install_all([dep])
+
+    Then "two trees, each the asset of its side; the second install did not take the first for installed"
+    base = Pathname(dir) / "gh/SteamRE/DepotDownloader"
+    (base / "darwin-arm64" / DEPOT_TAG / "DepotDownloader").read.include?("macos-arm64")
+    (base / "linux-x86_64" / DEPOT_TAG / "DepotDownloader").read.include?("linux-x64")
+    mac.download_count == 1
+    container.download_count == 1
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a platform-keyed install verifies the host's asset against the digest locked for it, and no other's" do
+    Given "a lock whose digest for the other platform's asset is wrong, and this platform's right"
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    dep = depot_dependency(zips, sha256_overrides: { "DepotDownloader-macos-arm64.zip" => "0" * 64 })
+    integration = build_integration(zips, dir, platform: "linux-x86_64")
+
+    When "installing on linux"
+    integration.install_all([dep])
+
+    Then "the install stands: the other platform's digest is not this host's to check"
+    File.exist?(File.join(dir, "gh/SteamRE/DepotDownloader/linux-x86_64", DEPOT_TAG, "DepotDownloader"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a platform-keyed install fails on this host's asset digest, naming the asset" do
+    Given "a lock whose digest for this platform's asset is wrong"
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    dep = depot_dependency(zips, sha256_overrides: { "DepotDownloader-linux-x64.zip" => "0" * 64 })
+    integration = build_integration(zips, dir, platform: "linux-x86_64")
+
+    When "installing on linux"
+    error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
+
+    Then
+    error.failures[0][1].is_a?(Dev::Deps::GhIntegration::IntegrityError)
+    error.message.include?("DepotDownloader-linux-x64.zip")
+    !File.exist?(File.join(dir, "gh/SteamRE/DepotDownloader/linux-x86_64", DEPOT_TAG))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a release that ships no asset for this platform is loud, naming the expanded glob and the platform" do
+    Given "a lock over a release with no windows build, on a windows host"
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    dep = depot_dependency(zips)
+    integration = build_integration(zips, dir, platform: "windows-x86_64")
+
+    When
+    error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
+
+    Then
+    error.failures[0][1].is_a?(Dev::Deps::GhIntegration::NoMatchingAssetsError)
+    error.message.include?('"DepotDownloader-windows-x64.zip"')
+    error.message.include?("on windows-x86_64")
+    error.message.include?('assets: "DepotDownloader-{os}-{arch}.zip"')
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a platform-keyed tree already published for this platform is one fact, and nothing downloads" do
+    Given
+    dir = Dir.mktmpdir("dev-gh-depot-test-")
+    zips = build_depot_release(dir)
+    tree = File.join(dir, "gh/SteamRE/DepotDownloader/linux-x86_64", DEPOT_TAG)
+    FileUtils.mkdir_p(tree)
+    File.write(File.join(tree, ".dev-gh-release"), DEPOT_TAG)
+    ui = RecordingUi.new
+    integration = build_integration(zips, dir, platform: "linux-x86_64", ui:)
+
+    When
+    integration.install_all([depot_dependency(zips)])
+
+    Then
+    integration.download_count == 0
+    ui.rows == [[:note, "{{v}} DepotDownloader@#{DEPOT_TAG} is installed at #{tree}", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "tree_key_on keys a platform-keyed pin by the platform asked, and a plain pin by none" do
+    Given "the DepotDownloader pin and the engine's"
+    depot = depot_dependency([])
+    engine = build_dependency([], tag: "5.8.0-wine-8")
+
+    Expect "the platform enters the key only where the pattern names it"
+    Dev::Deps::GhIntegration.tree_key_on(depot, platform: "darwin-arm64").serialize ==
+      { "base" => "~/.dev/gh/SteamRE/DepotDownloader", "version" => DEPOT_TAG,
+        "marker" => Dev::Deps::GhIntegration::MARKER_FILE, "platform" => "darwin-arm64" }
+    Dev::Deps::GhIntegration.tree_key_on(engine, platform: "darwin-arm64").serialize ==
+      Dev::Deps::GhIntegration.tree_key(engine).serialize
+    Dev::Deps::GhIntegration.tree_key(engine).platform.nil?
+  end
+
+  test "tree_key reads a platform-keyed pin's platform from this process — what dev deps path and gc see on each side" do
+    Expect "the same key the install on this process's platform publishes under"
+    Dev::Deps::GhIntegration.tree_key(depot_dependency([])).serialize ==
+      Dev::Deps::GhIntegration.tree_key_on(depot_dependency([]), platform: Dev::Platform.current).serialize
+    Dev::Deps::GhIntegration.tree_key(depot_dependency([])).platform == Dev::Platform.current
+  end
+
+  test "install_all extracts a gzip tarball asset, keeping the modes it carries" do
+    Given "a release asset tarred with gzip, its binary executable"
+    dir = Dir.mktmpdir("dev-gh-int-test-")
+    content_dir = File.join(dir, "content")
+    FileUtils.mkdir_p(content_dir)
+    File.write(File.join(content_dir, "tool"), "#!/bin/sh\n")
+    FileUtils.chmod(0o755, File.join(content_dir, "tool"))
+    File.write(File.join(content_dir, "README.md"), "readme payload")
+    tarball = Pathname(File.join(dir, "tool-1.0.0.tar.gz"))
+    system("tar", "-czf", tarball.to_s, "-C", content_dir, "tool", "README.md") || raise("fixture build failed")
+    tree_dir = File.join(dir, "gh", "satisfactorymodding", "UnrealEngine")
+    dep = build_dependency([tarball], asset_pattern: "*.tar.gz")
+    integration = build_integration([tarball], dir)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "the tree is the tarball's contents, the binary at the root and executable"
+    File.executable?(File.join(tree_dir, "5.6.1-css-83", "tool"))
+    File.read(File.join(tree_dir, "5.6.1-css-83", "README.md")) == "readme payload"
+    File.read(File.join(tree_dir, "5.6.1-css-83", ".dev-gh-release")) == "5.6.1-css-83"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "install_all raises ExtractionError when the gzip tarball does not unpack" do
+    Given "an asset named as a gzip tarball whose bytes are not one"
+    dir = Dir.mktmpdir("dev-gh-int-test-")
+    tarball = Pathname(File.join(dir, "tool-1.0.0.tar.gz"))
+    tarball.binwrite("not actually a tarball")
+    dep = build_dependency([tarball], asset_pattern: "*.tar.gz")
+    integration = build_integration([tarball], dir)
+
+    When "installing"
+    error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
+
+    Then
+    error.failures[0][1].is_a?(Dev::Deps::GhIntegration::ExtractionError)
+    error.message.include?("extraction failed for tool-1.0.0.tar.gz")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # --- the engine's split tarball ----------------------------------------------
 
   test "a fresh install speaks through the Ui (dev#573): steps for the children handed the terminal, a spin for the digest check, then the fact of where it landed" do
     Given "a split zstd tarball fixture and a gh dependency, over a recording Ui"
@@ -385,22 +621,22 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all raises UnsupportedArchiveError for an archive in neither form the packager writes" do
-    Given "a downloaded asset that is neither a zip nor a zstd tarball"
+  test "install_all raises UnsupportedArchiveError for an archive in none of the forms it extracts" do
+    Given "a downloaded asset that is neither a zip nor a tarball dev reads"
     dir = Dir.mktmpdir("dev-gh-int-test-")
-    gz_path = Pathname(File.join(dir, "engine.tar.gz"))
-    gz_path.binwrite("not actually a tarball")
-    dep = build_dependency([gz_path], asset_pattern: "*.tar.gz")
-    integration = build_integration([gz_path], dir)
+    archive = Pathname(File.join(dir, "engine.7z"))
+    archive.binwrite("not an archive dev reads")
+    dep = build_dependency([archive], asset_pattern: "*.7z")
+    integration = build_integration([archive], dir)
 
     When "installing the unsupported archive"
     error = assert_raises(Dev::Deps::Integration::PartialInstallError) do
       integration.install_all([dep])
     end
 
-    Then "the per-dep failure is the archive rejection, naming both forms"
+    Then "the per-dep failure is the archive rejection, naming the three forms"
     error.failures[0][1].is_a?(Dev::Deps::GhIntegration::UnsupportedArchiveError)
-    error.message.include?(".zip or .tar.zst[.NN]")
+    error.message.include?(".zip, .tar.gz or .tar.zst[.NN]")
 
     Cleanup
     FileUtils.rm_rf(dir)
