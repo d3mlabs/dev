@@ -15,10 +15,13 @@ module Dev
     # The script form of the Packager port: the target's `packager:` script,
     # run at the project root with the build, the stage and `DEV_ARTIFACT`
     # (the archive path without its extension) in its env. The script
-    # appends the extension of whatever it writes. What it wrote is read
-    # back as the `<archive>.*` files that were not there before: the
-    # lexically first is the archive the manifest records, the rest its
-    # parts, which is the order dev's own split form sorts in.
+    # appends the extension of whatever it writes. The previous packaging's
+    # `<archive>.*` files are removed before the script runs — a release
+    # hard-links the archive it attached, so a new one must be a new file,
+    # never a write into the old — and what is there after is what the
+    # script wrote: the lexically first is the archive the manifest
+    # records, the rest its parts, which is the order dev's own split form
+    # sorts in.
     class ScriptPackager
       extend T::Sig
       include Packager
@@ -58,14 +61,14 @@ module Dev
       def package(build, stage, archive, acceptance: Acceptance.unconditional)
         _ = acceptance
         archive.dirname.mkpath
-        before = written(archive)
+        written(archive).each(&:delete)
         env = ScriptEnv.for_package(build, stage:, archive:)
         status = @shell.run(["sh", "-c", @command], chdir: @project_root, env:)
         unless status.success?
           raise PackageScriptFailedError, "package script `#{@command}` for #{build} #{Shell.describe(status)}"
         end
 
-        files = written(archive) - before
+        files = written(archive)
         if files.empty?
           raise NothingPackagedError,
             "package script `#{@command}` for #{build} wrote nothing at #{ScriptEnv::ARTIFACT}=#{archive}.<ext>"

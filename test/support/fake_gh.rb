@@ -11,13 +11,16 @@ require "dev/lifecycle"
 # is recorded (argv and the body piped to stdin) so a test asserts what
 # dev asked the forge, not just what it got back. An argv nothing answers
 # raises, so a test that forgot a step fails loudly instead of passing on
-# nil.
+# nil. What an answered `release upload` attached is kept and served to
+# `release download`, as the forge keeps it: a test of a deploy after a
+# release reads back the bytes the release put up.
 class FakeGh < Dev::Lifecycle::Gh
   Call = Struct.new(:argv, :stdin, keyword_init: true)
 
   attr_reader :calls
 
   DOWNLOAD = ["release", "download"].freeze
+  UPLOAD = ["release", "upload"].freeze
 
   def initialize(root: Pathname("/nonexistent/checkout"))
     super(root:)
@@ -63,13 +66,17 @@ class FakeGh < Dev::Lifecycle::Gh
     @calls << Call.new(argv:, stdin:)
     return download(argv) if argv.first(DOWNLOAD.size) == DOWNLOAD
 
-    index = @answers.index { |prefix, _out, _err| argv.first(prefix.size) == prefix }
-    raise "FakeGh: nothing answers gh #{argv.join(" ")}" if index.nil?
-
-    _prefix, out, err = @answers.delete_at(index)
-    raise Dev::Lifecycle::Gh::CommandFailedError, "gh #{argv.join(" ")} failed in #{root}: #{err}" if err
-
+    out = answer(argv)
+    attach(argv) if argv.first(UPLOAD.size) == UPLOAD
     out
+  end
+
+  # The assets a tag's release holds, as uploaded: name → bytes.
+  #
+  # @param tag [String]
+  # @return [Hash{String => String}]
+  def assets(tag)
+    @assets[tag].dup
   end
 
   # The downloads asked of each tag so far, as asset names in argv order.
@@ -100,6 +107,31 @@ class FakeGh < Dev::Lifecycle::Gh
   end
 
   private
+
+  # The scripted answer to an argv, consumed; a refusal raises as gh's
+  # failure does.
+  #
+  # @param argv [Array<String>]
+  # @return [String] what gh prints
+  def answer(argv)
+    index = @answers.index { |prefix, _out, _err| argv.first(prefix.size) == prefix }
+    raise "FakeGh: nothing answers gh #{argv.join(" ")}" if index.nil?
+
+    _prefix, out, err = @answers.delete_at(index)
+    raise Dev::Lifecycle::Gh::CommandFailedError, "gh #{argv.join(" ")} failed in #{root}: #{err}" if err
+
+    out
+  end
+
+  # `gh release upload <tag> <file>… --clobber`: keep each file's bytes
+  # under its name, replacing an asset of the same name, as the forge does.
+  #
+  # @param argv [Array<String>]
+  # @return [void]
+  def attach(argv)
+    files = argv.drop(UPLOAD.size + 1).reject { |word| word.start_with?("--") }
+    serves(argv.fetch(UPLOAD.size), files.to_h { |file| [File.basename(file), File.binread(file)] })
+  end
 
   # `gh release download <tag> --dir D --clobber --pattern P…`: write each
   # served asset the patterns name into D, or refuse as gh does for a tag

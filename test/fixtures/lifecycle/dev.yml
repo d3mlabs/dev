@@ -1,0 +1,45 @@
+# The lifecycle seam tests' project (test/dev/lifecycle/seams_test.rb):
+# one target per packager form, every one host-placed so each verb runs
+# natively on the host the test pins, and the channels a release ships
+# through. The scripts under bin/ record the contract they are handed in
+# the log LIFECYCLE_SEAM_LOG names and fail on demand (LIFECYCLE_SEAM_FAIL).
+name: seams
+targets:
+  app:
+    desc: A laid-out tree over two configs, zipped (archive)
+    configs: [dev, release]
+    builder: sh ./bin/build.sh
+  big:
+    desc: One platform, split into parts (archive, tar)
+    platforms: [macos]
+    builder: sh ./bin/build.sh
+    packager: { archive: { split: 1KiB } }
+  bundle:
+    desc: The one file the builder leaves is the archive (as-is)
+    builder: sh ./bin/build.sh
+    packager: as-is
+  tool:
+    desc: A script writes the archive at $DEV_ARTIFACT (packager script)
+    builder: sh ./bin/build.sh
+    packager: sh ./bin/pack.sh
+  probe:
+    desc: Built, never packaged (none)
+    builder: sh ./bin/build.sh
+    packager: none
+commands:
+  release:
+    desc: Cut a release of every packageable target
+    targets: [app-release, big-macos, bundle, tool]
+  deploy:
+    commands:
+      staging:
+        desc: A script channel over the app
+        targets: [app]
+        run: sh ./bin/ship.sh
+        environment: host
+      gh:
+        desc: Series tags
+        targets: [app-release]
+  check:
+    desc: A project command composing dev build
+    run: sh ./bin/check.sh
