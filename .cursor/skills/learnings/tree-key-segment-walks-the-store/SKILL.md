@@ -17,20 +17,16 @@ a segment placement adds but a walker does not know about is listed as a
 version — and a gc that lists versions to reclaim them removes it whole.
 
 Wrong — the key gains a platform; gc still groups the lock by base alone,
-so `tree_versions(base)` returns `linux-x86_64` as a "version" that no pin
-locks, and `keep:` is exhausted by real versions before it:
+so `tree_versions(base)` returns `linux-x86_64` as a "version" no pin locks:
 
     (acc[key.base] ||= Set.new) << key.version
-    ...
     @store.tree_versions(base)        # => ["linux-x86_64", "darwin-arm64"]
     @store.remove_tree(TreeKey.new(base:, version:))   # rm -rf a platform
 
-Right — the walker groups by exactly the segments the key carries, and
-asks the store with them, so the only directories it ever lists are
-versions:
+Right — the walker groups by exactly the segments the key carries and asks
+the store with them, so the only directories it ever lists are versions:
 
     (acc[[key.base, key.platform]] ||= Set.new) << key.version
-    ...
     @store.tree_versions(base, platform:)
     @store.remove_tree(TreeKey.new(base:, platform:, version:))
 
