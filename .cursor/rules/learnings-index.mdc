@@ -43,9 +43,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
   only CLI surface; nothing outside the shell references `Dev::Cli::*`.
   → .cursor/skills/architecture/module-map/
 - [architecture/hook-points] `dev up` / `dev deps install` / `dev plan` double
-  as the idempotent hygiene hooks (skill links, learnings sync): never
-  raise, network only as a bounded pull before distribution.
-  → .cursor/skills/architecture/hook-points/
+ as the idempotent hygiene hooks (skill links, learnings sync), and the
+ shipped lifecycle workflow's job-end `dev cache gc` is the host's: never
+ raise, network only as a bounded pull before distribution; a hygiene
+ step "the job typically runs" is nobody's until a shipped workflow
+ carries it. → .cursor/skills/architecture/hook-points/
 - [architecture/command-runner-exec] When adding a dev command or any
   step that must run after one (installed stamp, hygiene hooks): project
   `run:` commands exec-replace the dev process, so nothing after
