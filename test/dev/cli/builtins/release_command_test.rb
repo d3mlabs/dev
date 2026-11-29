@@ -33,8 +33,7 @@ require "tmpdir"
 # a bare origin (the cut pushes to it), a real build script, a real store
 # in a temp data root and dev's own packagers under a real PackageCommand.
 # The forge is the one boundary scripted — a FakeGh that also keeps a copy
-# of what was uploaded, since the verb gathers its assets in a directory
-# it removes when done.
+# of what was uploaded, the way the forge would.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   include SorbetHelper
@@ -273,6 +272,13 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     # the uploaded archives are the store's bytes; release.json names the tag, its commit and each archive with its build id
     (@uploads / "cellbound-3d-linux64-release-1.2.0.zip").read == store.artifact(build("cellbound-3d-linux64-release")).archive.read
     manifest = Dev::Lifecycle::Manifest::Release.read(@uploads, targets: targets)
+    # the assets were gathered in the store's .releases/v1.2.0/, as `deploy --release` will look for them: the
+    # archives hard-linked to the slots' (one inode), release.json beside them
+    released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
+    released.children.map { |file| file.basename.to_s }.sort ==
+      ["cellbound-3d-linux64-release-1.2.0.zip", "cellbound-3d-server-linux64-1.2.0.zip", "release.json"]
+    (released / "cellbound-3d-linux64-release-1.2.0.zip").stat.ino == store.artifact(build("cellbound-3d-linux64-release")).archive.stat.ino
+    Dev::Lifecycle::Manifest::Release.read(released, targets: targets) == manifest
     manifest.tag == "v1.2.0"
     manifest.sha == head
     manifest.archives.map(&:to_json_hash) == [

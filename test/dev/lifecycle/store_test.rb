@@ -201,6 +201,105 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "orphans are the build directories no declared target accounts for; dot-directories and files are neither builds nor orphans" do
+    Given "a stamped build, an unstamped one, two directories of renamed targets, a scratch, a release and a stray file"
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store.stamp(artifact_manifest("rspock"))
+    store.stage_dir(build("cellbound-3d-win64-dev")).mkpath
+    (store.root / "opencell-win64-dev").mkpath
+    (store.root / "cellbound-2d-win64-dev/stage").mkpath
+    (store.root / ".steam").mkpath
+    store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")).mkpath
+    (store.root / "notes.txt").write("")
+
+    Expect
+    store.orphans == [store.root / "cellbound-2d-win64-dev", store.root / "opencell-win64-dev"]
+    store.artifacts.map(&:name) == ["rspock"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a store that does not exist yet has no orphans and no release downloads" do
+    Given
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+
+    Expect
+    store.orphans == []
+    store.release_dirs == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "release_dirs lists every release's directory under .releases/, which releases_dir names" do
+    Given
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")).mkpath
+    store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.10.0")).mkpath
+    (store.releases_dir / "notes.txt").write("")
+
+    Expect
+    store.releases_dir == Pathname(root) / "artifacts/cellbound-3d/.releases"
+    store.release_dirs == [store.releases_dir / "v1.10.0", store.releases_dir / "v1.2.0"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "remove takes one of the store's directories away whole, whichever kind it is" do
+    Given "a stamped build with a stage, an orphan and a release"
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    stamped = store.stamp(artifact_manifest("rspock"))
+    (store.stage_dir(build("rspock")) / "lib").mkpath
+    orphan = store.root / "opencell-win64-dev"
+    (orphan / "stage").mkpath
+    release = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
+    release.mkpath
+    (release / "release.json").write("{}")
+
+    When
+    store.remove(stamped.dir)
+    store.remove(orphan)
+    store.remove(release)
+
+    Then
+    !stamped.dir.exist?
+    !orphan.exist?
+    !release.exist?
+    store.artifact(build("rspock")).nil?
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "remove refuses a directory outside the store, or the store root itself: #{what}" do
+    Given
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    (Pathname(root) / "artifacts/other-project/build").mkpath
+
+    When
+    store.remove(directory.call(store, root))
+
+    Then
+    raises Dev::Lifecycle::Store::OutsideStoreError
+    (Pathname(root) / "artifacts/other-project/build").directory?
+
+    Cleanup
+    FileUtils.rm_rf(root)
+
+    Where
+    what                   | directory
+    "another project's"    | ->(_store, root) { Pathname(root) / "artifacts/other-project/build" }
+    "the store root"       | ->(store, _root) { store.root }
+    "a sibling by prefix"  | ->(_store, root) { Pathname(root) / "artifacts/cellbound-3d-too" }
+  end
+
   private
 
   def artifact_manifest(build_name)

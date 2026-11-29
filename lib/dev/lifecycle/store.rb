@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "fileutils"
 require "pathname"
 require_relative "../data_root"
 require_relative "artifact"
@@ -20,15 +21,21 @@ module Dev
     #
     # The store reads only the builds the project declares. A directory
     # without a manifest is not an artifact; a directory for a build no
-    # target declares is an orphan `dev cache gc` reclaims; a directory
-    # whose manifest names another build is corrupt and an error.
+    # target declares is an orphan (`#orphans`) `dev cache gc` reclaims; a
+    # directory whose manifest names another build is corrupt and an error.
     #
     # Beside the builds, `.<channel>/` is a publisher's scratch, where a
     # channel unpacks or wraps the read-only archives; the store hands out
-    # the path and reads nothing in it. `.releases/<tag>/` is where `deploy
-    # --release` keeps a release's `release.json` and verified archives, so
-    # a second channel shipping the same release reads them from here. No
+    # the path and reads nothing in it. `.releases/<tag>/` holds a release's
+    # assets as the forge has them — `release.json` and the archives under
+    # their release names — linked there by `release` as it attaches them
+    # and downloaded there, verified, by `deploy --release`, so a release
+    # fanned out over several channels crosses the wire at most once. No
     # channel may be named `releases`.
+    #
+    # Enumeration and removal go through the store (`#orphans`,
+    # `#release_dirs`, `#remove`), so the policy over what to reclaim
+    # (StoreGc) never walks the layout itself.
     class Store
       extend T::Sig
 
@@ -40,6 +47,10 @@ module Dev
       # An artifact directory whose `build-id.json` is of a different build
       # than the directory is named for.
       class MisnamedArtifactError < RuntimeError; end
+
+      # A directory handed to `#remove` that is not inside this project's
+      # store: the store removes only what it placed.
+      class OutsideStoreError < ArgumentError; end
 
       # @return [Pathname] this project's root in the store
       sig { returns(Pathname) }
@@ -95,14 +106,62 @@ module Dev
         @root / "#{SCRATCH_PREFIX}#{channel.name}"
       end
 
-      # Where a release's downloaded archives and `release.json` are kept
-      # for `deploy --release` — or would be.
+      # Where a release's assets — `release.json` and the archives under
+      # their release names — are kept, or would be: `release` links them
+      # here as it attaches them, `deploy --release` downloads them here.
       #
       # @param tag [ReleaseTag]
       # @return [Pathname]
       sig { params(tag: ReleaseTag).returns(Pathname) }
       def release_dir(tag)
-        @root / "#{SCRATCH_PREFIX}#{RELEASES_DIR}" / tag.name
+        releases_dir / tag.name
+      end
+
+      # The parent of every release's directory.
+      #
+      # @return [Pathname]
+      sig { returns(Pathname) }
+      def releases_dir
+        @root / "#{SCRATCH_PREFIX}#{RELEASES_DIR}"
+      end
+
+      # Every release's directory, however it was filled: what `dev cache
+      # gc` thins to the newest few.
+      #
+      # @return [Array<Pathname>] sorted by name
+      sig { returns(T::Array[Pathname]) }
+      def release_dirs
+        subdirectories(releases_dir)
+      end
+
+      # The build directories no declared target accounts for: a target
+      # renamed or removed since they were packaged, which `dev cache gc`
+      # reclaims. A dot-directory (a scratch, the releases) is not a build
+      # and so never an orphan.
+      #
+      # @return [Array<Pathname>] sorted by name
+      sig { returns(T::Array[Pathname]) }
+      def orphans
+        declared = @targets.flat_map(&:builds).map(&:name)
+        subdirectories(@root).reject do |directory|
+          name = directory.basename.to_s
+          name.start_with?(SCRATCH_PREFIX) || declared.include?(name)
+        end
+      end
+
+      # Remove one of the store's directories whole — a build's (stage,
+      # archive and manifest together), an orphan's, a release's.
+      #
+      # @param directory [Pathname] strictly inside this project's store
+      # @return [void]
+      # @raise [OutsideStoreError]
+      sig { params(directory: Pathname).void }
+      def remove(directory)
+        unless directory.expand_path.to_s.start_with?("#{@root.expand_path}/")
+          raise OutsideStoreError, "#{directory} is not inside the store at #{@root}; the store removes only what it placed"
+        end
+
+        FileUtils.rm_rf(directory)
       end
 
       # The stamped artifact of a build, or nil when none has been packaged
@@ -150,6 +209,18 @@ module Dev
         directory.mkpath
         manifest.write(directory)
         Artifact.new(dir: directory, manifest:)
+      end
+
+      private
+
+      # @param parent [Pathname]
+      # @return [Array<Pathname>] the directories directly under it, sorted
+      #   by name; none when it does not exist
+      sig { params(parent: Pathname).returns(T::Array[Pathname]) }
+      def subdirectories(parent)
+        return [] unless parent.directory?
+
+        parent.children.select(&:directory?).sort
       end
     end
   end

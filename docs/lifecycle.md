@@ -167,7 +167,10 @@ line of the repo's `VERSION` file when the stamp is written, `0.0.0`
 when there is none.
 
 A current artifact is still re-archived and re-stamped; only the compile
-is skipped.
+is skipped. For the same reason `dev cache gc` keeps the current build's
+directory whole, stage included, and reclaims one stamped from another
+commit or a dirty tree; see
+[the lifecycle store](data-root.md#the-lifecycle-store).
 
 `--fetch` applies to a remote package: the artifact and its manifest are
 brought back into this machine's store for the build, where `dev deploy`
@@ -223,9 +226,12 @@ that would cut it. The selected archives are downloaded under their asset
 names into the store's `.releases/v<V>/` and each is verified against
 the SHA-256 `release.json` records (a split set's `MANIFEST` first, then
 every part against it). A file already there that verifies is not
-fetched again, so a release fanned out over several channels crosses the
-wire once. A file that does not verify is deleted and the deploy refused
-with nothing shipped.
+fetched again — `release` leaves the archives there as it attaches them —
+so a release fanned out over several channels, or deployed from the host
+that cut it, crosses the wire at most once. A file that does not verify
+is deleted and the deploy refused with nothing shipped. `dev cache gc`
+keeps the newest few releases' directories
+([Data root](data-root.md#dev-cache-gc)).
 
 ### The protocol
 
@@ -401,7 +407,11 @@ release is never cut on an assumed yes.
    `<build>-<version>.<ext>` (`cellbound-3d-win64-release-1.2.0.zip`; a
    split set's parts as `<build>-<version>.tar.zst.00`, … with a
    rewritten `<build>-<version>.MANIFEST`), with `release.json` beside
-   them. The release is created once, as a draft (`gh release create
+   them. They are gathered under those names in the store's
+   `.releases/v<version>/` — each archive a hard link to the slot's file,
+   so the release costs no bytes and keeps what was attached when the
+   slot is next packaged — which is where `deploy --release` looks before
+   downloading. The release is created once, as a draft (`gh release create
    --verify-tag --draft`, notes from the plan), the assets upload with
    `--clobber`, and the draft is published last (`gh release edit
    --draft=false`): a repository with immutable releases freezes the
@@ -926,7 +936,11 @@ nothing. Its inputs:
 The job checks out the snapshot branch without cleaning the tree
 (`clean: false`: on a persistent runner the checkout is the build's
 working tree, and its ignored build state is the warmth the next run
-starts from), puts dev on PATH, runs `dev up`, then the verbs. The run
+starts from), puts dev on PATH, runs `dev up`, then the verbs, and ends
+with `dev cache gc` whatever the verbs concluded (`if: always()`): the
+run is the moment the host's store grew, and a box that runs only these
+dispatches is trimmed by nothing else
+([Data root](data-root.md#dev-cache-gc)). The run
 is located by its branch (unique to the dispatch),
 polled for up to a minute while GitHub registers it, and `gh run watch`
 streams it to the terminal; the dispatch prints the run's page first. A

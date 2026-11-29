@@ -188,6 +188,12 @@ For a packager script with a twist on the default, the hidden `dev pack
 DIR [--out STEM] [--format zip|tar] [--split SIZE]` archives any directory
 and prints the files it wrote.
 
+A packager script replaces its previous archive rather than writing into
+it (remove the file, then write; `zip` and `dev pack` already do): a
+release keeps a hard link to the archive it attached, and a write into the
+existing file would change the release's copy — which `deploy --release`
+would then detect and download again.
+
 ### archive
 
 `packager: archive` takes no options; `packager: { archive: { … } }`

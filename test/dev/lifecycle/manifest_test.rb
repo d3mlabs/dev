@@ -94,6 +94,22 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     [nil, true]               | [nil, true]               | false
   end
 
+  test "an artifact is clean at a commit when packaged from a clean tree at it, whatever the tree now carries: packaged #{packaged.inspect}, at #{sha.inspect}" do
+    Given
+    manifest = artifact_manifest(state: Dev::Lifecycle::GitState.new(sha: packaged[0], dirty: packaged[1]))
+
+    Expect
+    manifest.clean_at?(sha) == clean
+
+    Where
+    packaged                  | sha              | clean
+    ["3f2a1c9d8e7b", false]   | "3f2a1c9d8e7b"   | true
+    ["3f2a1c9d8e7b", true]    | "3f2a1c9d8e7b"   | false
+    ["3f2a1c9d8e7b", false]   | "aaaaaaaaaaaa"   | false
+    ["3f2a1c9d8e7b", false]   | nil              | false
+    [nil, true]               | nil              | false
+  end
+
   test "a release manifest round-trips through release.json and is always current" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))

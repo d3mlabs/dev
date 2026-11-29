@@ -92,3 +92,13 @@ jobs:
           name: ${{ steps.verbs.outputs.artifact }}
           path: ${{ steps.verbs.outputs.artifact_files }}
           if-no-files-found: error
+
+      # The run is the moment the host's store grew — a tree the lock moved
+      # off, the artifact of the commit before, a release's downloads — and
+      # on a box that runs only these dispatches, the one moment it is
+      # trimmed. Whatever the verbs concluded: a failed build leaves as much
+      # behind as a finished one. The current artifact and the lock's trees
+      # are kept; see docs/data-root.md.
+      - name: dev cache gc
+        if: always()
+        run: dev cache gc
