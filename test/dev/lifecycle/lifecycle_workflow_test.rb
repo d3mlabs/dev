@@ -45,6 +45,21 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
       ".github/workflows/dev-lifecycle.yml)"
   end
 
+  test "a project whose copy is not this dev's is refused with the re-copy named: an older stub, or a hand-edited one" do
+    Given
+    workflow = Dev::Lifecycle::LifecycleWorkflow.new(root: @root)
+    workflow.path.dirname.mkpath
+    workflow.path.write(workflow.source.read.sub("@v0", "@main"))
+
+    When
+    workflow.assert_installed!
+
+    Then
+    error = raises(Dev::Lifecycle::LifecycleWorkflow::WorkflowStaleError)
+    error.message == "#{@root}'s .github/workflows/dev-lifecycle.yml is not the one this dev ships — re-copy it and commit it " \
+      "(mkdir -p .github/workflows && cp #{workflow.source} .github/workflows/dev-lifecycle.yml)"
+  end
+
   test "a project carrying the copy is ready" do
     Given "the copy the refusal names"
     workflow = Dev::Lifecycle::LifecycleWorkflow.new(root: @root)
@@ -72,31 +87,61 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     "with fetch"  | Dev::Lifecycle::ArtifactFetch.new(name: "x", into: Pathname("/s/x")) | "true"
   end
 
-  test "the shipped workflow runs on workflow_dispatch alone, declares exactly the inputs dev sends, and runs on the self-hosted runners carrying the label" do
+  # The shipped file is the stub an adopter commits; the body it calls is
+  # dev's own `.github/workflows/dev-lifecycle.yml`, reached at the gh
+  # channel's series tag (dev#766).
+  BODY = Pathname(DEV_ROOT) / ".github" / "workflows" / "dev-lifecycle.yml"
+  INPUTS = ["fetch", "runner", "verbs"].freeze
+
+  # YAML 1.1 reads a bare `on:` key as the boolean.
+  def triggers_of(file)
+    YAML.safe_load(file.read).fetch(true)
+  end
+
+  def inputs_hold?(inputs)
+    inputs.keys.sort == INPUTS &&
+      inputs.fetch("verbs").fetch("required") && inputs.fetch("verbs").fetch("type") == "string" &&
+      inputs.fetch("runner").fetch("required") && inputs.fetch("runner").fetch("type") == "string" &&
+      inputs.fetch("fetch").fetch("type") == "boolean" && inputs.fetch("fetch").fetch("default") == false
+  end
+
+  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends, grants the token contents: write, and forwards the inputs to the body at the series tag" do
     Given
-    shipped = YAML.safe_load(Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source.read)
-    triggers = shipped.fetch(true) # YAML 1.1 reads a bare `on:` key as the boolean
-    inputs = triggers.fetch("workflow_dispatch").fetch("inputs")
+    source = Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source
+    shipped = YAML.safe_load(source.read)
+    triggers = triggers_of(source)
     job = shipped.fetch("jobs").values.first
 
     Expect
     triggers.keys == ["workflow_dispatch"]
-    inputs.keys.sort == ["fetch", "runner", "verbs"]
-    inputs.fetch("verbs").fetch("required")
-    inputs.fetch("runner").fetch("required")
-    inputs.fetch("fetch").fetch("type") == "boolean"
-    inputs.fetch("fetch").fetch("default") == false
+    inputs_hold?(triggers.fetch("workflow_dispatch").fetch("inputs"))
+    shipped.fetch("permissions") == { "contents" => "write" }
+    shipped.fetch("jobs").size == 1
+    job.fetch("uses") == "d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0"
+    job.fetch("with") == INPUTS.to_h { |input| [input, "${{ inputs.#{input} }}"] }
+    job.key?("steps") == false
+  end
+
+  test "the body is callable alone, takes the stub's inputs by the same names and types, and runs on the self-hosted runners carrying the label" do
+    Given
+    body = YAML.safe_load(BODY.read)
+    triggers = triggers_of(BODY)
+    job = body.fetch("jobs").values.first
+
+    Expect
+    triggers.keys == ["workflow_call"]
+    inputs_hold?(triggers.fetch("workflow_call").fetch("inputs"))
     job.fetch("runs-on") == ["self-hosted", "${{ inputs.runner }}"]
-    job.fetch("steps").map { |step| step["uses"] }.compact == ["actions/checkout@v4", "actions/upload-artifact@v4"]
+    job.fetch("steps").map { |step| step["uses"] }.compact == ["actions/checkout@v4", "d3mlabs/dev/up@main", "actions/upload-artifact@v4"]
+    job.fetch("steps").first.fetch("with") == { "clean" => false }
     job.fetch("steps").any? { |step| step["id"] == "verbs" && step.dig("env", "DEV_LIFECYCLE_VERBS") == "${{ inputs.verbs }}" }
     job.fetch("steps")[-2].fetch("with").fetch("name") == "${{ steps.verbs.outputs.artifact }}"
     job.fetch("steps")[-2].fetch("with").fetch("path") == "${{ steps.verbs.outputs.artifact_files }}"
   end
 
-  test "the shipped workflow ends with `dev cache gc`, whatever the verbs concluded: the lifecycle run is the moment the store grew" do
+  test "the body ends with `dev cache gc`, whatever the verbs concluded: the lifecycle run is the moment the store grew" do
     Given
-    shipped = YAML.safe_load(Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source.read)
-    last = shipped.fetch("jobs").values.first.fetch("steps").last
+    last = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps").last
 
     Expect
     last.fetch("run") == "dev cache gc"
@@ -107,17 +152,19 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
   # <version> <build>`,
   # the series tag under `deploy gh` — it writes as the job; what `dev up`
   # reads, it reads as the host, whose identity writes nowhere (dev#310).
-  test "the shipped workflow's job token can write contents and is gh's credential on the verbs step alone" do
+  # The grant is the stub's (a called workflow cannot raise it); the body
+  # asks for the same and places the token.
+  test "the body's job token can write contents and is gh's credential on the verbs step alone" do
     Given
-    shipped = YAML.safe_load(Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source.read)
-    steps = shipped.fetch("jobs").values.first.fetch("steps")
+    body = YAML.safe_load(BODY.read)
+    steps = body.fetch("jobs").values.first.fetch("steps")
     verbs = steps.find { |step| step["id"] == "verbs" }
     others = steps - [verbs]
 
     Expect
-    shipped.fetch("permissions") == { "contents" => "write" }
+    body.fetch("permissions") == { "contents" => "write" }
     verbs.fetch("env").fetch("GH_TOKEN") == "${{ github.token }}"
     others.none? { |step| step.dig("env", "GH_TOKEN") }
-    shipped.fetch("jobs").values.first.key?("env") == false
+    body.fetch("jobs").values.first.key?("env") == false
   end
 end

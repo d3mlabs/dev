@@ -1,0 +1,129 @@
+# The generic lifecycle workflow (dev#192, K7, milestone B; dev#766): the
+# job every adopter's `.github/workflows/dev-lifecycle.yml` calls.
+#
+# This file is the body, reached by reference: an adopter commits the stub
+# dev ships (`share/workflows/dev-lifecycle.yml`, verbatim) whose one job
+# is `uses: d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0` — `v0` being
+# dev's gh channel's series head, moved by `dev deploy gh` from each
+# release and by nothing else, so the body an adopter runs is the one the
+# release on its box shipped with. The remote dispatch of the lifecycle
+# verbs (`dev build`, `dev package`, `dev deploy <channel>`, `dev release
+# <version> <build>` from a machine that is not the build's environment)
+# dispatches the adopter's stub on a snapshot branch of the operator's
+# working tree and watches the run.
+#
+# The vocabulary is dev's: `verbs` is one or several dev invocations,
+# comma-separated, exactly as typed after `dev`; `runner` is the label the
+# job demands beside `self-hosted` — the repo's enrolled runner (its name)
+# or a pool such as `ue-engine-hosted`; `fetch` uploads the packaged
+# artifact (the archive and its `build-id.json`) as a workflow artifact
+# named after the build, which `--fetch` downloads into the operator's
+# store. The job runs the verbs where it lands and leaves the artifact in
+# that host's data root (K10): the box deploys from its own store.
+#
+# A release rides the same input: `dev release` dispatches
+# `release <version> <build>` per release build placed on a runner, and
+# the job packages the build at the tag, puts the archive on the
+# version's GitHub release itself and records the build's fact beside it.
+# Nothing is uploaded as a workflow artifact for it; the operator's
+# `release` reads the forge.
+#
+# What the verbs write to the forge — a release's assets under `release
+# <version> <build>`, the series tag and latest designation under
+# `deploy gh` —
+# they write with the job's own token: `contents: write` granted by the
+# stub (a called workflow cannot raise what its caller granted), and
+# `GH_TOKEN` set on the verbs step alone. The host's gh identity (a
+# box's runner user, a Mac slot's `.env`) reads the private pins the lock
+# names and writes nowhere, which is why `dev up` keeps it: the step that
+# installs is not the step that publishes. The token can only be minted
+# by a `workflow_dispatch` the operator asked for.
+#
+# Only `workflow_call` triggers it, from the stub's `workflow_dispatch`:
+# a snapshot branch push runs nothing on its own, and the run is the one
+# dev asked for. The inputs are the stub's, forwarded.
+name: dev lifecycle
+
+on:
+  workflow_call:
+    inputs:
+      verbs:
+        description: "dev verbs with their arguments, comma-separated (e.g. `package cellbound-3d-win64-dev, deploy staging`)"
+        required: true
+        type: string
+      runner:
+        description: "runner label the job demands beside self-hosted (the repo's enrolled runner, or a pool)"
+        required: true
+        type: string
+      fetch:
+        description: "upload the packaged artifact as a workflow artifact named after the build"
+        required: false
+        type: boolean
+        default: false
+
+# `contents: write`: the job's token is what `release <version> <build>`
+# uploads a release's assets with and what `deploy gh` moves the series
+# tag with. The grant is the stub's; this asks for no more than that.
+permissions:
+  contents: write
+
+jobs:
+  lifecycle:
+    name: "${{ inputs.verbs }}"
+    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    steps:
+      # `clean: false`: on a persistent runner (a box) the checkout is the
+      # build's working tree — the container mounts it rather than fetching
+      # a copy — so the gitignored build state (`Intermediate/`, `Binaries/`,
+      # the DDC) survives from one run to the next, as it does in any
+      # developer's checkout; tracked files are still reset to the snapshot.
+      # Harmless on a hosted runner, whose disk is fresh per job.
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # Install or upgrade dev to the tap's latest, then `dev up`: the dev
+      # that runs the verbs is the release this body shipped with, on a
+      # warm host a probe, on a cold one the lock. The action puts brew's
+      # prefix on PATH for the steps after it.
+      - uses: d3mlabs/dev/up@main
+
+      # Each entry is one dev invocation, word-split on purpose. The input
+      # rides the environment, never the script text. `GH_TOKEN` is the
+      # job's own: gh reads it before any stored login, so what a verb
+      # writes to this repository's releases and refs it writes as the
+      # job, not as the host.
+      - name: Run the verbs
+        id: verbs
+        shell: bash
+        env:
+          DEV_LIFECYCLE_VERBS: ${{ inputs.verbs }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a verbs <<< "$DEV_LIFECYCLE_VERBS"
+          for verb in "${verbs[@]}"; do
+            # shellcheck disable=SC2086
+            dev $verb
+          done
+
+      # `dev package` names what it stamped on the step's outputs
+      # (Lifecycle::StepOutputs); `--fetch` downloads this artifact by the
+      # build's name into the operator's store directory for the build.
+      - name: Upload the artifact
+        if: ${{ inputs.fetch && steps.verbs.outputs.artifact != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.verbs.outputs.artifact }}
+          path: ${{ steps.verbs.outputs.artifact_files }}
+          if-no-files-found: error
+
+      # The run is the moment the host's store grew — a tree the lock moved
+      # off, the artifact of the commit before, a release's downloads — and
+      # on a box that runs only these dispatches, the one moment it is
+      # trimmed. Whatever the verbs concluded: a failed build leaves as much
+      # behind as a finished one. The current artifact and the lock's trees
+      # are kept; see docs/data-root.md.
+      - name: dev cache gc
+        if: always()
+        run: dev cache gc

@@ -8,15 +8,20 @@ require_relative "verb_invocation"
 module Dev
   module Lifecycle
     # The contract of the generic workflow dev ships
-    # (`share/workflows/dev-lifecycle.yml`): the file name a project carries
-    # it under and its three inputs, spelled once here. dev does not write
-    # the file into the project; a dispatch that finds it missing refuses
-    # with the copy named.
+    # (`share/workflows/dev-lifecycle.yml`, the stub whose job calls the
+    # body at dev's series tag): the file name a project carries it under
+    # and its three inputs, spelled once here. dev does not write the file
+    # into the project; a dispatch that finds it missing, or not the one
+    # this dev ships, refuses with the copy named.
     class LifecycleWorkflow
       extend T::Sig
 
       # The project carries no copy of the workflow.
       class WorkflowMissingError < RuntimeError; end
+
+      # The project's copy is not the one this dev ships: an older stub, or
+      # a hand-edited one.
+      class WorkflowStaleError < RuntimeError; end
 
       FILE_NAME = "dev-lifecycle.yml"
 
@@ -44,17 +49,23 @@ module Dev
       end
 
       # Refuse before anything leaves the machine when the project carries
-      # no copy to dispatch.
+      # no copy to dispatch, or a copy that is not this dev's.
       #
       # @return [void]
       # @raise [WorkflowMissingError]
+      # @raise [WorkflowStaleError]
       sig { void }
       def assert_installed!
-        return if @shipped.installed?
+        unless @shipped.installed?
+          raise WorkflowMissingError,
+            "#{@root} has no #{@shipped.project_path}: the remote dispatch runs dev's generic workflow from the project's checkout — " \
+              "copy it in and commit it (#{@shipped.copy_instruction})"
+        end
+        return if @shipped.current?
 
-        raise WorkflowMissingError,
-          "#{@root} has no #{@shipped.project_path}: the remote dispatch runs dev's generic workflow from the project's checkout — " \
-            "copy it in and commit it (#{@shipped.copy_instruction})"
+        raise WorkflowStaleError,
+          "#{@root}'s #{@shipped.project_path} is not the one this dev ships — " \
+            "re-copy it and commit it (#{@shipped.copy_instruction})"
       end
 
       # The dispatch's inputs for one invocation on one runner label.

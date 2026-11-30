@@ -161,6 +161,7 @@ module Dev
 
         # @raise [DispatchFromJobError] inside an Actions job
         # @raise [Lifecycle::LifecycleWorkflow::WorkflowMissingError]
+        # @raise [Lifecycle::LifecycleWorkflow::WorkflowStaleError]
         sig(:final) { override.void }
         def assert_ready!
           if @inside_job

@@ -47,6 +47,23 @@ class Dev::Lifecycle::ShippedWorkflowTest < Minitest::Test
     workflow.installed? == true
   end
 
+  test "current? is whether the project's copy is this dev's byte for byte: no copy, an edited copy and a verbatim copy" do
+    Given
+    workflow = Dev::Lifecycle::ShippedWorkflow.new(file_name: "dev-lifecycle.yml", root: @root)
+    none = workflow.current?
+
+    When "an older or hand-edited copy, then the verbatim one"
+    workflow.path.dirname.mkpath
+    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
+    edited = workflow.current?
+    FileUtils.cp(workflow.source, workflow.path)
+
+    Then
+    none == false
+    edited == false
+    workflow.current? == true
+  end
+
   test "a directory at the copy's path is not the copy" do
     Given
     workflow = Dev::Lifecycle::ShippedWorkflow.new(file_name: "dev-lifecycle.yml", root: @root)

@@ -181,6 +181,7 @@ module Dev
 
         # @raise [Transport::ActionsRunner::DispatchFromJobError],
         #   [Lifecycle::LifecycleWorkflow::WorkflowMissingError],
+        #   [Lifecycle::LifecycleWorkflow::WorkflowStaleError],
         #   [ProjectContainer::EngineUnavailableError] and the transport's
         #   other refusals, before anything leaves the machine
         # @raise [Lifecycle::WorkflowTriggers::UnfilteredPushTriggerError] and
