@@ -195,9 +195,11 @@ to the same unit. The unit dispatches by the build's placement as
 `package` does, implies `package` on that host, and puts the artifact
 on the release from there (`ReleaseUpload`). What crosses back from a
 remote host is the build's fact on the forge (`ReleaseFacts`), never
-the artifact: the cut reads every build's before publishing, in the
-same `after` whether every build ran here or none did, and keeps no
-state of its own — a retry runs every unit, and a done unit is a probe.
+the artifact: the cut reads every build's fact before dispatching (a
+build on at the tag's commit is not dispatched, whichever host put it
+there) and again before publishing, in the same `after` whether every
+build ran here or none did, and keeps no state of its own — the
+release is the record.
 
 ## Adding a port implementation
 
