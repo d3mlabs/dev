@@ -508,14 +508,14 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "call resolves a series-shaped gh requirement through the series head and says which rule chose each pin" do
-    Given "a gh repo with tags 1.3.0 and 1.4.0 and v1 → 1.3.0 (the rollback), a lock on 1.4.0, and a lower-bounded sibling declaration"
+  test "call resolves a gh range among the deployed releases and says which rule chose each pin" do
+    Given "a gh repo with tags 1.3.0 and 1.4.0 and v1 → 1.3.0 (the rollback), a lock on 1.4.0, and a sibling declaration naming 1.4.0 exactly"
     root = Pathname.new(Dir.mktmpdir("update-deps-series-head-"))
     File.write(root / "dependencies.rb", <<~RUBY)
       require "dev/deps"
       Dev::Deps.define do
         gh "ai-flow", "^1", github: "d3mlabs/ai-flow", assets: "*.zip"
-        gh "ai-flow-newest", ">= 1.4", github: "d3mlabs/ai-flow", assets: "*.zip"
+        gh "ai-flow-newest", "1.4.0", github: "d3mlabs/ai-flow", assets: "*.zip"
       end
     RUBY
     Dev::Deps::Lockfile.new(dir: root).lock([gh_pin("ai-flow", "1.4.0", "b" * 40)])
@@ -527,14 +527,14 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     When "running dev deps update"
     command.call(args: no_args, context: build_context(root))
 
-    Then "^1 follows v1 back to 1.3.0 at its commit; >= 1.4 is the greatest tag; the report says which rule chose each"
+    Then "^1 follows v1 back to 1.3.0 at its commit, passing the undeployed 1.4.0 over; the exact ask names 1.4.0; the report says which rule chose each"
     _ * registry.repositories(project_root: root) >> { gh: Dev::Deps::GhRepository.new }
     _ * Open3.capture3("gh", "api", "repos/d3mlabs/ai-flow/releases?per_page=100&page=1") >> [AI_FLOW_RELEASES, "", exit_status(0)]
     _ * Open3.capture3("gh", "api", "repos/d3mlabs/ai-flow/tags?per_page=100&page=1") >> [AI_FLOW_TAGS, "", exit_status(0)]
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
     pins = Dev::Deps::Lockfile.new(dir: root).read.to_h { |dep| [dep.name, [dep.version, dep.source]] }
     pins == { "ai-flow" => ["1.3.0", "a" * 40], "ai-flow-newest" => ["1.4.0", "b" * 40] }
-    $stdout.string.include?("dev: moved ai-flow 1.4.0 → 1.3.0 (series head v1 → 1.3.0)\n")
+    $stdout.string.include?("dev: moved ai-flow 1.4.0 → 1.3.0 (series head v1 → 1.3.0; 1.4.0 cut, not deployed)\n")
     $stdout.string.include?("dev: added ai-flow-newest 1.4.0 (greatest satisfying)\n")
 
     Cleanup
@@ -570,7 +570,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     _ * Open3.capture3("gh", "api", "repos/d3mlabs/ai-flow/tags?per_page=100&page=1") >> [AI_FLOW_TAGS, "", exit_status(0)]
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
     (root / "deps.lock").read == before
-    $stdout.string.include?("dev: ai-flow 1.3.0 unchanged (series head v1 → 1.3.0)\n")
+    $stdout.string.include?("dev: ai-flow 1.3.0 unchanged (series head v1 → 1.3.0; 1.4.0 cut, not deployed)\n")
     $stdout.string.include?("dev: deps.lock is current.\n")
     !$stdout.string.include?("lockfiles updated")
     !$stdout.string.include?("dev: kept")
