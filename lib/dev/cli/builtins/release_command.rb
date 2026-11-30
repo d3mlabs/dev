@@ -2,15 +2,14 @@
 # frozen_string_literal: true
 
 require "pathname"
-require "stringio"
-require "time"
 require "uri"
 require "dev/cli/build_listing"
 require "dev/cli/command"
 require "dev/cli/dispatch"
 require "dev/lifecycle"
 require "dev/cli/lifecycle_executor"
-require_relative "package_command"
+require "dev/cli/dispatch_resolver"
+require_relative "release_build_command"
 
 module Dev
   module Cli
@@ -20,17 +19,31 @@ module Dev
       # is a clean tree, a bump
       # commit when the project keeps its version in source, the tag, the
       # push — resumable, so a retry whose cut already landed (HEAD tagged)
-      # finishes the release instead of cutting a second one. Then each
-      # release build (`release.targets`, or every build of every
-      # packageable target under `release: {}`) is packaged **at the tag** —
-      # `package` run as itself per build, so each dispatches by its own
-      # environment and the make-like rule applies (a bump commit makes
-      # every earlier artifact stale by construction, which is why the cut
-      # comes first) — and the archives are attached to the GitHub release
-      # as `<build>-<version>.<ext>` with `release.json` beside them.
-      # **Nothing is deployed**: distribution is `deploy <channel> --release
-      # <version>` per channel, a week later from the same bytes
-      # if need be.
+      # finishes the release instead of cutting a second one — and the
+      # GitHub release as a draft. Then each release build
+      # (`release.targets`, or every build of every packageable target
+      # under `release: {}`) is **released at the tag** — `dev release
+      # <version> <build>` run as itself per build (ReleaseBuildCommand),
+      # so each dispatches by its own environment and the make-like rule
+      # applies (a bump commit makes every earlier artifact stale by
+      # construction, which is why the cut comes first) — the archive
+      # landing on the draft as `<build>-<version>.<ext>` from the host
+      # that packaged it, with the build's fact beside it. **Nothing is
+      # deployed**: distribution is `deploy <channel> --release <version>`
+      # per channel, a week later from the same bytes if need be.
+      #
+      # The verb follows the data: a stage runs where its input is, and
+      # only the outcome crosses back. The git state — bump, tag, push, the
+      # draft, the publish — is this checkout's and stays here, and this
+      # command is always native for it; the unit is one build's and runs
+      # wherever that build's placement sends it, and what comes back is
+      # the fact that its assets are on the draft, never the bytes. So a
+      # release whose build is host-placed elsewhere, or runner-only, cuts
+      # from here all the same, and this machine's store is no waypoint.
+      # The split is `deploy`'s: one command heads the fan-out, another is
+      # the unit, and neither asks which it is. Two words after the verb —
+      # `dev release 1.2.0 cellbound-3d-linux64-release` — reach the unit
+      # directly; this command only routes them to it.
       #
       # The stage: `before` resolves the version (given, or the next of the
       # one in source — ProjectVersion.next) into the tag and reads the
@@ -43,43 +56,56 @@ module Dev
       # `Proceed?` unless `--yes`; with no terminal to ask at it refuses,
       # never proceeds silently or hangs. The verb orchestrates
       # from wherever it was invoked, so its own dispatch is native
-      # and each `package` resolves its own. The seam is the cut and the
-      # push, one step each under a `Cutting` frame, then `package` per
-      # release build in its own frame, each artifact read back from the
-      # store and checked current at the tag's commit — the project's
-      # builders and packagers run inside it, so a failure there leaves the
-      # tag pushed and the release uncreated for the retry to resume.
-      # `after`, under a `Publishing` frame, gathers the assets under their
-      # release names (ReleaseAssets) into the store's `.releases/<tag>/`
-      # — where `deploy --release` looks before downloading — writes
-      # `release.json` there
-      # (Manifest::Release: the tag, its commit, the archives with their
-      # build ids), creates the GitHub release when missing and uploads,
-      # replacing any asset a failed run half-attached; then the epilogue
-      # and the split's hint — nothing deployed, `deploy <channel>
-      # --release` ships it. The artifacts cross from the seam to `after`
-      # through the env: the template's one channel between the stages.
+      # and each unit resolves its own. The seam is the cut, the push and
+      # the draft, one step each under a `Cutting` frame, then the unit per
+      # release build in its own step — the project's builders and
+      # packagers run inside it, so a failure there leaves the tag pushed
+      # and the draft for the retry to resume; a retry runs every unit
+      # again, and a unit whose work is done is a probe (its artifact
+      # current, its fact on the forge). This command keeps no state: what
+      # is done is read from the forge, the source a first run reads.
+      # `after`, under a `Publishing` frame, reads every build's fact back
+      # (ReleaseFacts) and checks each is on, its asset among the
+      # release's, its build id from a clean tree at the tag's commit —
+      # the same guarantee the local store check gave, enforced against
+      # what the forge holds — composes `release.json` (Manifest::Release:
+      # the tag, its commit, the archives in release order) and publishes
+      # the draft; then the epilogue and the split's hint — nothing
+      # deployed, `deploy <channel> --release` ships it. The release's
+      # page crosses from the seam to `after` through the env: the
+      # template's one channel between the stages.
       #
       # A release moves no head. On a project deploying through the gh
       # channel the forge's latest designation is that channel's head, so
-      # the release is created with `--latest=false` and `deploy gh`
+      # the release is published with `--latest=false` and `deploy gh`
       # designates it. And a head is only safe on a release the forge has
       # frozen: the epilogue warns when the release came out mutable,
       # naming the repository setting that freezes the next one.
       class ReleaseCommand < LifecycleCommand
         extend T::Sig
 
-        # `release` takes one word — a version or a bump — or none; a bump
-        # needs a `VERSION` to bump from.
+        # `release` takes one word — a version or a bump — or none (or a
+        # version and a build, the unit's); a bump needs a `VERSION` to bump
+        # from.
         class VersionArgumentError < ArgumentError; end
 
-        # A release build's artifact is not in this machine's store at the
-        # tag's commit after `package` ran — it was packaged elsewhere, or
-        # the tree moved under the cut.
+        # `--runner` or `--container` on the cut: the dispatch flags are one
+        # build's, the unit's.
+        class DispatchFlagError < ArgumentError; end
+
+        # A release build has no fact on the release, or its asset is not
+        # among the release's, after its unit ran — the release did not
+        # land.
+        class NotReleasedError < RuntimeError; end
+
+        # A release build's fact was not packaged from a clean tree at the
+        # tag's commit — it was released from another tree, or the tree
+        # moved under the cut.
         class ArtifactNotAtTagError < RuntimeError; end
 
-        # `after` ran before the seam packaged the builds — a wiring bug.
-        class NothingPackagedError < StandardError; end
+        # `after` ran before the seam found or created the GitHub release —
+        # a wiring bug.
+        class ReleaseNotCreatedError < StandardError; end
 
         # The operator answered no at the confirm: nothing was cut.
         class DeclinedError < RuntimeError; end
@@ -97,7 +123,7 @@ module Dev
         )
         CONFIRM = "Proceed?"
 
-        # What `before` resolves; the seam fills `artifacts` for `after`.
+        # What `before` resolves; the seam fills `release` for `after`.
         class ReleaseEnv
           extend T::Sig
 
@@ -112,23 +138,23 @@ module Dev
           sig { returns(T::Array[Lifecycle::Build]) }
           attr_reader :builds
 
-          # @return [Array<Lifecycle::Artifact>, nil] what the seam packaged
-          sig { returns(T.nilable(T::Array[Lifecycle::Artifact])) }
-          attr_accessor :artifacts
+          # @return [Lifecycle::GithubReleases::Found, nil] the GitHub release the seam found or created
+          sig { returns(T.nilable(Lifecycle::GithubReleases::Found)) }
+          attr_accessor :release
 
           sig { params(tag: Lifecycle::ReleaseTag, plan: Lifecycle::ReleaseCut::Plan, builds: T::Array[Lifecycle::Build]).void }
           def initialize(tag:, plan:, builds:)
             @tag = tag
             @plan = plan
             @builds = builds
-            @artifacts = T.let(nil, T.nilable(T::Array[Lifecycle::Artifact]))
+            @release = T.let(nil, T.nilable(Lifecycle::GithubReleases::Found))
           end
 
-          # @return [Array<Lifecycle::Artifact>]
-          # @raise [NothingPackagedError]
-          sig { returns(T::Array[Lifecycle::Artifact]) }
-          def artifacts!
-            @artifacts || raise(NothingPackagedError, "release #{@tag}: `after` ran before the seam packaged the builds")
+          # @return [Lifecycle::GithubReleases::Found]
+          # @raise [ReleaseNotCreatedError]
+          sig { returns(Lifecycle::GithubReleases::Found) }
+          def release!
+            @release || raise(ReleaseNotCreatedError, "release #{@tag}: `after` ran before the seam found or created the GitHub release")
           end
         end
 
@@ -136,51 +162,50 @@ module Dev
 
         # @param release [Lifecycle::ReleaseBuilds] what a release contains
         # @param cut [Lifecycle::ReleaseCut] the git half, over the checkout
-        # @param package [PackageCommand] the verb run per release build
-        # @param store [Lifecycle::Store] where `package` leaves the artifacts
+        # @param unit [ReleaseBuildCommand] the verb run per release build
         # @param releases [Lifecycle::GithubReleases] the release archive on the forge
+        # @param facts [Lifecycle::ReleaseFacts] the per-build facts each unit leaves on the release
         # @param listing [BuildListing] what the usage lists
         # @param designates_latest [Boolean] whether the forge may designate
         #   the release its latest; false on a project with a gh channel,
         #   whose head the designation is
-        # @param executor [LifecycleExecutor] runs `package` as itself
-        # @param clock [Proc] the manifest's instant (injectable for tests)
+        # @param executor [LifecycleExecutor] runs the unit as itself
         sig do
           params(
             release: Lifecycle::ReleaseBuilds,
             cut: Lifecycle::ReleaseCut,
-            package: PackageCommand,
-            store: Lifecycle::Store,
+            unit: ReleaseBuildCommand,
             releases: Lifecycle::GithubReleases,
+            facts: Lifecycle::ReleaseFacts,
             listing: BuildListing,
             designates_latest: T::Boolean,
             executor: LifecycleExecutor,
-            clock: T.proc.returns(Time),
           ).void
         end
-        def initialize(release:, cut:, package:, store:, releases:, listing:, designates_latest: true, executor: LifecycleExecutor.new, clock: -> { Time.now })
+        def initialize(release:, cut:, unit:, releases:, facts:, listing:, designates_latest: true, executor: LifecycleExecutor.new)
           super()
           @release = release
           @cut = cut
-          @package = package
-          @store = store
+          @unit = unit
           @releases = releases
+          @facts = facts
           @listing = listing
           @designates_latest = designates_latest
           @executor = executor
-          @clock = clock
         end
 
         sig { override.returns(String) }
         def desc
-          "Cut a release: tag, package the release builds at the tag, attach them to the GitHub release\n" \
-            "Bumps VERSION when the project keeps one — the patch when no version is given; a retry resumes a cut that landed. Deploys nothing."
+          "Cut a release: tag, release each build at the tag from the host that packages it, publish the GitHub release\n" \
+            "Bumps VERSION when the project keeps one — the patch when no version is given; a retry resumes a cut that landed. " \
+            "Deploys nothing. `release <version> <build>` releases one build onto an existing release."
         end
 
-        # One word: a version, or the part of VERSION to bump.
+        # One word: a version, or the part of VERSION to bump; or the
+        # unit's two.
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "[<version>|major|minor|patch]"
+          "[<version>|major|minor|patch] | <version> <build>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
@@ -190,6 +215,7 @@ module Dev
               "version", optional: true,
               desc: "the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)",
             ),
+            Cli::Positional.new("build", optional: true, desc: "with a version: release this one build onto that version's release"),
           ]
         end
 
@@ -198,13 +224,27 @@ module Dev
           @listing.listing_of(@release.builds, heading: LISTING_HEADING)
         end
 
+        # The unit's dispatch flags ride through this command's parse; the
+        # cut itself refuses them.
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          FLAGS
+          FLAGS + DispatchResolver::FLAGS
         end
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[ReleaseEnv]) }
         def before(args:, context:)
+          # Two words name one build: the unit's, run as itself, nothing of
+          # the cut's.
+          if args.positionals.size == 2
+            @executor.execute(@unit, args:, context:)
+            return Dispatch::Outcome::Done[ReleaseEnv].new
+          end
+          DispatchResolver::FLAGS.each do |flag|
+            next unless args.flag?(flag.name) || args.value(flag.name)
+
+            raise DispatchFlagError, "#{flag.name} applies to one build — `dev release <version> <build> #{flag.name}`; the cut runs here"
+          end
+
           tag = Lifecycle::ReleaseTag.new(version(args, root: context.project!.root))
           env = ReleaseEnv.new(tag:, plan: @cut.plan(tag), builds: @release.builds)
           show_plan(env, ui: context.ui)
@@ -225,39 +265,28 @@ module Dev
             ui.spin("Bumping #{Lifecycle::ProjectVersion::FILE_NAME} #{bump.from} → #{bump.to}") { @cut.bump!(plan) } if bump
             ui.spin("Tagging #{plan.tag}") { @cut.tag!(plan) } unless plan.resuming
             ui.spin("Pushing #{plan.branch} + tag #{plan.tag} to #{Lifecycle::ReleaseCut::REMOTE}") { @cut.push!(plan) }
-            at_tag = Lifecycle::GitState.read(context.project!.root)
-            # `package` spawns the builder with the terminal (its output,
+            # The draft precedes the units: each lands on it.
+            env.release = find_or_create(env, ui:)
+            # The unit spawns the builder with the terminal (its output,
             # its progress bars): a step, never a spin.
-            env.artifacts = env.builds.map { |build| ui.step("Packaging #{build}") { package(build, at_tag:, context:) } }
+            env.builds.each { |build| ui.step("Releasing #{build} onto #{plan.tag}") { release_build(build, tag: env.tag, context:) } }
           end
         end
 
         sig { override.params(env: ReleaseEnv, context: ExecutionContext).void }
         def after(env, context:)
           ui = context.ui
-          artifacts = env.artifacts!
+          page = env.release!
           sha = @cut.sha(env.tag)
-          # Gathered where `deploy --release` looks for the release's assets,
-          # so on the host that cut it the deploy downloads nothing: the
-          # archives hard-linked to the slots' (the same filesystem, zero
-          # bytes), release.json beside them, exactly what the forge holds.
-          dir = @store.release_dir(env.tag)
-          dir.mkpath
-          gathered = artifacts.map { |artifact| Lifecycle::ReleaseAssets.new(dir:).gather(artifact, tag: env.tag) }
-          manifest = Lifecycle::Manifest::Release.new(
-            stamp: Lifecycle::Manifest::Stamp.now(now: @clock.call), tag: env.tag.name, sha:, archives: gathered.map(&:archive),
-          )
-          url = ui.frame("Publishing #{env.tag}") do
-            ui.spin("Writing #{manifest.file_name}") { manifest.write(dir) }
-            page = find_or_create(env, ui:)
-            files = gathered.flat_map(&:files) + [dir / manifest.file_name]
-            ui.spin("Attaching #{files.map { |file| file.basename.to_s }.join(", ")}") { @releases.upload(env.tag, files) }
+          manifest = ui.frame("Publishing #{env.tag}") do
+            entries = ui.spin("Reading each build's fact from #{env.tag}'s release") { released_entries(env, sha:) }
+            completed = ui.spin("Writing #{Lifecycle::Manifest::Release::FILE_NAME}") { @facts.release(env.tag, sha:, archives: entries) }
             # Last, so the asset list a repository with immutable releases
             # freezes at publish is the complete one (dev#679).
             ui.spin("Publishing GitHub release #{env.tag}") { @releases.publish(env.tag, latest: @designates_latest) } if page.draft
-            page.url
+            completed
           end
-          report(env, sha, url, manifest, facts: @releases.facts(env.tag), ui:)
+          report(env, sha, page.url, manifest, facts: @releases.facts(env.tag), ui:)
         end
 
         private
@@ -276,7 +305,8 @@ module Dev
           words = args.positionals
           if words.length > 1
             raise VersionArgumentError,
-              "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), got #{words.map(&:inspect).join(", ")}"
+              "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), " \
+                "or a version and one build (`dev release 1.2.0 <build>`), got #{words.map(&:inspect).join(", ")}"
           end
 
           word = words.first
@@ -340,23 +370,20 @@ module Dev
         def steps(env)
           plan = env.plan
           bump = plan.bump
-          archives = env.builds.size
           [
             plan.resuming || bump.nil? ? nil : "Bump #{Lifecycle::ProjectVersion::FILE_NAME} #{bump.from} → #{bump.to}",
             plan.resuming ? nil : "Tag #{plan.tag}",
             "Push #{plan.branch} + tag #{plan.tag} to #{Lifecycle::ReleaseCut::REMOTE}",
-            "Package #{env.builds.map(&:name).join(", ")} at the tag",
-            "Create GitHub release #{plan.tag} and attach #{archives} archive#{"s" unless archives == 1} + " \
-              "#{Lifecycle::Manifest::Release::FILE_NAME}#{" (not latest: `deploy gh` designates it)" unless @designates_latest}",
+            "Create GitHub release #{plan.tag} as a draft",
+            "Release #{env.builds.map(&:name).join(", ")} at the tag, each from the host that packages it",
+            "Publish GitHub release #{plan.tag} with #{Lifecycle::Manifest::Release::FILE_NAME}" \
+              "#{" (not latest: `deploy gh` designates it)" unless @designates_latest}",
           ].compact
         end
 
-        # The GitHub release: the one a failed run already created (a
-        # resume attaches to it), else a new one with the plan's notes.
-        #
         # The tag's release: the one the forge holds (a draft a failed run
         # left, or one already published — a mutable repository still takes
-        # assets onto it), or a fresh draft.
+        # assets onto it), or a fresh draft with the plan's notes.
         #
         # @param env [ReleaseEnv]
         # @param ui [Ui]
@@ -365,7 +392,7 @@ module Dev
         def find_or_create(env, ui:)
           found = @releases.find(env.tag)
           if found
-            ui.note("{{v}} GitHub release #{env.tag} exists#{" as a draft" if found.draft} — attaching to it#{" and publishing" if found.draft}")
+            ui.note("{{v}} GitHub release #{env.tag} exists#{" as a draft" if found.draft} — releasing onto it#{" and publishing" if found.draft}")
             return found
           end
 
@@ -395,23 +422,48 @@ module Dev
           end
         end
 
-        # `package` as itself for one release build, then its artifact from
-        # the store, which must be the tag's.
+        # `dev release <version> <build>` as itself for one release build:
+        # it packages at the tag and uploads from wherever its placement
+        # runs it; what it left on the forge is `after`'s to read.
         #
         # @param build [Lifecycle::Build]
-        # @param at_tag [Lifecycle::GitState] the tree after the cut
+        # @param tag [Lifecycle::ReleaseTag]
         # @param context [ExecutionContext]
-        # @return [Lifecycle::Artifact]
-        # @raise [ArtifactNotAtTagError]
-        sig { params(build: Lifecycle::Build, at_tag: Lifecycle::GitState, context: ExecutionContext).returns(Lifecycle::Artifact) }
-        def package(build, at_tag:, context:)
-          @executor.execute(@package, args: Cli::ParsedArgs.new(words: [build.name], positionals: [build.name]), context:)
-          artifact = @store.artifact(build)
-          return artifact if artifact&.current?(at_tag)
+        # @return [void]
+        sig { params(build: Lifecycle::Build, tag: Lifecycle::ReleaseTag, context: ExecutionContext).void }
+        def release_build(build, tag:, context:)
+          words = [tag.version, build.name]
+          @executor.execute(@unit, args: Cli::ParsedArgs.new(words:, positionals: words), context:)
+        end
 
-          raise ArtifactNotAtTagError,
-            "#{build} is not in this machine's store at #{at_tag.sha} after packaging — " \
-              "#{artifact ? "the store holds #{artifact.manifest.build_id}" : "it was packaged elsewhere"}; a release attaches what was packaged here"
+        # Every release build's entry, from its fact on the release, in
+        # release order, each checked as the local store check once was:
+        # the fact is on, its asset is on the release, and its build id was
+        # stamped from a clean tree at the tag's commit.
+        #
+        # @param env [ReleaseEnv]
+        # @param sha [String] the tag's commit
+        # @return [Array<Lifecycle::Manifest::Release::Archive>]
+        # @raise [NotReleasedError]
+        # @raise [ArtifactNotAtTagError]
+        sig { params(env: ReleaseEnv, sha: String).returns(T::Array[Lifecycle::Manifest::Release::Archive]) }
+        def released_entries(env, sha:)
+          assets = @releases.asset_names(env.tag)
+          at_tag = Lifecycle::GitState.new(sha: sha[0, Lifecycle::GitState::SHORT_SHA_LENGTH], dirty: false)
+          env.builds.map do |build|
+            entry = @facts.read(env.tag, build)&.archive
+            if entry.nil? || !assets.include?(entry.name)
+              raise NotReleasedError,
+                "#{build} is not on #{env.tag}'s release after its unit ran — " \
+                  "#{entry ? "its fact names #{entry.name}, which is not among the release's assets" : "it has no fact on the release"}"
+            end
+            unless entry.build_id.from?(at_tag)
+              raise ArtifactNotAtTagError,
+                "#{build} released onto #{env.tag} as #{entry.build_id}, not from a clean tree at #{at_tag.sha} — a release carries what was packaged at its tag"
+            end
+
+            entry
+          end
         end
 
         # The epilogue: what was released from where, each archive, the

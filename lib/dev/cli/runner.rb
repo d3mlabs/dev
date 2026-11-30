@@ -557,8 +557,10 @@ module Dev
       # release's archives, dispatching by the channel's bound placement and
       # recording into one ledger on the forge, which `deploy status` reads
       # back per channel. `release`, when the project declares what one
-      # contains: the cut over this checkout's git, the same `package`
-      # instance run per release build, the release archive on the forge.
+      # contains: the cut over this checkout's git heading one unit per
+      # release build (`release <version> <build>`, which runs the same
+      # `package` instance where the build is placed and uploads from
+      # there), the release archive and each build's fact on the forge.
       #
       # @param manifest [ProjectManifest]
       # @param project [ProjectContext]
@@ -593,12 +595,17 @@ module Dev
         release = manifest.release
         if release
           releases = @releases_factory.call(project.root)
+          facts = Lifecycle::ReleaseFacts.new(releases:, targets:, store:)
+          unit = Builtins::ReleaseBuildCommand.new(
+            release:, selector:, dispatcher:, package:, store:, out: @out,
+            upload: Lifecycle::ReleaseUpload.new(releases:, facts:, store:),
+          )
           verbs["release"] = Builtins::ReleaseCommand.new(
             release:,
             cut: Lifecycle::ReleaseCut.new(git: Lifecycle::Git.new(root: project.root)),
-            package:,
-            store:,
+            unit:,
             releases:,
+            facts:,
             listing:,
             # A publisher whose head is the forge's latest designation
             # moves it on `deploy`, so the cut must not.

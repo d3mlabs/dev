@@ -16,6 +16,23 @@
 # store. The job runs the verbs where it lands and leaves the artifact in
 # that host's data root (K10): the box deploys from its own store.
 #
+# A release rides the same input: `dev release` dispatches
+# `release <version> <build>` per release build placed on a runner, and
+# the job packages the build at the tag, puts the archive on the
+# version's GitHub release itself and records the build's fact beside it.
+# Nothing is uploaded as a workflow artifact for it; the operator's
+# `release` reads the forge.
+#
+# What the verbs write to the forge — a release's assets under `release
+# <version> <build>`, the series tag and latest designation under
+# `deploy gh` —
+# they write with the job's own token: `contents: write` on the job, and
+# `GH_TOKEN` set on the verbs step alone. The host's gh identity (a
+# box's runner user, a Mac slot's `.env`) reads the private pins the lock
+# names and writes nowhere, which is why `dev up` keeps it: the step that
+# installs is not the step that publishes. The token can only be minted
+# by a `workflow_dispatch` the operator asked for.
+#
 # Only `workflow_dispatch` triggers it: a snapshot branch push must run
 # nothing on its own (`Lifecycle::WorkflowTriggers` refuses the dispatch
 # otherwise), and the run is the one dev asked for.
@@ -38,6 +55,12 @@ on:
         required: false
         type: boolean
         default: false
+
+# `contents: write`: the job's token is what `release <version> <build>`
+# uploads a release's assets with and what `deploy gh` moves the series
+# tag with.
+permissions:
+  contents: write
 
 jobs:
   lifecycle:
@@ -68,12 +91,16 @@ jobs:
         run: dev up
 
       # Each entry is one dev invocation, word-split on purpose. The input
-      # rides the environment, never the script text.
+      # rides the environment, never the script text. `GH_TOKEN` is the
+      # job's own: gh reads it before any stored login, so what a verb
+      # writes to this repository's releases and refs it writes as the
+      # job, not as the host.
       - name: Run the verbs
         id: verbs
         shell: bash
         env:
           DEV_LIFECYCLE_VERBS: ${{ inputs.verbs }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           IFS=',' read -r -a verbs <<< "$DEV_LIFECYCLE_VERBS"

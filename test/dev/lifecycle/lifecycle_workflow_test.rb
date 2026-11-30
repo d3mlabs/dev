@@ -102,4 +102,22 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     last.fetch("run") == "dev cache gc"
     last.fetch("if") == "always()"
   end
+
+  # What a verb writes to the forge — a release's assets under `release
+  # <version> <build>`,
+  # the series tag under `deploy gh` — it writes as the job; what `dev up`
+  # reads, it reads as the host, whose identity writes nowhere (dev#310).
+  test "the shipped workflow's job token can write contents and is gh's credential on the verbs step alone" do
+    Given
+    shipped = YAML.safe_load(Dev::Lifecycle::LifecycleWorkflow.new(root: @root).source.read)
+    steps = shipped.fetch("jobs").values.first.fetch("steps")
+    verbs = steps.find { |step| step["id"] == "verbs" }
+    others = steps - [verbs]
+
+    Expect
+    shipped.fetch("permissions") == { "contents" => "write" }
+    verbs.fetch("env").fetch("GH_TOKEN") == "${{ github.token }}"
+    others.none? { |step| step.dig("env", "GH_TOKEN") }
+    shipped.fetch("jobs").values.first.key?("env") == false
+  end
 end
