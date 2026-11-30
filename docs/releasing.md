@@ -52,6 +52,22 @@ the dev the same release put in the tap. Deploy both channels on every
 release; a release deployed to brew alone leaves adopters' jobs on the
 previous body with the new dev.
 
+## Roll back
+
+```bash
+dev deploy --release 0.8.0        # both channels back to the previous release
+```
+
+A rollback is a deploy of the earlier release, to both channels: the
+formulas point at 0.8.0's assets again and `v0` moves back to its
+commit. Nothing is deleted — 0.8.1 stays a published, immutable release,
+reachable by `tag:` — and the hosts follow on their own: a box on its
+next job (`d3mlabs/dev/up`) and a workstation on its next `dev up` see
+the linked keg past the tap's formula and reinstall dev and dev-core at
+the tap's version, where an upgrade alone would have left them where
+they were. A lock on a range (`^0`) follows at its next `dev deps
+update` ([Series heads](dependencies.md#series-heads)).
+
 ## Verify
 
 ```bash

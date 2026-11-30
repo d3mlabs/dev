@@ -16,9 +16,17 @@ class UpActionTest < Minitest::Test
 
   # A `brew` that records each call to %<calls>s and refuses the first
   # %<refusals>d of each subcommand the way brew refuses a concurrent one —
-  # outright, not by waiting on its lock — then succeeds.
+  # outright, not by waiting on its lock — then succeeds. Its prefix is
+  # %<prefix>s (the opt links under it say what is linked), its tap
+  # carries every formula at %<stable>s, and dev's direct dependencies
+  # are %<deps>s.
   FAKE_BREW = <<~'SH'
     #!/bin/sh
+    case "$1" in
+      --prefix) echo "%<prefix>s"; exit 0 ;;
+      info) echo "==> $2: stable %<stable>s"; echo "a formula"; exit 0 ;;
+      deps) printf '%%s\n' %<deps>s; exit 0 ;;
+    esac
     echo "$*" >> "%<calls>s"
     count=$(grep -c "^$1" "%<calls>s")
     if [ "$count" -le %<refusals>d ]; then
@@ -37,14 +45,32 @@ class UpActionTest < Minitest::Test
     steps.find { |step| step["name"] == name }.fetch("run")
   end
 
-  # FAKE_BREW installed on a bin directory under dir; returns that directory.
-  def fake_brew(dir, refusals:)
+  # FAKE_BREW installed on a bin directory under dir, with dir as its
+  # prefix; returns that directory. `linked` names the version each opt
+  # link points at (none when nil); `stable` the tap's version.
+  def fake_brew(dir, refusals:, stable: "0.9.16", linked: "0.9.16", deps: %w[d3mlabs/d3mlabs/dev-core gh ruby])
     bin = File.join(dir, "bin")
     FileUtils.mkdir_p(bin)
     File.write(File.join(dir, "calls"), "")
-    File.write(File.join(bin, "brew"), format(FAKE_BREW, calls: File.join(dir, "calls"), refusals: refusals))
+    File.write(File.join(bin, "brew"), format(FAKE_BREW, calls: File.join(dir, "calls"), refusals: refusals, prefix: dir, stable: stable, deps: deps.map { |d| "'#{d}'" }.join(" ")))
     File.chmod(0o755, File.join(bin, "brew"))
+    if linked
+      %w[dev dev-core].each do |name|
+        keg = File.join(dir, "Cellar", name, linked)
+        FileUtils.mkdir_p(keg)
+        FileUtils.mkdir_p(File.join(dir, "opt"))
+        File.symlink(keg, File.join(dir, "opt", name))
+      end
+    end
     bin
+  end
+
+  def calls(dir)
+    File.read(File.join(dir, "calls")).lines(chomp: true)
+  end
+
+  def run_upgrade_step(bin)
+    Open3.capture3({ "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "BREW_WAIT_SECONDS" => "0" }, "bash", "-e", "-o", "pipefail", "-c", step_script("Upgrade dev"))
   end
 
   test "Upgrade dev waits its turn when another slot's brew holds the lock, then runs update and upgrade once each more" do
@@ -77,6 +103,50 @@ class UpActionTest < Minitest::Test
     !status.success?
     err.include?("Another `brew update` process is already running")
     File.read(File.join(dir, "calls")).lines.count == 24
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "Upgrade dev with the linked kegs #{state} the tap's formula #{outcome}" do
+    Given "a tap at 0.9.16 and dev and dev-core linked at #{linked.inspect}"
+    dir = Dir.mktmpdir("dev-up-action-")
+    bin = fake_brew(dir, refusals: 0, stable: "0.9.16", linked:)
+
+    When
+    out, err, status = run_upgrade_step(bin)
+
+    Then "the host follows the formula both ways: a keg past it is reinstalled at the tap's version, dependencies first; otherwise the upgrade runs as before"
+    status.success?
+    calls(dir) == ["update", expected]
+    err.empty?
+    out.include?("linked past the tap's formula") == (expected.start_with?("reinstall"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    state         | linked   | outcome                                | expected
+    "past"        | "0.9.17" | "reinstalls both at the tap's version" | "reinstall d3mlabs/d3mlabs/dev-core d3mlabs/d3mlabs/dev"
+    "level with"  | "0.9.16" | "upgrades (a no-op)"                   | "upgrade d3mlabs/d3mlabs/dev"
+    "behind"      | "0.9.15" | "upgrades"                             | "upgrade d3mlabs/d3mlabs/dev"
+    "absent from" | nil      | "upgrades"                             | "upgrade d3mlabs/d3mlabs/dev"
+  end
+
+  test "Upgrade dev reinstalls only the formulas past the tap" do
+    Given "dev linked at 0.9.17 over a dev-core already back at 0.9.16"
+    dir = Dir.mktmpdir("dev-up-action-")
+    bin = fake_brew(dir, refusals: 0, stable: "0.9.16", linked: "0.9.17")
+    FileUtils.rm(File.join(dir, "opt", "dev-core"))
+    FileUtils.mkdir_p(File.join(dir, "Cellar", "dev-core", "0.9.16"))
+    File.symlink(File.join(dir, "Cellar", "dev-core", "0.9.16"), File.join(dir, "opt", "dev-core"))
+
+    When
+    _out, _err, status = run_upgrade_step(bin)
+
+    Then
+    status.success?
+    calls(dir) == ["update", "reinstall d3mlabs/d3mlabs/dev"]
 
     Cleanup
     FileUtils.rm_rf(dir)
