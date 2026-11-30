@@ -61,9 +61,12 @@ commands:
       # reads it: an adopter's `.github/workflows/dev-lifecycle.yml`, whose
       # job is `uses: d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0`
       # (dev#766) — the body it runs is the one this release shipped with.
+      # The head is a release's, not a build's: the accept set only says
+      # which build the deploy is reached through, and it is the
+      # deployment, since that is what the pointer is of.
       gh:
         desc: Move dev's series tag and latest designation to a release
-        targets: [dev-core, dev]
+        targets: [dev]
   # Every build of both targets: `dev release <version>` bumps VERSION, tags,
   # pushes, releases dev-core-<version>.zip and dev-<version>.zip onto the
   # GitHub release and publishes it.
