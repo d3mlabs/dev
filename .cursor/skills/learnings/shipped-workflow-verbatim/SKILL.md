@@ -2,38 +2,37 @@
 name: shipped-workflow-verbatim
 description: >-
   MUST be used when adding a workflow dev ships under share/workflows, a
-  verb that needs a project to carry one, or a repo-specific value a shipped
-  workflow would otherwise hard-code.
+  verb that needs a project to carry one, a step to a shipped workflow's
+  job, or a repo-specific value a shipped workflow would otherwise hard-code.
 ---
 
-# A shipped workflow is copied verbatim; a repo's fact is a variable or an input
+# A shipped workflow is a verbatim stub; its body lives in dev at the series tag
 
 A workflow dev ships (`share/workflows/*.yml`) is one file every adopting
-project commits byte-for-byte at `.github/workflows/<name>`. Anything that
-differs per repo — a runner label, a rubygems.org owner — enters as a
-`workflow_dispatch` input or a repository/organization variable (`vars.*`),
-read from the environment inside the step, never as an edit to the copy
-and never as a hard-coded value. The verb that needs the copy checks for it
-through `Lifecycle::ShippedWorkflow` and refuses with the `cp` named, so
-every shipped workflow has one path and one refusal shape.
+project commits byte-for-byte at `.github/workflows/<name>`, and the verb
+that needs it checks the copy through `Lifecycle::ShippedWorkflow`:
+missing, it refuses with the `cp` named; present but not the bytes this
+dev ships, it refuses as stale with the same `cp`. One path, one refusal
+shape, and no adopter runs a copy the dispatching dev did not ship.
 
-Wrong — a hand-rolled copy pins the repo's fact into the file, which no
-other repo can take verbatim and dev cannot ship:
+What the copy contains is as little as possible: the triggers, the inputs,
+the `permissions:` (a called workflow cannot raise them) and one job that
+is `uses: d3mlabs/dev/.github/workflows/<name>@v0`. The steps — checkout,
+`d3mlabs/dev/up`, the verbs, the artifact, the gc — are the **body**,
+committed in dev's own `.github/workflows/` under `workflow_call`, and
+`v0` is the series tag `dev deploy gh` moves on every release. A change to
+the body ships with the next release and reaches every adopter's next
+job; the stub changes only when the contract does (an input, a
+permission), which is when a re-copy per adopter is the right cost.
 
-    env:
-      RUBYGEMS_OWNER: "148200"   # one account, one repo
+Anything that differs per repo — a runner label, a rubygems.org owner —
+enters as a `workflow_dispatch` input or a repository variable (`vars.*`)
+read inside the body's step, never as an edit to the copy and never as a
+hard-coded value. Wrong: a step added to the stub, or `RUBYGEMS_OWNER:
+"148200"` pinned into it. Right: the stub forwards; the body reads
+`vars.RUBYGEMS_OWNER` and omits the field when unset.
 
-Right — the file stays generic; the repo sets a variable, the step reads it
-and omits the field when unset:
-
-    env:
-      RUBYGEMS_OWNER: ${{ vars.RUBYGEMS_OWNER }}
-    run: jq -n --arg owner "$RUBYGEMS_OWNER" '{jwt: $jwt} + (if $owner == "" then {} else {owner: $owner} end)'
-
-A copy that drifts is what the three rubocop-d3mlabs publish failures
-looked like; verbatim is what lets dev's own copy be the fix.
-
-learned-from: dev#609 (`dev-publish-rubygems.yml` generalised from
-rubocop-d3mlabs's hand-rolled `release.yml`; `ShippedWorkflow` extracted from
-`LifecycleWorkflow` as the second shipped file arrived)
-date: 2026-11-16
+learned-from: dev#609 (verbatim copy, `ShippedWorkflow`); dev#766 (the
+body moved behind `@v0` after three re-copy rounds in one month, one
+adopter missed, and the stale copy's failure was the forge's 403)
+date: 2026-11-30
