@@ -560,7 +560,7 @@ difference. The host's job is to bring a data root to the start line.
 | **Host provisioned from the environment's image** (a cloud worker or WSL distro baked from it) | its disk | `dev up` installs the whole lock on the host; no container | `dev up` is a probe |
 | **Linux host not provisioned from it** (the box, a stock hosted runner) | its disk, at `/var/lib/dev` | `dev up` creates the root, converges docker, pulls the image, installs the lock, starts the container over the host's own root | probe on both sides |
 | **Mac** | the Mac's disk, and named volumes in the colima VM for the container | `dev up` installs the darwin lock on the host, then the Linux lock inside the container's volumes | probe on both sides |
-| **Self-hosted runner** (a box) | its disk | Homebrew + dev, `gh auth login`, `dev runner register` | `d3mlabs/dev/up` upgrades dev and probes; several branches stay warm at once; `dev cache gc --keep N` per job trims. The checkout's ignored build state is warm too when the workflow checks out with `clean: false`, as dev's shipped `dev-lifecycle.yml` does |
+| **Self-hosted runner** (a box) | its disk | Homebrew + dev, `gh auth login`, `dev runner register` | `d3mlabs/dev/up` upgrades dev and probes; several branches stay warm at once; `dev cache gc --keep N` per job trims. The checkout's ignored build state is warm too when the workflow checks out with `clean: false`, as dev's lifecycle workflow does |
 | **Hosted runner** (GitHub larger runner) | a **checkpoint**: a custom runner image of the disk after `dev up` | `d3mlabs/dev/up` installs Homebrew + dev, then the full lock — minutes to tens of minutes | boots the checkpoint; `d3mlabs/dev/up` is a probe |
 
 ### The hosted recipe
@@ -605,8 +605,8 @@ On a box it is the [runner user's gh login](#linux-the-runner-user), and
 the job sets nothing. On a Mac it is the `GH_TOKEN` register wrote into
 the [slot's `.env`](#mac-the-jobs-gh-credential), and the job sets
 nothing either. That is the install's credential, and it writes
-nowhere; a step that writes to the forge — the shipped
-`dev-lifecycle.yml`'s verbs step, where `release <version> <build>`
+nowhere; a step that writes to the forge — the lifecycle
+workflow's verbs step, where `release <version> <build>`
 uploads a release's assets and `deploy gh` moves the series tag — sets `GH_TOKEN`
 to the job's own token under `contents: write`, on that step alone
 ([lifecycle.md](lifecycle.md#where-a-verb-runs)).

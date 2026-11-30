@@ -7,9 +7,9 @@ module Dev
   module Lifecycle
     # A workflow dev ships under `share/workflows/` as a project carries it:
     # copied verbatim to `.github/workflows/<name>` and committed. dev never
-    # writes it into the project; a verb that needs it and finds it missing
-    # refuses with the copy named, which this type spells once for every
-    # shipped workflow.
+    # writes it into the project; a verb that needs it and finds it missing,
+    # or different from the one this dev ships, refuses with the copy
+    # named, which this type spells once for every shipped workflow.
     class ShippedWorkflow
       extend T::Sig
 
@@ -55,6 +55,13 @@ module Dev
       sig { returns(T::Boolean) }
       def installed?
         path.file?
+      end
+
+      # @return [Boolean] whether the project's copy is this dev's, byte for
+      #   byte — the verbatim rule, checked; false when there is no copy
+      sig { returns(T::Boolean) }
+      def current?
+        installed? && path.binread == source.binread
       end
 
       # The shell line that puts the copy in place, as a refusal names it.

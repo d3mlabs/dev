@@ -160,7 +160,7 @@ dev.yml declares no `targets:` has no store, and its artifacts half does
 not run.
 
 A workflow or cron only schedules `dev cache gc`. The lifecycle workflow
-dev ships (`share/workflows/dev-lifecycle.yml`) ends every job with it,
+dev ships (the body every adopter's `dev-lifecycle.yml` stub calls) ends every job with it,
 `if: always()`, since the run is the moment the host's store grew — a box
 that runs only lifecycle dispatches is trimmed by nothing else. A
 hand-written CI job on a self-hosted runner does the same with `--keep N`.

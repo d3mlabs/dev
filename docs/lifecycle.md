@@ -1013,10 +1013,17 @@ A verb that leaves the machine:
 5. on a runner, deletes the branch.
 
 **On a runner**, dev dispatches its generic workflow on the snapshot
-branch. The project copies it verbatim from `share/workflows/dev-lifecycle.yml`
-to `.github/workflows/dev-lifecycle.yml` and commits it; a dispatch that
-finds it missing refuses before anything is pushed and names the `cp`.
-Only `workflow_dispatch` triggers it, so a snapshot push alone runs
+branch. The project copies the stub verbatim from
+`share/workflows/dev-lifecycle.yml` to `.github/workflows/dev-lifecycle.yml`
+and commits it; a dispatch that finds it missing, or not byte-for-byte
+the one this dev ships, refuses before anything is pushed and names the
+`cp`. The stub declares the inputs, grants the job `contents: write`,
+and calls the body — `d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0`,
+`v0` being dev's own series tag, moved by `dev deploy gh` from each dev
+release — so the job a project runs is the one the release on its box
+shipped with, and a change to the job reaches every adopter on the next
+dispatch after that release, with no copy to refresh. Only
+`workflow_dispatch` triggers the stub, so a snapshot push alone runs
 nothing. Its inputs:
 
 | Input | Carries |
@@ -1028,7 +1035,8 @@ nothing. Its inputs:
 The job checks out the snapshot branch without cleaning the tree
 (`clean: false`: on a persistent runner the checkout is the build's
 working tree, and its ignored build state is the warmth the next run
-starts from), puts dev on PATH, runs `dev up`, then the verbs, and ends
+starts from), brings dev to the tap's latest and runs `dev up`
+(`d3mlabs/dev/up`), then the verbs, and ends
 with `dev cache gc` whatever the verbs concluded (`if: always()`): the
 run is the moment the host's store grew, and a box that runs only these
 dispatches is trimmed by nothing else

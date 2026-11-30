@@ -56,8 +56,17 @@ commands:
       brew:
         desc: Point the d3mlabs tap's dev-core and dev formulas at a release
         targets: [dev-core, dev]
+      # The series head: `dev deploy gh --release <version>` moves `v<major>`
+      # (`v0` today) to the release's commit and sets GitHub's latest. What
+      # reads it: an adopter's `.github/workflows/dev-lifecycle.yml`, whose
+      # job is `uses: d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0`
+      # (dev#766) — the body it runs is the one this release shipped with.
+      gh:
+        desc: Move dev's series tag and latest designation to a release
+        targets: [dev-core, dev]
   # Every build of both targets: `dev release <version>` bumps VERSION, tags,
-  # pushes, and attaches dev-core-<version>.zip and dev-<version>.zip.
+  # pushes, releases dev-core-<version>.zip and dev-<version>.zip onto the
+  # GitHub release and publishes it.
   release:
     desc: Cut a release (bump, tag, push, both archives on the GitHub release)
   console:

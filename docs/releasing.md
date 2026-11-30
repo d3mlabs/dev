@@ -17,6 +17,7 @@ one formula per target.
 ```bash
 dev release                       # 0.8.0 → 0.8.1; `dev release minor`, `dev release 1.0.0` likewise
 dev deploy brew --release 0.8.1   # point both formulas at the release's assets
+dev deploy gh --release 0.8.1     # move the series tag (`v0`) and latest to the release
 ```
 
 `dev release` shows the plan (branch, commit, commits since the last tag,
@@ -40,6 +41,16 @@ the data root, rewrites each formula's `url` and `sha256` from
 `release.json`, commits and pushes. Formula bodies — dependencies, the
 install block, caveats — stay hand-authored in the tap. Releases only: a
 formula points at a release asset, never at a store file.
+
+`dev deploy gh --release <version>` moves dev's series tag — `v0` while
+dev is 0.x, `v1` from 1.0 — to the release's commit and designates it
+latest ([the gh channel](lifecycle.md#gh)). What reads the tag is every
+adopter's `.github/workflows/dev-lifecycle.yml`: a stub whose job is
+`uses: d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0`, so the
+lifecycle job an adopter runs is the one this release shipped with, on
+the dev the same release put in the tap. Deploy both channels on every
+release; a release deployed to brew alone leaves adopters' jobs on the
+previous body with the new dev.
 
 ## Verify
 
