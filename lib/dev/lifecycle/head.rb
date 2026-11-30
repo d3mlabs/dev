@@ -13,10 +13,10 @@ module Dev
     # computed by. A pointed channel's head is read from its pointer by its
     # publisher, and dev computes nothing.
     #
-    # A head has two readers, and both read the same pointer: a lock
-    # whose requirement is series-shaped (`^1`) resolves on a pointed
-    # channel to what the series' pointer names (Deps::Resolver, through
-    # the universe's Deps::SeriesHead facts), and a workflow's `uses:
+    # A head has two readers, and both read the same pointer: a lock's
+    # range (`^1`, `>=1.2 <2`) resolves on a pointed channel among the
+    # releases at or before what the series' pointer names (Deps::Resolver,
+    # through the universe's Deps::SeriesHead facts), and a workflow's `uses:
     # …@v1` is resolved by the forge from the same tag, so after a
     # rollback the lock and the caller both sit below the greatest tag; on a derived channel the
     # head and the greatest satisfying version are one rule. Still,

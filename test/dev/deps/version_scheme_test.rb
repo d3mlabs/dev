@@ -42,13 +42,12 @@ class Dev::Deps::VersionSchemeTest < Minitest::Test
     scheme.unsatisfied(name: "x", requirement: Requirement.parse("^1"), versions: [version]).nil?
   end
 
-  test "by default no requirement is series-shaped" do
+  test "by default no version belongs to a series" do
     Given
     scheme = Dev::Deps::VersionScheme.new
 
     Expect
-    scheme.series_span(Requirement::Any.new).nil?
-    scheme.series_span(Requirement.parse("^1")).nil?
-    scheme.series_span(Requirement.parse(">= 1")).nil?
+    scheme.series_of("1.3.0").nil?
+    scheme.series_of("v1").nil?
   end
 end

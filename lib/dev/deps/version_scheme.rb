@@ -1,9 +1,9 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dev/lifecycle/series"
 require_relative "package_version"
 require_relative "requirement"
-require_relative "series_span"
 
 module Dev
   module Deps
@@ -89,18 +89,17 @@ module Dev
         raise NotImplementedError, "#{self.class}#sort must be implemented"
       end
 
-      # The whole series a requirement covers, when its bounds are series
-      # boundaries and nothing finer (`^1`, `>=1 <2`, `>=1`): the
-      # shape an adopter's constraint has, which the Resolver resolves
-      # through a series head where the universe keeps one. A requirement
-      # with a bound inside a series (`>=1.4`) names versions, not
-      # series, and has no span. A channel whose versions have no major to
-      # read answers nil for every requirement.
+      # The series a version belongs to — its major — where the channel's
+      # versions have one to read: what the Resolver gates a candidate by
+      # when the universe keeps a head for that series. A channel whose
+      # versions have no major, and a version of this channel that is no
+      # version (a tag such as `toolchain-2`), belong to no series and
+      # answer nil.
       #
-      # @param requirement [Requirement]
-      # @return [SeriesSpan, nil] nil when the requirement is not series-shaped
-      sig { overridable.params(requirement: Requirement).returns(T.nilable(SeriesSpan)) }
-      def series_span(requirement)
+      # @param version [String] a version as the universe spells it
+      # @return [Lifecycle::Series, nil]
+      sig { overridable.params(version: String).returns(T.nilable(Lifecycle::Series)) }
+      def series_of(version)
         nil
       end
 

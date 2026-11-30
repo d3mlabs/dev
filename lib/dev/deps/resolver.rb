@@ -23,9 +23,9 @@ module Dev
     # versions exist — Repository#find), schemes evaluate predicates (does a
     # version satisfy a requirement — VersionScheme), and this class chooses:
     # for each declaration it filters the package's universe through the
-    # integration's scheme, takes the highest satisfying version — or, for
-    # a series-shaped requirement on a universe that keeps series heads,
-    # the head of the newest series it covers (#choose) — mints the pin,
+    # integration's scheme, takes the highest satisfying version the
+    # universe's series heads admit (#choose: a range resolves among
+    # deployed releases, an exact ask names its release), mints the pin,
     # and walks that version's edges to resolve transitives. Whole-set
     # solves (bundle lock) happen before resolution, in the integration's
     # Locker — by the time find runs, a tool-locked universe is already
@@ -276,10 +276,9 @@ module Dev
       # Ask the declaration's repository for the package universe, keep the
       # versions that satisfy the requirement (per the integration's
       # scheme) and publish every explicitly requested platform, and let
-      # the SelectionRule for this ask against this universe pick among
-      # them: the head of the newest covered series where the universe
-      # keeps one and the requirement is series-shaped, the greatest
-      # satisfying version otherwise.
+      # the SelectionRule choose among them: the greatest the universe's
+      # series heads admit — a range resolves among deployed releases, an
+      # exact ask names its release.
       #
       # The requirement is held to the scheme's contract first, before any
       # I/O: a form the channel does not support is the declaration being
@@ -300,7 +299,8 @@ module Dev
       #   chose it, or the declaration with the repository's failure
       # @raise [UnknownIntegrationError] if the repository is unwired
       # @raise [UnsupportedRequirementError] if the channel cannot evaluate the requirement
-      # @raise [NoSatisfyingVersionError] if nothing in the universe qualifies
+      # @raise [NoSatisfyingVersionError] if nothing in the universe qualifies,
+      #   or nothing the heads admit does
       sig do
         params(
           decl: ScopedDeclaration,
@@ -335,8 +335,10 @@ module Dev
         by_version = T.let({}, T::Hash[String, PackageVersion])
         candidates.each { |version| by_version[version.version] ||= version }
 
-        rule = SelectionRule.for(requirement: decl.requirement, scheme:, heads: package.heads, candidates: by_version.keys)
-        Pick.new(version: rule.pick(by_version.values, scheme), rule:)
+        choice = SelectionRule.choose(requirement: decl.requirement, scheme:, heads: package.heads, candidates: by_version.values)
+        Pick.new(version: choice.version, rule: choice.rule)
+      rescue SelectionRule::NothingDeployedError => e
+        raise NoSatisfyingVersionError, "#{decl.name} `#{decl.requirement}`: #{e.message}"
       end
 
       # Hold the declaration's ask to its channel's contract: a scheme-less

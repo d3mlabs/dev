@@ -193,30 +193,42 @@ class Dev::Deps::ResolverTest < Minitest::Test
     [declaration(name: "ai-flow", integration: :gh, requirement:, source: "d3mlabs/ai-flow")]
   end
 
-  test "a series-shaped requirement resolves through the series head where the universe keeps one: #{requirement.inspect} → #{expected}" do
+  test "a range resolves among the deployed releases: #{requirement.inspect} → #{expected}" do
     Given "tags 1.3.0, 1.4.0, 2.0.0 with v1 → 1.3.0 and v2 → 2.0.0"
     repo = deployed(1, 2)
 
     When "resolving under TagScheme"
     pin = resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask(requirement)).fetch(0)
 
-    Then "one series takes its head; a span of series takes the newest covered head; a bound inside a series takes the greatest tag, and says so beside the heads"
+    Then "a release past its series' head is passed over whatever the range's spelling; an exact ask names its release; the report says which rule chose and what was passed over"
     pin.version == expected
     pin.source == source
     pin.rule.explanation == rule
 
     Where
     requirement   | expected | source  | rule
-    "^1"          | "1.3.0"  | "sha13" | "series head v1 → 1.3.0"
-    ">= 1, < 2"   | "1.3.0"  | "sha13" | "series head v1 → 1.3.0"
-    ">= 1"        | "2.0.0"  | "sha20" | "series head v2 → 2.0.0"
-    ">= 1, < 3"   | "2.0.0"  | "sha20" | "series head v2 → 2.0.0"
-    ">= 1.4"      | "2.0.0"  | "sha20" | "greatest satisfying"
-    ">= 1.4, < 2" | "1.4.0"  | "sha14" | "greatest satisfying"
+    "^1"          | "1.3.0"  | "sha13" | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    ">= 1, < 2"   | "1.3.0"  | "sha13" | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    ">= 1"        | "2.0.0"  | "sha20" | "series head v2 → 2.0.0; 1.4.0 cut, not deployed"
+    ">= 1, < 3"   | "2.0.0"  | "sha20" | "series head v2 → 2.0.0; 1.4.0 cut, not deployed"
+    ">= 1.4"      | "2.0.0"  | "sha20" | "series head v2 → 2.0.0; 1.4.0 cut, not deployed"
+    "^1.2"        | "1.3.0"  | "sha13" | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
     "= 1.4.0"     | "1.4.0"  | "sha14" | "greatest satisfying"
   end
 
-  test "a series the universe keeps no head for resolves to the greatest satisfying version, as on a derived channel" do
+  test "a range only undeployed releases satisfy is refused, naming the declaration, the release and the head" do
+    Given "v1 → 1.3.0 while 1.4.0 is cut"
+    repo = deployed(1, 2)
+
+    When "resolving a range inside series 1 above the head"
+    resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask(">= 1.4, < 2"))
+
+    Then
+    error = raises Dev::Deps::Resolver::NoSatisfyingVersionError
+    error.message == "ai-flow `>=1.4 <2`: 1.4.0 is cut past v1 → 1.3.0 — a range resolves among deployed releases; name it (tag: \"1.4.0\") or wait for its deploy"
+  end
+
+  test "a universe with no heads admits every release; one with heads admits nothing of a series that keeps no pointer" do
     Given "the same tags with no series tag at all, and with v1 only while 2.0.0 is cut but never deployed"
     derived = deployed
     one_deployed = deployed(1)
@@ -226,17 +238,17 @@ class Dev::Deps::ResolverTest < Minitest::Test
     one_series = resolver_for(:gh, one_deployed, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask("^1")).fetch(0)
     spanning = resolver_for(:gh, one_deployed, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask(">= 1")).fetch(0)
 
-    Then "derived: 1.4.0 by the only rule there is, with nothing to report; v1 alone: its head, for the span too — the undeployed 2.0.0 is not a head"
+    Then "derived: 1.4.0 by the only rule there is, with nothing to report; v1 alone: its head, for the span too — the undeployed 2.0.0 is passed over"
     on_derived.version == "1.4.0"
-    on_derived.rule == Dev::Deps::SelectionRule::Greatest.new(beside: [])
+    on_derived.rule == Dev::Deps::SelectionRule::Greatest.new(beside: [], passed_over: [])
     on_derived.rule.explanation.nil?
     one_series.version == "1.3.0"
-    one_series.rule == Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0"))
+    one_series.rule == Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0"), passed_over: ["1.4.0"])
     spanning.version == "1.3.0"
-    spanning.rule == Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0"))
+    spanning.rule == Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0"), passed_over: ["1.4.0", "2.0.0"])
   end
 
-  test "a head that is not a candidate does not apply: the rule falls back to the greatest satisfying version" do
+  test "a head at a pre-release is the series' deployed state: a range that excludes it has nothing deployed to take" do
     Given "v1 pointing at a pre-release below the series floor, so ^1 does not admit it"
     repo = StubRepository.new(
       universes: { "ai-flow" => [version("1.0.0-rc.1"), version("1.0.0"), version("1.1.0")] },
@@ -244,11 +256,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
     )
 
     When "resolving ^1"
-    pin = resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask("^1")).fetch(0)
+    resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(gh_ask("^1"))
 
     Then
-    pin.version == "1.1.0"
-    pin.rule == Dev::Deps::SelectionRule::Greatest.new(beside: [head(1, "1.0.0-rc.1")])
+    error = raises Dev::Deps::Resolver::NoSatisfyingVersionError
+    error.message.start_with?("ai-flow `^1`: 1.0.0, 1.1.0 are cut past v1 → 1.0.0-rc.1")
   end
 
   test "an addressed declaration has no rule: the author chose" do

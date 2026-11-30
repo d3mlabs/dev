@@ -11,6 +11,9 @@ require "dev/lifecycle/series"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::SelectionRuleTest < Minitest::Test
+  Head = Dev::Deps::SelectionRule::Head
+  Greatest = Dev::Deps::SelectionRule::Greatest
+
   def head(major, version)
     Dev::Deps::SeriesHead.new(series: Dev::Lifecycle::Series.new(major), version:)
   end
@@ -19,85 +22,155 @@ class Dev::Deps::SelectionRuleTest < Minitest::Test
     Dev::Deps::PackageVersion.new(version: string, source: string)
   end
 
-  def rule_for(requirement, heads:, candidates:, scheme: Dev::Deps::TagScheme.new)
-    Dev::Deps::SelectionRule.for(
-      requirement: Dev::Deps::Requirement.parse(requirement),
-      scheme:,
-      heads:,
-      candidates: candidates.map(&:version),
-    )
+  # The tags a requirement admits out of a universe, as the Resolver hands them over.
+  def candidates(requirement, universe)
+    parsed = Dev::Deps::Requirement.parse(requirement)
+    universe.map { |v| version(v) }.select { |v| Dev::Deps::TagScheme.new.satisfies?(v, parsed) }
   end
 
-  test "the rule for #{requirement.inspect} against a universe with heads is #{said}" do
-    Given "tags 1.3.0, 1.4.0, 2.0.0 with v1 rolled back to 1.3.0 and v2 at 2.0.0; the candidates are the tags the requirement admits"
+  def rule_for(requirement, heads:, universe: %w[1.3.0 1.4.0 2.0.0], scheme: Dev::Deps::TagScheme.new)
+    Dev::Deps::SelectionRule.choose(requirement: Dev::Deps::Requirement.parse(requirement), scheme:, heads:, candidates: candidates(requirement, universe))
+  end
+
+  test "#{requirement.inspect} on a universe with heads resolves among the deployed releases: #{picked}" do
+    Given "tags 1.3.0, 1.4.0, 2.0.0 with v1 rolled back to 1.3.0 and v2 at 2.0.0"
     heads = [head(1, "1.3.0"), head(2, "2.0.0")]
-    parsed = Dev::Deps::Requirement.parse(requirement)
-    candidates = %w[1.3.0 1.4.0 2.0.0].map { |v| version(v) }.select { |v| Dev::Deps::TagScheme.new.satisfies?(v, parsed) }
-    expected = head_major ? Dev::Deps::SelectionRule::Head.new(head: head(head_major, picked)) : Dev::Deps::SelectionRule::Greatest.new(beside: heads)
 
     When
-    rule = rule_for(requirement, heads:, candidates:)
+    choice = rule_for(requirement, heads:)
 
-    Then "a series-shaped ask takes the newest covered head; anything finer takes the greatest, beside the heads it passed over"
-    rule == expected
-    rule.pick(candidates, Dev::Deps::TagScheme.new).version == picked
-    rule.to_s == said
+    Then "a release past its series' head is passed over whatever the range's spelling; the pick is a head when the greatest admitted is one"
+    choice.version.version == picked
+    choice.rule == Head.new(head: head(head_major, picked), passed_over: passed)
+    choice.rule.explanation == said
 
     Where
-    requirement   | head_major | picked  | said
-    "^1"          | 1          | "1.3.0" | "series head v1 → 1.3.0"
-    ">= 1, < 2"   | 1          | "1.3.0" | "series head v1 → 1.3.0"
-    ">= 1"        | 2          | "2.0.0" | "series head v2 → 2.0.0"
-    ">= 1.4"      | nil        | "2.0.0" | "greatest satisfying"
-    ">= 1.4, < 2" | nil        | "1.4.0" | "greatest satisfying"
+    requirement   | head_major | picked  | passed    | said
+    "^1"          | 1          | "1.3.0" | ["1.4.0"] | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    ">= 1, < 2"   | 1          | "1.3.0" | ["1.4.0"] | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    ">= 1"        | 2          | "2.0.0" | ["1.4.0"] | "series head v2 → 2.0.0; 1.4.0 cut, not deployed"
+    "^1.2"        | 1          | "1.3.0" | ["1.4.0"] | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    ">= 1.2, < 2" | 1          | "1.3.0" | ["1.4.0"] | "series head v1 → 1.3.0; 1.4.0 cut, not deployed"
+    "<= 1.3.0"    | 1          | "1.3.0" | []        | "series head v1 → 1.3.0"
   end
 
-  test "a head that is not a candidate does not apply, and the rule says it passed that head over" do
-    Given "v1 pointing at a pre-release ^1 does not admit"
-    heads = [head(1, "1.0.0-rc.1")]
-    candidates = [version("1.0.0"), version("1.1.0")]
+  test "an exact ask names a release and is never gated: #{requirement.inspect} → #{picked}" do
+    Given "v1 rolled back to 1.3.0 while 1.4.0 is cut"
+    heads = [head(1, "1.3.0")]
 
     When
-    rule = rule_for("^1", heads:, candidates:)
+    choice = rule_for(requirement, heads:)
+
+    Then "the author chose; the rule is the greatest of the one candidate, beside the heads"
+    choice.version.version == picked
+    choice.rule == Greatest.new(beside: heads, passed_over: [])
+    choice.rule.explanation == "greatest satisfying"
+
+    Where
+    requirement | picked
+    "1.4.0"     | "1.4.0"
+    "= 1.4.0"   | "1.4.0"
+  end
+
+  test "a range nothing deployed satisfies is refused, naming the release passed over, the head, and the one spelling that names it" do
+    Given "v1 at 1.3.0 while 1.4.0 is cut; v2 at 2.0.0 while 2.1.0 is cut; 3.0.0 cut with no v3"
+    heads = [head(1, "1.3.0"), head(2, "2.0.0")]
+
+    When
+    rule_for(requirement, heads:, universe: %w[1.3.0 1.4.0 2.0.0 2.1.0 3.0.0])
 
     Then
-    rule == Dev::Deps::SelectionRule::Greatest.new(beside: heads)
-    rule.pick(candidates, Dev::Deps::TagScheme.new).version == "1.1.0"
+    error = raises Dev::Deps::SelectionRule::NothingDeployedError
+    error.message == message
+
+    Where
+    requirement   | message
+    ">= 1.4, < 2" | "1.4.0 is cut past v1 → 1.3.0 — a range resolves among deployed releases; name it (tag: \"1.4.0\") or wait for its deploy"
+    ">= 2.1"      | "2.1.0 is cut past v2 → 2.0.0, 3.0.0 is cut and v3 keeps no pointer — a range resolves among deployed releases; name it (tag: \"3.0.0\") or wait for its deploy"
+    "^3"          | "3.0.0 is cut and v3 keeps no pointer — a range resolves among deployed releases; name it (tag: \"3.0.0\") or wait for its deploy"
   end
 
-  test "the rule accounts for itself only where another rule could have applied" do
-    Given "a universe with heads, and a derived one with none"
-    beside_heads = Dev::Deps::SelectionRule::Greatest.new(beside: [head(1, "1.3.0")])
-    alone = Dev::Deps::SelectionRule::Greatest.new(beside: [])
-    at_head = Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0"))
+  test "a series head at a pre-release is the series' deployed state: the releases after it are not admitted" do
+    Given "v1 pointing at 1.0.0-rc.1, ^1 admitting 1.0.0 and 1.1.0 but not the rc"
+    heads = [head(1, "1.0.0-rc.1")]
 
-    Expect "greatest beside a head is worth saying; greatest as the only rule is not; a head always is"
-    beside_heads.explanation == "greatest satisfying"
-    alone.explanation.nil?
-    at_head.explanation == "series head v1 → 1.3.0"
+    When
+    rule_for("^1", heads:, universe: %w[1.0.0-rc.1 1.0.0 1.1.0])
+
+    Then
+    error = raises Dev::Deps::SelectionRule::NothingDeployedError
+    error.message.start_with?("1.0.0, 1.1.0 are cut past v1 → 1.0.0-rc.1")
   end
 
-  test "a scheme-less channel, or a universe with no heads, resolves by the greatest with nothing to say" do
+  test "below a head the greatest admitted wins, beside the heads it did not reach" do
+    Given "v1 at 1.3.0; the ask stops short of it"
+    heads = [head(1, "1.3.0")]
+
+    When
+    choice = rule_for("< 1.3.0", heads:, universe: %w[1.1.0 1.2.0 1.3.0 1.4.0])
+
+    Then
+    choice.rule == Greatest.new(beside: heads, passed_over: [])
+    choice.version.version == "1.2.0"
+    choice.rule.explanation == "greatest satisfying"
+  end
+
+  test "a head whose version is not a candidate does not name the pick: the greatest admitted does" do
+    Given "v1 at 1.3.0, which the declaration's platform rules out of the candidates"
+    heads = [head(1, "1.3.0")]
+
+    When
+    choice = Dev::Deps::SelectionRule.choose(requirement: Dev::Deps::Requirement.parse("^1"), scheme: Dev::Deps::TagScheme.new, heads:, candidates: [version("1.2.0"), version("1.4.0")])
+
+    Then
+    choice.rule == Greatest.new(beside: heads, passed_over: ["1.4.0"])
+    choice.version.version == "1.2.0"
+    choice.rule.explanation == "greatest satisfying; 1.4.0 cut, not deployed"
+  end
+
+  test "a universe with no heads admits everything: the greatest satisfying, with nothing to say" do
+    When
+    choice = rule_for(">= 1", heads: [])
+
+    Then
+    choice.rule == Greatest.new(beside: [], passed_over: [])
+    choice.version.version == "2.0.0"
+    choice.rule.explanation.nil?
+  end
+
+  test "a tag that is no version belongs to no series and is never gated" do
+    Given "an exact ask for a non-version tag on a repo that keeps heads"
+    heads = [head(1, "1.3.0")]
+
+    When
+    choice = Dev::Deps::SelectionRule.choose(requirement: Dev::Deps::Requirement::Exact.new(version: "toolchain-2"), scheme: Dev::Deps::TagScheme.new, heads:, candidates: [version("toolchain-2")])
+
+    Then
+    choice.version.version == "toolchain-2"
+    choice.rule == Greatest.new(beside: heads, passed_over: [])
+  end
+
+  test "a scheme-less channel resolves by the last listed, as the Resolver always read a scheme-less universe" do
     Given "versions in the order the universe listed them"
     candidates = [version("b"), version("a")]
 
     When "no scheme orders them"
-    rule = Dev::Deps::SelectionRule.for(requirement: Dev::Deps::Requirement.parse(""), scheme: nil, heads: [], candidates: %w[b a])
+    choice = Dev::Deps::SelectionRule.choose(requirement: Dev::Deps::Requirement.parse(""), scheme: nil, heads: [], candidates:)
 
-    Then "the last listed is the greatest, as the Resolver always read a scheme-less universe"
-    rule == Dev::Deps::SelectionRule::Greatest.new(beside: [])
-    rule.pick(candidates, nil).version == "a"
-    rule.explanation.nil?
+    Then
+    choice.rule == Greatest.new(beside: [], passed_over: [])
+    choice.version.version == "a"
+    choice.rule.explanation.nil?
   end
 
   test "rules compare by the rule and its facts" do
     Expect
-    assert_value_semantics Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0")),
-      equal_to: Dev::Deps::SelectionRule::Head.new(head: head(1, "1.3.0")),
-      unequal_to: [Dev::Deps::SelectionRule::Head.new(head: head(1, "1.4.0")), Dev::Deps::SelectionRule::Greatest.new(beside: [])]
-    assert_value_semantics Dev::Deps::SelectionRule::Greatest.new(beside: [head(1, "1.3.0")]),
-      equal_to: Dev::Deps::SelectionRule::Greatest.new(beside: [head(1, "1.3.0")]),
-      unequal_to: [Dev::Deps::SelectionRule::Greatest.new(beside: [])]
+    assert_value_semantics Head.new(head: head(1, "1.3.0"), passed_over: []),
+      equal_to: Head.new(head: head(1, "1.3.0"), passed_over: []),
+      unequal_to: [Head.new(head: head(1, "1.4.0"), passed_over: []), Head.new(head: head(1, "1.3.0"), passed_over: ["1.4.0"]), Greatest.new(beside: [], passed_over: [])]
+    assert_value_semantics Greatest.new(beside: [head(1, "1.3.0")], passed_over: []),
+      equal_to: Greatest.new(beside: [head(1, "1.3.0")], passed_over: []),
+      unequal_to: [Greatest.new(beside: [], passed_over: []), Greatest.new(beside: [head(1, "1.3.0")], passed_over: ["1.4.0"])]
   end
 
   test "a series head names the pointer and what it points at" do
