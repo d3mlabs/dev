@@ -194,6 +194,61 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     "a malformed stamp"       | JSON.generate(DOCUMENT.merge("stamp" => {}))                 | "schema"
   end
 
+  test "a release fact round-trips through <build>-<version>.release.json, named for its build and tag, and is always current" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    fact = Dev::Lifecycle::Manifest::ReleaseFact.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
+      tag: "v1.2.0",
+      archive: Dev::Lifecycle::Manifest::Release::Archive.new(
+        build: build("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
+        sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
+      ),
+    )
+
+    When
+    fact.write(dir)
+    read = Dev::Lifecycle::Manifest::ReleaseFact.read(dir / fact.file_name, targets: all_targets)
+    document = JSON.parse((dir / "cellbound-3d-win64-release-1.2.0.release.json").read)
+
+    Then
+    fact.file_name == "cellbound-3d-win64-release-1.2.0.release.json"
+    Dev::Lifecycle::Manifest::ReleaseFact.file_name_for(build("cellbound-3d-win64-release"), Dev::Lifecycle::ReleaseTag.new("1.2.0")) == fact.file_name
+    read == fact
+    read.tag == "v1.2.0"
+    read.archive.build == build("cellbound-3d-win64-release")
+    read.current?(CLEAN)
+    read.current?(Dev::Lifecycle::GitState.new(sha: "other", dirty: true))
+    document == {
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0",
+      "archive" => { "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip", "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b" },
+    }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a release fact whose archive is not an object is malformed" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    path = dir / "rspock-1.2.0.release.json"
+    path.write(JSON.generate(
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "archive" => "rspock-1.2.0.gem",
+    ))
+
+    When
+    Dev::Lifecycle::Manifest::ReleaseFact.read(path, targets: all_targets)
+
+    Then
+    error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
+    error.message.include?("archive: expected an object")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a release manifest whose archives are not a list is malformed" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))
