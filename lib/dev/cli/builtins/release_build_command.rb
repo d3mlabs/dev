@@ -13,14 +13,17 @@ module Dev
   module Cli
     module Builtins
       # `dev release <version> <build>`: one build of a release, at its tag
-      # — the unit `dev release <version>` runs per release build, and what
-      # an operator types to redo one build after fixing its host, or to
-      # put a build packaged by hand onto the release. The verb follows the
-      # data: it dispatches by the build's placement exactly as `package`
-      # does (on this machine, in the container, on a runner), and on that
-      # host it implies `package` the way `package` implies `build` —
-      # make-like, so a build whose artifact is current at the tag is not
-      # rebuilt — then puts the artifact on the release from there
+      # — the unit `dev release <version>` runs per release build, and the
+      # repair step inside an unfinished cut: an operator releases the one
+      # build whose host failed from another (`--runner <label>`, or
+      # natively), then runs the cut again, which finds it on and finishes.
+      # The unit never creates the release and never publishes it; a
+      # published release is never revised, the next version follows it.
+      # The verb follows the data: it dispatches by the build's placement
+      # exactly as `package` does (on this machine, in the container, on a
+      # runner), and on that host it implies `package` the way `package`
+      # implies `build` — make-like, so a build whose artifact is current
+      # at the tag is not rebuilt — then puts the artifact on the release from there
       # (Lifecycle::ReleaseUpload: the assets gathered in that host's
       # `.releases/<tag>/`, uploaded, the build's fact recorded). Nothing
       # crosses back but the fact; a unit whose fact already names its

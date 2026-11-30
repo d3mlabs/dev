@@ -60,10 +60,14 @@ module Dev
       # the draft, one step each under a `Cutting` frame, then the unit per
       # release build in its own step — the project's builders and
       # packagers run inside it, so a failure there leaves the tag pushed
-      # and the draft for the retry to resume; a retry runs every unit
-      # again, and a unit whose work is done is a probe (its artifact
-      # current, its fact on the forge). This command keeps no state: what
-      # is done is read from the forge, the source a first run reads.
+      # and the draft for the retry to resume. A retry finds the release
+      # and reads each build's fact before dispatching anything: a build
+      # already on at the tag's commit is noted and its unit not run — so
+      # a build an operator released onto another host by hand
+      # (`dev release <version> <build> --runner <label>`, the placed host
+      # being down) is not sent back to the host that failed. This command
+      # keeps no state: what is done is read from the forge, the source a
+      # first run reads.
       # `after`, under a `Publishing` frame, reads every build's fact back
       # (ReleaseFacts) and checks each is on, its asset among the
       # release's, its build id from a clean tree at the tag's commit —
@@ -142,12 +146,25 @@ module Dev
           sig { returns(T.nilable(Lifecycle::GithubReleases::Found)) }
           attr_accessor :release
 
+          # @return [Hash{Lifecycle::Build => Lifecycle::Manifest::Release::Archive}]
+          #   the builds the seam found already on the release at the tag's
+          #   commit, with their entries: their units were not run
+          sig { returns(T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive]) }
+          attr_accessor :done
+
+          # @return [Boolean] whether the seam created the release this run
+          #   — a release that carries nothing yet
+          sig { returns(T::Boolean) }
+          attr_accessor :created
+
           sig { params(tag: Lifecycle::ReleaseTag, plan: Lifecycle::ReleaseCut::Plan, builds: T::Array[Lifecycle::Build]).void }
           def initialize(tag:, plan:, builds:)
             @tag = tag
             @plan = plan
             @builds = builds
             @release = T.let(nil, T.nilable(Lifecycle::GithubReleases::Found))
+            @done = T.let({}, T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive])
+            @created = T.let(false, T::Boolean)
           end
 
           # @return [Lifecycle::GithubReleases::Found]
@@ -267,9 +284,17 @@ module Dev
             ui.spin("Pushing #{plan.branch} + tag #{plan.tag} to #{Lifecycle::ReleaseCut::REMOTE}") { @cut.push!(plan) }
             # The draft precedes the units: each lands on it.
             env.release = find_or_create(env, ui:)
+            env.done = already_released(env, ui:)
             # The unit spawns the builder with the terminal (its output,
             # its progress bars): a step, never a spin.
-            env.builds.each { |build| ui.step("Releasing #{build} onto #{plan.tag}") { release_build(build, tag: env.tag, context:) } }
+            env.builds.each do |build|
+              entry = env.done[build]
+              if entry
+                ui.note("{{v}} #{build} already on #{plan.tag} (#{entry.build_id}) — not dispatched")
+              else
+                ui.step("Releasing #{build} onto #{plan.tag}") { release_build(build, tag: env.tag, context:) }
+              end
+            end
           end
         end
 
@@ -399,7 +424,31 @@ module Dev
           page = ui.spin("Creating GitHub release #{env.tag}") do
             @releases.create(env.tag, title: env.tag.name, notes: env.plan.notes)
           end
+          env.created = true
           Lifecycle::GithubReleases::Found.new(url: page, draft: true)
+        end
+
+        # The builds whose unit's work is on the release the seam found:
+        # a fact on, its asset among the release's, its build id from a
+        # clean tree at the tag's commit — the check `after` makes, made
+        # first so those units are not dispatched again. A release the
+        # seam just created carries nothing, and is not asked.
+        #
+        # @param env [ReleaseEnv]
+        # @param ui [Ui]
+        # @return [Hash{Lifecycle::Build => Lifecycle::Manifest::Release::Archive}]
+        sig { params(env: ReleaseEnv, ui: Ui).returns(T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive]) }
+        def already_released(env, ui:)
+          return {} if env.created
+
+          at_tag = Lifecycle::GitState.new(sha: @cut.sha(env.tag)[0, Lifecycle::GitState::SHORT_SHA_LENGTH], dirty: false)
+          ui.spin("Reading each build's fact from #{env.tag}'s release") do
+            assets = @releases.asset_names(env.tag)
+            env.builds.filter_map do |build|
+              entry = @facts.read(env.tag, build)&.archive
+              [build, entry] if entry && assets.include?(entry.name) && entry.build_id.from?(at_tag)
+            end.to_h
+          end
         end
 
         # `--yes`, or the terminal's answer. No terminal is a refusal: a
@@ -439,7 +488,8 @@ module Dev
         # Every release build's entry, from its fact on the release, in
         # release order, each checked as the local store check once was:
         # the fact is on, its asset is on the release, and its build id was
-        # stamped from a clean tree at the tag's commit.
+        # stamped from a clean tree at the tag's commit. A build the seam
+        # found already on was read there, and is not read again.
         #
         # @param env [ReleaseEnv]
         # @param sha [String] the tag's commit
@@ -451,7 +501,7 @@ module Dev
           assets = @releases.asset_names(env.tag)
           at_tag = Lifecycle::GitState.new(sha: sha[0, Lifecycle::GitState::SHORT_SHA_LENGTH], dirty: false)
           env.builds.map do |build|
-            entry = @facts.read(env.tag, build)&.archive
+            entry = env.done[build] || @facts.read(env.tag, build)&.archive
             if entry.nil? || !assets.include?(entry.name)
               raise NotReleasedError,
                 "#{build} is not on #{env.tag}'s release after its unit ran — " \

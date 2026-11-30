@@ -464,14 +464,23 @@ it, and `deploy gh` refuses it. Enabling the setting freezes the releases
 cut from then on; one already cut stays mutable.
 
 A run that fails after the tag is pushed leaves the release uncreated or
-a draft; running it again resumes at the push, creates the draft if
-missing, runs every build's unit again and publishes. The cut keeps no
-record of its own between runs: a unit whose work is done is a probe —
-its artifact current at the tag, so not rebuilt; its fact on the forge
-naming that build id, so nothing uploaded. A release found already
-published takes the assets only where the repository still allows it:
-on one with immutable releases the list froze at publish, and the run
-fails naming the one remedy — release the next version.
+a draft; running it again finishes it: the run resumes at the push,
+creates the draft if missing, reads each build's fact from the release
+before dispatching anything, runs the unit of each build not yet on,
+and publishes. The cut keeps no record of its own between runs; the
+release is the record. A build whose fact is on, its asset among the
+release's and its build id from a clean tree at the tag's commit, is
+done whoever put it there: the cut notes it as `already on` and does not
+send its unit anywhere — so a build released by hand from another host
+(below) is not sent back to the host that failed. A release found
+already published takes the assets only where the repository still
+allows it: on one with immutable releases the list froze at publish,
+and the run fails naming the one remedy — release the next version.
+
+Publishing commits the release. Nothing dev offers revises one after
+that — not a rebuilt asset, not a unit run again; a release found wrong
+once published is superseded by the next version, which is the forge's
+rule under immutable releases and dev's rule everywhere.
 
 ### One build
 
@@ -479,10 +488,17 @@ fails naming the one remedy — release the next version.
 dev release <version> <build> [--runner L | --container]
 ```
 
-The unit the cut runs per release build, and what an operator runs to
-redo one build after fixing its host, or to put a build onto a release
-by hand. It dispatches by the build's placement exactly as `package`
-does — the flags are `package`'s dispatch flags — and on that host:
+The unit the cut runs per release build, and the repair step inside an
+unfinished cut: when one build's unit failed and its host is not coming
+back soon, the operator releases that build from a host the placement
+would not pick — `--runner <label>` to another pool, or natively on a
+machine that can build it — and then runs `dev release <version>`
+again, which finds the build on and finishes the cut. The unit never
+creates the release and never publishes it: the draft is the cut's to
+create, from the pushed tag, and publishing is the cut's last step,
+after every build's fact is checked. It dispatches by the build's
+placement exactly as `package` does — the flags are `package`'s
+dispatch flags — and on that host:
 
 1. Before anything is built, the host refuses a build `release.targets`
    does not name, a dirty tree, a `VERSION` (when the project keeps one)
@@ -925,7 +941,7 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | `deploy --release V` | the above for every channel | stops at the first channel that refuses; name the channels to ship the rest |
 | `deploy status` | a channel; a repo `gh` reaches | the forge's refusal is the command's error |
 | `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; releases each build at the tag from the host that packaged, so staleness cannot arise and no store is a waypoint; a build whose fact is not on the release at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
-| `release <version> <build>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
+| `release <version> <build>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; never creates the release, never publishes; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
 
 ## Where a verb runs
 

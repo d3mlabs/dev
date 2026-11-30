@@ -178,7 +178,7 @@ Each builtin runs in one of three scopes:
 | `dev deploy --release <version> [--dry-run]` | Ship a release to every channel. |
 | `dev deploy status [--release <version>]` | What each channel carries. |
 | `dev release [<version>\|major\|minor\|patch] [--yes]` | Tag, push, release each build at the tag from the host that packages it, publish the GitHub release. |
-| `dev release <version> <build> [--runner L \| --container]` | One build of a release: package it where it is placed and put it on the GitHub release from there. |
+| `dev release <version> <build> [--runner L \| --container]` | One build of an unfinished release: package it where it is placed and put it on the GitHub release from there. Never creates or publishes the release; `dev release <version>` run again finishes it. |
 | `dev cd <query>` | Jump to a checkout by fuzzy name. |
 | `dev clone <repo> [--path]` | Clone into the canonical path and land there. |
 | `dev config list\|get <key>\|set <key> <value>` | Settings. |

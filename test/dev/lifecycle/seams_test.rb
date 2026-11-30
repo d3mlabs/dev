@@ -323,11 +323,12 @@ class LifecycleSeamsTest < Minitest::Test
     When
     dev("release", "1.2.0", "--yes")
 
-    Then "HEAD is the one cut; no builder ran again (current at the tag); the release found by the cut and by each unit, the assets uploaded with --clobber, nothing to publish"
+    Then "HEAD is the one cut; no builder ran again (current at the tag); the release found by the cut, no fact on it, every unit run and finding it, the assets uploaded with --clobber, nothing to publish"
     head == tagged
     git("log", "--format=%s").lines.map(&:strip) == ["Bump version to 1.2.0", "one"]
     builder_runs.size == 4
-    forge_log == ["find", *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
+    forge_log == ["find", "assets", *RELEASE_BUILDS.map { "assets" },
+                  *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
                   "assets", *RELEASE_BUILDS.flat_map { ["assets", "download"] }, "upload release.json", "facts"]
     @gh.calls.select { |call| call.argv.first(2) == ["release", "upload"] }.all? { |call| call.argv.last == "--clobber" }
     @out.string.include?("Resuming #{TAG}\n")

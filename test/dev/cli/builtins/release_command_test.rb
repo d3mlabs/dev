@@ -275,15 +275,19 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   # One unit as it leaves the forge: the release found (the guard), no
   # fact of its own yet, the archive uploaded, the fact recorded.
   UNIT = ["find", "assets", "upload %s-1.2.0.zip", "upload %s-1.2.0.release.json"].freeze
-  # A unit whose work is on the forge already: its fact read back and
-  # found to name this very artifact, its assets on — nothing uploaded.
-  DONE_UNIT = ["find", "assets", "download", "assets"].freeze
   # The publish: the release's assets, each build's fact read back,
   # release.json composed and uploaded, the draft published, the facts read.
   PUBLISH = ["assets", "assets", "download", "assets", "download", "upload release.json", "publish", "facts"].freeze
+  # A retry's read before any dispatch: the release's assets, then each
+  # build's fact — read back when on, its absence seen in the listing.
+  FOUND_FIRST_ON = ["find", "assets", "assets", "download", "assets"].freeze
+  FOUND_NONE_ON = ["find", "assets", "assets", "assets"].freeze
+  # The publish after a retry that found the first build on: its entry
+  # carried from that read, only the second's read back.
+  PUBLISH_SECOND_READ = ["assets", "assets", "download", "upload release.json", "publish", "facts"].freeze
 
-  def unit_log(build, done: false)
-    (done ? DONE_UNIT : UNIT).map { |step| format(step, build) }
+  def unit_log(build)
+    UNIT.map { |step| format(step, build) }
   end
 
   def release_on_forge(tag)
@@ -440,7 +444,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.string.include?("✓ v1.2.0 released! (#{tagged[0, 12]}, from main) → #{URL}\n")
   end
 
-  test "a retry that finds the draft a failed run left releases onto it — the build already on is a probe: not rebuilt, nothing uploaded again — and publishes it (dev#679)" do
+  test "a retry that finds the draft a failed run left releases onto it — the build already on is read, not dispatched: not rebuilt, nothing uploaded again — and publishes it (dev#679)" do
     Given "a first run that drafted and released the first build, then lost the forge before the second"
     forge_has_no_release
     forge_creates
@@ -456,26 +460,27 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.truncate(0)
     @out.rewind
     @gh.calls.clear
-    forge_has_release(draft: true, times: 3)
+    forge_has_release(draft: true, times: 2)
     forge_publishes
     forge_reports("v1.2.0")
 
     When
     execute(command, "1.2.0")
 
-    Then "found; the first unit reads its fact and uploads nothing, the second releases; release.json composed, published"
+    Then "found; the first build's fact read and its unit not dispatched, the second's unit releases; release.json composed, published"
     runs_before == ["cellbound-3d"]
     on_before == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip"]
     build_runs == ["cellbound-3d", "cellbound-3d-server"]
-    forge_log == ["find", *unit_log("cellbound-3d-linux64-release", done: true), *unit_log("cellbound-3d-server-linux64"), *PUBLISH]
+    forge_log == [*FOUND_FIRST_ON, *unit_log("cellbound-3d-server-linux64"), *PUBLISH_SECOND_READ]
     release_on_forge("v1.2.0").archives.map(&:build) == release_builds.builds
-    # the probe left this host's .releases/v1.2.0/ alone: its link is still the bytes the forge holds, as
-    # release.json records them, not the archive `package` re-wrote in the slot
+    # not dispatched, so not packaged again: this host's .releases/v1.2.0/ link is still the bytes the
+    # forge holds, as release.json records them
     released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")) / "cellbound-3d-linux64-release-1.2.0.zip"
     released.binread == @gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")
     Digest::SHA256.file(released.to_s).hexdigest == release_on_forge("v1.2.0").archives.first.sha256
     @out.string.include?("✓ GitHub release v1.2.0 exists as a draft — releasing onto it and publishing\n")
-    @out.string.include?("cellbound-3d-linux64-release-1.2.0.zip already on v1.2.0's release (1.2.0+#{short_head})\n")
+    @out.string.include?("✓ cellbound-3d-linux64-release already on v1.2.0 (1.2.0+#{short_head}) — not dispatched\n")
+    !@out.string.include?("Releasing cellbound-3d-linux64-release onto")
     @out.string.include?("✓ v1.2.0 released!")
   end
 
@@ -497,8 +502,8 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     When
     execute(command, "1.2.0")
 
-    Then "the publish's protocol minus the publish"
-    forge_log.first(2) == ["find", "find"]
+    Then "found, no fact on, every unit run: the publish's protocol minus the publish"
+    forge_log.first(4) == FOUND_NONE_ON
     forge_log.last(3) == ["download", "upload release.json", "facts"]
     gh_call("edit").nil?
     @out.string.include?("✓ GitHub release v1.2.0 exists — releasing onto it\n")

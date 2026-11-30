@@ -30,8 +30,10 @@ Nothing is deployed.
 
 A run that failed after the tag was pushed is finished by running it
 again: a tag already on `HEAD` resumes at the push, the draft is created
-only if missing, and each target's unit runs again — one already on the
-draft is a probe, one a half-done run left off is released.
+only if missing, a target already on the draft at the tag's commit is
+not dispatched again, and one a half-done run left off is released.
+Once published, a release is not revised; a wrong one is followed by
+the next version.
 
 `dev deploy brew --release <version>` clones the tap into a scratch under
 the data root, rewrites each formula's `url` and `sha256` from
