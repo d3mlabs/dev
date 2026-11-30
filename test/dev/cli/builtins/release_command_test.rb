@@ -6,6 +6,7 @@ require "dev/cli/build_dispatcher"
 require "dev/cli/build_listing"
 require "dev/cli/build_selector"
 require "dev/cli/builtins/package_command"
+require "dev/cli/builtins/release_build_command"
 require "dev/cli/builtins/release_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -32,10 +33,10 @@ require "tmpdir"
 # The verb end to end through the LifecycleExecutor: a real checkout with
 # a bare origin (the cut pushes to it), a real build script, a real store
 # in a temp data root and dev's own packagers under a real PackageCommand,
-# run per build with `--attach`. The forge is the one boundary scripted —
-# a ReleaseForgeGh that keeps what each attach uploads and lists it back,
-# since the release reads its own facts from the forge, not from the
-# store.
+# run per build by a real ReleaseBuildCommand (the unit). The forge is the
+# one boundary scripted — a ReleaseForgeGh that keeps what each unit
+# uploads and lists it back, since the cut reads each build's fact from
+# the forge, not from the store.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   include SorbetHelper
@@ -53,9 +54,9 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     end
   end
 
-  # Stands in for `package --attach` run elsewhere: instead of packaging,
-  # it leaves on the forge whatever the test says a host left — nothing,
-  # a stale entry — so the release's read-back is exercised on its own.
+  # Stands in for the unit run elsewhere: instead of packaging, it leaves
+  # on the forge whatever the test says a host left — nothing, a stale
+  # fact — so the cut's read-back is exercised on its own.
   class LeavingExecutor < Dev::Cli::LifecycleExecutor
     def initialize(&leave)
       super()
@@ -182,22 +183,31 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     Dev::Lifecycle::GithubReleases.new(gh: @gh)
   end
 
-  def ledger
-    Dev::Lifecycle::ReleaseLedger.new(releases:, targets:, store:, clock: -> { NOW })
+  def facts
+    Dev::Lifecycle::ReleaseFacts.new(releases:, targets:, store:, clock: -> { NOW })
+  end
+
+  def selector
+    Dev::Cli::BuildSelector.new(targets: targets)
   end
 
   def package
     Dev::Cli::Builtins::PackageCommand.new(
-      selector: Dev::Cli::BuildSelector.new(targets: targets), dispatcher: dispatcher, listing: listing,
-      ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, clock: -> { NOW }, out: @out,
-      attachment: Dev::Lifecycle::ReleaseAttachment.new(releases:, ledger:, store:),
+      selector:, dispatcher:, listing:, ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, clock: -> { NOW }, out: @out,
+    )
+  end
+
+  def unit(release: release_builds)
+    Dev::Cli::Builtins::ReleaseBuildCommand.new(
+      release:, selector:, dispatcher:, package:, store:, out: @out,
+      upload: Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store:),
     )
   end
 
   def command(release: release_builds, designates_latest: true, executor: Dev::Cli::LifecycleExecutor.new)
     Dev::Cli::Builtins::ReleaseCommand.new(
-      release:, cut: Dev::Lifecycle::ReleaseCut.new(git: Dev::Lifecycle::Git.new(root: @project)), package:,
-      releases:, ledger:, listing:, designates_latest:, executor:,
+      release:, cut: Dev::Lifecycle::ReleaseCut.new(git: Dev::Lifecycle::Git.new(root: @project)), unit: unit(release:),
+      releases:, facts:, listing:, designates_latest:, executor:,
     )
   end
 
@@ -225,7 +235,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
   # The forge holds a release for the tag: a draft a failed run left, or
   # one already published. Answered once per asker: the cut's own lookup,
-  # then each `package --attach`'s guard.
+  # then each unit's guard.
   def forge_has_release(draft:, times: 1)
     times.times { @gh.answers(["release", "view"], with: { "url" => URL, "isDraft" => draft }) }
   end
@@ -237,7 +247,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   # A fresh cut's forge: no release, a draft created, each of the two
-  # release builds attaching to it, the publish, the facts.
+  # release builds' units finding it, the publish, the facts.
   def forge_for_fresh_cut(tag = "v1.2.0", immutable: true)
     forge_has_no_release
     forge_creates
@@ -262,26 +272,33 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     end
   end
 
-  # One attach as `package --attach` leaves it: the archive uploaded, the entry recorded.
-  ATTACH = ["upload %s", "assets", "download", "upload release.json"].freeze
-  # The first attach finds no release.json to read back.
-  FIRST_ATTACH = ["upload %s", "assets", "upload release.json"].freeze
-  # The publish: the ledger read back, completed, the draft published, the facts read.
-  PUBLISH = ["assets", "download", "assets", "upload release.json", "publish", "facts"].freeze
+  # One unit as it leaves the forge: the release found (the guard), no
+  # fact of its own yet, the archive uploaded, the fact recorded.
+  UNIT = ["find", "assets", "upload %s-1.2.0.zip", "upload %s-1.2.0.release.json"].freeze
+  # A unit whose work is on the forge already: its fact read back and
+  # found to name this very artifact, its assets on — nothing uploaded.
+  DONE_UNIT = ["find", "assets", "download", "assets"].freeze
+  # The publish: the release's assets, each build's fact read back,
+  # release.json composed and uploaded, the draft published, the facts read.
+  PUBLISH = ["assets", "assets", "download", "assets", "download", "upload release.json", "publish", "facts"].freeze
 
-  def attach_log(archive, first: false)
-    (first ? FIRST_ATTACH : ATTACH).map { |step| format(step, archive) }
+  def unit_log(build, done: false)
+    (done ? DONE_UNIT : UNIT).map { |step| format(step, build) }
   end
 
-  def ledger_on_forge(tag)
+  def release_on_forge(tag)
     Dev::Lifecycle::Manifest::Release.from_json_hash(JSON.parse(@gh.attached(tag).fetch("release.json")), targets:)
+  end
+
+  def fact_on_forge(tag, build)
+    Dev::Lifecycle::Manifest::ReleaseFact.from_json_hash(JSON.parse(@gh.attached(tag).fetch("#{build}-#{tag.delete_prefix("v")}.release.json")), targets:)
   end
 
   def gh_call(verb)
     @gh.calls.find { |call| call.argv.first(2) == ["release", verb] }
   end
 
-  test "a fresh cut: bumps VERSION, tags, pushes, drafts the release, packages each release build at the tag and attaches it from there, publishes" do
+  test "a fresh cut: bumps VERSION, tags, pushes, drafts the release, runs the unit per release build — packaged at the tag, uploaded from there — and publishes from their facts" do
     Given
     forge_for_fresh_cut
     base = head
@@ -300,26 +317,29 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     store.artifact(build("cellbound-3d-linux64-release")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
     store.artifact(build("cellbound-3d-server-linux64")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
 
-    # the forge: asked for the release, given a draft with the notes; then each attach — the guard's lookup,
-    # the archive, the ledger read and recorded; then the publish, the ledger completed before the draft
-    # is published so the asset list a repository with immutable releases freezes is the complete one (dev#679)
-    forge_log == ["find", "create", "find", *attach_log("cellbound-3d-linux64-release-1.2.0.zip", first: true),
-                  "find", *attach_log("cellbound-3d-server-linux64-1.2.0.zip"), *PUBLISH]
+    # the forge: asked for the release, given a draft with the notes; then each unit — the guard's lookup,
+    # its fact looked for, the archive and the fact uploaded; then the publish, release.json composed from
+    # the facts before the draft is published so the asset list a repository with immutable releases
+    # freezes is the complete one (dev#679)
+    forge_log == ["find", "create", *unit_log("cellbound-3d-linux64-release"), *unit_log("cellbound-3d-server-linux64"), *PUBLISH]
     gh_call("create").argv.include?("--verify-tag")
     gh_call("create").argv.include?("--draft")
     gh_call("create").stdin == "Release v1.2.0."
     gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false"]
     gh_call("upload").argv.last == "--clobber"
 
-    # the release's assets are the store's bytes; release.json names the tag, its commit and each archive with its build id
-    @gh.attached("v1.2.0").keys.sort == ["cellbound-3d-linux64-release-1.2.0.zip", "cellbound-3d-server-linux64-1.2.0.zip", "release.json"]
+    # the release's assets are the store's bytes, each build's fact beside its archive; release.json names the
+    # tag, its commit and each archive with its build id, as the facts said
+    @gh.attached("v1.2.0").keys.sort == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip",
+                                         "cellbound-3d-server-linux64-1.2.0.release.json", "cellbound-3d-server-linux64-1.2.0.zip", "release.json"]
     @gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip") == store.artifact(build("cellbound-3d-linux64-release")).archive.binread
-    manifest = ledger_on_forge("v1.2.0")
+    manifest = release_on_forge("v1.2.0")
+    fact_on_forge("v1.2.0", "cellbound-3d-linux64-release").archive.to_json_hash == manifest.archives.first.to_json_hash
+    fact_on_forge("v1.2.0", "cellbound-3d-server-linux64").tag == "v1.2.0"
     # every build packaged here, so the store's .releases/v1.2.0/ holds the release as the forge does (dev#751): the
-    # archives hard-linked to the slots' (one inode), the final release.json beside them
+    # archives hard-linked to the slots' (one inode), the facts and the final release.json beside them
     released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
-    released.children.map { |file| file.basename.to_s }.sort ==
-      ["cellbound-3d-linux64-release-1.2.0.zip", "cellbound-3d-server-linux64-1.2.0.zip", "release.json"]
+    released.children.map { |file| file.basename.to_s }.sort == @gh.attached("v1.2.0").keys.sort
     (released / "cellbound-3d-linux64-release-1.2.0.zip").stat.ino == store.artifact(build("cellbound-3d-linux64-release")).archive.stat.ino
     Dev::Lifecycle::Manifest::Release.read(released, targets: targets) == manifest
     manifest.tag == "v1.2.0"
@@ -342,15 +362,15 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
         2. Tag v1.2.0
         3. Push main + tag v1.2.0 to origin
         4. Create GitHub release v1.2.0 as a draft
-        5. Package cellbound-3d-linux64-release, cellbound-3d-server-linux64 at the tag and attach, each from the host that packages it
+        5. Release cellbound-3d-linux64-release, cellbound-3d-server-linux64 at the tag, each from the host that packages it
         6. Publish GitHub release v1.2.0 with release.json
     OUT
     @out.string.include?("Cutting v1.2.0\n✓ Bumping VERSION 1.1.0 → 1.2.0\n✓ Tagging v1.2.0\n✓ Pushing main + tag v1.2.0 to origin\n" \
-      "✓ Creating GitHub release v1.2.0\nPackaging cellbound-3d-linux64-release and attaching to v1.2.0\npackaged cellbound-3d-linux64-release → ")
-    @out.string.include?("attached cellbound-3d-linux64-release-1.2.0.zip to v1.2.0's release (1.2.0+#{short_head})\n" \
-      "✓ Packaging cellbound-3d-linux64-release and attaching to v1.2.0\nPackaging cellbound-3d-server-linux64 and attaching to v1.2.0\n")
-    @out.string.include?("✓ Packaging cellbound-3d-server-linux64 and attaching to v1.2.0\nPublishing v1.2.0\n" \
-      "✓ Reading release.json from v1.2.0's release\n✓ Writing release.json\n✓ Publishing GitHub release v1.2.0\n")
+      "✓ Creating GitHub release v1.2.0\nReleasing cellbound-3d-linux64-release onto v1.2.0\npackaged cellbound-3d-linux64-release → ")
+    @out.string.include?("released cellbound-3d-linux64-release-1.2.0.zip → v1.2.0's release (1.2.0+#{short_head})\n" \
+      "✓ Releasing cellbound-3d-linux64-release onto v1.2.0\nReleasing cellbound-3d-server-linux64 onto v1.2.0\n")
+    @out.string.include?("✓ Releasing cellbound-3d-server-linux64 onto v1.2.0\nPublishing v1.2.0\n" \
+      "✓ Reading each build's fact from v1.2.0's release\n✓ Writing release.json\n✓ Publishing GitHub release v1.2.0\n")
     @out.string.lines.last(4).join == <<~OUT
       ✓ v1.2.0 released! (#{short_head}, from main) → #{URL}
         cellbound-3d-linux64-release-1.2.0.zip (1.2.0+#{short_head})
@@ -407,7 +427,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     When
     execute(command, "1.2.0")
 
-    Then "HEAD is the one cut; the builds packaged at it now; the draft created, attached to, published"
+    Then "HEAD is the one cut; the builds packaged at it now; the draft created, released onto, published"
     runs_before.empty?
     head == tagged
     git("log", "--oneline").lines.size == 2
@@ -420,8 +440,8 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.string.include?("✓ v1.2.0 released! (#{tagged[0, 12]}, from main) → #{URL}\n")
   end
 
-  test "a retry that finds the draft a failed run left attaches to it — the build already attached is not rebuilt, its upload clobbered — and publishes it (dev#679)" do
-    Given "a first run that drafted and attached the first build, then lost the forge before the second"
+  test "a retry that finds the draft a failed run left releases onto it — the build already on is a probe: not rebuilt, nothing uploaded again — and publishes it (dev#679)" do
+    Given "a first run that drafted and released the first build, then lost the forge before the second"
     forge_has_no_release
     forge_creates
     forge_has_release(draft: true)
@@ -432,7 +452,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
       nil
     end
     runs_before = build_runs
-    attached_before = @gh.attached("v1.2.0").keys.sort
+    on_before = @gh.attached("v1.2.0").keys.sort
     @out.truncate(0)
     @out.rewind
     @gh.calls.clear
@@ -443,18 +463,23 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     When
     execute(command, "1.2.0")
 
-    Then "found, each build attached (the first current at the tag, so not rebuilt), the ledger complete, published"
+    Then "found; the first unit reads its fact and uploads nothing, the second releases; release.json composed, published"
     runs_before == ["cellbound-3d"]
-    attached_before == ["cellbound-3d-linux64-release-1.2.0.zip", "release.json"]
+    on_before == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip"]
     build_runs == ["cellbound-3d", "cellbound-3d-server"]
-    forge_log == ["find", "find", *attach_log("cellbound-3d-linux64-release-1.2.0.zip"),
-                  "find", *attach_log("cellbound-3d-server-linux64-1.2.0.zip"), *PUBLISH]
-    ledger_on_forge("v1.2.0").archives.map(&:build) == release_builds.builds
-    @out.string.include?("✓ GitHub release v1.2.0 exists as a draft — attaching to it and publishing\n")
+    forge_log == ["find", *unit_log("cellbound-3d-linux64-release", done: true), *unit_log("cellbound-3d-server-linux64"), *PUBLISH]
+    release_on_forge("v1.2.0").archives.map(&:build) == release_builds.builds
+    # the probe left this host's .releases/v1.2.0/ alone: its link is still the bytes the forge holds, as
+    # release.json records them, not the archive `package` re-wrote in the slot
+    released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")) / "cellbound-3d-linux64-release-1.2.0.zip"
+    released.binread == @gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")
+    Digest::SHA256.file(released.to_s).hexdigest == release_on_forge("v1.2.0").archives.first.sha256
+    @out.string.include?("✓ GitHub release v1.2.0 exists as a draft — releasing onto it and publishing\n")
+    @out.string.include?("cellbound-3d-linux64-release-1.2.0.zip already on v1.2.0's release (1.2.0+#{short_head})\n")
     @out.string.include?("✓ v1.2.0 released!")
   end
 
-  test "a retry onto a release already published on a mutable repository attaches onto it: nothing to publish" do
+  test "a retry onto a release already published on a mutable repository releases onto it: nothing to publish" do
     Given "the cut landed, the release published without its assets"
     forge_has_no_release
     @gh.refuses(["release", "create"], with: "HTTP 502")
@@ -474,9 +499,9 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     Then "the publish's protocol minus the publish"
     forge_log.first(2) == ["find", "find"]
-    forge_log.last(5) == ["assets", "download", "assets", "upload release.json", "facts"]
+    forge_log.last(3) == ["download", "upload release.json", "facts"]
     gh_call("edit").nil?
-    @out.string.include?("✓ GitHub release v1.2.0 exists — attaching to it\n")
+    @out.string.include?("✓ GitHub release v1.2.0 exists — releasing onto it\n")
     @out.string.include?("✓ v1.2.0 released! (#{short_head}, from main) → #{URL}\n")
   end
 
@@ -518,7 +543,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.string.lines.first == "Release: v0.1.0\n"
     @out.string.include?("  1. Tag v0.1.0\n  2. Push main + tag v0.1.0 to origin\n")
     !@out.string.include?("Bump")
-    ledger_on_forge("v0.1.0").archives.map(&:build_id).uniq ==
+    release_on_forge("v0.1.0").archives.map(&:build_id).uniq ==
       [Dev::Lifecycle::BuildId.new("#{Dev::Lifecycle::BuildId::DEFAULT_SEMVER}+#{before[0, 12]}")]
   end
 
@@ -592,9 +617,39 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @gh.calls.empty?
   end
 
-  test "the flags: --yes skips the confirm" do
+  test "the flags: --yes skips the confirm; the unit's dispatch flags ride through, for the two-word form" do
     Expect
-    command.flags.map(&:name) == ["--yes"]
+    command.flags.map(&:name) == ["--yes", "--runner", "--container"]
+  end
+
+  test "`dev release <version> <build>` is the unit, run as itself: the release found, the build packaged at the tag and put on it — nothing cut, nothing published" do
+    Given "the tag's release exists, as the cut left it"
+    git("tag", "v1.1.0")
+    git("push", "-q", "origin", "refs/tags/v1.1.0")
+    forge_has_release(draft: true)
+    before = head
+
+    When
+    execute(command, "1.1.0", "cellbound-3d-server-linux64")
+
+    Then "the one build released, from this checkout as it is; no bump, no tag, no publish"
+    head == before
+    origin_refs == ["refs/heads/main", "refs/tags/v1.1.0"]
+    build_runs == ["cellbound-3d-server"]
+    forge_log == ["find", "assets", "upload cellbound-3d-server-linux64-1.1.0.zip", "upload cellbound-3d-server-linux64-1.1.0.release.json"]
+    fact_on_forge("v1.1.0", "cellbound-3d-server-linux64").archive.build_id == Dev::Lifecycle::BuildId.new("1.1.0+#{short_head}")
+    @out.string == "packaged cellbound-3d-server-linux64 → #{store.artifact(build("cellbound-3d-server-linux64")).archive} (1.1.0+#{short_head})\n" \
+      "released cellbound-3d-server-linux64-1.1.0.zip → v1.1.0's release (1.1.0+#{short_head})\n"
+  end
+
+  test "the dispatch flags on the cut are refused, naming the two-word form: the cut runs here, a build runs where it is placed" do
+    When
+    execute(command, "1.2.0", "--container")
+
+    Then
+    error = raises(Dev::Cli::Builtins::ReleaseCommand::DispatchFlagError)
+    error.message == "--container applies to one build — `dev release <version> <build> --container`; the cut runs here"
+    origin_refs == ["refs/heads/main"]
   end
 
   test "no version, or a bump word, releases the next version of the one in source — #{what}: 1.1.0 → #{expected} (dev#525)" do
@@ -647,15 +702,27 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     origin_refs == ["refs/heads/main"]
   end
 
-  test "release takes at most one word — a version or a bump — got two" do
+  test "release takes one word — a version or a bump — or a version and a build: got three" do
+    When
+    execute(command, "1.2.0", "1.3.0", "1.4.0")
+
+    Then
+    error = raises(Dev::Cli::Builtins::ReleaseCommand::VersionArgumentError)
+    error.message == "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), " \
+      "or a version and one build (`dev release 1.2.0 <build>`), got \"1.2.0\", \"1.3.0\", \"1.4.0\""
+    build_runs.empty?
+    origin_refs == ["refs/heads/main"]
+  end
+
+  test "two words whose second is no build are the build grammar's refusal, before anything moves" do
     When
     execute(command, "1.2.0", "1.3.0")
 
     Then
-    error = raises(Dev::Cli::Builtins::ReleaseCommand::VersionArgumentError)
-    error.message == "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), got \"1.2.0\", \"1.3.0\""
+    raises(Dev::Lifecycle::BuildPattern::UnknownTargetError)
     build_runs.empty?
     origin_refs == ["refs/heads/main"]
+    @gh.calls.empty?
   end
 
   test "a version that cannot name a tag is the tag's refusal, before anything moves" do
@@ -682,51 +749,51 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   test "what the hosts left on the draft is verified before publishing — #{what}: the draft stays, nothing published (dev#744)" do
-    Given "a `package --attach` that ran elsewhere and left the draft as described"
+    Given "a unit that ran elsewhere and left the draft as described"
     forge_has_no_release
     forge_creates
     tag = Dev::Lifecycle::ReleaseTag.new("1.2.0")
     left = LeavingExecutor.new do |args|
-      next unless records && args.positionals == ["cellbound-3d-linux64-release"]
+      next unless records && args.positionals == ["1.2.0", "cellbound-3d-linux64-release"]
 
       entry = Dev::Lifecycle::Manifest::Release::Archive.new(
         build: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.zip", sha256: "x",
         build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}"),
       )
-      ledger.record(tag, entry, sha: head)
+      facts.record(tag, entry)
     end
 
     When
     execute(command(executor: left), "1.2.0")
 
     Then
-    error = raises(Dev::Cli::Builtins::ReleaseCommand::NotAttachedError)
+    error = raises(Dev::Cli::Builtins::ReleaseCommand::NotReleasedError)
     error.message.include?(said)
     gh_call("edit").nil?
     build_runs.empty?
 
     Where
-    what                                         | records | said
-    "a build with no entry on release.json"      | false   | "it has no entry on release.json"
-    "an entry whose asset is not on the release" | true    | "cellbound-3d-linux64-release-1.2.0.zip is on release.json but not among the release's assets"
+    what                                        | records | said
+    "a build with no fact on the release"       | false   | "it has no fact on the release"
+    "a fact whose asset is not on the release"  | true    | "its fact names cellbound-3d-linux64-release-1.2.0.zip, which is not among the release's assets"
   end
 
-  test "an entry attached from another tree than the tag's is refused before publishing: a release attaches what was packaged at its tag (dev#744)" do
-    Given "a host that attached the build from a stale tree"
+  test "a fact from another tree than the tag's is refused before publishing: a release carries what was packaged at its tag (dev#744)" do
+    Given "a host that released the build from a stale tree"
     forge_has_no_release
     forge_creates
     tag = Dev::Lifecycle::ReleaseTag.new("1.2.0")
     left = LeavingExecutor.new do |args|
-      name = "#{args.positionals.first}-1.2.0.zip"
+      name = "#{args.positionals.last}-1.2.0.zip"
       Dir.mktmpdir do |dir|
         archive = Pathname(dir) / name
         archive.write("old")
         releases.upload(tag, [archive])
       end
       entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-        build: build(args.positionals.first), name:, sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.1.0+000000000000"),
+        build: build(args.positionals.last), name:, sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.1.0+000000000000"),
       )
-      ledger.record(tag, entry, sha: "0" * 40)
+      facts.record(tag, entry)
     end
 
     When
@@ -734,7 +801,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     Then
     error = raises(Dev::Cli::Builtins::ReleaseCommand::ArtifactNotAtTagError)
-    error.message.include?("cellbound-3d-linux64-release attached to v1.2.0 as 1.1.0+000000000000, not from a clean tree at #{short_head}")
+    error.message.include?("cellbound-3d-linux64-release released onto v1.2.0 as 1.1.0+000000000000, not from a clean tree at #{short_head}")
     gh_call("edit").nil?
   end
 

@@ -5,7 +5,7 @@ require "test_helper"
 require "dev"
 require "dev/cli/runner"
 require "dev/shared_umask"
-require "support/fake_gh"
+require "support/release_forge_gh"
 require "digest"
 require "fileutils"
 require "json"
@@ -18,8 +18,10 @@ require "tmpdir"
 # The lifecycle's seams, each driven through the verb that crosses it
 # (dev#755): one fixture project (test/fixtures/lifecycle) copied into a
 # temp checkout with a bare origin, a temp data root as the store, the
-# forge behind FakeGh. Real files, real git, real tar and zip; the network
-# is the only double. The fixture's scripts append one line per call to
+# forge behind a ReleaseForgeGh (a FakeGh that keeps a release's assets
+# and lists them back, as the release's units and its cut read their own
+# facts from the forge). Real files, real git, real tar and zip; the
+# network is the only double. The fixture's scripts append one line per call to
 # LIFECYCLE_SEAM_LOG, which is how a test reads what the builder, the
 # packager and the channel were handed.
 transform!(RSpock::AST::Transformation)
@@ -36,7 +38,10 @@ class LifecycleSeamsTest < Minitest::Test
   URL = "https://github.com/#{REPO}/releases/tag/#{TAG}".freeze
   ENV_KEYS = %w[DEV_DATA_ROOT LIFECYCLE_SEAM_LOG LIFECYCLE_SEAM_FAIL].freeze
   # What the fixture's release command packages, in release order.
+  RELEASE_BUILDS = %w[app-release big-macos bundle tool].freeze
   RELEASE_ARCHIVES = ["app-release-1.2.0.zip", "big-macos-1.2.0.MANIFEST", "bundle-1.2.0.tar.gz", "tool-1.2.0.tar.gz"].freeze
+  # The fact each build's unit leaves beside its assets.
+  RELEASE_FACTS = RELEASE_BUILDS.map { |build| "#{build}-1.2.0.release.json" }.freeze
 
   def setup
     super
@@ -50,7 +55,7 @@ class LifecycleSeamsTest < Minitest::Test
     @project = @root / "project"
     @log = @root / "seam.log"
     @out = StringIO.new
-    @gh = FakeGh.new(root: @project)
+    @gh = ReleaseForgeGh.new(root: @project)
     FileUtils.cp_r(FIXTURE, @project)
     init_checkout
     ENV["DEV_DATA_ROOT"] = (@root / "data").to_s
@@ -258,11 +263,11 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- archive + tag → release --------------------------------------------
 
-  test "release: bumps VERSION in a commit, tags it, packages every release build at the tag, lays the release out under .releases/<tag>/ with versioned names and digests, and attaches the assets in release order" do
+  test "release: bumps VERSION in a commit, tags it, runs the unit per release build at the tag — the assets and the build's fact uploaded from the host that packaged — lays the release out under .releases/<tag>/ with versioned names and digests, and publishes release.json composed from the facts" do
     Given "a forge with no release for the tag"
     forge_has_no_release
     forge_creates
-    forge_accepts_upload
+    forge_has_release(draft: true, times: RELEASE_BUILDS.size)
     forge_publishes
     forge_reports(immutable: true)
 
@@ -279,10 +284,10 @@ class LifecycleSeamsTest < Minitest::Test
     builder_runs.map { |line| line[/target=(\S+)/, 1] } == %w[app big bundle tool]
     JSON.parse((artifact_dir("app-release") / "build-id.json").read).fetch("sha") == head[0, 12]
 
-    # The release directory: the archives under versioned names, the split's parts beside its MANIFEST, release.json recording each by name and digest
+    # The release directory: the archives under versioned names, the split's parts beside its MANIFEST, each build's fact, release.json recording each by name and digest
     release_dir = @root / "data/artifacts/seams/.releases/#{TAG}"
     parts = children(artifact_dir("big-macos")).grep(/\.tar\.zst\.\d\d\z/).map { |name| name.sub("big-macos.", "big-macos-1.2.0.") }
-    children(release_dir) == (RELEASE_ARCHIVES + parts + ["release.json"]).sort
+    children(release_dir) == (RELEASE_ARCHIVES + parts + RELEASE_FACTS + ["release.json"]).sort
     release = JSON.parse((release_dir / "release.json").read)
     release.values_at("tag", "sha") == [TAG, head]
     release.fetch("archives").map { |entry| entry.values_at("build", "name") } ==
@@ -290,37 +295,71 @@ class LifecycleSeamsTest < Minitest::Test
     release.fetch("archives").all? { |entry| Digest::SHA256.file(release_dir / entry.fetch("name")).hexdigest == entry.fetch("sha256") }
     release.fetch("archives").all? { |entry| entry.fetch("build_id") == "1.2.0+#{head[0, 12]}" }
 
-    # The forge was asked in order: is there a release, create it, attach everything, publish it, report it
-    @gh.calls.map { |call| call.argv.first(2) } ==
-      [["release", "view"], ["release", "create"], ["release", "upload"], ["release", "edit"], ["api", "repos/{owner}/{repo}/releases/tags/#{TAG}"]]
-    uploaded = @gh.calls[2].argv.drop(3).reject { |word| word.start_with?("--") }.map { |path| File.basename(path) }
+    # The forge was asked in order: is there a release, create it; per build, its unit — the release found, no fact of
+    # its own yet, its assets then its fact uploaded; then the publish — the assets, each fact read back, release.json
+    # uploaded, the draft published, the release reported
+    forge_log == ["find", "create", *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
+                  "assets", *RELEASE_BUILDS.flat_map { ["assets", "download"] }, "upload release.json", "publish", "facts"]
+    uploaded = uploads.flatten
     uploaded.sort == children(release_dir)
     uploaded.values_at(*RELEASE_ARCHIVES.map { |name| uploaded.index(name) }.sort) == RELEASE_ARCHIVES
     @gh.assets(TAG).keys.sort == children(release_dir)
+    facts = RELEASE_FACTS.map { |name| JSON.parse(@gh.assets(TAG).fetch(name)) }
+    facts.map { |fact| fact.fetch("archive") } == release.fetch("archives")
+    facts.map { |fact| fact.fetch("tag") }.uniq == [TAG]
     @out.string.include?("✓ #{TAG} released!")
   end
 
-  test "release: a re-run at the tag after the forge refused resumes — nothing re-cut, the current artifacts re-attached" do
+  test "release: a re-run at the tag after the forge refused resumes — nothing re-cut, every unit run again, the current artifacts released onto the release found" do
     Given "a first run that cut, tagged and pushed, then met a 502 at the create"
     forge_has_no_release
     @gh.refuses(["release", "create"], with: "HTTP 502")
     refusal("release", "1.2.0", "--yes")
     tagged = head
     @gh.calls.clear
-    forge_has_release
-    forge_accepts_upload
+    forge_has_release(draft: false, times: 1 + RELEASE_BUILDS.size)
     forge_reports(immutable: true)
 
     When
     dev("release", "1.2.0", "--yes")
 
-    Then "HEAD is the one cut; no builder ran again (current at the tag); the release found, the assets attached with --clobber"
+    Then "HEAD is the one cut; no builder ran again (current at the tag); the release found by the cut and by each unit, the assets uploaded with --clobber, nothing to publish"
     head == tagged
     git("log", "--format=%s").lines.map(&:strip) == ["Bump version to 1.2.0", "one"]
     builder_runs.size == 4
-    @gh.calls.map { |call| call.argv.first(2) } == [["release", "view"], ["release", "upload"], ["api", "repos/{owner}/{repo}/releases/tags/#{TAG}"]]
-    @gh.calls[1].argv.last == "--clobber"
+    forge_log == ["find", *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
+                  "assets", *RELEASE_BUILDS.flat_map { ["assets", "download"] }, "upload release.json", "facts"]
+    @gh.calls.select { |call| call.argv.first(2) == ["release", "upload"] }.all? { |call| call.argv.last == "--clobber" }
     @out.string.include?("Resuming #{TAG}\n")
+  end
+
+  test "release: a unit run again for a build already on the release is a probe — the build current, its fact read back, nothing uploaded — and the host's .releases/<tag>/ keeps the bytes the forge holds" do
+    Given "a cut release"
+    cut_release
+    forge_has_release(draft: false)
+    release_dir = @root / "data/artifacts/seams/.releases/#{TAG}"
+    linked = (release_dir / "app-release-1.2.0.zip").binread
+
+    When
+    dev("release", "1.2.0", "app-release")
+
+    Then "the release found; the fact read and found to name this build id, its asset on; no builder, no upload"
+    builder_runs.size == 4
+    forge_log == ["find", "assets", "download", "assets"]
+    @out.string.include?("app-release-1.2.0.zip already on #{TAG}'s release (1.2.0+#{head[0, 12]})\n")
+    (release_dir / "app-release-1.2.0.zip").binread == linked
+    @gh.assets(TAG).fetch("app-release-1.2.0.zip") == linked
+  end
+
+  test "release: the unit refuses a build the release does not declare, before anything is built" do
+    When
+    status, stderr = refusal("release", "1.2.0", "probe")
+
+    Then
+    status == 1
+    stderr.include?("probe is not a release build (release.targets: app-release, big-macos, bundle, tool)")
+    builder_runs.empty?
+    @gh.calls.empty?
   end
 
   # --- release → deploy ---------------------------------------------------
@@ -614,7 +653,7 @@ class LifecycleSeamsTest < Minitest::Test
   def cut_release
     forge_has_no_release
     forge_creates
-    forge_accepts_upload
+    forge_has_release(draft: true, times: RELEASE_BUILDS.size)
     forge_publishes
     forge_reports(immutable: true)
     dev("release", "1.2.0", "--yes")
@@ -629,16 +668,17 @@ class LifecycleSeamsTest < Minitest::Test
     @gh.refuses(["release", "view", TAG], with: "release not found")
   end
 
-  def forge_has_release
-    @gh.answers(["release", "view", TAG], with: { "url" => URL, "isDraft" => false })
+  # The forge holds the tag's release — a draft the cut made, or one
+  # published. Answered once per asker: the cut's own lookup, each unit's.
+  #
+  # @param draft [Boolean]
+  # @param times [Integer] how many lookups it answers
+  def forge_has_release(draft: false, times: 1)
+    times.times { @gh.answers(["release", "view", TAG, "--json", "url,isDraft"], with: { "url" => URL, "isDraft" => draft }) }
   end
 
   def forge_creates
     @gh.answers(["release", "create"], with: "#{URL}\n")
-  end
-
-  def forge_accepts_upload
-    @gh.answers(["release", "upload"], with: "")
   end
 
   def forge_publishes
@@ -653,6 +693,37 @@ class LifecycleSeamsTest < Minitest::Test
   # @param immutable [Boolean] what the forge says of the release once cut
   def forge_reports(immutable:)
     @gh.answers(["api", "repos/{owner}/{repo}/releases/tags/#{TAG}"], with: { "immutable" => immutable, "prerelease" => false })
+  end
+
+  # What the release verbs asked the forge, one word per call — uploads of
+  # a manifest by its name, of archives bare — in the order they ran.
+  #
+  # @return [Array<String>]
+  def forge_log
+    @gh.calls.map do |call|
+      argv = call.argv
+      case argv.first(2)
+      when ["release", "view"] then argv[3..4] == ["--json", "assets"] ? "assets" : "find"
+      when ["release", "create"] then "create"
+      when ["release", "upload"] then uploaded_json(argv)&.then { |name| "upload #{name}" } || "upload"
+      when ["release", "download"] then "download"
+      when ["release", "edit"] then "publish"
+      else "facts"
+      end
+    end
+  end
+
+  # @param argv [Array<String>] a `release upload`
+  # @return [String, nil] the one manifest it uploaded, when it uploaded only that
+  def uploaded_json(argv)
+    files = argv.drop(3).reject { |word| word.start_with?("--") }.map { |path| File.basename(path) }
+    files.first if files.size == 1 && files.first.end_with?(".json")
+  end
+
+  # @return [Array<Array<String>>] the files of each `release upload`, by name, in call order
+  def uploads
+    @gh.calls.select { |call| call.argv.first(2) == ["release", "upload"] }
+      .map { |call| call.argv.drop(3).reject { |word| word.start_with?("--") }.map { |path| File.basename(path) } }
   end
 
   # The ledger accepts one deployment and its status.

@@ -129,7 +129,7 @@ Where the script runs is decided by the target's `environment:`; see
 ## `dev package`
 
 ```
-dev package [BUILD] [--target T] [--platform P] [--config C] [--no-build] [--runner L | --container] [--fetch] [--attach V]
+dev package [BUILD] [--target T] [--platform P] [--config C] [--no-build] [--runner L | --container] [--fetch]
 ```
 
 `package` implies `build`, make-like. For the selected build:
@@ -190,21 +190,9 @@ brought back into this machine's store for the build, where `dev deploy`
 here reads them. Without it the artifact stays in the store of the host
 that packaged; see [`--fetch`](#--fetch).
 
-`--attach V` attaches the artifact to the GitHub release of version `V`
-from the host that packaged it — what `dev release` runs per release
-build ([The cut](#the-cut)). Before anything is built, the host checks
-the tree is clean, that `VERSION` (when the project keeps one) reads
-`V`, and that `vV` has a release on the forge (a draft `dev release`
-left, or one already published); each refusal names the fact. After the
-package, the archive goes up as `<build>-<V>.<ext>` (a split set's
-parts and a rewritten `MANIFEST`), replacing any asset of that name, and
-the build's entry — the asset's name, digest and build id — is recorded
-on the release's `release.json`, read back and rewritten in place. The
-artifact is also in that host's store, as any package's is; `--fetch`
-brings it here all the same. Under `--runner` the flag rides to the
-runner as part of the verb, and the job's own token is what uploads:
-the shipped workflow grants it `contents: write` and sets it as
-`GH_TOKEN` on the verbs step ([Where a verb runs](#where-a-verb-runs)).
+A release build is packaged by `dev release <version> <build>`, which
+implies `package` the same way and puts the artifact on the GitHub
+release from the host that packaged it ([One build](#one-build)).
 
 ## `dev deploy <channel>`
 
@@ -371,11 +359,18 @@ command lives under `deploy`, and why no channel may be named `status`.
 
 ```
 dev release [<version> | major | minor | patch] [--yes]
+dev release <version> <build> [--runner L | --container]
 ```
 
 Cuts a release and stops: the tag and the archives on the GitHub
 release, nothing deployed. Distribution is `dev deploy <channel>
 --release <version>`, a week later from the same bytes if need be.
+
+The one-word form is the cut: this checkout's git, the GitHub release,
+and one run of the two-word form per release build. The two-word form
+is that unit on its own — one build, packaged at the tag where its
+placement runs it and put on the release from there ([One
+build](#one-build)).
 
 The version is the word given, or the next of the one in `VERSION`: no
 word bumps the patch, `minor` and `major` the part named. A project
@@ -402,7 +397,7 @@ cut landed, and this run resumes at the push.
 ┃   2. Tag v1.2.0
 ┃   3. Push main + tag v1.2.0 to origin
 ┃   4. Create GitHub release v1.2.0 as a draft
-┃   5. Package cellbound-3d-linux64-release, cellbound-3d-server-linux64 at the tag and attach, each from the host that packages it
+┃   5. Release cellbound-3d-linux64-release, cellbound-3d-server-linux64 at the tag, each from the host that packages it
 ┃   6. Publish GitHub release v1.2.0 with release.json
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ? Proceed? (y/N)
@@ -430,32 +425,22 @@ release is never cut on an assumed yes.
    --verify-tag --draft`, notes from the plan). A release the forge
    already holds for the tag — a draft a failed run left, or one
    published — is used as it is.
-4. Each release build, in declaration order, is packaged **at the tag
-   and attached** by running `dev package <build> --attach <version>` as
-   itself, so each dispatches by its target's `environment:` and the
-   builder has the terminal — on this machine, in the container, or on
-   a runner. The host that packages checks the tree is clean and at the
-   version before it builds, then uploads the archive to the draft as
-   `<build>-<version>.<ext>` (`cellbound-3d-win64-release-1.2.0.zip`; a
-   split set's parts as `<build>-<version>.tar.zst.00`, … with a
-   rewritten `<build>-<version>.MANIFEST`) with `--clobber`, and records
-   the build's entry on the draft's `release.json`. The assets are
-   gathered under those names in *that host's* store, `.releases/v<version>/`
-   — each archive a hard link to the slot's file, so the release costs
-   no bytes and keeps what was attached when the slot is next packaged
-   — which is where `deploy --release` on that host looks before
-   downloading. Nothing crosses back from a remote host but the forge's
-   facts: this machine's store is no waypoint, and a build placed on
-   another host, or runner-only, is released from here all the same. The
-   bump commit makes every earlier
+4. Each release build, in declaration order, is released **at the tag**
+   by running `dev release <version> <build>` as itself ([One
+   build](#one-build)), so each dispatches by its target's
+   `environment:` and the builder has the terminal — on this machine, in
+   the container, or on a runner. Nothing crosses back from a remote
+   host but the build's fact on the forge: this machine's store is no
+   waypoint, and a build placed on another host, or runner-only, is
+   released from here all the same. The bump commit makes every earlier
    artifact stale, which is why the cut comes first and why the build ids
    read `1.2.0+<tag sha>`.
-5. `release.json` is read back from the draft and each release build is
-   checked against it: its entry is on, its asset is among the release's,
-   and its build id was stamped from a clean tree at the tag's commit;
-   one attached from another tree is refused. The final `release.json`
-   — the tag, its commit, the archives in release order — is written
-   over the ledger, and the draft is published last (`gh release edit
+5. Each release build's fact is read back from the draft and checked:
+   it is on, its asset is among the release's, and its build id was
+   stamped from a clean tree at the tag's commit; one released from
+   another tree is refused. `release.json` — the tag, its commit, the
+   archives in release order — is composed from the facts and uploaded,
+   and the draft is published last (`gh release edit
    --draft=false`): a repository with immutable releases freezes the
    asset list the moment a release is published, so nothing publishes
    before the assets are on. A project with a channel whose publisher
@@ -480,16 +465,61 @@ cut from then on; one already cut stays mutable.
 
 A run that fails after the tag is pushed leaves the release uncreated or
 a draft; running it again resumes at the push, creates the draft if
-missing, packages and attaches each build again — a build whose artifact
-is current at the tag is not rebuilt, its upload replaces the last run's
-— and publishes. A release found already published takes the assets
-only where the repository still allows it: on one with immutable
-releases the list froze at publish, and the run fails naming the one
-remedy — release the next version.
+missing, runs every build's unit again and publishes. The cut keeps no
+record of its own between runs: a unit whose work is done is a probe —
+its artifact current at the tag, so not rebuilt; its fact on the forge
+naming that build id, so nothing uploaded. A release found already
+published takes the assets only where the repository still allows it:
+on one with immutable releases the list froze at publish, and the run
+fails naming the one remedy — release the next version.
 
-`release.json` is what `deploy --release` reads. While the release is
-being cut it is also the draft's ledger: each attach adds its build's
-entry, and the publish writes it whole.
+### One build
+
+```
+dev release <version> <build> [--runner L | --container]
+```
+
+The unit the cut runs per release build, and what an operator runs to
+redo one build after fixing its host, or to put a build onto a release
+by hand. It dispatches by the build's placement exactly as `package`
+does — the flags are `package`'s dispatch flags — and on that host:
+
+1. Before anything is built, the host refuses a build `release.targets`
+   does not name, a dirty tree, a `VERSION` (when the project keeps one)
+   that does not read `<version>`, and a `v<version>` with no release on
+   the forge — the cut creates it, and a unit never does, since the
+   release needs the pushed tag and the identity that made it. Each
+   refusal names the fact.
+2. `dev package <build>` runs as itself: the build is skipped when the
+   artifact is current, the stage archived, the artifact stamped into
+   that host's store.
+3. The build's fact on the release is read — `<build>-<version>.release.json`,
+   one file per build, so hosts releasing in parallel never write the
+   same one. A fact naming this build id whose asset is on means the
+   work is done: the unit prints `already on v<version>` and uploads
+   nothing. The build id, not the archive's digest, is the identity: a
+   current artifact is re-archived, and an archive of the same clean
+   tree at the same commit is the same release build by the rule that
+   skipped its compile.
+4. Otherwise the archive is gathered under its release name in that
+   host's store, `.releases/v<version>/` — `<build>-<version>.<ext>`
+   (`cellbound-3d-win64-release-1.2.0.zip`; a split set's parts as
+   `<build>-<version>.tar.zst.00`, … with a rewritten
+   `<build>-<version>.MANIFEST`), each a hard link to the slot's file,
+   so the release costs no bytes and the gathered bytes outlive the
+   slot's next packaging — which is where `deploy --release` on that
+   host looks before downloading. The assets are uploaded with
+   `--clobber`, then the fact is written beside them and uploaded: a
+   fact on the release means its assets are.
+
+Under `--runner` the two words ride to the runner as the verb, and the
+job's own token is what uploads: the shipped workflow grants it
+`contents: write` and sets it as `GH_TOKEN` on the verbs step ([Where a
+verb runs](#where-a-verb-runs)). `--fetch` does not apply: a release is
+not a reason to bring an artifact here.
+
+`release.json` is what `deploy --release` reads; the cut composes it
+from the facts before publishing.
 
 ```json
 {
@@ -894,7 +924,8 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | `deploy gh --release V` | the above; release `V` immutable; `contents: write` for the series tag and the latest designation | a store artifact is refused naming `dev release`; a mutable release is refused naming the repository setting; a refused ref write is the heads' error |
 | `deploy --release V` | the above for every channel | stops at the first channel that refuses; name the channels to ship the rest |
 | `deploy status` | a channel; a repo `gh` reaches | the forge's refusal is the command's error |
-| `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; packages each release build at the tag and attaches it from the host that packaged, so staleness cannot arise and no store is a waypoint; a build the draft's `release.json` does not carry at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
+| `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; releases each build at the tag from the host that packaged, so staleness cannot arise and no store is a waypoint; a build whose fact is not on the release at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
+| `release <version> <build>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
 
 ## Where a verb runs
 
@@ -1009,9 +1040,10 @@ and its output is the terminal's directly.
 
 **The invocation** the host runs is the one typed, with the build fully
 qualified (never a default the host would resolve differently), the
-seam's flags kept (`--no-build`, `--attach <version>`; `deploy`'s
-`--config`, `--allow-stale`, `--force`, `--dry-run`) and the dispatch's
-consumed (`--runner`, `--container`, `--fetch`).
+seam's flags kept (`--no-build`; `deploy`'s `--config`,
+`--allow-stale`, `--force`, `--dry-run`) and the dispatch's consumed
+(`--runner`, `--container`, `--fetch`). `release <version> <build>`
+crosses as those two words, the build fully qualified.
 
 **`--runner <label>`** forces the remote dispatch to that label whatever
 the placement: a pool the org enrolled, another repo's runner, the repo's
@@ -1029,8 +1061,9 @@ archive and `build-id.json` back into this machine's store directory for
 the build: from a runner, as the workflow artifact the job uploaded; from
 the container on a Mac, by `docker cp`. On a Linux host the container's
 data root is the host's, so the artifact is already there. A release
-needs none of this: `package --attach` puts the archive on the GitHub
-release from the host that packaged it, and `release` reads the forge.
+needs none of this: `release <version> <build>` puts the archive on the
+GitHub release from the host that packaged it, and the cut reads the
+forge.
 
 **What a job writes to the forge, it writes as the job.** The host's
 gh identity — a box's runner user, a Mac slot's `.env` — is a machine
@@ -1038,8 +1071,8 @@ user's that reads the private pins the lock names and writes nowhere
 ([runners.md](runners.md#linux-the-runner-user)), and `dev up` runs
 under it. The verbs step runs under the job's own token instead: the
 shipped workflow declares `permissions: contents: write` and sets
-`GH_TOKEN: ${{ github.token }}` on that step alone, so `package
---attach`'s uploads and `deploy gh`'s ref writes land on this
+`GH_TOKEN: ${{ github.token }}` on that step alone, so `release
+<version> <build>`'s uploads and `deploy gh`'s ref writes land on this
 repository as the job, and a token that can write is minted only by a
 `workflow_dispatch` the operator asked for. A project carrying a copy of
 the workflow from before this grant sees the upload refused with the

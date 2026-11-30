@@ -103,7 +103,8 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     last.fetch("if") == "always()"
   end
 
-  # What a verb writes to the forge — a release's assets under `--attach`,
+  # What a verb writes to the forge — a release's assets under `release
+  # <version> <build>`,
   # the series tag under `deploy gh` — it writes as the job; what `dev up`
   # reads, it reads as the host, whose identity writes nowhere (dev#310).
   test "the shipped workflow's job token can write contents and is gh's credential on the verbs step alone" do

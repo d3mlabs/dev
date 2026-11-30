@@ -400,9 +400,10 @@ class RunnerTest < Minitest::Test
     without = StringIO.new
     build_runner(out: without, targets: { "rspock" => { "desc" => "The gem" } }).run([])
 
-    Expect "the verb takes a version and lists what a release contains; the other project has no release"
-    every_build.string.include?("Usage: dev release [<version>|major|minor|patch]\n")
-    every_build.string.include?("Arguments:\n  <version>  the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)\n")
+    Expect "the verb takes a version, or a version and one build, and lists what a release contains; the other project has no release"
+    every_build.string.include?("Usage: dev release [<version>|major|minor|patch] | <version> <build>\n")
+    every_build.string.include?("Arguments:\n  <version>  the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)\n  " \
+      "<build>    with a version: release this one build onto that version's release\n")
     every_build.string.include?(<<~LISTING)
       Release builds:
         rspock       The gem   host

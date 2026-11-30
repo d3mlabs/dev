@@ -38,8 +38,8 @@ One class per noun, none playing two roles.
 | Release assets | `Lifecycle::ReleaseAssets` | An artifact's archive under its release name, `<build>-<version>.<ext>` (a split set's parts and a rewritten `MANIFEST`), with the entry `release.json` records for it. Each asset is a hard link to the store's file, gathered in the store's `.releases/<tag>/`, so the release costs no bytes and outlives the slot's next packaging. |
 | Part list | `Lifecycle::PartList` | A split archive's `MANIFEST`: `<sha256>  <part>` per line, the shape `sha256sum -c` reads. Written by the archive, renamed by the release assets, read back by the release download. |
 | Release archive | `Lifecycle::GithubReleases` | The release on the forge: created once as a draft, assets uploaded with `--clobber`, listed and downloaded back by name, published (as latest, or not when a head owns that designation), its facts (`immutable`, `prerelease`) read back. Through `gh`. |
-| Release ledger | `Lifecycle::ReleaseLedger` | The draft's `release.json` while a release is being cut: read back from the forge, one build's entry recorded into it from wherever that build was packaged, completed whole before the publish. How a release's facts cross back from the hosts — one file, never the bytes. |
-| Release attachment | `Lifecycle::ReleaseAttachment` | What `package --attach <version>` does on the host that packaged: refuses before the build a tree that is dirty, not at the version, or whose tag has no release; after it, gathers the artifact under its release names (`ReleaseAssets`), uploads them, records the entry on the ledger. |
+| Release facts | `Lifecycle::ReleaseFacts` | What a release's hosts tell its cut, through the forge: one fact per build (`<build>-<version>.release.json`, `Manifest::ReleaseFact`), recorded by the unit after that build's assets are on and read back by a unit run again; `release.json` composed from all of them by the cut before the publish. Never merged on the hosts — one file per build, never the bytes. |
+| Release upload | `Lifecycle::ReleaseUpload` | The forge half of `release <version> <build>` on the host that packaged: refuses before the build a tree that is dirty, not at the version, or whose tag has no release; after it, reads the build's fact — a fact at this build id with its asset on is the work done — else gathers the artifact under its release names (`ReleaseAssets`), uploads them, records the fact. |
 | Heads on the forge | `Lifecycle::GithubHeads` | The gh channel's heads as the repo keeps them: one series tag `v<major>` per deployed series (read from the `v`-tag refs, created or force-moved through the git refs API) and GitHub's latest designation (`gh release edit --latest`). `Deps::GhPublisher` reads them into a candidate and moves them. |
 | Release archives | `Lifecycle::ReleaseArchives` | A cut release read back for `deploy --release`: `release.json` downloaded fresh, the selected archives downloaded into `.releases/<tag>/` and verified against its digests; a verified file is not fetched again, a failing one is removed and refused. |
 | Snapshot | `Lifecycle::Snapshot` | The working tree as a runner reaches it: a commit through a temporary index (`Lifecycle::SnapshotCommit`) on a `Lifecycle::SnapshotBranch` (`dev/build/<runner>/<id>`) at `origin`, for as long as the dispatch needs it. `Lifecycle::SnapshotSync` runs the step; `Lifecycle::SnapshotBranches` prunes the leftovers; `Lifecycle::WorkflowTriggers` reads the project's workflows for the `on: push` refusal. |
@@ -186,14 +186,18 @@ mount of its own. The fan-out `deploy --release V`
 (`DeployAllCommand`) takes the same dispatch flags and runs each
 channel's deploy as a child invocation.
 
-`release` dispatches natively itself and runs `package <build> --attach
-<version>` per release build through the `LifecycleExecutor`, so each
-package resolves its own dispatch — the git state stays in the checkout
-the verb was typed in, and "package at the tag and attach" runs where
-the build's placement sends it. What crosses back from a remote host is
-the forge's state (`ReleaseLedger`), never the artifact: `release`
-reads it before publishing, in the same `after` whether every build ran
-here or none did.
+`release` is split on the same seam. `ReleaseCommand` is the cut — the
+git half, the draft, the publish — always native, in the checkout the
+verb was typed in; it runs `release <version> <build>`
+(`ReleaseBuildCommand`, the unit) per release build through the
+`LifecycleExecutor`, and routes the two-word form typed by an operator
+to the same unit. The unit dispatches by the build's placement as
+`package` does, implies `package` on that host, and puts the artifact
+on the release from there (`ReleaseUpload`). What crosses back from a
+remote host is the build's fact on the forge (`ReleaseFacts`), never
+the artifact: the cut reads every build's before publishing, in the
+same `after` whether every build ran here or none did, and keeps no
+state of its own — a retry runs every unit, and a done unit is a probe.
 
 ## Adding a port implementation
 

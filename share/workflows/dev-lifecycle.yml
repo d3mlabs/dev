@@ -17,14 +17,15 @@
 # that host's data root (K10): the box deploys from its own store.
 #
 # A release rides the same input: `dev release` dispatches
-# `package <build> --attach <version>` per release build, and the job
-# attaches the archive to the version's GitHub release itself and
-# records the build's entry on the release's `release.json`. Nothing is
-# uploaded as a workflow artifact for it; the operator's `release` reads
-# the forge.
+# `release <version> <build>` per release build placed on a runner, and
+# the job packages the build at the tag, puts the archive on the
+# version's GitHub release itself and records the build's fact beside it.
+# Nothing is uploaded as a workflow artifact for it; the operator's
+# `release` reads the forge.
 #
-# What the verbs write to the forge — a release's assets under
-# `--attach`, the series tag and latest designation under `deploy gh` —
+# What the verbs write to the forge — a release's assets under `release
+# <version> <build>`, the series tag and latest designation under
+# `deploy gh` —
 # they write with the job's own token: `contents: write` on the job, and
 # `GH_TOKEN` set on the verbs step alone. The host's gh identity (a
 # box's runner user, a Mac slot's `.env`) reads the private pins the lock
@@ -55,8 +56,9 @@ on:
         type: boolean
         default: false
 
-# `contents: write`: the job's token is what `package --attach` uploads
-# a release's assets with and what `deploy gh` moves the series tag with.
+# `contents: write`: the job's token is what `release <version> <build>`
+# uploads a release's assets with and what `deploy gh` moves the series
+# tag with.
 permissions:
   contents: write
 

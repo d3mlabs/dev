@@ -1,0 +1,185 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/cli/build_selector"
+require "dev/cli/command"
+require "dev/cli/dispatch"
+require "dev/cli/dispatch_resolver"
+require "dev/lifecycle"
+require "dev/cli/lifecycle_executor"
+require_relative "package_command"
+
+module Dev
+  module Cli
+    module Builtins
+      # `dev release <version> <build>`: one build of a release, at its tag
+      # — the unit `dev release <version>` runs per release build, and what
+      # an operator types to redo one build after fixing its host, or to
+      # put a build packaged by hand onto the release. The verb follows the
+      # data: it dispatches by the build's placement exactly as `package`
+      # does (on this machine, in the container, on a runner), and on that
+      # host it implies `package` the way `package` implies `build` —
+      # make-like, so a build whose artifact is current at the tag is not
+      # rebuilt — then puts the artifact on the release from there
+      # (Lifecycle::ReleaseUpload: the assets gathered in that host's
+      # `.releases/<tag>/`, uploaded, the build's fact recorded). Nothing
+      # crosses back but the fact; a unit whose fact already names its
+      # artifact uploads nothing.
+      #
+      # The stage: `before` reads the version into the tag and the build by
+      # its name — a build `release.targets` names, or the verb is not for
+      # it — and resolves the dispatch; on the host that runs it, the
+      # refusals a release's rules demand come before any build: a dirty
+      # tree, a `VERSION` that is not the tag's, a tag with no release on
+      # the forge (`dev release <version>` creates it — a unit never does,
+      # since the release needs the pushed tag and the identity that made
+      # it). The seam is `package <build>` run as itself through the
+      # executor; `after` reads the artifact from the store and uploads.
+      # The git half of a release — the bump, the tag, the push, the
+      # draft, the publish — is none of this verb's: ReleaseCommand's, in
+      # the checkout the release was typed in.
+      class ReleaseBuildCommand < LifecycleCommand
+        extend T::Sig
+
+        # The unit takes exactly a version and a build.
+        class ArgumentsError < ArgumentError; end
+
+        # A build the release does not contain: `release.targets` is what a
+        # release carries, and a unit cannot add to it.
+        class NotAReleaseBuildError < ArgumentError; end
+
+        # `package` ran and left no artifact in the store — a wiring bug.
+        class NotPackagedError < StandardError; end
+
+        NAME = "release"
+
+        # What `before` resolves.
+        class UnitEnv < T::Struct
+          const :tag, Lifecycle::ReleaseTag
+          const :build, Lifecycle::Build
+        end
+
+        Env = type_member { { fixed: UnitEnv } }
+
+        # @param release [Lifecycle::ReleaseBuilds] what the release contains
+        # @param selector [BuildSelector] the build grammar
+        # @param dispatcher [BuildDispatcher] where a build runs
+        # @param package [PackageCommand] the verb run on the host, as itself
+        # @param store [Lifecycle::Store] where `package` leaves the artifact
+        # @param upload [Lifecycle::ReleaseUpload] the artifact onto the release
+        # @param executor [LifecycleExecutor] runs `package`
+        # @param out [IO, StringIO] where the unit's line prints
+        sig do
+          params(
+            release: Lifecycle::ReleaseBuilds,
+            selector: BuildSelector,
+            dispatcher: BuildDispatcher,
+            package: PackageCommand,
+            store: Lifecycle::Store,
+            upload: Lifecycle::ReleaseUpload,
+            executor: LifecycleExecutor,
+            out: T.any(IO, StringIO),
+          ).void
+        end
+        def initialize(release:, selector:, dispatcher:, package:, store:, upload:, executor: LifecycleExecutor.new, out: $stdout)
+          super()
+          @release = release
+          @selector = selector
+          @dispatcher = dispatcher
+          @package = package
+          @store = store
+          @upload = upload
+          @executor = executor
+          @out = out
+        end
+
+        sig { override.returns(String) }
+        def desc
+          "Release one build at its tag: package it where it is placed and put it on the GitHub release from there\n" \
+            "What `dev release <version>` runs per release build; the release must exist (the cut creates it)."
+        end
+
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "<version> <build>"
+        end
+
+        sig { override.returns(T::Array[Cli::Positional]) }
+        def positionals
+          [
+            Cli::Positional.new("version", desc: "the version released, whose tag the tree must be at"),
+            Cli::Positional.new("build", desc: "one of the release's builds"),
+          ]
+        end
+
+        sig { override.returns(T::Array[Cli::Flag]) }
+        def flags
+          DispatchResolver::FLAGS
+        end
+
+        sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[UnitEnv]) }
+        def before(args:, context:)
+          tag, build = select(args)
+          dispatch = @dispatcher.dispatch_for(
+            build, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
+          )
+          dispatch.dispatch(Lifecycle::VerbInvocation.new(words: [NAME, tag.version, build.name])) do
+            root = context.project!.root
+            # Refused here, before the builder runs: a build of what is not
+            # the release's would be a build for nothing.
+            @upload.assert_releasable!(tag, state: Lifecycle::GitState.read(root), version: Lifecycle::ProjectVersion.declared(root))
+            UnitEnv.new(tag:, build:)
+          end
+        end
+
+        # `package <build>` as itself: the make-like rule decides whether
+        # the builder runs; the artifact lands in this host's store.
+        sig { override.params(env: UnitEnv, context: ExecutionContext).void }
+        def seam(env, context:)
+          name = env.build.name
+          @executor.execute(@package, args: Cli::ParsedArgs.new(words: [name], positionals: [name]), context:)
+        end
+
+        sig { override.params(env: UnitEnv, context: ExecutionContext).void }
+        def after(env, context:)
+          _ = context
+          artifact = @store.artifact(env.build)
+          raise NotPackagedError, "#{env.build}: `package` left no artifact in the store at #{@store.dir(env.build)}" if artifact.nil?
+
+          uploaded = @upload.upload(artifact, tag: env.tag)
+          @out.puts(
+            if uploaded.already then "#{uploaded.entry.name} already on #{env.tag}'s release (#{uploaded.entry.build_id})"
+            else "released #{uploaded.entry.name} → #{env.tag}'s release (#{uploaded.entry.build_id})"
+            end,
+          )
+        end
+
+        private
+
+        # The version and the build the two words name.
+        #
+        # @param args [Cli::ParsedArgs]
+        # @return [Array(Lifecycle::ReleaseTag, Lifecycle::Build)]
+        # @raise [ArgumentsError]
+        # @raise [NotAReleaseBuildError]
+        # @raise [Lifecycle::ReleaseTag::InvalidVersionError]
+        sig { params(args: Cli::ParsedArgs).returns([Lifecycle::ReleaseTag, Lifecycle::Build]) }
+        def select(args)
+          version, name = args.positionals
+          if version.nil? || name.nil? || args.positionals.size > 2
+            raise ArgumentsError, "`dev release <version> <build>` takes a version and one build, got #{args.positionals.map(&:inspect).join(", ")}"
+          end
+
+          tag = Lifecycle::ReleaseTag.new(version)
+          build = @selector.select(Cli::ParsedArgs.new(words: [name], positionals: [name]))
+          unless @release.builds.include?(build)
+            raise NotAReleaseBuildError,
+              "#{build} is not a release build (release.targets: #{@release.builds.map(&:name).join(", ")}) — a release carries what it declares"
+          end
+
+          [tag, build]
+        end
+      end
+    end
+  end
+end

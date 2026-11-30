@@ -8,6 +8,7 @@ require "dev/version"
 require_relative "build"
 require_relative "build_id"
 require_relative "git_state"
+require_relative "release_tag"
 require_relative "target"
 require_relative "../value_equality"
 
@@ -438,6 +439,108 @@ module Dev
         sig(:final) { override.returns(JsonHash) }
         def to_json_hash
           { "stamp" => @stamp.to_json_hash, "tag" => @tag, "sha" => @sha, "archives" => @archives.map(&:to_json_hash) }
+        end
+
+        # @return [Array] the members that constitute identity
+        sig(:final) { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [to_json_hash]
+        end
+      end
+
+      # `<build>-<version>.release.json`: one build's entry of `release.json`,
+      # written by the host that released that build (`dev release
+      # <version> <build>`) beside the assets it uploaded. One file per
+      # build, so hosts releasing in parallel never write the same one;
+      # the cut composes `release.json` from them before publishing, and a
+      # unit run again reads its own back to see its work is done. Always
+      # current: the tag is immutable.
+      class ReleaseFact
+        extend T::Sig
+        extend T::Helpers
+        include Manifest
+        final!
+        include Dev::ValueEquality::Derived
+
+        EXTENSION = "release.json"
+
+        sig(:final) { override.returns(Stamp) }
+        attr_reader :stamp
+
+        # @return [String] the release's tag (`v1.2.0`)
+        sig(:final) { returns(String) }
+        attr_reader :tag
+
+        # @return [Release::Archive] the build's entry: its asset, digest and build id
+        sig(:final) { returns(Release::Archive) }
+        attr_reader :archive
+
+        sig(:final) { params(stamp: Stamp, tag: String, archive: Release::Archive).void }
+        def initialize(stamp:, tag:, archive:)
+          @stamp = stamp
+          @tag = tag
+          @archive = archive
+          freeze
+        end
+
+        class << self
+          extend T::Sig
+
+          # The fact's file name for a build of a release.
+          #
+          # @param build [Build]
+          # @param tag [ReleaseTag]
+          # @return [String] `<build>-<version>.release.json`
+          sig(:final) { params(build: Build, tag: ReleaseTag).returns(String) }
+          def file_name_for(build, tag)
+            "#{build.name}-#{tag.version}.#{EXTENSION}"
+          end
+
+          # The fact at a path.
+          #
+          # @param path [Pathname] the file
+          # @param targets [Array<Target>] the project's declared targets
+          # @return [ReleaseFact]
+          # @raise [MissingManifestError]
+          # @raise [MalformedManifestError]
+          sig(:final) { params(path: Pathname, targets: T::Array[Target]).returns(ReleaseFact) }
+          def read(path, targets:)
+            Manifest.read_file(path) { |hash| from_json_hash(hash, targets:) }
+          end
+
+          # @param hash [Hash] the parsed document
+          # @param targets [Array<Target>]
+          # @return [ReleaseFact]
+          # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
+          #   (Manifest.read_file maps them)
+          sig(:final) { params(hash: JsonHash, targets: T::Array[Target]).returns(ReleaseFact) }
+          def from_json_hash(hash, targets:)
+            archive = hash.fetch("archive")
+            raise TypeError, "archive: expected an object" unless archive.is_a?(Hash)
+
+            new(
+              stamp: Stamp.from_json_hash(hash.fetch("stamp")),
+              tag: hash.fetch("tag").to_s,
+              archive: Release::Archive.from_json_hash(archive, targets:),
+            )
+          end
+        end
+
+        sig(:final) { override.returns(String) }
+        def file_name
+          ReleaseFact.file_name_for(@archive.build, ReleaseTag.new(@tag.delete_prefix(ReleaseTag::PREFIX)))
+        end
+
+        # The tag is immutable: a fact is never stale.
+        sig(:final) { override.params(state: GitState).returns(T::Boolean) }
+        def current?(state)
+          _ = state
+          true
+        end
+
+        sig(:final) { override.returns(JsonHash) }
+        def to_json_hash
+          { "stamp" => @stamp.to_json_hash, "tag" => @tag, "archive" => @archive.to_json_hash }
         end
 
         # @return [Array] the members that constitute identity
