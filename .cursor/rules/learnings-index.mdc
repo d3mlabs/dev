@@ -94,10 +94,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  (a human through the owner with their password, the agent never).
  → .cursor/skills/learnings/state-kind-before-identity-rule/
 - [architecture/shipped-workflow-verbatim] A workflow dev ships
- (`share/workflows`) is committed verbatim by every adopting project: a
- repo-specific fact enters as a dispatch input or a `vars.*` variable, never
- an edit to the copy, and the verb needing it checks presence through
- `Lifecycle::ShippedWorkflow`.
+ (`share/workflows`) is a stub every adopting project commits verbatim —
+ triggers, inputs, permissions, one job `uses:` dev's body at `@v0` — and
+ the verb needing it refuses a missing or stale copy through
+ `Lifecycle::ShippedWorkflow`; steps change in the body, a repo's fact is
+ an input or a `vars.*` variable, never an edit to the copy.
  → .cursor/skills/learnings/shipped-workflow-verbatim/
 - [architecture/destination-fact-is-a-publisher-hook] A lifecycle verb
  never branches on a channel's name or a publisher's class: what differs
