@@ -9,8 +9,9 @@
 # and dev installed — d3mlabs's deployment formula, `d3mlabs/d3mlabs/dev`,
 # from the d3mlabs tap: this action is the d3mlabs deployment's, not the
 # generic tool's. A hosted runner on its checkpoint and a self-hosted box
-# already carry both, so the install is skipped and dev is upgraded to the
-# tap's latest instead. Then `dev up` provisions the host — the data root,
+# already carry both, so the install is skipped and dev is brought to the
+# tap's version instead — up, or down after the tap was pointed back at
+# an earlier release. Then `dev up` provisions the host — the data root,
 # the org tooling — and installs the lock of the checkout the calling job
 # made; on a warm host every step is a probe.
 #
@@ -25,9 +26,9 @@
 # fails the job up front when it is missing.
 name: dev up
 description: >-
-  Install Homebrew and dev when the host has none, upgrade dev when it has
-  them, check dev and gh are on PATH and gh is authenticated, then run
-  `dev up` in the checkout.
+  Install Homebrew and dev when the host has none, bring dev to the tap's
+  version when it has them, check dev and gh are on PATH and gh is
+  authenticated, then run `dev up` in the checkout.
 
 runs:
   using: composite
@@ -93,6 +94,14 @@ runs:
     # and the retry is the no-op. Any other brew error fails the step.
     # BREW_WAIT_SECONDS is the pause between tries; the action's test
     # sets it to 0.
+    #
+    # The host follows the formula both ways. `brew upgrade` never
+    # installs a lower version, so after `dev deploy brew --release
+    # <previous>` (the rollback) the formula is behind the linked keg and
+    # the upgrade is a no-op; the formula is then reinstalled at the tap's
+    # version instead, together with the same-tap dependencies it carries
+    # (brew's unversioned `depends_on` would leave dev-core at the newer
+    # keg under an older dev). Dependencies first, as brew installs.
     - name: Upgrade dev
       shell: bash
       run: |
@@ -109,8 +118,36 @@ runs:
           done
           rm -f "$err"
         }
+        # The version the tap carries for a formula (`==> tap/name: stable X`).
+        stable_of() {
+          brew info "$1" | sed -n '1s/^==> [^:]*: stable \([^ ,]*\).*/\1/p'
+        }
+        # The version the linked keg is, from brew's opt link; empty when none.
+        linked_of() {
+          local link="$(brew --prefix)/opt/${1##*/}"
+          [ -L "$link" ] && basename "$(readlink "$link")"
+        }
+        # Whether the linked keg is a newer version than the formula's.
+        keg_newer() {
+          local linked stable
+          linked="$(linked_of "$1")" || return 1
+          stable="$(stable_of "$1")"
+          [ -n "$linked" ] && [ -n "$stable" ] && [ "$linked" != "$stable" ] &&
+            [ "$(printf '%s\n%s\n' "$linked" "$stable" | sort -V | tail -1)" = "$linked" ]
+        }
+
+        formula=d3mlabs/d3mlabs/dev
         brew_when_free update
-        brew_when_free upgrade d3mlabs/d3mlabs/dev
+        past=()
+        for candidate in $(brew deps --1 --full-name "$formula" | grep "^${formula%/*}/" || true) "$formula"; do
+          keg_newer "$candidate" && past+=("$candidate")
+        done
+        if [ "${#past[@]}" -gt 0 ]; then
+          echo "dev: ${past[*]} linked past the tap's formula — reinstalling at the tap's version"
+          brew_when_free reinstall "${past[@]}"
+        else
+          brew_when_free upgrade "$formula"
+        fi
 
     # Fail up front, naming the missing piece, rather than mid-provision:
     # `dev up` pulls private pins through gh's token.

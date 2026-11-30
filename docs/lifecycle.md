@@ -826,7 +826,11 @@ auto-approved` or `awaiting approval`.
 A project whose lock pins anything from a tap through brew gets a `deploy
 brew` channel. It ships releases only: a formula points at a release
 asset, so a store artifact is refused and `dev deploy brew --release
-<version>` is the only form.
+<version>` is the only form. The formula moves both ways: deploying an
+earlier release again is the rollback, and a host whose linked keg is
+then past the formula follows on its next converge (`dev up`'s
+self-update, the `d3mlabs/dev/up` action) by reinstalling at the tap's
+version — `brew upgrade` alone never goes down.
 
 One formula per shipment, named as the build: `Formula/<build>.rb`. The
 publisher rewrites only the formula's stable `url`/`sha256` pair — never a
@@ -1035,8 +1039,9 @@ nothing. Its inputs:
 The job checks out the snapshot branch without cleaning the tree
 (`clean: false`: on a persistent runner the checkout is the build's
 working tree, and its ignored build state is the warmth the next run
-starts from), brings dev to the tap's latest and runs `dev up`
-(`d3mlabs/dev/up`), then the verbs, and ends
+starts from), brings dev to the tap's version — up or, after a
+rollback of the tap, down — and runs `dev up` (`d3mlabs/dev/up`), then
+the verbs, and ends
 with `dev cache gc` whatever the verbs concluded (`if: always()`): the
 run is the moment the host's store grew, and a box that runs only these
 dispatches is trimmed by nothing else

@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "json"
 require "open3"
 require "pathname"
 require_relative "cd/hook_installer"
@@ -129,6 +130,16 @@ module Dev
         status.success?
       rescue SystemCallError
         false
+      end
+
+      # @param cmd [Array<String>] argv, never a shell string
+      # @return [String, nil] stdout on success; nil when the command fails or cannot run
+      sig { params(cmd: String).returns(T.nilable(String)) }
+      def capture(*cmd)
+        out, _err, status = T.unsafe(Open3).capture3(*cmd)
+        status.success? ? out : nil
+      rescue SystemCallError
+        nil
       end
     end
 
@@ -311,7 +322,13 @@ module Dev
 
     # `brew update` then a scoped upgrade of exactly one formula — never a
     # blanket `brew upgrade`; the user's unrelated packages are not dev's
-    # business.
+    # business. The host follows the formula both ways: when the tap has
+    # been pointed at an earlier release than the linked keg (`dev deploy
+    # brew --release <previous>`, the rollback), `brew upgrade` would
+    # leave the host where it is, so the formula — and the same-tap
+    # dependencies it carries, which brew's unversioned `depends_on`
+    # would otherwise leave at the newer keg — is reinstalled at the
+    # tap's version instead.
     #
     # @return [void]
     sig { void }
@@ -322,9 +339,60 @@ module Dev
       end
 
       target = upgrade_target
-      if target && !@brew_executor.run("brew", "upgrade", "--quiet", target)
-        $stderr.puts "dev: warning: brew upgrade #{target} failed."
+      return unless target
+
+      past = past_the_tap(target)
+      if past.empty?
+        $stderr.puts "dev: warning: brew upgrade #{target} failed." unless @brew_executor.run("brew", "upgrade", "--quiet", target)
+      elsif !@brew_executor.run("brew", "reinstall", "--quiet", *past)
+        $stderr.puts "dev: warning: brew reinstall #{past.join(" ")} failed."
       end
+    end
+
+    # The formulas among the target and its same-tap dependencies whose
+    # linked keg is newer than the version the tap now carries, the
+    # dependencies first (brew installs a formula over its dependencies
+    # as they stand). Empty when every keg is level with or behind its
+    # formula — the upgrade's business — and when brew cannot report the
+    # formula at all.
+    #
+    # @param target [String] the formula, as `upgrade_target` names it
+    # @return [Array<String>] full names, in reinstall order
+    sig { params(target: String).returns(T::Array[String]) }
+    def past_the_tap(target)
+      main = formula_facts([target]).first
+      return [] if main.nil?
+
+      tap = main["tap"].to_s
+      same_tap = Array(main["dependencies"]).grep(String).select { |name| name.start_with?("#{tap}/") }
+      dependencies = same_tap.empty? ? [] : formula_facts(same_tap)
+      (dependencies + [main]).select { |facts| keg_newer?(facts) }.map { |facts| facts.fetch("full_name").to_s }
+    end
+
+    # `brew info --json=v2` for the named formulas: one hash per formula,
+    # in brew's order. Empty when brew fails or answers no JSON.
+    #
+    # @param names [Array<String>]
+    # @return [Array<Hash>]
+    sig { params(names: T::Array[String]).returns(T::Array[T::Hash[String, T.untyped]]) }
+    def formula_facts(names)
+      out = @brew_executor.capture("brew", "info", "--json=v2", *names)
+      return [] if out.nil?
+
+      Array(JSON.parse(out)["formulae"]).grep(Hash)
+    rescue JSON::ParserError
+      []
+    end
+
+    # @param facts [Hash] one formula's `brew info` facts
+    # @return [Boolean] whether its linked keg is a newer version than the formula's stable one
+    sig { params(facts: T::Hash[String, T.untyped]).returns(T::Boolean) }
+    def keg_newer?(facts)
+      linked = facts["linked_keg"]
+      stable = facts.dig("versions", "stable")
+      return false unless linked.is_a?(String) && stable.is_a?(String)
+
+      Gem::Version.correct?(linked) && Gem::Version.correct?(stable) && Gem::Version.new(linked) > Gem::Version.new(stable)
     end
 
     # The one formula the self-update may touch: the org's self-named

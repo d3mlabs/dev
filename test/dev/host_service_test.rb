@@ -7,6 +7,7 @@ require "dev/settings"
 require "dev/shell_rc_hook"
 require "etc"
 require "fileutils"
+require "json"
 require "pathname"
 require "rbconfig"
 require "stringio"
@@ -24,11 +25,15 @@ class Dev::HostServiceTest < Minitest::Test
 
     # @param fail_subcommands [Array<String>] brew subcommands whose run
     #   reports failure (e.g. ["upgrade"]), for the warn-only branches
-    def initialize(run_result: true, quiet_result: false, fail_subcommands: [])
+    # @param info [Hash{String => Hash}] what `brew info --json=v2` reports per
+    #   formula (full name → {"linked_keg", "stable", "tap", "dependencies"});
+    #   a formula absent from it is reported as brew reports an unknown one
+    def initialize(run_result: true, quiet_result: false, fail_subcommands: [], info: {})
       @commands = []
       @run_result = run_result
       @quiet_result = quiet_result
       @fail_subcommands = fail_subcommands
+      @info = info
     end
 
     def run(*cmd)
@@ -41,6 +46,21 @@ class Dev::HostServiceTest < Minitest::Test
     def quiet?(*cmd)
       @commands << cmd
       @quiet_result
+    end
+
+    def capture(*cmd)
+      @commands << cmd
+      return nil unless cmd[0..2] == ["brew", "info", "--json=v2"]
+
+      names = cmd[3..]
+      return nil unless names.all? { |name| @info.key?(name) }
+
+      formulae = names.map do |name|
+        facts = @info.fetch(name)
+        { "full_name" => name, "tap" => facts.fetch("tap", "d3mlabs/d3mlabs"), "dependencies" => facts.fetch("dependencies", []),
+          "linked_keg" => facts["linked_keg"], "versions" => { "stable" => facts.fetch("stable") } }
+      end
+      JSON.generate({ "formulae" => formulae })
     end
   end
 
@@ -211,6 +231,116 @@ class Dev::HostServiceTest < Minitest::Test
     Then "the scoped upgrade targets the self-named formula, with no warning"
     executor.commands.include?(["brew", "upgrade", "--quiet", "d3mlabs/d3mlabs/dev"])
     stderr.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The deployment formula, its same-tap dependency, and the box after a
+  # `dev deploy brew --release 0.9.16` from 0.9.17: the tap is behind the
+  # linked kegs.
+  ROLLED_BACK_TAP = {
+    "d3mlabs/d3mlabs/dev" => { "linked_keg" => "0.9.17", "stable" => "0.9.16", "dependencies" => ["d3mlabs/d3mlabs/dev-core", "gh", "ruby"] },
+    "d3mlabs/d3mlabs/dev-core" => { "linked_keg" => "0.9.17", "stable" => "0.9.16" },
+  }.freeze
+
+  test "a deployment whose linked keg is past the tap's formula is reinstalled with its same-tap dependencies, dependencies first" do
+    Given "the tap rolled back to 0.9.16 under a host on 0.9.17"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    write_system_config(dir, "deployment_formula: d3mlabs/d3mlabs/dev\n")
+    executor = RecordingExecutor.new(info: ROLLED_BACK_TAP)
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then "both formulas are reinstalled at the tap's version, the dependency first; no upgrade runs; no warning"
+    executor.commands.include?(["brew", "reinstall", "--quiet", "d3mlabs/d3mlabs/dev-core", "d3mlabs/d3mlabs/dev"])
+    executor.commands.none? { |cmd| cmd[0..1] == ["brew", "upgrade"] }
+    stderr.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a host #{state} the tap's formula upgrades as before: #{linked} under stable 0.9.16" do
+    Given "the deployment's linked keg and the tap's version"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    write_system_config(dir, "deployment_formula: d3mlabs/d3mlabs/dev\n")
+    executor = RecordingExecutor.new(info: {
+      "d3mlabs/d3mlabs/dev" => { "linked_keg" => linked, "stable" => "0.9.16", "dependencies" => ["d3mlabs/d3mlabs/dev-core"] },
+      "d3mlabs/d3mlabs/dev-core" => { "linked_keg" => linked, "stable" => "0.9.16" },
+    })
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    service.converge_tooling
+
+    Then "the scoped upgrade runs and nothing is reinstalled"
+    executor.commands.include?(["brew", "upgrade", "--quiet", "d3mlabs/d3mlabs/dev"])
+    executor.commands.none? { |cmd| cmd[0..1] == ["brew", "reinstall"] }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    state        | linked
+    "level with" | "0.9.16"
+    "behind"     | "0.9.15"
+    "without"    | nil
+  end
+
+  test "only the formulas past the tap are reinstalled: a dependency already at the tap's version is left alone" do
+    Given "dev on 0.9.17 over a dev-core already back at 0.9.16"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    write_system_config(dir, "deployment_formula: d3mlabs/d3mlabs/dev\n")
+    executor = RecordingExecutor.new(info: {
+      "d3mlabs/d3mlabs/dev" => { "linked_keg" => "0.9.17", "stable" => "0.9.16", "dependencies" => ["d3mlabs/d3mlabs/dev-core"] },
+      "d3mlabs/d3mlabs/dev-core" => { "linked_keg" => "0.9.16", "stable" => "0.9.16" },
+    })
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    service.converge_tooling
+
+    Then
+    executor.commands.include?(["brew", "reinstall", "--quiet", "d3mlabs/d3mlabs/dev"])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a failed reinstall warns with the formulas named and still converges the Brewfile" do
+    Given "the rolled-back tap and a brew whose reinstall fails"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    write_system_config(dir, "deployment_formula: d3mlabs/d3mlabs/dev\n")
+    brewfile = write_brewfile(dir, %(cask "cursor-cli"\n))
+    executor = RecordingExecutor.new(info: ROLLED_BACK_TAP, fail_subcommands: ["reinstall"])
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then
+    stderr.include?("brew reinstall d3mlabs/d3mlabs/dev-core d3mlabs/d3mlabs/dev failed")
+    executor.commands.last == ["brew", "bundle", "install", "--file=#{brewfile}"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "when brew cannot report the formula the upgrade runs as before" do
+    Given "a deployment brew info does not know"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    write_system_config(dir, "deployment_formula: d3mlabs/d3mlabs/dev\n")
+    executor = RecordingExecutor.new
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    service.converge_tooling
+
+    Then
+    executor.commands.include?(["brew", "upgrade", "--quiet", "d3mlabs/d3mlabs/dev"])
 
     Cleanup
     FileUtils.rm_rf(dir)

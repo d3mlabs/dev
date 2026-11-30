@@ -331,7 +331,8 @@ release before the next job, or to repair the box — run `dev up` as the
 prefix's owner, outside any checkout: `sudo -iu runner dev up`, the
 command `dev runner status` prints on its host tooling line when the
 host is behind. `dev up` is the upgrade — brew's update and the scoped
-upgrade of dev itself — so there is no `brew upgrade` to type. The
+upgrade of dev itself, or its reinstall at the tap's version when the
+tap was pointed back — so there is no `brew upgrade` to type. The
 checkout's pins (`dependencies.rb`) are project state nobody converges
 for you, so your own `dev up` installs them through the runner user's
 brew, asking your password once (`sudo -u runner <prefix>/bin/brew …`);
@@ -586,9 +587,13 @@ is in the checkout: `dev.yml` and the lock. It runs, in order:
    dies on a non-interactive runner, so the trust comes before the
    install. A host that already carries both — a checkpoint, a box —
    skips this step.
-2. **Upgrade dev**: `brew update`, then `brew upgrade d3mlabs/d3mlabs/dev`.
-   A dev release reaches every runner on its next job; a no-op when dev is
-   current. When two slots of one box reach this step together, brew
+2. **Upgrade dev**: `brew update`, then `brew upgrade d3mlabs/d3mlabs/dev`
+   — or, when the linked keg is a newer version than the tap's formula
+   (the tap was pointed back at an earlier release: `dev deploy brew
+   --release <previous>`), `brew reinstall` of dev and the same-tap
+   dependencies that are past it, at the tap's version. A dev release
+   reaches every runner on its next job, and a rollback likewise; a no-op
+   when dev is current. When two slots of one box reach this step together, brew
    refuses the second (`Another `brew update` process is already
    running`); that slot retries every five seconds, up to two minutes,
    and any other brew error fails the step.
