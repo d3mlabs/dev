@@ -120,16 +120,6 @@ module Dev
           keyed = AssetPattern.from_lock(dep.metadata)&.platform_keyed?
           GhTree.key(repo: dep.metadata.fetch("repo"), version: dep.version, platform: keyed ? platform : nil)
         end
-
-        # The base every version of one repo's trees sits under — what a
-        # listing of installed versions is keyed by.
-        #
-        # @param repo [String] "owner/repo"
-        # @return [String]
-        sig { params(repo: String).returns(String) }
-        def tree_base(repo)
-          GhTree.base(repo)
-        end
       end
 
       # @param repository [Repository, nil]
