@@ -30,6 +30,12 @@ module Dev
     # opening what this user wrote to the group, as the writer, before the
     # next build by the other user has to empty it.
     #
+    # A path-bound target's stage is filled through the path its release
+    # installs at (`bound_at:`, linked to the stage by ReleaseInstall
+    # before `build` is called): the implementation is handed that path,
+    # so what its toolchain records is the consumer's; the emptying and
+    # the sharing are the stage's, through its real path.
+    #
     # ScriptBuilder is the target's `builder:` script, reading the build from
     # `DEV_*`; CheckoutBuilder is the identity element a target with no
     # `builder:` gets — the checkout's tracked files. An integration builder
@@ -61,13 +67,16 @@ module Dev
       # @param build [Build] what to build
       # @param stage [Pathname] the directory the stage goes into; emptied
       #   and recreated here, then what the Packager reads next
+      # @param bound_at [Pathname, nil] for a path-bound target, the path
+      #   the implementation fills the stage through — a link to it; nil
+      #   fills the stage at its own path
       # @return [void]
       # @raise [StageNotEmptiedError] the previous stage is still there
-      sig(:final) { params(build: Build, stage: Pathname).void }
-      def build(build, stage)
+      sig(:final) { params(build: Build, stage: Pathname, bound_at: T.nilable(Pathname)).void }
+      def build(build, stage, bound_at: nil)
         empty(stage)
         stage.mkpath
-        fill(build, stage)
+        fill(build, bound_at || stage)
         share(stage)
       end
 

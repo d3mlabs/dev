@@ -43,8 +43,45 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
     end
   end
 
+  # A builder that records the path it was asked to fill, as a toolchain
+  # records the path it compiled at.
+  class RecordingBuilder < OwnerOnlyBuilder
+    attr_reader :filled_at
+
+    def fill(build, stage)
+      @filled_at = stage
+      super
+    end
+  end
+
   def mode(path)
     format("%o", path.lstat.mode & 0o7777)
+  end
+
+  test "a build bound to a path is filled through it: the builder sees the bound path, the stage holds the files and is shared (dev#756)" do
+    Given "the stage, and the install path linked to it, as ReleaseInstall#bind! leaves them"
+    root = Pathname(Dir.mktmpdir("builder-"))
+    stage = root / "store/rspock/stage"
+    stage.mkpath
+    (stage / "stale.txt").write("from before")
+    bound_at = root / "gh/owner/rspock/v1.0.0"
+    bound_at.dirname.mkpath
+    File.symlink(stage.to_s, bound_at.to_s)
+    builder = RecordingBuilder.new
+
+    When
+    builder.build(build("rspock"), stage, bound_at: bound_at)
+
+    Then "the previous stage is gone behind the link, the builder filled through the link, the stage is what was shared"
+    builder.filled_at == bound_at
+    !(stage / "stale.txt").exist?
+    (stage / "bin/tool").read == "tool"
+    bound_at.symlink? && bound_at.readlink == stage
+    mode(stage) == "2775"
+    mode(stage / "bin/tool") == "664"
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "the stage is emptied and remade before fill, and what the builder wrote is opened to the group: dirs g+rwxs, files g+rw, symlinks left" do
