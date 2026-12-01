@@ -125,6 +125,12 @@ targets:
     desc: The engine toolchain tarball
     builder: ./publisher/build.sh
     packager: { archive: { split: 2GiB } }
+  satisfactory-mod-base:
+    desc: The mod base, compiled where a consumer installs it
+    platforms: [linux64]
+    builder: ./publisher/build-mod-base.sh
+    packager: { archive: { split: 1900MiB } }
+    path_bound: true
   combatmode:
     desc: The addon, zipped by its own script
     builder: ./bin/layout
@@ -147,6 +153,40 @@ is that **built-in**.
 | `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the builds run: one value for every build, or one per platform (`{ linux64: img, macos: host }`). |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
+| `path_bound` | `true` \| `false` | no | `false` | requires `builder`; refused with `packager: none` | Whether the product keeps the absolute path it is built at. `true` builds it where its release installs. See [Path-bound targets](#path-bound-targets). |
+
+### Path-bound targets
+
+Some products record the absolute path they were built at: a toolchain's
+incremental state, a precompiled header, a build system's action history.
+Installed anywhere else, such a product rebuilds from scratch. A target
+declares this with `path_bound: true`, and dev builds it at the path a
+consumer's `dev up` installs the release to — `<data root>/gh/<owner>/
+<repo>/v<VERSION>`, with `<owner>/<repo>` the checkout's origin and
+`VERSION` the file at the repo root.
+
+The stage is still `<store>/<build>/stage/`. Before the builder runs,
+dev links the install path to it and hands the link to the script as
+`$DEV_STAGE`, so what the toolchain records is the install path.
+`package` archives the stage; `release` and `deploy` are unchanged.
+`dev build` reports both paths: `built <build> → <stage>, bound at
+<install path>`.
+
+A path-bound build needs a `VERSION` file and an origin remote on
+github.com, and is refused without them. It is also refused when the
+version is already installed on this machine: a release is never rebuilt,
+so bump `VERSION`. A directory at the install path that dev did not
+install is refused by name; move it aside.
+
+The link is not an install. `dev deps path` and `dev up` on the building
+machine see no release there until `dev up` installs it, at which point
+the installed tree replaces the link. The stage stays in the store under
+its own reclamation rule.
+
+The install path is the one a plain asset pattern gives. A consumer whose
+pattern is platform-keyed (`{os}` in `assets:`) installs under a platform
+segment the producer does not know, and a path-bound release is not warm
+for it.
 
 ### Build names
 
@@ -246,7 +286,7 @@ environment, never from flags:
 |---|---|
 | `DEV_TARGET` | always |
 | `DEV_PLATFORM`, `DEV_CONFIG` | the target declares that axis |
-| `DEV_STAGE` | always; the stage, emptied and recreated before a `builder:` script runs — a previous build's files are never there to clear |
+| `DEV_STAGE` | always; the stage, emptied and recreated before a `builder:` script runs — a previous build's files are never there to clear. For a [path-bound target](#path-bound-targets), the install path, linked to the stage |
 | `DEV_INSTALL` | always, for one release: the same path under the key's old name. `dev build` and `dev package` end with a `deprecated:` line when the script's line, or a file it names, reads it; the next release drops it |
 | `DEV_ARTIFACT` | `packager:` scripts only; the archive path **without** its extension |
 

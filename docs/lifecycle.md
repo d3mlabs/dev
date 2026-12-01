@@ -115,6 +115,15 @@ and entries of another owner left as they are. An entry another owner
 left without the group's write bit — a builder that ran a container as
 root — is what the next build's error names.
 
+A target declared `path_bound: true` is built where its release installs:
+dev links `<data root>/gh/<owner>/<repo>/v<VERSION>` to the stage before
+the builder runs and hands the script that path as `DEV_STAGE`, so a
+toolchain that records its path records the one every consumer's `dev
+up` extracts to. The stage, the emptying and the sharing are as above;
+the report names both paths. See [Path-bound
+targets](dev-yml.md#path-bound-targets) for what the build needs and
+what it refuses.
+
 For one release the stage is also exported as `DEV_INSTALL`, its earlier
 name: a script written for it still builds, and `dev build` (or `dev
 package`, for a `packager:` script) ends with a `deprecated:` line when
