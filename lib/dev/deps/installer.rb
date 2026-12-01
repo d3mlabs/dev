@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require "dev/ui"
 require_relative "dependency"
 require_relative "integration"
+require_relative "selection"
 
 module Dev
   module Deps
@@ -68,32 +69,21 @@ module Dev
       # purpose, selected by --group/--except, and nothing installs first
       # because of its group name. A cycle is refused.
       #
-      # Selection (env, host, groups, except) is {select}'s one pure filter.
-      # Filtering happens here — at install, never at resolve — so the lockfile
-      # stays the single source of truth for every environment, host and
-      # install site.
+      # Selection (the machine's env and host, the operator's Selection) is
+      # {select}'s one pure filter. Filtering happens here — at install,
+      # never at resolve — so the lockfile stays the single source of truth
+      # for every environment, host and install site.
       #
       # @param env [String, nil] environment name for filtering (nil = no filtering)
       # @param host [String, nil] host OS name for filtering (nil = no filtering)
-      # @param groups [Array<Symbol>, nil] install only these groups (nil = all)
-      # @param except [Array<Symbol>] never install these groups
-      # @param integration_types [Array<Symbol>, nil] install only deps of
-      #   these integrations, by lock key (e.g. [:brew]); nil = all
+      # @param selection [Selection] the subset asked for (groups, integrations)
       # @return [void]
       # @raise [DependencyCycleError] if the selected pins' needs form a cycle
       # @raise [InstallFailedError] if any integration reported failures; every
       #   integration was still attempted (failure isolation)
-      sig do
-        params(
-          env: T.nilable(String),
-          host: T.nilable(String),
-          groups: T.nilable(T::Array[Symbol]),
-          except: T::Array[Symbol],
-          integration_types: T.nilable(T::Array[Symbol]),
-        ).void
-      end
-      def install(env: nil, host: nil, groups: nil, except: [], integration_types: nil)
-        selected = self.class.select(@lockfile.read, env:, host:, groups:, except:, integration_types:)
+      sig { params(env: T.nilable(String), host: T.nilable(String), selection: Selection).void }
+      def install(env: nil, host: nil, selection: Selection::ALL)
+        selected = self.class.select(@lockfile.read, env:, host:, selection:)
 
         failures = ordered_batches(selected).flat_map { |integration, deps| dispatch(integration, deps) }
         raise InstallFailedError, failures if failures.any?
@@ -109,36 +99,24 @@ module Dev
         #
         # env/host: deps without the metadata always pass; deps with it pass
         # only on a match (the Mac editor never downloads on Linux CI, the
-        # Linux engine never downloads on Macs). groups: nil means every
-        # group. except: wins over groups. integration_types: keeps only deps
-        # of the named integrations (a group can mix an image toolchain with
-        # a host-installed artifact; an image bootstrap wants the former).
+        # Linux engine never downloads on Macs). The selection is the
+        # operator's ask on the other axes — groups, integrations
+        # (Selection#covers?).
         #
         # @param deps [Array<Dependency>] every locked dep
         # @param env [String, nil] environment name ("dev" / "ci")
         # @param host [String, nil] detected host OS ("darwin" / "linux")
-        # @param groups [Array<Symbol>, nil] groups to keep (nil = all)
-        # @param except [Array<Symbol>] groups to drop
-        # @param integration_types [Array<Symbol>, nil] integrations to keep,
-        #   by lock key (nil = all)
+        # @param selection [Selection] groups and integrations to keep
         # @return [Array<Dependency>] in lockfile order
         sig do
-          params(
-            deps: T::Array[Dependency],
-            env: T.nilable(String),
-            host: T.nilable(String),
-            groups: T.nilable(T::Array[Symbol]),
-            except: T::Array[Symbol],
-            integration_types: T.nilable(T::Array[Symbol]),
-          ).returns(T::Array[Dependency])
+          params(deps: T::Array[Dependency], env: T.nilable(String), host: T.nilable(String), selection: Selection)
+            .returns(T::Array[Dependency])
         end
-        def select(deps, env: nil, host: nil, groups: nil, except: [], integration_types: nil)
+        def select(deps, env: nil, host: nil, selection: Selection::ALL)
           deps.select do |dep|
             matches_scope?(dep.metadata["env"], env) &&
               matches_scope?(dep.metadata["host"], host) &&
-              (groups.nil? || groups.include?(dep.group)) &&
-              !except.include?(dep.group) &&
-              (integration_types.nil? || integration_types.include?(dep.integration))
+              selection.covers?(dep)
           end
         end
 

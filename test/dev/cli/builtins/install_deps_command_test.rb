@@ -60,7 +60,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     Then "the hooks received the project in hand"
     _ * trust.ensure! >> true
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: nil, except: [], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection::ALL
     )
     1 * host_service.sync_skills(project_root: root)
     1 * host_service.sync_learnings(project_root: root)
@@ -86,7 +86,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: [:build], except: [], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:build])
     )
 
     Cleanup
@@ -110,7 +110,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: [:app], except: [], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:app])
     )
 
     Cleanup
@@ -135,7 +135,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     _ * host_service.sync_learnings
     1 * installer.install(
       env: Dev::Deps.detect_env, host: Dev::Deps.detect_host,
-      groups: [:build], except: [], integration_types: [:brew]
+      selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew])
     )
 
     Cleanup
@@ -159,7 +159,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: nil, except: [:app], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:app])
     )
 
     Cleanup
@@ -180,7 +180,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     Then "the whole lock is installed, same as on a host — the locked Ruby included, as a brew pin from Linuxbrew"
     _ * trust.ensure! >> true
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: nil, except: [], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection::ALL
     )
 
     Cleanup
@@ -201,7 +201,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     Then "the user's exclusion is the whole exclusion, and with no gems selected no Ruby is provisioned"
     _ * trust.ensure! >> true
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, groups: nil, except: [:app], integration_types: nil
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:app])
     )
 
     Cleanup
@@ -271,7 +271,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     _ * host_service.sync_learnings
     _, integrations, _ = factory_inputs.fetch(0)
     integrations.fetch(:brew).pin_taps?
-    1 * installer.install(env: anything, host: anything, groups: [:build], except: [], integration_types: [:brew])
+    1 * installer.install(env: anything, host: anything, selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew], pinned_taps: true))
 
     Cleanup
     FileUtils.rm_rf(root)

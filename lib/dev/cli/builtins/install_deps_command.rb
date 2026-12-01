@@ -9,6 +9,7 @@ require "dev/deps/local_store"
 require "dev/deps/integration"
 require "dev/deps/lockfile"
 require "dev/deps/registry"
+require "dev/deps/selection"
 require "dev/host_service"
 require "dev/shadowenv_trust"
 
@@ -32,11 +33,12 @@ module Dev
       class InstallDepsCommand < BuiltinCommand
         extend T::Sig
 
-        # The repeatable narrowing flags (`--group build --group=test`).
-        GROUP_FLAG = "--group"
-        EXCEPT_FLAG = "--except"
-        INTEGRATION_FLAG = "--integration"
-        PINNED_TAPS_FLAG = "--pinned-taps"
+        # The repeatable narrowing flags (`--group build --group=test`) —
+        # the words of a Deps::Selection, which is what they parse to.
+        GROUP_FLAG = Dev::Deps::Selection::GROUP_FLAG
+        EXCEPT_FLAG = Dev::Deps::Selection::EXCEPT_FLAG
+        INTEGRATION_FLAG = Dev::Deps::Selection::INTEGRATION_FLAG
+        PINNED_TAPS_FLAG = Dev::Deps::Selection::PINNED_TAPS_FLAG
 
         # Builds the Installer for a lockfile + integrations pair over the
         # Ui the run speaks through; injected so tests can substitute a fake
@@ -120,10 +122,7 @@ module Dev
           project = context.project!
           env = Dev::Deps.detect_env
           host = Dev::Deps.detect_host
-          pin_taps = args.flag?(PINNED_TAPS_FLAG)
-          groups = symbol_flags(args, GROUP_FLAG)
-          except = symbol_flags(args, EXCEPT_FLAG) || []
-          integration_types = symbol_flags(args, INTEGRATION_FLAG)
+          selection = self.class.selection_of(args)
           lockfile = Dev::Deps::Lockfile.new(dir: project.root)
 
           # The integrations spawn under this side's shadowenv (bundler, pip
@@ -134,8 +133,8 @@ module Dev
           # has none, and the writers only trust after a write; so the
           # directory is made and trusted first (Dev::ShadowenvTrust).
           @shadowenv_trust.ensure!(project_root: project.root)
-          installer = @installer_factory.call(lockfile, integrations(project, ui: context.ui, pin_taps:), context.ui)
-          installer.install(env:, host:, groups:, except:, integration_types:)
+          installer = @installer_factory.call(lockfile, integrations(project, ui: context.ui, pin_taps: selection.pinned_taps), context.ui)
+          installer.install(env:, host:, selection:)
           return if @inside_container
 
           # Installing a dependency includes its shipped skills: finish by
@@ -168,18 +167,40 @@ module Dev
           )
         end
 
-        # The symbols named by a repeatable flag, or nil when the flag never
-        # appears (nil is the Installer's "no narrowing on this axis").
-        #
-        # @param args [Array<String>] the command's argv
-        # @param flag [String] GROUP_FLAG, EXCEPT_FLAG or INTEGRATION_FLAG
-        # @return [Array<Symbol>, nil]
-        sig { params(args: Cli::ParsedArgs, flag: String).returns(T.nilable(T::Array[Symbol])) }
-        def symbol_flags(args, flag)
-          names = args.values(flag)
-          return nil if names.empty?
+        class << self
+          extend T::Sig
 
-          names.map(&:to_sym)
+          # The operator's ask, read off the command line once — the one
+          # place the flags become a Selection; `dev up` reads it here too,
+          # for the same args it hands this install.
+          #
+          # @param args [Cli::ParsedArgs] the command's parsed argv
+          # @return [Dev::Deps::Selection]
+          sig { params(args: Cli::ParsedArgs).returns(Dev::Deps::Selection) }
+          def selection_of(args)
+            Dev::Deps::Selection.new(
+              groups: symbol_flags(args, GROUP_FLAG),
+              except: symbol_flags(args, EXCEPT_FLAG) || [],
+              integration_types: symbol_flags(args, INTEGRATION_FLAG),
+              pinned_taps: args.flag?(PINNED_TAPS_FLAG),
+            )
+          end
+
+          private
+
+          # The symbols named by a repeatable flag, or nil when the flag never
+          # appears (nil is the Selection's "no narrowing on this axis").
+          #
+          # @param args [Cli::ParsedArgs] the command's parsed argv
+          # @param flag [String] GROUP_FLAG, EXCEPT_FLAG or INTEGRATION_FLAG
+          # @return [Array<Symbol>, nil]
+          sig { params(args: Cli::ParsedArgs, flag: String).returns(T.nilable(T::Array[Symbol])) }
+          def symbol_flags(args, flag)
+            names = args.values(flag)
+            return nil if names.empty?
+
+            names.map(&:to_sym)
+          end
         end
       end
     end

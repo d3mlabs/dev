@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/lifecycle/workspace"
 require "dev/project_container"
@@ -41,16 +42,18 @@ module Dev
       @containers = containers
     end
 
-    # Install the project's dependencies in +container+.
+    # Install the project's dependencies in +container+ — the same subset
+    # the host was asked for, restated as the verb's flags.
     #
     # @param container [String] the running container's name
     # @param image [EnvironmentImage] the container's image, whose `run_env` the install carries
     # @param workspace [Lifecycle::Workspace] the checkout as the container holds it
+    # @param selection [Deps::Selection] the subset of the lock to install; the whole lock by default
     # @return [void]
     # @raise [InstallFailedError] when the install exits nonzero
-    sig { params(container: String, image: EnvironmentImage, workspace: Lifecycle::Workspace).void }
-    def install!(container, image:, workspace:)
-      status = @containers.exec_in(container, image:, argv: INSTALL, workspace:)
+    sig { params(container: String, image: EnvironmentImage, workspace: Lifecycle::Workspace, selection: Deps::Selection).void }
+    def install!(container, image:, workspace:, selection: Deps::Selection::ALL)
+      status = @containers.exec_in(container, image:, argv: INSTALL + selection.argv, workspace:)
       raise InstallFailedError.new(container:) unless status.zero?
     end
   end
