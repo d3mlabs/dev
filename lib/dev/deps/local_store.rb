@@ -196,12 +196,18 @@ module Dev
       # means another publisher already finished — its tree stands, ours is
       # dropped by the caller's staging cleanup.
       #
+      # A symlink at the destination is never a tree: it is the link a
+      # path-bound build left to its stage (Lifecycle::ReleaseInstall), and
+      # the tree being published is the release of that build. The link
+      # gives way; what it pointed at is not touched.
+      #
       # @param built [Pathname]
       # @param destination [Pathname]
       # @return [void]
       sig { params(built: Pathname, destination: Pathname).void }
       def rename_into_place(built, destination)
         destination.dirname.mkpath
+        destination.unlink if destination.symlink?
         File.rename(built.to_s, destination.to_s)
       rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOTDIR, Errno::EISDIR
         nil

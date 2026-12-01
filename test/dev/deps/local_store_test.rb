@@ -50,6 +50,32 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "publish_tree replaces a symlink at the tree's path: a path-bound build's link to its stage is never a tree (dev#756)" do
+    Given "the link `dev build` left, pointing at the build's stage, and a stage behind it"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    tree_key = key(base: "~/.dev/gh/JPDuchesne/satisfactory-mod-base", version: "v1.5.0")
+    stage = Pathname(root) / "artifacts/satisfactory-mod-base/satisfactory-mod-base-linux64/stage"
+    (stage / "Engine").mkpath
+    store.tree_path(tree_key).dirname.mkpath
+    File.symlink(stage.to_s, store.tree_path(tree_key).to_s)
+
+    When "the release installs here"
+    published = store.publish_tree(tree_key) do |staging|
+      (staging / "Engine/Build.version").tap { |file| file.dirname.mkpath }.write("5.6.1")
+      staging
+    end
+
+    Then "the tree stands where the link was; the stage is untouched"
+    !published.symlink? && published.directory?
+    store.tree(tree_key) == published
+    (published / "Engine/Build.version").read == "5.6.1"
+    (stage / "Engine").directory? && !(stage / "Engine/Build.version").exist?
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   test "publish_tree publishes the subdirectory the block hands back" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
