@@ -10,6 +10,7 @@ require "dev/shadowenv_path"
 require_relative "asset_pattern"
 require_relative "brew_integration"
 require_relative "bundler_integration"
+require_relative "gh_tree"
 require_relative "integration"
 require_relative "keg_exec"
 require_relative "self_contained_tree"
@@ -85,7 +86,7 @@ module Dev
       class BuildError < StandardError; end
       class NoMatchingAssetsError < StandardError; end
 
-      MARKER_FILE = ".dev-gh-release"
+      MARKER_FILE = GhTree::MARKER_FILE
       # Same rank as brew's: tools, after the project Ruby, before llvm/xcode.
       LISP_FILENAME = "515_gh.lisp"
 
@@ -117,12 +118,7 @@ module Dev
         sig { params(dep: Dependency, platform: String).returns(TreeKey) }
         def tree_key_on(dep, platform:)
           keyed = AssetPattern.from_lock(dep.metadata)&.platform_keyed?
-          TreeKey.new(
-            base: tree_base(dep.metadata.fetch("repo")),
-            version: dep.version,
-            marker: MARKER_FILE,
-            platform: keyed ? platform : nil,
-          )
+          GhTree.key(repo: dep.metadata.fetch("repo"), version: dep.version, platform: keyed ? platform : nil)
         end
 
         # The base every version of one repo's trees sits under — what a
@@ -132,7 +128,7 @@ module Dev
         # @return [String]
         sig { params(repo: String).returns(String) }
         def tree_base(repo)
-          "#{Integration::TREES_ROOT}/gh/#{repo}"
+          GhTree.base(repo)
         end
       end
 
