@@ -576,8 +576,12 @@ steps:
   # the project's commands
 ```
 
-The step takes no inputs. Everything it needs to know about the project
-is in the checkout: `dev.yml` and the lock. It runs, in order:
+Everything the step needs to know about the project is in the checkout:
+`dev.yml` and the lock. Its one input, `args`, is appended to `dev up` —
+the install's narrowing flags (`--group`, `--except`, `--integration`),
+for a job that must install less than the lock: a library whose ungrouped
+declarations are its consumers' pins runs `with: { args: --except app }`
+on a hosted runner. It runs, in order:
 
 1. **Install Homebrew + dev**, each when the host lacks it: the Homebrew
    installer when no `brew` is on PATH or at a standard prefix; then `brew
