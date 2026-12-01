@@ -96,6 +96,11 @@ module Dev
           sig { returns(T.nilable(String)) }
           attr_reader :build_skipped
 
+          # @return [Lifecycle::ReleaseInstall, nil] where the release
+          #   installs, for a path-bound target; nil otherwise
+          sig { returns(T.nilable(Lifecycle::ReleaseInstall)) }
+          attr_reader :install
+
           # @return [Lifecycle::PackedArchive, nil] what the seam wrote
           sig { returns(T.nilable(Lifecycle::PackedArchive)) }
           attr_accessor :packed
@@ -110,9 +115,10 @@ module Dev
               acceptance: Lifecycle::Acceptance,
               state: Lifecycle::GitState,
               build_skipped: T.nilable(String),
+              install: T.nilable(Lifecycle::ReleaseInstall),
             ).void
           end
-          def initialize(build:, stage:, archive_stem:, builder:, packager:, acceptance:, state:, build_skipped:)
+          def initialize(build:, stage:, archive_stem:, builder:, packager:, acceptance:, state:, build_skipped:, install: nil)
             @build = build
             @stage = stage
             @archive_stem = archive_stem
@@ -121,6 +127,7 @@ module Dev
             @acceptance = acceptance
             @state = state
             @build_skipped = build_skipped
+            @install = install
             @packed = T.let(nil, T.nilable(Lifecycle::PackedArchive))
           end
 
@@ -139,6 +146,7 @@ module Dev
         # @param listing [BuildListing] what the usage and completion list
         # @param ports [Lifecycle::Ports] the targets' builders and packagers, the channels' publishers
         # @param store [Lifecycle::Store] where the artifact goes
+        # @param installs [Lifecycle::ReleaseInstalls] where a path-bound build is bound
         # @param channels [Array<Lifecycle::Channel>] the project's channels
         #   with a protocol; the ones accepting a build are shown its tree
         # @param clock [Proc] the packaging instant (injectable for tests)
@@ -151,6 +159,7 @@ module Dev
             listing: BuildListing,
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
+            installs: Lifecycle::ReleaseInstalls,
             channels: T::Array[Lifecycle::Channel],
             clock: T.proc.returns(Time),
             step_outputs: Lifecycle::StepOutputs,
@@ -158,7 +167,7 @@ module Dev
           ).void
         end
         def initialize(
-          selector:, dispatcher:, listing:, ports:, store:, channels: [],
+          selector:, dispatcher:, listing:, ports:, store:, installs:, channels: [],
           clock: -> { Time.now }, step_outputs: Lifecycle::StepOutputs.from_env, out: $stdout
         )
           super()
@@ -167,6 +176,7 @@ module Dev
           @listing = listing
           @ports = ports
           @store = store
+          @installs = installs
           @channels = channels
           @clock = clock
           @step_outputs = step_outputs
@@ -213,6 +223,7 @@ module Dev
           )
           dispatch.dispatch(invocation(build, no_build:, fetch: args.flag?(FETCH_FLAG))) do
             state = Lifecycle::GitState.read(context.project!.root)
+            build_skipped = build_skipped(build, state, no_build:)
             PackageEnv.new(
               build:,
               stage: @store.stage_dir(build),
@@ -221,7 +232,8 @@ module Dev
               packager: @ports.packager_for(build.target),
               acceptance: acceptance_for(build),
               state:,
-              build_skipped: build_skipped(build, state, no_build:),
+              build_skipped:,
+              install: build.target.path_bound && build_skipped.nil? ? @installs.current : nil,
             )
           end
         end
@@ -229,7 +241,11 @@ module Dev
         sig { override.params(env: PackageEnv, context: ExecutionContext).void }
         def seam(env, context:)
           _ = context
-          env.builder.build(env.build, env.stage) if env.build_skipped.nil?
+          if env.build_skipped.nil?
+            install = env.install
+            install&.bind!(env.stage)
+            env.builder.build(env.build, env.stage, bound_at: install&.path)
+          end
           env.packed = env.packager.package(env.build, env.stage, env.archive_stem, acceptance: env.acceptance)
         end
 

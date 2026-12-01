@@ -32,7 +32,9 @@ module Dev
       # the build (`DEV_STAGE`); `after` reports it, and any deprecation the
       # builder has to tell. A target with no `builder:` has the checkout's
       # tracked files as its stage (the identity builder), so every target
-      # builds.
+      # builds. A path-bound target's stage is filled through the path its
+      # release installs at: the seam links that path to the stage first
+      # (Lifecycle::ReleaseInstall) and the builder is handed the link.
       class BuildCommand < LifecycleCommand
         extend T::Sig
 
@@ -43,6 +45,8 @@ module Dev
           const :build, Lifecycle::Build
           const :stage, Pathname
           const :builder, Lifecycle::Builder
+          # Where the release installs, for a path-bound target; nil otherwise.
+          const :install, T.nilable(Lifecycle::ReleaseInstall), default: nil
         end
 
         Env = type_member { { fixed: BuildEnv } }
@@ -52,6 +56,7 @@ module Dev
         # @param listing [BuildListing] what the usage and completion list
         # @param ports [Lifecycle::Ports] the targets' builders
         # @param store [Lifecycle::Store] where the stage goes
+        # @param installs [Lifecycle::ReleaseInstalls] where a path-bound build is bound
         # @param out [IO, StringIO]
         sig do
           params(
@@ -60,16 +65,18 @@ module Dev
             listing: BuildListing,
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
+            installs: Lifecycle::ReleaseInstalls,
             out: T.any(IO, StringIO),
           ).void
         end
-        def initialize(selector:, dispatcher:, listing:, ports:, store:, out: $stdout)
+        def initialize(selector:, dispatcher:, listing:, ports:, store:, installs:, out: $stdout)
           super()
           @selector = selector
           @dispatcher = dispatcher
           @listing = listing
           @ports = ports
           @store = store
+          @installs = installs
           @out = out
         end
 
@@ -107,20 +114,28 @@ module Dev
             build, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
           dispatch.dispatch(Lifecycle::VerbInvocation.new(words: [NAME, build.name])) do
-            BuildEnv.new(build:, stage: @store.stage_dir(build), builder: @ports.builder_for(build.target))
+            BuildEnv.new(
+              build:,
+              stage: @store.stage_dir(build),
+              builder: @ports.builder_for(build.target),
+              install: build.target.path_bound ? @installs.current : nil,
+            )
           end
         end
 
         sig { override.params(env: BuildEnv, context: ExecutionContext).void }
         def seam(env, context:)
           _ = context
-          env.builder.build(env.build, env.stage)
+          install = env.install
+          install&.bind!(env.stage)
+          env.builder.build(env.build, env.stage, bound_at: install&.path)
         end
 
         sig { override.params(env: BuildEnv, context: ExecutionContext).void }
         def after(env, context:)
           _ = context
-          @out.puts "built #{env.build} → #{env.stage}"
+          bound = env.install ? ", bound at #{env.install}" : ""
+          @out.puts "built #{env.build} → #{env.stage}#{bound}"
           env.builder.deprecations.each { |line| @out.puts line }
         end
       end

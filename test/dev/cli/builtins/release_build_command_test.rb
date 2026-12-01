@@ -158,7 +158,8 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
     dispatcher = self.dispatcher
     Dev::Cli::Builtins::PackageCommand.new(
       selector:, dispatcher:, listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
-      ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, clock: -> { NOW }, out: @out,
+      ports: Dev::Lifecycle::Ports.new(project_root: @project), store:,
+      installs: Dev::Lifecycle::ReleaseInstalls.new(project_root: @project), clock: -> { NOW }, out: @out,
     )
   end
 

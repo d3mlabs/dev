@@ -581,12 +581,15 @@ module Dev
         dispatcher = BuildDispatcher.new(placements: bindings.targets, resolver:)
         listing = BuildListing.new(targets:, dispatcher:)
         ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers)
+        installs = Lifecycle::ReleaseInstalls.new(project_root: project.root)
         # A channel bound with a fault has no publisher to show a tree to;
         # `deploy <channel>` is what refuses it.
         with_protocol = bindings.channels.values.select { |bound| bound.fault.nil? }.map(&:channel)
-        package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out)
+        package = Builtins::PackageCommand.new(
+          selector:, dispatcher:, listing:, ports:, store:, installs:, channels: with_protocol, out: @out,
+        )
         verbs = T.let({
-          "build" => Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, out: @out),
+          "build" => Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, installs:, out: @out),
           "package" => package,
         }, T::Hash[String, Command])
         # The forge's release archive is built lazily: a project with neither

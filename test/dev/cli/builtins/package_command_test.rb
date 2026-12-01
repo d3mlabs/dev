@@ -75,9 +75,19 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     git("add", ".")
     commit("one")
     @tool = tool_target
+    @extra_targets = []
     @out = StringIO.new
     @ui = typed_mock(Dev::Ui)
     @remote = ScriptedRemote.new(root: @project, ui: @ui, downloads: true)
+  end
+
+  # The mod base: built where its release installs; the script records the
+  # path it compiled at, as the toolchain's state would.
+  def mod_base
+    Dev::Lifecycle::Target.new(
+      name: "satisfactory-mod-base", desc: "The mod base", platforms: [PLATFORM::Linux64],
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: 'echo "$DEV_STAGE" > "$DEV_STAGE/compiled_at"'), path_bound: true,
+    )
   end
 
   def teardown
@@ -138,11 +148,15 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   # The tool target as a test declares it; `tool_target` unless a test
   # reshapes its `files:` before building the command.
   def targets
-    [client, gem_target, checkout_target, unshipped, @tool]
+    [client, gem_target, checkout_target, unshipped, @tool, *@extra_targets]
   end
 
   def store
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: targets, data_root: (@root / "data").to_s)
+  end
+
+  def installs
+    Dev::Lifecycle::ReleaseInstalls.new(project_root: @project, store: Dev::Deps::LocalStore.new(data_root: (@root / "data").to_s))
   end
 
   def dispatcher
@@ -170,6 +184,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
       listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project, publishers:),
       store: store,
+      installs: installs,
       channels: channels.keys,
       clock: -> { now },
       step_outputs: step_outputs,
@@ -228,6 +243,23 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     artifact.manifest.archive_sha256 == Digest::SHA256.file(artifact.archive.to_s).hexdigest
     artifact.current?(Dev::Lifecycle::GitState.read(@project))
     @out.string == "packaged cellbound-3d-linux64-dev → #{artifact.archive} (1.2.3+#{head})\n"
+  end
+
+  test "a path-bound target is built through its install path and the archive is of the stage behind it (dev#756)" do
+    Given "the mod base's checkout, VERSION 1.2.3, origin on the forge"
+    git("remote", "add", "origin", "git@github.com:JPDuchesne/satisfactory-mod-base.git")
+    @extra_targets = [mod_base]
+    install = @root / "data/gh/JPDuchesne/satisfactory-mod-base/v1.2.3"
+
+    When
+    execute(command, "satisfactory-mod-base")
+
+    Then "the script compiled at the install path; the archive holds the stage's files, the link is not what is archived"
+    stage = store.stage_dir(build("satisfactory-mod-base-linux64"))
+    install.readlink == stage
+    (stage / "compiled_at").read == "#{install}\n"
+    archive_entries("satisfactory-mod-base-linux64") == ["compiled_at"]
+    store.artifact(build("satisfactory-mod-base-linux64")).manifest.builder == "script"
   end
 
   test "a current artifact skips the build and re-packages the stage" do

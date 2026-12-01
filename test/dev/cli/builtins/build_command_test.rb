@@ -55,6 +55,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @out = StringIO.new
     @ui = typed_mock(Dev::Ui)
     @remote = ScriptedRemote.new(root: @project, ui: @ui)
+    @extra_targets = []
   end
 
   def teardown
@@ -68,6 +69,26 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     Open3.capture2e(*git, "init", "-q")
     Open3.capture2e(*git, "add", ".")
     Open3.capture2e(*git, "commit", "-q", "-m", "one")
+  end
+
+  # Make the project a checkout of the mod base's repository at a version:
+  # what a path-bound build reads its install path from.
+  def checkout_of_mod_base(version: "1.2.3")
+    Open3.capture2e("git", "-C", @project.to_s, "init", "-q")
+    Open3.capture2e("git", "-C", @project.to_s, "remote", "add", "origin", "https://github.com/JPDuchesne/satisfactory-mod-base.git")
+    (@project / "VERSION").write("#{version}\n") if version
+  end
+
+  # The mod base: one platform, built where its release installs.
+  def mod_base
+    Dev::Lifecycle::Target.new(
+      name: "satisfactory-mod-base", desc: "The mod base", platforms: [PLATFORM::Linux64],
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"), path_bound: true,
+    )
+  end
+
+  def mod_base_install
+    @root / "data/gh/JPDuchesne/satisfactory-mod-base/v1.2.3"
   end
 
   def client
@@ -86,11 +107,15 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   end
 
   def targets
-    [client, refusing, gem_target]
+    [client, refusing, gem_target, *@extra_targets]
   end
 
   def store
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: targets, data_root: (@root / "data").to_s)
+  end
+
+  def installs
+    Dev::Lifecycle::ReleaseInstalls.new(project_root: @project, store: Dev::Deps::LocalStore.new(data_root: (@root / "data").to_s))
   end
 
   def dispatcher(placements: host_placements)
@@ -118,6 +143,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
       listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
+      installs: installs,
       out: @out,
     )
   end
@@ -199,6 +225,51 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     Then
     raises Dev::Lifecycle::CheckoutBuilder::NotACheckoutError
     @out.string == ""
+  end
+
+  test "a path-bound target is built where its release installs: the script sees the install path as DEV_STAGE, the files land in the store's stage (dev#756)" do
+    Given "the mod base's checkout at 1.2.3"
+    checkout_of_mod_base
+    @extra_targets = [mod_base]
+
+    When
+    execute(command, "satisfactory-mod-base")
+
+    Then "the install path links to the stage, the script recorded the install path, and the verb reports both"
+    stage = store.stage_dir(Dev::Lifecycle::Build.parse("satisfactory-mod-base-linux64", targets))
+    mod_base_install.symlink? && mod_base_install.readlink == stage
+    (stage / "built.txt").read == "satisfactory-mod-base linux64 \n#{mod_base_install}\n"
+    @out.string == "built satisfactory-mod-base-linux64 → #{stage}, bound at #{mod_base_install}\n"
+  end
+
+  test "a path-bound build of a version installed on this host is refused before the builder runs" do
+    Given "v1.2.3 installed here, as a consumer's `dev up` leaves it"
+    checkout_of_mod_base
+    @extra_targets = [mod_base]
+    mod_base_install.mkpath
+    (mod_base_install / ".dev-gh-release").write("v1.2.3")
+
+    When
+    execute(command, "satisfactory-mod-base")
+
+    Then
+    raises Dev::Lifecycle::ReleaseInstall::InstalledHereError
+    !store.stage_dir(Dev::Lifecycle::Build.parse("satisfactory-mod-base-linux64", targets)).exist?
+    @out.string == ""
+  end
+
+  test "a path-bound build in a checkout with no VERSION is refused: the release it is bound to has no version" do
+    Given
+    checkout_of_mod_base(version: nil)
+    @extra_targets = [mod_base]
+
+    When
+    execute(command, "satisfactory-mod-base")
+
+    Then
+    error = raises Dev::Lifecycle::ReleaseInstalls::NoVersionError
+    error.message == "a path-bound build is made where v<VERSION> installs, and #{@project} has no VERSION file"
+    !mod_base_install.exist?
   end
 
   test "a builder that fails short-circuits the report: the error bubbles" do

@@ -193,7 +193,8 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
   def package
     Dev::Cli::Builtins::PackageCommand.new(
-      selector:, dispatcher:, listing:, ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, clock: -> { NOW }, out: @out,
+      selector:, dispatcher:, listing:, ports: Dev::Lifecycle::Ports.new(project_root: @project), store:,
+      installs: Dev::Lifecycle::ReleaseInstalls.new(project_root: @project), clock: -> { NOW }, out: @out,
     )
   end
 
