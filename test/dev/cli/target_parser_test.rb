@@ -145,6 +145,45 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     targets["rspock"].packager == Dev::Lifecycle::PackagerSpec::Archive.new
   end
 
+  test "path_bound: is a YAML boolean, false when absent (dev#756)" do
+    Given "the mod base, which builds where its release installs, beside a target that says nothing"
+    raw = YAML.safe_load(<<~YAML)
+      satisfactory-mod-base:
+        platforms: [linux64]
+        builder: ./publisher/build-mod-base.sh
+        path_bound: true
+      snappy-steam:
+        platforms: [win64]
+        builder: ./bin/build.sh
+        path_bound: false
+      rspock: {}
+    YAML
+
+    When
+    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+
+    Then
+    targets["satisfactory-mod-base"].path_bound
+    !targets["snappy-steam"].path_bound
+    !targets["rspock"].path_bound
+  end
+
+  test "path_bound: that is not a boolean is refused: #{raw.inspect}" do
+    When
+    Dev::Cli::TargetParser.new.parse("opencell", { "builder" => "./bin/build", "path_bound" => raw })
+
+    Then
+    error = raises(Dev::Cli::TargetParser::InvalidPathBoundError)
+    error.message == "target 'opencell': `path_bound:` is true or false, got #{raw.inspect}"
+
+    Where
+    raw
+    "yes"
+    1
+    nil
+    { "at" => "gh" }
+  end
+
   test "a packager: string that is not a built-in's name is a script: #{raw.inspect}" do
     Expect
     Dev::Cli::TargetParser.new.parse("combatmode", { "packager" => raw }).packager ==
@@ -313,6 +352,8 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     "Cellbound"          | {}                                                                                 | Dev::Lifecycle::Target::InvalidTargetNameError
     "opencell"           | { "configs" => ["release", "release"] }                                            | Dev::Lifecycle::Target::DuplicateAxisValueError
     "opencell"           | { "platforms" => ["win64"], "environment" => { "linux64" => "cellbound-3d-linux" } } | Dev::Lifecycle::Target::EnvironmentPlatformsError
+    "rspock"             | { "path_bound" => true }                                                           | Dev::Lifecycle::Target::PathBoundWithoutBuilderError
+    "opencell"           | { "builder" => "./bin/build", "packager" => "none", "path_bound" => true }         | Dev::Lifecycle::Target::PathBoundNeverShippedError
   end
 
   test "environment: as one name is a single reference for every build — an image's, or host" do

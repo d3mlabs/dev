@@ -152,6 +152,49 @@ class Dev::Lifecycle::TargetTest < Minitest::Test
     editor.packager.to_s == "none"
   end
 
+  test "a target is not path-bound unless it says so; one that is builds where its release installs (dev#756)" do
+    Given
+    base = Dev::Lifecycle::Target.new(
+      name: "satisfactory-mod-base",
+      platforms: [PLATFORM::Linux64],
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./publisher/build-mod-base.sh"),
+      path_bound: true,
+    )
+
+    Expect
+    !client_target.path_bound
+    base.path_bound
+    base != Dev::Lifecycle::Target.new(
+      name: "satisfactory-mod-base",
+      platforms: [PLATFORM::Linux64],
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./publisher/build-mod-base.sh"),
+    )
+  end
+
+  test "a path-bound target needs a builder: the checkout's tracked files are bound to no path" do
+    When
+    Dev::Lifecycle::Target.new(name: "rspock", path_bound: true)
+
+    Then
+    error = raises Dev::Lifecycle::Target::PathBoundWithoutBuilderError
+    error.message == "target 'rspock': `path_bound: true` needs a `builder:` — the checkout's tracked files are bound to no path"
+  end
+
+  test "a path-bound target is shipped: a target that never releases has no path to install at" do
+    When
+    Dev::Lifecycle::Target.new(
+      name: "cellbound-3d-editor",
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build-editor"),
+      packager: Dev::Lifecycle::PackagerSpec::None.new,
+      path_bound: true,
+    )
+
+    Then
+    error = raises Dev::Lifecycle::Target::PathBoundNeverShippedError
+    error.message == "target 'cellbound-3d-editor': `path_bound: true` with `packager: none` — a target that never " \
+      "releases installs nowhere, so there is no path to bind to"
+  end
+
   test "a target declaring no environment leaves every build to the project's default, as a command does" do
     Expect
     client_target.environment.nil?

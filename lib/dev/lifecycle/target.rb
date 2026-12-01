@@ -24,10 +24,19 @@ module Dev
     # (`packager:`; `archive` unless declared, `none` for a target that is
     # built and never shipped).
     #
+    # A target may be path-bound (`path_bound: true`): its product keeps
+    # the absolute path it was built at — a toolchain's incremental state,
+    # a compiler's precompiled header — so `build` makes it where its
+    # release installs on a consumer host, and a consumer's build is
+    # warm. The bound path is the gh integration's for this project's
+    # release (ReleaseInstall); the stage is still the store's, reached
+    # through the bound path.
+    #
     # Owns the rule that keeps the build grammar unambiguous: a target name
     # may not end in a platform or config id. Owns the fit between its
     # environment and its platforms: a per-platform environment names
-    # exactly the platforms declared.
+    # exactly the platforms declared. Owns what path-bound presumes: a
+    # builder, and a release to install.
     class Target < T::Struct
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -49,6 +58,14 @@ module Dev
       # any at all on a target with no `platforms:`.
       class EnvironmentPlatformsError < ArgumentError; end
 
+      # `path_bound: true` on a target with no `builder:` — the checkout's
+      # tracked files are bound to no path.
+      class PathBoundWithoutBuilderError < ArgumentError; end
+
+      # `path_bound: true` on a target with `packager: none` — never
+      # released, so installed nowhere, so no path to bind to.
+      class PathBoundNeverShippedError < ArgumentError; end
+
       NAME_PATTERN = /\A[a-z0-9]+(-[a-z0-9]+)*\z/
 
       const :name, String
@@ -62,6 +79,9 @@ module Dev
       # Where the builds run, as declared; nil leaves it to the project's
       # default, as a command's absent `environment:` does.
       const :environment, T.nilable(TargetEnvironment), default: nil
+      # Whether the product keeps the path it is built at, so `build` makes
+      # it where its release installs.
+      const :path_bound, T::Boolean, default: false
 
       # @param name [String] the `targets:` key
       # @param desc [String]
@@ -70,10 +90,13 @@ module Dev
       # @param builder [BuilderSpec, nil] how the stage is made; nil for the checkout's tracked files
       # @param packager [PackagerSpec] how the stage becomes the archive; dev's `archive` by default
       # @param environment [TargetEnvironment, nil] where the builds run; nil = the project's default
+      # @param path_bound [Boolean] whether the builds are made where the release installs
       # @raise [InvalidTargetNameError]
       # @raise [ReservedTargetSuffixError]
       # @raise [DuplicateAxisValueError]
       # @raise [EnvironmentPlatformsError]
+      # @raise [PathBoundWithoutBuilderError]
+      # @raise [PathBoundNeverShippedError]
       sig do
         params(
           name: String,
@@ -83,15 +106,17 @@ module Dev
           builder: T.nilable(BuilderSpec),
           packager: PackagerSpec,
           environment: T.nilable(TargetEnvironment),
+          path_bound: T::Boolean,
         ).void
       end
       def initialize(name:, desc: "(no description)", platforms: [], configs: [], builder: nil,
-                     packager: PackagerSpec::Archive.new, environment: nil)
+                     packager: PackagerSpec::Archive.new, environment: nil, path_bound: false)
         super
         validate_name!
         validate_unique!("platforms", platforms)
         validate_unique!("configs", configs)
         validate_environment_platforms!
+        validate_path_bound!
       end
 
       # The environment reference a build on +platform+ runs in: the one
@@ -194,10 +219,28 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [name, desc, platforms, configs, builder, packager, environment]
+        [name, desc, platforms, configs, builder, packager, environment, path_bound]
       end
 
       private
+
+      # @return [void]
+      # @raise [PathBoundWithoutBuilderError]
+      # @raise [PathBoundNeverShippedError]
+      sig { void }
+      def validate_path_bound!
+        return unless path_bound
+
+        unless buildable?
+          raise PathBoundWithoutBuilderError,
+            "target '#{name}': `path_bound: true` needs a `builder:` — the checkout's tracked files are bound to no path"
+        end
+        return if packageable?
+
+        raise PathBoundNeverShippedError,
+          "target '#{name}': `path_bound: true` with `packager: none` — a target that never releases installs nowhere, " \
+            "so there is no path to bind to"
+      end
 
       # @return [void]
       # @raise [InvalidTargetNameError]

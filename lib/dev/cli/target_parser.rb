@@ -52,11 +52,15 @@ module Dev
       # are not the built-in's.
       class InvalidPackagerError < ArgumentError; end
 
+      # `path_bound:` that is not a YAML boolean.
+      class InvalidPathBoundError < ArgumentError; end
+
       PLATFORMS_KEY = "platforms"
       CONFIGS_KEY = "configs"
       ENVIRONMENT_KEY = "environment"
       BUILDER_KEY = "builder"
       PACKAGER_KEY = "packager"
+      PATH_BOUND_KEY = "path_bound"
       ARCHIVE_NAME = "archive"
       AS_IS_NAME = "as-is"
       NONE_NAME = "none"
@@ -81,10 +85,13 @@ module Dev
       # @raise [InvalidBuilderError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
+      # @raise [InvalidPathBoundError]
       # @raise [Lifecycle::Target::InvalidTargetNameError]
       # @raise [Lifecycle::Target::ReservedTargetSuffixError]
       # @raise [Lifecycle::Target::DuplicateAxisValueError]
       # @raise [Lifecycle::Target::EnvironmentPlatformsError]
+      # @raise [Lifecycle::Target::PathBoundWithoutBuilderError]
+      # @raise [Lifecycle::Target::PathBoundNeverShippedError]
       sig { params(raw: T.untyped).returns(T::Hash[String, Lifecycle::Target]) }
       def parse_all(raw)
         return {} if raw.nil?
@@ -93,7 +100,8 @@ module Dev
         raw.to_h do |name, entry|
           name = name.to_s
           unless entry.is_a?(Hash)
-            raise InvalidTargetError, "target '#{name}': expected a mapping (desc, platforms, configs, environment, builder, packager)"
+            raise InvalidTargetError,
+              "target '#{name}': expected a mapping (desc, platforms, configs, environment, builder, packager, path_bound)"
           end
 
           [name, parse(name, entry)]
@@ -109,10 +117,13 @@ module Dev
       # @raise [InvalidBuilderError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
+      # @raise [InvalidPathBoundError]
       # @raise [Lifecycle::Target::InvalidTargetNameError]
       # @raise [Lifecycle::Target::ReservedTargetSuffixError]
       # @raise [Lifecycle::Target::DuplicateAxisValueError]
       # @raise [Lifecycle::Target::EnvironmentPlatformsError]
+      # @raise [Lifecycle::Target::PathBoundWithoutBuilderError]
+      # @raise [Lifecycle::Target::PathBoundNeverShippedError]
       sig { params(name: String, target_hash: TargetHash).returns(Lifecycle::Target) }
       def parse(name, target_hash)
         # Coerces NilClass, TrueClass and FalseClass to String, as CommandParser does.
@@ -125,10 +136,25 @@ module Dev
           builder: parse_builder(name, target_hash),
           packager: parse_packager(name, target_hash),
           environment: parse_environment(name, target_hash),
+          path_bound: parse_path_bound(name, target_hash),
         )
       end
 
       private
+
+      # `path_bound:` — a YAML boolean, absent meaning false.
+      #
+      # @param name [String] the target, for messages
+      # @param target_hash [TargetHash]
+      # @return [Boolean]
+      # @raise [InvalidPathBoundError]
+      sig { params(name: String, target_hash: TargetHash).returns(T::Boolean) }
+      def parse_path_bound(name, target_hash)
+        path_bound = target_hash.fetch(PATH_BOUND_KEY, false)
+        return path_bound if path_bound == true || path_bound == false
+
+        raise InvalidPathBoundError, "target '#{name}': `#{PATH_BOUND_KEY}:` is true or false, got #{path_bound.inspect}"
+      end
 
       # The builder declaration: `builder: <command>`, or none. A mapping is
       # the built-in form, and dev has no built-in builder to name yet.
