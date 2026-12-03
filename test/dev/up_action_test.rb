@@ -170,4 +170,49 @@ class UpActionTest < Minitest::Test
     Cleanup
     FileUtils.rm_rf(dir)
   end
+
+  # The named step as the action declares it.
+  def step(name)
+    YAML.safe_load(File.read(ACTION)).fetch("runs").fetch("steps").find { |s| s["name"] == name }
+  end
+
+  # A `dev` that records its argv, one line per call, to %<calls>s.
+  def fake_dev(dir)
+    bin = File.join(dir, "bin")
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(dir, "calls"), "")
+    File.write(File.join(bin, "dev"), "#!/bin/sh\necho \"$*\" >> \"#{File.join(dir, "calls")}\"\n")
+    File.chmod(0o755, File.join(bin, "dev"))
+    bin
+  end
+
+  test "the action takes an `args` input and hands it to the `dev up` step through its env" do
+    Expect "an optional, empty-by-default `args` input, bound to the step's DEV_UP_ARGS"
+    action = YAML.safe_load(File.read(ACTION))
+    action.fetch("inputs").fetch("args") == { "description" => action.dig("inputs", "args", "description"), "required" => false, "default" => "" }
+    step("dev up").fetch("env").fetch("DEV_UP_ARGS") == "${{ inputs.args }}"
+  end
+
+  test "dev up runs with #{given}" do
+    Given "a dev on PATH and DEV_UP_ARGS=#{args.inspect}"
+    dir = Dir.mktmpdir("dev-up-action-")
+    bin = fake_dev(dir)
+
+    When
+    _out, err, status = Open3.capture3({ "PATH" => "#{bin}:#{ENV.fetch("PATH")}", "DEV_UP_ARGS" => args }, "bash", "-e", "-o", "pipefail", "-c", step("dev up").fetch("run"))
+
+    Then "dev up is called once, with the input split into words"
+    status.success?
+    calls(dir) == [expected]
+    err.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    given                        | args                              | expected
+    "no input: the bare verb"    | ""                                | "up"
+    "one flag"                   | "--except app"                    | "up --except app"
+    "several, however spaced"    | " --except app  --integration brew " | "up --except app --integration brew"
+  end
 end

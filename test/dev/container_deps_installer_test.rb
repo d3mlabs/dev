@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/build_container"
 require "dev/container_deps_installer"
 require "dev/container_github_token"
+require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/lifecycle/workspace"
 require "dev/project_container"
@@ -29,6 +30,20 @@ class ContainerDepsInstallerTest < Minitest::Test
 
     Cleanup
     ENV.delete("WWISE_TOKEN")
+  end
+
+  test "install! restates the host's selection as the container's flags (dev#739)" do
+    Given "an engine that succeeds"
+    engine = FakeContainerEngine.new
+
+    When "installing for --except integration --pinned-taps"
+    installer(engine, token: nil).install!(
+      "dev-myapp-abc", image: image, workspace: workspace,
+      selection: Dev::Deps::Selection.new(except: [:integration], pinned_taps: true),
+    )
+
+    Then "the container's dev deps install carries the same words"
+    engine.runs == [["exec", "-w", ROOT.to_s, "dev-myapp-abc", "dev", "deps", "install", "--except", "integration", "--pinned-taps"]]
   end
 
   test "install! hands the host's gh token to the container as GH_TOKEN: the install fetches its own private releases with it (ADR-0008)" do

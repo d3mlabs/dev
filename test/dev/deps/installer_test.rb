@@ -194,7 +194,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :xcode, :brew))
 
     When "installing brew pins only"
-    installer.install(integration_types: [:brew])
+    installer.install(selection: Dev::Deps::Selection.new(integration_types: [:brew]))
 
     Then "the formula installed; the edge to an unselected batch ordered nothing"
     order == [:brew]
@@ -455,7 +455,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, cmake: })
 
     When "installing only the build group"
-    installer.install(groups: [:build])
+    installer.install(selection: Dev::Deps::Selection.new(groups: [:build]))
 
     Then "the build dep installed and the app dep did not"
     brew.installed_deps.map(&:name) == ["cmake"]
@@ -480,7 +480,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, cmake: })
 
     When "installing everything except the build group"
-    installer.install(except: [:build])
+    installer.install(selection: Dev::Deps::Selection.new(except: [:build]))
 
     Then "the app dep installed and the build dep did not"
     cmake.installed_deps.map(&:name) == ["boost"]
@@ -505,7 +505,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, gh: })
 
     When "installing the build group through brew only"
-    installer.install(groups: [:build], integration_types: [:brew])
+    installer.install(selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]))
 
     Then "the toolchain installed and the engine stayed out"
     brew.installed_deps.map(&:name) == ["wwise-cli"]
@@ -531,7 +531,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ]
 
     Expect "each selection names exactly the deps it should"
-    Dev::Deps::Installer.select(deps, env:, host:, groups:, except:, integration_types:).map(&:name) == names
+    Dev::Deps::Installer.select(deps, env:, host:, selection: Dev::Deps::Selection.new(groups:, except:, integration_types:)).map(&:name) == names
 
     Where
     env   | host    | groups        | except   | integration_types | names
@@ -600,7 +600,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     installer = Dev::Deps::Installer.new(lockfile:, integrations: { cmake: RecordingIntegration.new }, ui: ui)
 
     When "installing another group"
-    installer.install(groups: [:app])
+    installer.install(selection: Dev::Deps::Selection.new(groups: [:app]))
 
     Then
     ui.rows == []

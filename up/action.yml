@@ -5,6 +5,12 @@
 #     - uses: actions/checkout@v4
 #     - uses: d3mlabs/dev/up@main
 #
+# `with: args:` forwards flags to `dev up` — the install's narrowing flags
+# (`--group`, `--except`, `--integration`), for a job that must install
+# less than the lock: a library whose ungrouped declarations are its
+# consumers' runs `args: --except app` on a hosted runner. Empty by
+# default: the bare verb.
+#
 # A stock GitHub-hosted image gets Homebrew (when the image carries none)
 # and dev installed — d3mlabs's deployment formula, `d3mlabs/d3mlabs/dev`,
 # from the d3mlabs tap: this action is the d3mlabs deployment's, not the
@@ -29,6 +35,14 @@ description: >-
   Install Homebrew and dev when the host has none, bring dev to the tap's
   version when it has them, check dev and gh are on PATH and gh is
   authenticated, then run `dev up` in the checkout.
+
+inputs:
+  args:
+    description: >-
+      Arguments appended to `dev up`, split on whitespace — e.g.
+      `--except app` to leave a library's exported pins uninstalled.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -165,6 +179,14 @@ runs:
     # on any dev.yml, the checkout's `targets:` grammar newer than this dev
     # included: in dev's own checkout, it is what installs the lock the
     # launcher then hands every later verb to (bin/dev).
+    #
+    # The input reaches the script through its env rather than an
+    # expression in `run:`, so its text is data to bash, never code; it is
+    # split on whitespace into the verb's argv.
     - name: dev up
       shell: bash
-      run: dev up
+      env:
+        DEV_UP_ARGS: ${{ inputs.args }}
+      run: |
+        read -ra args <<< "$DEV_UP_ARGS"
+        dev up "${args[@]}"

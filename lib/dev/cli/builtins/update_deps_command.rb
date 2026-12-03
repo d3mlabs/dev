@@ -13,6 +13,7 @@ require "dev/deps/pin_carryover"
 require "dev/deps/registry"
 require "dev/deps/resolver"
 require "dev/deps/scoped_declaration"
+require "dev/deps/selection"
 require "dev/deps/unlock_set"
 require "dev/deps/local_store"
 require "dev/environment_image"
@@ -300,7 +301,8 @@ module Dev
         sig { params(resolved: T::Array[Dev::Deps::Dependency]).void }
         def preflight_bottles(resolved)
           image_deps = Dev::Deps::Installer.select(
-            resolved, env: IMAGE_ENV, host: IMAGE_HOST, groups: [:build], integration_types: [:brew],
+            resolved, env: IMAGE_ENV, host: IMAGE_HOST,
+            selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]),
           )
           image_deps.each do |dep|
             next unless dep.metadata["format"] == Dev::Deps::BrewRepository::FORMAT_SOURCE

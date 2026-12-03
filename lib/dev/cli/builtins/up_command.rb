@@ -3,6 +3,7 @@
 
 require "dev/cli/command"
 require "dev/credentials"
+require "dev/cli/builtins/install_deps_command"
 require "dev/cli/builtins/service_up"
 require "dev/cold_root"
 require "dev/container_context"
@@ -141,8 +142,11 @@ module Dev
           # After the install: a service's bring-up may need locked deps on
           # disk (the build container's image build mounts version-resolved
           # volumes). After `dev up` the first command that needs a service
-          # finds it running instead of paying for it lazily.
-          @service_dependencies.each { |service| service.up(project:) }
+          # finds it running instead of paying for it lazily. The service
+          # sees the same ask the install did: a narrowing that leaves its
+          # pin out leaves it down, one that keeps it is what it installs.
+          selection = InstallDepsCommand.selection_of(args)
+          @service_dependencies.each { |service| service.up(project:, selection:) }
         end
 
         private
@@ -191,7 +195,8 @@ module Dev
           Dev::ColdRoot.with do |root|
             puts "dev: cold run — data root #{root} (removed afterwards)"
             @install_deps_command.call(args:, context:)
-            @service_dependencies.each { |service| service.cold_up(project:) }
+            selection = InstallDepsCommand.selection_of(args)
+            @service_dependencies.each { |service| service.cold_up(project:, selection:) }
           end
         end
 

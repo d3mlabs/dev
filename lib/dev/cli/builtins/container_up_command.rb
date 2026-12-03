@@ -7,6 +7,7 @@ require "dev/cli/builtins/service_up"
 require "dev/container_deps_installer"
 require "dev/container_dev_provisioner"
 require "dev/container_user_aligner"
+require "dev/deps/selection"
 require "dev/engine_provisioner"
 require "dev/environment_image"
 require "dev/cli/host_rule"
@@ -103,23 +104,25 @@ module Dev
           "Bring the engine up, resolve the build image, start the persistent container"
         end
 
-        # The CLI verb: an adapter over the ServiceUp port.
+        # The CLI verb: an adapter over the ServiceUp port, for every image
+        # the lock pins.
         #
         # @param args [Array<String>] unused
         # @param context [ExecutionContext] the project (the group is gated on the lock's image pins)
         # @return [void]
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
-          up(project: context.project!)
+          up(project: context.project!, selection: Dev::Deps::Selection::ALL)
         end
 
         # @param project [ProjectContext] the checkout (its images are the service's)
+        # @param selection [Dev::Deps::Selection] the subset of the lock this up is for
         # @return [void]
-        sig { override.params(project: ProjectContext).void }
-        def up(project:)
-          images = project.project_images
-          provision_engine!(project, images.pinned.reject { |image| host_is?(image) && !publish_image? })
-          images.pinned.each do |image|
+        sig { override.params(project: ProjectContext, selection: Dev::Deps::Selection).void }
+        def up(project:, selection:)
+          images = selected_images(project, selection)
+          provision_engine!(project, images.reject { |image| host_is?(image) && !publish_image? })
+          images.each do |image|
             if host_is?(image)
               ensure_image!(image) if publish_image?
               report_native(image)
@@ -132,7 +135,7 @@ module Dev
 
             name = client.ensure_service!(image_tag, project_root: project.root, volumes: image.volumes)
             @out.puts "dev: build container up: #{name}"
-            provision_inside!(name, image, project:)
+            provision_inside!(name, image, project:, selection:)
           end
         end
 
@@ -144,12 +147,13 @@ module Dev
         # proves the project provisions from nothing.
         #
         # @param project [ProjectContext]
+        # @param selection [Dev::Deps::Selection] the subset of the lock this up is for
         # @return [void]
-        sig { override.params(project: ProjectContext).void }
-        def cold_up(project:)
-          images = project.project_images
-          provision_engine!(project, images.pinned.reject { |image| host_is?(image) })
-          images.pinned.each do |image|
+        sig { override.params(project: ProjectContext, selection: Dev::Deps::Selection).void }
+        def cold_up(project:, selection:)
+          images = selected_images(project, selection)
+          provision_engine!(project, images.reject { |image| host_is?(image) })
+          images.each do |image|
             if host_is?(image)
               report_native(image)
               next
@@ -159,12 +163,30 @@ module Dev
             image_tag = ensure_image!(image)
             client.with_one_shot_container(image_tag, project_root: project.root, volumes: image.volumes) do |name|
               @out.puts "dev: cold container up: #{name}"
-              provision_inside!(name, image, project:)
+              provision_inside!(name, image, project:, selection:)
             end
           end
         end
 
         private
+
+        # The images this up is for, and a line for each one it is not: an
+        # image is a pin, and an ask narrowed past its group (`--except app`
+        # on a library whose ungrouped pins are its consumers') leaves its
+        # container down rather than pulling an image the verbs will not use.
+        #
+        # @param project [ProjectContext]
+        # @param selection [Dev::Deps::Selection]
+        # @return [Array<EnvironmentImage>]
+        sig { params(project: ProjectContext, selection: Dev::Deps::Selection).returns(T::Array[EnvironmentImage]) }
+        def selected_images(project, selection)
+          images = project.project_images
+          selected = images.within(selection)
+          (images.pinned.map(&:name) - selected.map(&:name)).each do |name|
+            @out.puts "dev: #{name} left down — outside this up's selection (#{selection.argv.join(" ")})"
+          end
+          selected
+        end
 
         # Whether the image's work runs on this host (the host rule, asked
         # per image).
@@ -239,9 +261,10 @@ module Dev
         # @param name [String] the running container
         # @param image [EnvironmentImage] whose `run_env` the install carries
         # @param project [ProjectContext] the checkout the install reads
+        # @param selection [Dev::Deps::Selection] what the install inside is asked for — the host's ask
         # @return [void]
-        sig { params(name: String, image: EnvironmentImage, project: ProjectContext).void }
-        def provision_inside!(name, image, project:)
+        sig { params(name: String, image: EnvironmentImage, project: ProjectContext, selection: Dev::Deps::Selection).void }
+        def provision_inside!(name, image, project:, selection:)
           # Everything below writes the mounted data root as the container's
           # user, so that user becomes the mount's owner first — a no-op where
           # the ids already agree, reported only when it did something.
@@ -261,7 +284,7 @@ module Dev
           # one-shot container is the one that just received dev).
           transport = Transport::LocalContainer.new(image:, containers: containers(project), out: @out)
           transport.with_workspace(project.root) do |workspace|
-            deps_installer(project).install!(name, image:, workspace:)
+            deps_installer(project).install!(name, image:, workspace:, selection:)
           end
           @out.puts "dev: container deps installed"
         end

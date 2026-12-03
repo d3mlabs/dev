@@ -7,6 +7,7 @@ require "dev/cli/builtins/install_deps_command"
 require "dev/cli/builtins/up_command"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
+require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/host_environment"
 require "dev/cli/host_rule"
@@ -24,6 +25,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
   # test that parses `up`'s args states it as the mock's answer to `flags`.
   INSTALL_DEPS_FLAGS = [
     Dev::Cli::Flag.new(Dev::Cli::Builtins::InstallDepsCommand::GROUP_FLAG, takes_value: true),
+    Dev::Cli::Flag.new(Dev::Cli::Builtins::InstallDepsCommand::EXCEPT_FLAG, takes_value: true),
     Dev::Cli::Flag.new(Dev::Cli::Builtins::InstallDepsCommand::PINNED_TAPS_FLAG),
   ].freeze
 
@@ -174,8 +176,8 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     second = typed_mock(Dev::Cli::Builtins::ContainerUpCommand)
     # call order: a service's bring-up may need the locked deps on disk, and a later service may need an earlier one
     install_deps.expects(:call).once.in_sequence(order)
-    first.expects(:up).with(project: context.project).once.in_sequence(order)
-    second.expects(:up).with(project: context.project).once.in_sequence(order)
+    first.expects(:up).with(project: context.project, selection: Dev::Deps::Selection::ALL).once.in_sequence(order)
+    second.expects(:up).with(project: context.project, selection: Dev::Deps::Selection::ALL).once.in_sequence(order)
     command = Dev::Cli::Builtins::UpCommand.new(
       install_deps_command: install_deps, host_service: host_service, service_dependencies: [first, second], data_root_provisioner: nil,
     )
@@ -210,7 +212,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     0 * host_service.converge_tooling
     0 * host_service.install_rc_hook
     0 * host_service.sync_skills
-    0 * service.up(project: anything)
+    0 * service.up(project: anything, selection: anything)
   end
 
   test "inside a container of the lock's image, call installs" do
@@ -281,7 +283,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     install_deps.define_singleton_method(:call) { |args:, context:| installs << [args, ENV.fetch("DEV_DATA_ROOT"), context.project] }
     cold_ups = []
     service = typed_mock(Dev::Cli::Builtins::ContainerUpCommand)
-    service.define_singleton_method(:cold_up) { |project:| cold_ups << [ENV.fetch("DEV_DATA_ROOT"), project] }
+    service.define_singleton_method(:cold_up) { |project:, selection:| cold_ups << [ENV.fetch("DEV_DATA_ROOT"), project, selection] }
     host_service = typed_mock(Dev::HostService)
     context = build_context
     command = Dev::Cli::Builtins::UpCommand.new(
@@ -297,8 +299,9 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     installs.length == 1
     cold_ups.length == 1
     install_args, install_root, installed_project = installs.fetch(0)
-    cold_root, cold_project = cold_ups.fetch(0)
+    cold_root, cold_project, cold_selection = cold_ups.fetch(0)
     install_args == parsed_args(command, ["--no-cache", "--group", "app"])
+    cold_selection == Dev::Deps::Selection.new(groups: [:app])
     installed_project == context.project
     cold_project == context.project
     install_root.start_with?("#{warm}-cold-")
@@ -368,6 +371,34 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     _ * host_service.install_rc_hook
     _ * host_service.sync_skills
     1 * install_deps.call
+  end
+
+  test "call hands each service the same ask the install got: #{words.join(" ")}" do
+    Given "a project with one service dependency"
+    install_deps = install_deps_mock
+    host_service = typed_mock(Dev::HostService)
+    service = typed_mock(Dev::Cli::Builtins::ContainerUpCommand)
+    context = build_context
+    command = Dev::Cli::Builtins::UpCommand.new(
+      install_deps_command: install_deps, host_service: host_service, service_dependencies: [service], data_root_provisioner: nil,
+    )
+
+    When "running dev up #{words.join(" ")}"
+    command.call(args: parsed_args(command, words), context: context)
+
+    Then "the install ran on the args and the service was brought up for the selection they parse to"
+    _ * install_deps.flags >> INSTALL_DEPS_FLAGS
+    _ * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
+    _ * host_service.install_rc_hook
+    _ * host_service.sync_skills
+    1 * install_deps.call(args: parsed_args(command, words), context: context)
+    1 * service.up(project: context.project, selection: selection)
+
+    Where
+    words                 | selection
+    []                    | Dev::Deps::Selection::ALL
+    ["--group", "app"]    | Dev::Deps::Selection.new(groups: [:app])
+    ["--except", "app"]   | Dev::Deps::Selection.new(except: [:app])
   end
 
   private

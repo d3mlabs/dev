@@ -324,6 +324,16 @@ installs the lock, brings the build container up if the lock pins an image
 Outside a project it converges the host layer only. `--no-cache` runs the
 project half from an empty data root ([Containers](containers.md#the-cold-run)).
 
+`dev up` takes `dev deps install`'s narrowing flags, and the one ask
+reaches both halves. An `image` block is a pin in the ungrouped default
+(`app`), so a selection that leaves its group out — `dev up --except app`
+on a library whose ungrouped declarations are its consumers' pins — pulls
+no image and starts no container; the line `dev: <image> left down —
+outside this up's selection (--except app)` says so. A selection that
+keeps the image is what the container's own `dev deps install` is run
+with: `dev up --except integration` on a Mac leaves the Steam depot out
+inside as well as outside.
+
 ### `dev deps check`
 
 Exits non-zero when `dependencies.rb` and `deps.lock` disagree, or when

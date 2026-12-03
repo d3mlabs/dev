@@ -9,6 +9,7 @@ require "dev/cli/builtins/container_status_command"
 require "dev/container_dev_provisioner"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
+require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/host_environment"
 require "dev/cli/host_rule"
@@ -69,7 +70,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     Then "it is the port, and the verb delegated to its one port message with the project alone"
     command.is_a?(port)
-    ups * command.up(project: context.project)
+    ups * command.up(project: context.project, selection: Dev::Deps::Selection::ALL)
     downs * command.down(project: context.project)
 
     Where
@@ -100,7 +101,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
       .once.in_sequence(order).returns(CURRENT)
     user_aligner.expects(:align!).with(CURRENT).once.in_sequence(order).returns(:aligned)
     dev_provisioner.expects(:provision!).with(CURRENT).once.in_sequence(order).returns(:installed)
-    deps_installer.expects(:install!).with(CURRENT, image: named("myapp-linux"), workspace: canned_workspace).once.in_sequence(order)
+    deps_installer.expects(:install!).with(CURRENT, image: named("myapp-linux"), workspace: canned_workspace, selection: Dev::Deps::Selection::ALL).once.in_sequence(order)
     out = StringIO.new
 
     When "bringing the container up"
@@ -115,6 +116,53 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
       "dev: build container up: #{CURRENT}\n" \
       "dev: container dev installed at 0.2.98\n" \
       "dev: container deps installed\n"
+  end
+
+  test "up for a selection that leaves the image's group out touches nothing and says the container stays down" do
+    Given "a persisted pin in the ungrouped default (app) and an up asked for everything but app"
+    context = pinned_project(persist: true)
+    provisioner = typed_mock(Dev::EngineProvisioner)
+    client = client()
+    deps_installer = typed_mock(Dev::ContainerDepsInstaller)
+    out = StringIO.new
+
+    When "bringing the service up for --except app"
+    Dev::Cli::Builtins::ContainerUpCommand.new(
+      container_client: client, engine_provisioner: provisioner, deps_installer: deps_installer, out: out,
+    ).up(project: context.project!, selection: Dev::Deps::Selection.new(except: [:app]))
+
+    Then "no engine, no image, no install — one line naming the image and the ask"
+    0 * provisioner.provision!
+    0 * deps_installer.install!
+    client.engine.runs.empty?
+    out.string == "dev: myapp-linux left down — outside this up's selection (--except app)\n"
+  end
+
+  test "up for a selection that keeps the image installs that same selection inside" do
+    Given "a persisted pin and an up narrowed to the group it is in, by integration"
+    context = pinned_project(persist: true)
+    root = context.project!.root
+    selection = Dev::Deps::Selection.new(groups: [:app], integration_types: [:image, :brew])
+    provisioner = typed_mock(Dev::EngineProvisioner)
+    client = client()
+    user_aligner = typed_mock(Dev::ContainerUserAligner)
+    dev_provisioner = typed_mock(Dev::ContainerDevProvisioner)
+    deps_installer = typed_mock(Dev::ContainerDepsInstaller)
+    provisioner.expects(:provision!).with(resources: nil).once
+    client.expects(:ensure_environment_image!).once.returns(TAG)
+    client.expects(:ensure_service!).with(TAG, project_root: root, volumes: []).once.returns(CURRENT)
+    user_aligner.expects(:align!).with(CURRENT).once.returns(:aligned)
+    dev_provisioner.expects(:provision!).with(CURRENT).once.returns(:current)
+    deps_installer.expects(:install!).with(CURRENT, image: named("myapp-linux"), workspace: canned_workspace, selection: selection).once
+
+    When "bringing the service up"
+    Dev::Cli::Builtins::ContainerUpCommand.new(
+      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: StringIO.new,
+    ).up(project: context.project!, selection: selection)
+
+    Then "the container's install was asked for exactly what the host was"
+    _ * dev_provisioner.host_version >> "0.2.98"
   end
 
   test "container up sizes the engine from the hint, then resolves the pin through ensure_environment_image!" do
@@ -188,7 +236,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     1 * provisioner.provision!(resources: engine)
     1 * client.ensure_environment_image!(named("snappy-linux"), publish: anything) >> "ghcr.io/d3mlabs/snappy-linux:aaaa"
     1 * client.ensure_service!("ghcr.io/d3mlabs/snappy-linux:aaaa", project_root: root, volumes: ["/e:/ue"]) >> "dev-snappy-linux-ws-aaaa"
-    1 * deps_installer.install!("dev-snappy-linux-ws-aaaa", image: named("snappy-linux"), workspace: canned_workspace)
+    1 * deps_installer.install!("dev-snappy-linux-ws-aaaa", image: named("snappy-linux"), workspace: canned_workspace, selection: Dev::Deps::Selection::ALL)
     1 * client.ensure_environment_image!(named("snappy-server"), publish: anything) >> "ghcr.io/d3mlabs/snappy-server:bbbb"
     _ * user_aligner.align! >> :aligned
     _ * dev_provisioner.host_version >> "0.5.0"
@@ -311,7 +359,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     _ * user_aligner.align! >> :aligned
     _ * dev_provisioner.host_version >> "0.2.98"
     _ * dev_provisioner.provision! >> :current
-    1 * deps_installer.install!(CURRENT, image: named("myapp-linux"), workspace: Dev::Lifecycle::Workspace::Mounted.new(context.project!.root))
+    1 * deps_installer.install!(CURRENT, image: named("myapp-linux"), workspace: Dev::Lifecycle::Workspace::Mounted.new(context.project!.root), selection: Dev::Deps::Selection::ALL)
   end
 
   # --- cold_up ----------------------------------------------------------------
@@ -333,14 +381,14 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
       .once.in_sequence(order).yields("dev-myapp-cold-1234")
     user_aligner.expects(:align!).with("dev-myapp-cold-1234").once.in_sequence(order).returns(:aligned)
     dev_provisioner.expects(:provision!).with("dev-myapp-cold-1234").once.in_sequence(order).returns(:installed)
-    deps_installer.expects(:install!).with("dev-myapp-cold-1234", image: named("myapp-linux"), workspace: canned_workspace).once.in_sequence(order)
+    deps_installer.expects(:install!).with("dev-myapp-cold-1234", image: named("myapp-linux"), workspace: canned_workspace, selection: Dev::Deps::Selection::ALL).once.in_sequence(order)
     out = StringIO.new
 
     When "cold-upping"
     Dev::Cli::Builtins::ContainerUpCommand.new(
       container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out,
-    ).cold_up(project: context.project!)
+    ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
     Then "the steps are reported against the one-shot container"
     0 * client.ensure_service!
@@ -365,7 +413,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     Dev::Cli::Builtins::ContainerUpCommand.new(
       container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: StringIO.new,
-    ).cold_up(project: context.project!)
+    ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
     Then "a one-shot container of the image was created and removed on the engine, and the install ran inside it"
     _ * provisioner.provision!
@@ -373,7 +421,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     _ * user_aligner.align! >> :aligned
     _ * dev_provisioner.host_version >> "0.2.98"
     _ * dev_provisioner.provision! >> :installed
-    1 * deps_installer.install!(regexp_matches(/-cold-\h{8}\z/), image: named("myapp-linux"), workspace: canned_workspace)
+    1 * deps_installer.install!(regexp_matches(/-cold-\h{8}\z/), image: named("myapp-linux"), workspace: canned_workspace, selection: Dev::Deps::Selection::ALL)
     engine.runs.map(&:first) == ["volume", "run", "rm"]
     engine.runs.fetch(1).include?(TAG)
   end
@@ -488,7 +536,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     Dev::Cli::Builtins::ContainerUpCommand.new(
       container_client: client, engine_provisioner: typed_mock(Dev::EngineProvisioner), out: out,
       host_rule: rule(marker: marker_for(root, image)),
-    ).cold_up(project: context.project!)
+    ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
     Then
     0 * client.ensure_environment_image!

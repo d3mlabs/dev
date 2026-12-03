@@ -3,6 +3,7 @@
 
 require "pathname"
 require "dev/deps/lockfile"
+require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/environment_ref"
 require_relative "placement"
@@ -45,6 +46,19 @@ module Dev
       sig { returns(T::Array[EnvironmentImage]) }
       def pinned
         @pinned ||= pins.map { |pin| EnvironmentImage.from_pin(pin) }
+      end
+
+      # The lock's images inside an install's ask: an image is a pin of the
+      # lock, in a group (the ungrouped default unless its block said
+      # otherwise), and an up narrowed past that group has no business
+      # with its container.
+      #
+      # @param selection [Deps::Selection] the subset of the lock asked for
+      # @return [Array<Dev::EnvironmentImage>] in lock order
+      # @raise [EnvironmentImage::StaleDigestError] a pin was locked by another dev
+      sig { params(selection: Deps::Selection).returns(T::Array[EnvironmentImage]) }
+      def within(selection)
+        pins.select { |pin| selection.covers?(pin) }.map { |pin| EnvironmentImage.from_pin(pin) }
       end
 
       # @param name [String] an `image` block's name
