@@ -27,6 +27,7 @@ require "support/parsed_args_helper"
 require "support/value_semantics_assertions"
 require "support/exit_statuses"
 require "support/http_responses"
+require "support/ignore_symbol_frozen_warning"
 require "minitest/hell" if ENV["MT_HELL"]
 
 # Arm the provisioning kill-switch for every test process (dev#208): a test
@@ -52,9 +53,12 @@ begin
   require "minitest/reporters"
   # require "minitest/reporters/rake_rerun_reporter"
   # Minitest::Reporters.use!([Minitest::Reporters::RakeRerunReporter.new])
-  Minitest::Reporters.use!
+  Minitest::Reporters.use!(Minitest::Reporters::DefaultReporter.new(color: true))
 rescue LoadError
   # minitest-reporters not installed
 end
+
+# Ignores string frozen warnings
+Warning.extend(IgnoreSymbolFrozenWarning)
 
 Minitest.autorun
