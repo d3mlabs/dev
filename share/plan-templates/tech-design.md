@@ -80,8 +80,34 @@ adopters must act on, and this plan is where that is known first. Answer each:
 - Order: does dev release first, or the adopter PR? Which adopter PRs ship
   with this (link them).
 
-"Nothing — fully backward compatible" is a valid answer; write it out rather
-than leaving the section empty.
+Guidance for the author, in the order the answers come; delete it once they
+are written:
+
+1. **Order is a release question, not a merge question.** Every checkout
+   runs the released dev, not `main`, and a `dev.yml` or lock is read by
+   devs older than the key it just gained — on every host between a release
+   and its `dev up`. Say what must be *released* before an adopter can move
+   without breaking, and what an adopter on the previous release sees in
+   between: a no-op, a warning, or a refusal naming the fix. "Nothing —
+   fully backward compatible" is a valid answer; write it out rather than
+   leaving the section empty.
+2. **A human step is a step.** A release gate, an "every adopter done"
+   check, a secret, a repository setting, an App install: each is its own
+   subtask, never a sentence inside another one. `/split` then proposes it
+   `manual: true`, and `/build --split` holds its dependents until a human
+   closes it ([ai-flow `manual:`](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/commands.md)).
+3. **The usual shape** for a change to an artifact every checkout carries
+   (the lock, `dev.yml`, a host-layer file):
+   1. the feature — reads the old shape, writes the new;
+   2. release *(human)*;
+   3. one sub-issue per adopter, mergeable in any order;
+   4. all adopters done *(human)*;
+   5. the cleanup — drops the old-shape reader and refuses the old shape at
+      load, naming the remediation (`Lockfile::RetiredBuildLockError` is
+      the pattern).
+
+   Example: the root group rename `group: app` → `project`,
+   [dev#778](https://github.com/d3mlabs/dev/issues/778), steps 1–3.
 
 ### Other considerations
 
