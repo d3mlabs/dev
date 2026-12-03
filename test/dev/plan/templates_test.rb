@@ -27,6 +27,18 @@ class Dev::Plan::TemplatesTest < Minitest::Test
     headings == ["TL;DR", "Background", "Scope", "Key decisions", "Rollout", "Other considerations", "Appendix"]
   end
 
+  test "Rollout section's author guidance states the two principles, then the staged-migration shape, in that order" do
+    Given "the Rollout section of the bundle body"
+    rollout = Dev::Plan::Templates.bundle_body[/^### Rollout\n.*?(?=^### )/m]
+
+    When "reading the guidance's bold leads in document order"
+    principles = rollout.scan(/^\d+\. \*\*(.+?)\*\*/).flatten
+
+    Then "release order, then human steps as subtasks, then the usual shape — whose two human gates are steps of their own"
+    principles == ["Order is a release question, not a merge question.", "A human step is a step.", "The usual shape"]
+    rollout.scan(/^\s+\d+\. .*\*\(human\)\*/).size == 2
+  end
+
   test "body_of round-trips a rendered mirror back to the bundle body" do
     Expect
     Dev::Plan::Templates.body_of(Dev::Plan::Templates.render_mirror) == Dev::Plan::Templates.bundle_body
