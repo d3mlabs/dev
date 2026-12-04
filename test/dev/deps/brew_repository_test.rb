@@ -291,13 +291,13 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     "a tapped one"   | "d3mlabs/d3mlabs"   | "d3mlabs/d3mlabs@3c67e3be"
   end
 
-  test "refresh_index! runs brew update once the kill-switch allows it" do
+  test "refresh! runs brew update once the kill-switch allows it" do
     Given "a brew that updates cleanly, with the harness's guard lifted"
     guard = allow_provisioning
     repository = Dev::Deps::BrewRepository.new
 
     When "refreshing"
-    repository.refresh_index!
+    repository.refresh!
 
     Then
     1 * Open3.capture3(READ_ENV, "brew", "update", "--quiet") >> ["", "", exit_status(0)]
@@ -306,13 +306,13 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     restore_provisioning_guard(guard)
   end
 
-  test "refresh_index! raises IndexRefreshError carrying brew's stderr when the update fails" do
+  test "refresh! raises IndexRefreshError carrying brew's stderr when the update fails" do
     Given "a brew update that cannot reach its remote"
     guard = allow_provisioning
     repository = Dev::Deps::BrewRepository.new
 
     When "refreshing"
-    repository.refresh_index!
+    repository.refresh!
 
     Then
     _ * Open3.capture3(READ_ENV, "brew", "update", "--quiet") >> ["", "fatal: unable to access github.com", exit_status(1)]
@@ -323,17 +323,17 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     restore_provisioning_guard(guard)
   end
 
-  test "refresh_index! is refused by the test harness's kill-switch: it writes the prefix like an install" do
+  test "refresh! is refused by the test harness's kill-switch: it writes the prefix like an install" do
     Given "the guard armed, as every test has it"
     repository = Dev::Deps::BrewRepository.new
 
     When "refreshing"
-    repository.refresh_index!
+    repository.refresh!
 
     Then
     0 * Open3.capture3
     error = raises Dev::ProvisioningGuard::ForbiddenError
-    error.message.include?("BrewRepository#refresh_index!")
+    error.message.include?("BrewRepository#refresh!")
   end
 
   test "find records how the image build gets a tap formula from its bottle block: #{description}" do

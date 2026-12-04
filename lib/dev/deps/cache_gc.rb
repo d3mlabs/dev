@@ -169,7 +169,7 @@ module Dev
       # @return [Hash{Array(String, String|nil) => Set<String>}] [base, platform] => locked versions
       sig { returns(T::Hash[[String, T.nilable(String)], T::Set[String]]) }
       def locked_versions_by_base
-        @lockfile.read.each_with_object({}) do |dep, acc|
+        @lockfile.pins.each_with_object({}) do |dep, acc|
           integration = TREE_INTEGRATIONS[dep.integration]
           next unless integration
 

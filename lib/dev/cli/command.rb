@@ -103,7 +103,7 @@ module Dev
       end
 
       # Whether a fully-successful run records the installed stamp
-      # (DependencyService#lock!). Stamping commands must run their process
+      # (DependencyService#installed!). Stamping commands must run their process
       # halves spawn-and-wait — exec-replace would make the stamp
       # unreachable; CommandExecutor derives wait-vs-exec from this.
       sig { overridable.returns(T::Boolean) }

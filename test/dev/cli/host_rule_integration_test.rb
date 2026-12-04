@@ -7,7 +7,8 @@ require "dev/build_container"
 require "dev/container_github_token"
 require "dev/deps"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/image_integration"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/host_environment"
 require "dev/cli/host_rule"
@@ -201,8 +202,8 @@ class HostRuleIntegrationTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => ["winbind"],
       },
     )
-    Dev::Deps::Lockfile.new(dir: @root).lock(Dev::EnvironmentImage.stamp([pin]))
-    Dev::EnvironmentImage.from_pin(Dev::Deps::Lockfile.new(dir: @root).read.first)
+    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: @root).read.pins.first)
   end
 
   def older_recipe_of(image)

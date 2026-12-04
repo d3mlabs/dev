@@ -4,7 +4,8 @@
 require "test_helper"
 require "dev/cli/builtins/cache_gc_command"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/image_integration"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "support/lifecycle_fixtures"
 require "fileutils"
@@ -94,7 +95,7 @@ class Dev::Cli::Builtins::CacheGcCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::Lockfile.new(dir: Pathname(root)).lock(Dev::EnvironmentImage.stamp([pin]))
+    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     gc = typed_mock(Dev::Deps::CacheGc)
     branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
     command = build_command(gc, branches)

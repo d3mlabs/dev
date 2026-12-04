@@ -57,7 +57,7 @@ module Dev
     # a runner service user) the question must not fail on a write dev
     # never wanted: hosts converge from the tap at the lock's `tap_commit`,
     # not from brew's live index, so no query refreshes it. The one refresh
-    # dev asks for is `refresh_index!`, once, before a bare `dev deps
+    # dev asks for is `refresh!`, once, before a bare `dev deps
     # update`: that verb asks for today's version of every formula, and
     # "today" should be the clock's, not the writing machine's last `brew
     # update`.
@@ -84,7 +84,7 @@ module Dev
 
       # `brew update` failed: offline, a remote gone, or a prefix this user
       # cannot write the update lock in.
-      class IndexRefreshError < StandardError
+      class IndexRefreshError < Repository::RefreshError
         extend T::Sig
 
         # @param stderr [String] what `brew update` said
@@ -117,9 +117,9 @@ module Dev
       #
       # @return [void]
       # @raise [IndexRefreshError] if brew update fails
-      sig { void }
-      def refresh_index!
-        ProvisioningGuard.check!("run brew update", stub_hint: "BrewRepository#refresh_index!")
+      sig { override.void }
+      def refresh!
+        ProvisioningGuard.check!("run brew update", stub_hint: "BrewRepository#refresh!")
         _out, err, success = brew(["update", "--quiet"])
         raise IndexRefreshError.new(stderr: err) unless success
       end

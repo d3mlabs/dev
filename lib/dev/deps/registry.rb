@@ -31,6 +31,7 @@ require_relative "pip_repository"
 require_relative "pip_integration"
 require_relative "url_repository"
 require_relative "oci_repository"
+require_relative "image_integration"
 require_relative "ghcr_publisher"
 require_relative "rubygems_publisher"
 require_relative "brew_cask_repository"
@@ -227,10 +228,12 @@ module Dev
         end
 
         # @return [Boolean] whether this type installs on a build host (an
-        #   aliased type installs through its target's instance instead)
+        #   aliased type installs through its target's instance instead; an
+        #   integration that installs nothing has no batch)
         sig { returns(T::Boolean) }
         def host?
-          !integration.nil?
+          klass = integration
+          !klass.nil? && klass.installs?
         end
 
         # @return [Boolean] whether this type has a write side: a project
@@ -263,7 +266,7 @@ module Dev
             repository_needs: %i[project_root],
             scheme: GemScheme,
             locker: BundlerLocker,
-            locker_needs: %i[project_root ruby_version],
+            locker_needs: %i[project_root],
             integration: BundlerIntegration,
             integration_needs: %i[project_root],
             publisher: RubygemsPublisher,
@@ -419,14 +422,15 @@ module Dev
           ),
           # An environment image's floor: the tag is the whole ask (url
           # model, so no scheme), resolved to the digest the registry serves.
-          # Nothing installs it; the container layer reads the pin and builds
-          # or pulls the image from it. The write side is the registry the
-          # floor is pulled from: the `ghcr` channel.
+          # Nothing installs it — the container layer reads the pin and
+          # builds or pulls the image from it — so its integration stamps
+          # the lock and has no install batch. The write side is the
+          # registry the floor is pulled from: the `ghcr` channel.
           Entry.new(
             symbol: :image,
             repository: OciRepository,
             scheme: nil,
-            integration: nil,
+            integration: ImageIntegration,
             publisher: GhcrPublisher,
             channel: "ghcr",
           ),
@@ -469,17 +473,10 @@ module Dev
         # Resolver so each tool lockfile is materialized when find reads it.
         #
         # @param project_root [Pathname] project root (threaded to lockers that need it)
-        # @param ruby_version [String, nil] the exact Ruby the lock pins, for
-        #   the bundler-generated Gemfile's `ruby` directive
         # @return [Hash{Symbol => Locker}]
-        sig do
-          params(
-            project_root: Pathname,
-            ruby_version: T.nilable(String),
-          ).returns(T::Hash[Symbol, Locker])
-        end
-        def lockers(project_root:, ruby_version: nil)
-          context = { project_root:, ruby_version: }
+        sig { params(project_root: Pathname).returns(T::Hash[Symbol, Locker]) }
+        def lockers(project_root:)
+          context = { project_root: }
           INTEGRATIONS.each_with_object({}) do |entry, lockers|
             locker = entry.locker
             next unless locker
@@ -502,6 +499,32 @@ module Dev
             klass = entry.integration || alias_target(entry)&.integration
             classes[entry.symbol] = klass if klass
           end
+        end
+
+        # Build the integration-type -> Integration hash of every built-in
+        # integration: the ones that install on this build host and the ones
+        # with a say in the lock alone (ImageIntegration). What `dev deps
+        # update` hands the lock service.
+        #
+        # @param project_root [Pathname] project root (threaded to integrations that need it)
+        # @param project_name [String] the project's package identity (dev.yml `name`)
+        # @param store [ArtifactStore] where installed trees and downloaded blobs live
+        # @param ui [Dev::Ui] what every integration says its install through
+        # @param taps [Array<Tap>] Homebrew taps for the brew integration
+        # @param pin_taps [Boolean] brew installs from taps checked out at the lock's commits
+        # @return [Hash{Symbol => Integration}]
+        sig do
+          params(
+            project_root: Pathname,
+            project_name: String,
+            store: ArtifactStore,
+            ui: Dev::Ui,
+            taps: T::Array[Tap],
+            pin_taps: T::Boolean,
+          ).returns(T::Hash[Symbol, Integration])
+        end
+        def integrations(project_root:, project_name:, store:, ui:, taps: [], pin_taps: false)
+          integrations_for(INTEGRATIONS.reject { |entry| entry.integration.nil? }, project_root:, project_name:, store:, ui:, taps:, pin_taps:)
         end
 
         # Build the integration-type -> Integration hash for `dev deps install`

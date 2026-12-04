@@ -5,7 +5,7 @@ require "pathname"
 require "dev/cli/command"
 require "dev/deps/accessor"
 require "dev/deps/local_store"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 
 module Dev
   module Cli
@@ -28,7 +28,7 @@ module Dev
         def initialize(
           accessor_factory: ->(project_root) {
             Dev::Deps::Accessor.new(
-              lockfile: Dev::Deps::Lockfile.new(dir: project_root),
+              lockfile: Dev::Deps::LockfileStore.new(dir: project_root).read,
               store: Dev::Deps::LocalStore.new,
             )
           }

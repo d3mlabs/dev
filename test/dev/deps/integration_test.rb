@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/integration"
+require "dev/deps/lockfile"
 require "dev/deps/repository"
 require "fileutils"
 require "pathname"
@@ -20,6 +21,18 @@ class Dev::Deps::IntegrationTest < Minitest::Test
 
     Then
     raises NotImplementedError
+  end
+
+  test "base class installs its pins and has no say in the lock: lock returns the lock as given" do
+    Given "the base Integration and a lock"
+    integration = Dev::Deps::Integration.new(repository: Dev::Deps::Repository.new, store: nil)
+    lockfile = Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "x", integration: :none, group: :app, version: "1", hash: nil, metadata: {}),
+    ])
+
+    Expect
+    Dev::Deps::Integration.installs?
+    integration.lock(lockfile).equal?(lockfile)
   end
 
   test "base class tree_key raises NotImplementedError: an integration without a tree places nothing" do
@@ -43,6 +56,7 @@ class Dev::Deps::IntegrationTest < Minitest::Test
     class_file = dir / "#{file_stem}.rb"
     class_file.write(<<~RUBY)
       require "dev/deps/integration"
+require "dev/deps/lockfile"
       class #{class_name} < Dev::Deps::Integration; end
       #{class_name}
     RUBY

@@ -4,7 +4,8 @@
 require "test_helper"
 require "dev"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/image_integration"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/cli/runner"
 require "support/fake_gh"
@@ -1456,7 +1457,7 @@ class RunnerTest < Minitest::Test
         },
       )
     end
-    Dev::Deps::Lockfile.new(dir: root).lock(Dev::EnvironmentImage.stamp(pins))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 

@@ -5,7 +5,7 @@ require "test_helper"
 require "dev/deps/egs_publisher"
 require "dev/deps/dependency"
 require "dev/deps/local_store"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 require "dev/lifecycle"
 require "support/lifecycle_fixtures"
 require "fileutils"
@@ -49,7 +49,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
       name: "BuildPatchTool", integration: :egs, group: :default, version: nil, hash: DIGEST,
       metadata: { "url" => Dev::Deps::BuildPatchTool::DOWNLOAD_URL },
     )
-    Dev::Deps::Lockfile.new(dir: @project).lock([dep])
+    Dev::Deps::LockfileStore.new(dir: @project).write(Dev::Deps::Lockfile.new([dep]))
     return unless installed
 
     tree = @data_root / "egs/BuildPatchTool" / DIGEST

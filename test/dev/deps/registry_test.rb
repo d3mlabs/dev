@@ -42,17 +42,20 @@ class Dev::Deps::RegistryTest < Minitest::Test
     Dev::Deps::Registry.repositories(project_root: Pathname("/tmp")).fetch(:python).is_a?(Dev::Deps::BrewRepository)
   end
 
-  test "the image entry resolves a floor over the registry and installs nothing: an image is not a store tree" do
+  test "the image entry resolves a floor over the registry and installs nothing: its integration has a say in the lock and no install batch" do
     Given
     entry = Dev::Deps::Registry::INTEGRATIONS.find { |candidate| candidate.symbol == :image }
+    arguments = { project_root: Pathname("/tmp"), project_name: "proj", store: Dev::Deps::LocalStore.new, ui: Dev::NoUi.new }
 
-    Expect "OciRepository, no scheme (the tag is the whole ask), no integration, no alias — the container layer reads the pin"
+    Expect "OciRepository, no scheme (the tag is the whole ask), ImageIntegration, no alias — among the integrations, not the host's"
     entry.repository == Dev::Deps::OciRepository
     entry.scheme.nil?
-    entry.integration.nil?
+    entry.integration == Dev::Deps::ImageIntegration
     entry.install_alias.nil?
     !entry.host?
-    !Dev::Deps::Registry.host_integrations(project_root: Pathname("/tmp"), project_name: "proj", store: Dev::Deps::LocalStore.new, ui: Dev::NoUi.new).key?(:image)
+    !Dev::Deps::Registry.host_integrations(**arguments).key?(:image)
+    Dev::Deps::Registry.integrations(**arguments).fetch(:image).is_a?(Dev::Deps::ImageIntegration)
+    Dev::Deps::Registry.integrations(**arguments).keys - Dev::Deps::Registry.host_integrations(**arguments).keys == [:image]
   end
 
   test "an entry publishes exactly when it names a publisher class, and the channel it contributes is its own name (dev#422)" do

@@ -8,7 +8,8 @@ require "dev/cli/builtins/container_reset_command"
 require "dev/cli/builtins/container_status_command"
 require "dev/container_dev_provisioner"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/image_integration"
+require "dev/deps/lockfile_store"
 require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/host_environment"
@@ -591,7 +592,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   test "container status on a pinned image probes the registry inside its login and says what the image is: floor by digest, platform" do
     Given
     root = project_root_pinning("linux/arm64")
-    image = Dev::EnvironmentImage.from_pin(Dev::Deps::Lockfile.new(dir: root).read.first)
+    image = Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: root).read.pins.first)
     client = client()
     status = Dev::BuildContainer::ServiceStatus.new(
       image_tag: image.ref, local_image: true, in_registry: true, current_container_name: CURRENT, containers: [],
@@ -618,7 +619,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   test "container status prints one block per image, blank-line separated, each with its own containers" do
     Given "two pinned images, the persisted one with a running container"
     root = project_root_pinning("linux/amd64", images: { "snappy-linux" => { "persist" => true }, "snappy-server" => {} })
-    linux, server = Dev::Deps::Lockfile.new(dir: root).read.map { |pin| Dev::EnvironmentImage.from_pin(pin) }
+    linux, server = Dev::Deps::LockfileStore.new(dir: root).read.pins.map { |pin| Dev::EnvironmentImage.from_pin(pin) }
     client = client()
     linux_status = Dev::BuildContainer::ServiceStatus.new(
       image_tag: linux.ref, local_image: true, in_registry: true, current_container_name: "dev-linux-ws-aaaa",
@@ -775,7 +776,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
         }.merge(metadata),
       )
     end
-    Dev::Deps::Lockfile.new(dir: root).lock(Dev::EnvironmentImage.stamp(pins))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 
@@ -793,7 +794,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   end
 
   def pinned(root)
-    Dev::Deps::Lockfile.new(dir: root).read.select { |pin| pin.integration == :image }
+    Dev::Deps::LockfileStore.new(dir: root).read.images
       .map { |pin| Dev::EnvironmentImage.from_pin(pin) }
   end
 

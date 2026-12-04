@@ -7,7 +7,7 @@ require "dev/build_container"
 require "dev/container_github_token"
 require "dev/deps"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/host_environment"
 require "dev/cli/host_rule"
@@ -237,14 +237,14 @@ class EnvironmentIntegrationTest < Minitest::Test
     1 * Kernel.exec(anything, "shadowenv", "exec", "--dir", @root.to_s, "--", "sh", "-c", includes("./bin/editor.sh"))
     !@stderr.string.include?("does not produce")
     !@stderr.string.include?("the lock does not pin")
-    Dev::Deps::Lockfile.new(dir: @root).read.find { |pin| pin.name == "snappy-linux" }.metadata["target_platforms"] == ["win64", "linux64"]
+    Dev::Deps::LockfileStore.new(dir: @root).read.pins.find { |pin| pin.name == "snappy-linux" }.metadata["target_platforms"] == ["win64", "linux64"]
   end
 
   test "a lock another dev locked keeps its remediation reachable: the message once on stderr, help without the column, a project command refused" do
     Given "a pin whose stored digest is not this dev's"
     lock(image_pin("snappy-linux"))
-    lockfile = Dev::Deps::Lockfile.new(dir: @root)
-    lockfile.lock(lockfile.read.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) })
+    lockfile = Dev::Deps::LockfileStore.new(dir: @root)
+    lockfile.write(Dev::Deps::Lockfile.new(lockfile.read.pins.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) }))
     out = StringIO.new
     runner = runner(COMMANDS, out:)
     runner.run(["help"])
@@ -359,8 +359,9 @@ class EnvironmentIntegrationTest < Minitest::Test
 
   # Lock the pins and return their images.
   def lock(*pins)
-    Dev::Deps::Lockfile.new(dir: @root).lock(Dev::EnvironmentImage.stamp(pins))
-    Dev::Deps::Lockfile.new(dir: @root).read.select { |pin| pin.integration == :image }
+    stamped = Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins))
+    Dev::Deps::LockfileStore.new(dir: @root).write(stamped)
+    Dev::Deps::LockfileStore.new(dir: @root).read.images
       .map { |pin| Dev::EnvironmentImage.from_pin(pin) }
   end
 

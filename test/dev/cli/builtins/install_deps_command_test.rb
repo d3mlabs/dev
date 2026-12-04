@@ -353,7 +353,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   # Writes a real deps.lock under the project root —
   # the lockfile is a file contract, not a boundary to fake.
   def lock(root, *deps)
-    Dev::Deps::Lockfile.new(dir: root).lock(deps)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(deps))
   end
 
   def gem_dep

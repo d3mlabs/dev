@@ -5,14 +5,15 @@ require "sorbet-runtime"
 require "dev/ui"
 require_relative "dependency"
 require_relative "integration"
+require_relative "lockfile"
 require_relative "selection"
 
 module Dev
   module Deps
-    # Reads locked dependencies and dispatches to integrations.
+    # Installs a lock: dispatches its pins to their integrations.
     #
-    # Cross-cutting install concerns (env filtering, install ordering) live
-    # here, not in Integration or Lockfile. So does the shape of the
+    # Cross-cutting install concerns (install ordering, failure isolation)
+    # live here, not in Integration or Lockfile. So does the shape of the
     # report: one Ui frame per batch dispatched, titled by the lock keys it
     # spans, inside which the integration speaks; a type with no selected
     # pins has no batch, and so says nothing.
@@ -47,7 +48,7 @@ module Dev
         end
       end
 
-      # @param lockfile [Lockfile] lockfile reader
+      # @param lockfile [Lockfile] the lock to install
       # @param integrations [Hash{Symbol => Integration}] integration type → integration
       # @param ui [Ui] where each batch's frame opens
       sig { params(lockfile: Lockfile, integrations: T::Hash[Symbol, T.untyped], ui: Ui).void }
@@ -57,8 +58,8 @@ module Dev
         @ui = ui
       end
 
-      # Read lockfiles and dispatch to integrations, in the order the lock's
-      # graph dictates.
+      # Dispatch the lock's pins to their integrations, in the order the
+      # lock's graph dictates.
       #
       # Install order is a topological sort over integration batches. The
       # edges are the lock's own: a pin recorded as `needed_by` an
@@ -70,9 +71,9 @@ module Dev
       # because of its group name. A cycle is refused.
       #
       # Selection (the machine's env and host, the operator's Selection) is
-      # {select}'s one pure filter. Filtering happens here — at install,
-      # never at resolve — so the lockfile stays the single source of truth
-      # for every environment, host and install site.
+      # the lock's (Lockfile#installable). Filtering happens here — at
+      # install, never at resolve — so the lock stays the single source of
+      # truth for every environment, host and install site.
       #
       # @param env [String, nil] environment name for filtering (nil = no filtering)
       # @param host [String, nil] host OS name for filtering (nil = no filtering)
@@ -83,56 +84,10 @@ module Dev
       #   integration was still attempted (failure isolation)
       sig { params(env: T.nilable(String), host: T.nilable(String), selection: Selection).void }
       def install(env: nil, host: nil, selection: Selection::ALL)
-        selected = self.class.select(@lockfile.read, env:, host:, selection:)
+        selected = @lockfile.installable(env:, host:, selection:)
 
         failures = ordered_batches(selected).flat_map { |integration, deps| dispatch(integration, deps) }
         raise InstallFailedError, failures if failures.any?
-      end
-
-      class << self
-        extend T::Sig
-
-        # The deps an install with these parameters would attempt — the one
-        # implementation of selection, shared by {#install} and by callers
-        # that must know the selection before installing (the builtin decides
-        # whether the project Ruby is needed from it).
-        #
-        # env/host: deps without the metadata always pass; deps with it pass
-        # only on a match (the Mac editor never downloads on Linux CI, the
-        # Linux engine never downloads on Macs). The selection is the
-        # operator's ask on the other axes — groups, integrations
-        # (Selection#covers?).
-        #
-        # @param deps [Array<Dependency>] every locked dep
-        # @param env [String, nil] environment name ("dev" / "ci")
-        # @param host [String, nil] detected host OS ("darwin" / "linux")
-        # @param selection [Selection] groups and integrations to keep
-        # @return [Array<Dependency>] in lockfile order
-        sig do
-          params(deps: T::Array[Dependency], env: T.nilable(String), host: T.nilable(String), selection: Selection)
-            .returns(T::Array[Dependency])
-        end
-        def select(deps, env: nil, host: nil, selection: Selection::ALL)
-          deps.select do |dep|
-            matches_scope?(dep.metadata["env"], env) &&
-              matches_scope?(dep.metadata["host"], host) &&
-              selection.covers?(dep)
-          end
-        end
-
-        private
-
-        # A dep with no scope metadata installs everywhere; a scoped dep only
-        # where the detected value matches. No detected value (nil) disables
-        # the axis entirely.
-        #
-        # @param declared [String, nil] the dep's metadata value for the axis
-        # @param detected [String, nil] the axis value for this install
-        # @return [Boolean]
-        sig { params(declared: T.untyped, detected: T.nilable(String)).returns(T::Boolean) }
-        def matches_scope?(declared, detected)
-          detected.nil? || declared.nil? || declared == detected
-        end
       end
 
       private

@@ -12,7 +12,7 @@ module Dev
   #
   # `Lifecycle::ProjectVersion` moves both lines on a release bump, so the
   # lock is never left half-moved for the next `bundle` to
-  # rewrite. `Deps::Staleness` digests the lock **without** them: a path
+  # rewrite. `Deps::InstallStamp` digests the lock **without** them: a path
   # gem is pointed at, never installed from the lock, so its version is a
   # label and not an ingredient — counting it made every release bump nag
   # "run dev up" for nothing. Only `remote:.` is the own gem; a

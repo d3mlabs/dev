@@ -27,6 +27,19 @@ module Dev
       # continuous space (nothing exists outside the published versions).
       class NoAddressableSpaceError < StandardError; end
 
+      # The universe's local index could not be refreshed (refresh!): the
+      # queries that follow read the index as it was.
+      class RefreshError < StandardError; end
+
+      # Bring the universe's local index up to today, where the universe is
+      # read through one (brew's). Most universes are read live and have
+      # nothing to refresh.
+      #
+      # @return [void]
+      # @raise [RefreshError] if the refresh fails
+      sig { overridable.void }
+      def refresh!; end
+
       # Report the package under this identity: every discrete, published
       # version the universe offers, with its facts.
       #

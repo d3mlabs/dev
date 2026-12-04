@@ -5,7 +5,7 @@ require "pathname"
 require "dev/cli/command"
 require "dev/container_engine"
 require "dev/deps/cache_gc"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 require "dev/lifecycle"
 
 module Dev
@@ -105,7 +105,7 @@ module Dev
         def call(args:, context:)
           project = context.project!
           keep = parse_keep(args)
-          gc = @cache_gc_factory.call(Dev::Deps::Lockfile.new(dir: project.root), context.ui)
+          gc = @cache_gc_factory.call(Dev::Deps::LockfileStore.new(dir: project.root).read, context.ui)
           gc.gc(keep:, images: project.project_images.pinned, tool_caches: args.flag?(TOOL_CACHES_FLAG))
           gc_store(keep:, root: project.root, ui: context.ui)
           @snapshot_branches_factory.call(project.root).prune

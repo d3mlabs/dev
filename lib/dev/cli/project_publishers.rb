@@ -3,7 +3,7 @@
 
 require "pathname"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/tap"
 require "dev/lifecycle"
@@ -56,11 +56,11 @@ module Dev
       # The contributed publishers by channel name, in registry order.
       #
       # @return [Hash{String => Lifecycle::Publisher}]
-      # @raise [Deps::Lockfile::RetiredBuildLockError] the checkout still carries build-deps.lock
+      # @raise [Deps::LockfileStore::RetiredBuildLockError] the checkout still carries build-deps.lock
       sig { returns(T::Hash[String, Lifecycle::Publisher]) }
       def contributed
         @contributed ||= begin
-          pins = Deps::Lockfile.new(dir: @root).read
+          pins = Deps::LockfileStore.new(dir: @root).read.pins
           Deps::Registry.publishers(
             project_root: @root, pinned: pinned_types(pins), declared: @declared, taps: pinned_taps(pins), ui: @ui, entries: @entries,
           )

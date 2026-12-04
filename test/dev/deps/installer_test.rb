@@ -52,12 +52,11 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install reads lockfiles and dispatches to integrations" do
     Given "a lockfile with one cmake dep"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
         version: "1.90.0", hash: "SHA256=aaa", metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     cmake_integration = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
       lockfile:, integrations: { cmake: cmake_integration },
@@ -77,14 +76,13 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install dispatches types sharing one integration instance in a single call" do
     Given "cmake and url deps both wired to one integration instance"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "cereal", integration: :cmake, group: :app,
         version: "sha1", hash: nil, metadata: {}),
       Dev::Deps::Dependency.new(name: "boost", integration: :url, group: :app,
         version: nil, hash: "SHA256=aaa", metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
 
     shared = RecordingIntegration.new
     call_batches = []
@@ -109,8 +107,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install orders a pin's integration before each integration the lock records as needing it" do
     Given "an xcode pin, and the xcodes formula it needs, locked after it with provenance"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       pin("xcode", :xcode, group: :editor),
       pin("xcodes", :brew, group: :editor, needed_by: ["xcode"]),
     ])
@@ -130,8 +127,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install orders the host prerequisite before every other batch, needs or not" do
     Given "an app cmake dep locked before an unrelated prerequisite formula"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("boost", :cmake), pin("ccache", :brew, group: :build)])
+    lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake), pin("ccache", :brew, group: :build)])
     order = []
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :cmake, :brew, prerequisite: [:brew]))
 
@@ -148,8 +144,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install gives the group no ordering role: without edges, lock order stands" do
     Given "a build-group dep locked after an app-group dep, neither needing the other"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("boost", :cmake, group: :app), pin("UnrealEngine", :gh, group: :build)])
+    lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake, group: :app), pin("UnrealEngine", :gh, group: :build)])
     order = []
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :cmake, :gh))
 
@@ -166,8 +161,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install follows a chain of needs across integrations" do
     Given "a custom integration needing an xcode pin, which needs the xcodes formula"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       pin("Thing", :custom),
       pin("xcode", :xcode, needed_by: ["custom"]),
       pin("xcodes", :brew, needed_by: ["xcode"]),
@@ -188,8 +182,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install still installs a need whose user is not in the selection" do
     Given "the xcodes formula needed by xcode, with only the brew integration's pins selected"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
+    lockfile = Dev::Deps::Lockfile.new([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
     order = []
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :xcode, :brew))
 
@@ -206,8 +199,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install refuses a cycle in the needs graph" do
     Given "two integrations each needing a pin of the other"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("a-tool", :alpha, needed_by: ["beta"]), pin("b-tool", :beta, needed_by: ["alpha"])])
+    lockfile = Dev::Deps::Lockfile.new([pin("a-tool", :alpha, needed_by: ["beta"]), pin("b-tool", :beta, needed_by: ["alpha"])])
     order = []
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :alpha, :beta))
 
@@ -226,8 +218,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install refuses a self-need: a pin needed by its own integration" do
     Given "a brew pin the lock says brew needs"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("git", :brew, needed_by: ["brew"])])
+    lockfile = Dev::Deps::Lockfile.new([pin("git", :brew, needed_by: ["brew"])])
     installer = Dev::Deps::Installer.new(lockfile:, integrations: recording([], :brew))
 
     When "running install"
@@ -243,7 +234,6 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install filters deps by env when env is set" do
     Given "deps with env metadata"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=aaa", metadata: {}),
@@ -254,7 +244,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         version: "7.4", hash: "SHA256=ccc",
         metadata: { "env" => "dev" }),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
       lockfile:, integrations: { brew: brew_int },
@@ -274,7 +264,6 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install filters deps by host when host is set" do
     Given "deps with host metadata for both OSes"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=aaa", metadata: {}),
@@ -285,7 +274,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         version: "5.8.0-mac-editor-1", hash: nil,
         metadata: { "host" => "darwin" }),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     gh_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
@@ -306,7 +295,6 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install dispatches bundler and luarocks deps to their integrations" do
     Given "a lockfile with a gem and a rock alongside a brew dep"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "ffi", integration: :bundler, group: :app,
         version: "1.17.0", hash: nil, metadata: {}),
@@ -315,7 +303,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=bbb", metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     bundler_int = RecordingIntegration.new
     luarocks_int = RecordingIntegration.new
     brew_int = RecordingIntegration.new
@@ -338,14 +326,13 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install still runs the remaining integrations when one raises" do
     Given "a failing brew integration and a healthy cmake integration"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "wwise-cli", integration: :brew, group: :build,
         version: "1.0", hash: "SHA256=aaa", metadata: {}),
       Dev::Deps::Dependency.new(name: "googletest", integration: :cmake, group: :test,
         version: "sha1", hash: nil, metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     brew_int.define_singleton_method(:install_all) do |_dependencies|
       raise "Homebrew prefix is not writable"
@@ -375,14 +362,13 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install flattens an integration's per-dep failures into individual entries" do
     Given "an integration raising PartialInstallError for one of its two deps"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "wwise-cli", integration: :brew, group: :build,
         version: "1.0", hash: "SHA256=aaa", metadata: {}),
       Dev::Deps::Dependency.new(name: "ccache", integration: :brew, group: :build,
         version: "4.10", hash: "SHA256=bbb", metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     brew_int.define_singleton_method(:install_all) do |_dependencies|
       raise Dev::Deps::Integration::PartialInstallError.new(
@@ -410,8 +396,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install orders aggregate entries in install order: a need's failure before its user's" do
     Given "a failing integration whose pin another failing integration needs"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
+    lockfile = Dev::Deps::Lockfile.new([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
     brew_int = RecordingIntegration.new
     brew_int.define_singleton_method(:install_all) do |_dependencies|
       raise "formula failure"
@@ -443,8 +428,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install with groups: dispatches only deps in the named groups" do
     Given "a lockfile with a build-group brew dep and an app-group cmake dep"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "4.4.3", hash: nil, metadata: {}),
       Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
@@ -468,8 +452,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install with except: dispatches every dep outside the named groups" do
     Given "a lockfile with a build-group brew dep and an app-group cmake dep"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "4.4.3", hash: nil, metadata: {}),
       Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
@@ -493,8 +476,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install with integration_types: dispatches only deps of the named integrations" do
     Given "a build group mixing an image toolchain (brew) with a host-installed artifact (gh)"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "wwise-cli", integration: :brew, group: :build,
         version: "0.2.3", hash: nil, metadata: {}),
       Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build,
@@ -515,44 +497,14 @@ class Dev::Deps::InstallerTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "select applies env, host, groups, except and integration types as one pure filter" do
-    Given "deps spanning groups, hosts and envs"
-    deps = [
-      Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
-        version: "4.4.3", hash: nil, metadata: {}),
-      Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :build,
-        version: "2.1.0", hash: nil, metadata: { "host" => "darwin" }),
-      Dev::Deps::Dependency.new(name: "powershell", integration: :brew, group: :build,
-        version: "7.4.0", hash: nil, metadata: { "env" => "ci" }),
-      Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :app,
-        version: "13.0", hash: nil, metadata: {}),
-      Dev::Deps::Dependency.new(name: "rspock", integration: :bundler, group: :test,
-        version: "2.5", hash: nil, metadata: {}),
-    ]
-
-    Expect "each selection names exactly the deps it should"
-    Dev::Deps::Installer.select(deps, env:, host:, selection: Dev::Deps::Selection.new(groups:, except:, integration_types:)).map(&:name) == names
-
-    Where
-    env   | host    | groups        | except   | integration_types | names
-    nil   | nil     | nil           | []       | nil               | ["cmake", "xcodes", "powershell", "rake", "rspock"]
-    "dev" | "linux" | nil           | []       | nil               | ["cmake", "rake", "rspock"]
-    "ci"  | "linux" | [:build]      | []       | nil               | ["cmake", "powershell"]
-    nil   | nil     | nil           | [:build] | nil               | ["rake", "rspock"]
-    nil   | nil     | [:app, :test] | [:test]  | nil               | ["rake"]
-    nil   | nil     | nil           | []       | [:bundler]        | ["rake", "rspock"]
-    "ci"  | "linux" | [:build]      | []       | [:brew]           | ["cmake", "powershell"]
-  end
-
   test "install skips integration types with no registered integration" do
     Given "a lockfile with an unregistered integration type"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "foo", integration: :unknown, group: :app,
         version: "1.0", hash: "SHA256=aaa", metadata: {}),
     ]
-    lockfile.lock(deps)
+    lockfile = Dev::Deps::Lockfile.new(deps)
     installer = Dev::Deps::Installer.new(lockfile:, integrations: {})
 
     When "running install with no matching integration"
@@ -568,8 +520,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install opens one frame per batch, titled by the lock keys it spans and its pin count, in install order; the integration speaks inside it (dev#573)" do
     Given "a lock with a brew pin (the prerequisite), a cmake pin and a url pin through cmake's instance, over a recording Ui"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("boost", :cmake), pin("sdl", :url), pin("cmake", :brew)])
+    lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake), pin("sdl", :url), pin("cmake", :brew)])
     ui = RecordingUi.new
     cmake_int = RecordingIntegration.new
     cmake_int.define_singleton_method(:install_all) { |dependencies| ui.note("{{v}} #{dependencies.size} fetched") }
@@ -594,8 +545,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "install opens no frame for a type with nothing selected: an integration that needs nothing says nothing" do
     Given "a lock whose only pin is outside the selected group"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("boost", :cmake, group: :test)])
+    lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake, group: :test)])
     ui = RecordingUi.new
     installer = Dev::Deps::Installer.new(lockfile:, integrations: { cmake: RecordingIntegration.new }, ui: ui)
 
@@ -612,8 +562,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
   test "a batch's failure crosses its frame, and the aggregate still names it" do
     Given "a failing integration over a recording Ui"
     dir = Dir.mktmpdir("installer-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: Pathname(dir))
-    lockfile.lock([pin("wwise-cli", :brew)])
+    lockfile = Dev::Deps::Lockfile.new([pin("wwise-cli", :brew)])
     ui = RecordingUi.new
     brew_int = RecordingIntegration.new
     brew_int.define_singleton_method(:install_all) { |_dependencies| raise "Homebrew prefix is not writable" }

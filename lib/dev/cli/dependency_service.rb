@@ -2,15 +2,24 @@
 # frozen_string_literal: true
 
 require "dev/deps"
-require "dev/deps/staleness"
+require "dev/deps/dependency_manifest_store"
+require "dev/deps/install_stamp"
+require "dev/deps/lockfile_service"
 
 module Dev
   module Cli
-    # Narrow front over Dev::Deps::Staleness for the command use case: the
-    # guard policy before a command runs, the current staleness messages, and
-    # the installed-stamp write (lock!) after a stamping command succeeds.
-    # It fronts only Staleness; Lockfile and ArtifactStore consumers stay
-    # direct.
+    # The dependency state's front for the command use case: the lock
+    # written from the manifest (lock, lock_all), the guard policy before a
+    # command runs, the current drift messages, and the installed-stamp
+    # write (installed!) after a stamping command succeeds.
+    #
+    # Three layers of state — the manifest (dependencies.rb), the lock
+    # (deps.lock) and what this machine last installed — and two questions
+    # at every command start, oldest layer first (a manifest the lock does
+    # not answer implies a stale install; fixing them in order is the happy
+    # path): does the lock answer the manifest (LockfileService#drift), and
+    # is the lock what was last installed (InstallStamp#current?). Each
+    # message names the verb that fixes it.
     class DependencyService
       extend T::Sig
 
@@ -18,25 +27,72 @@ module Dev
       # pipeline bug, not a reminder.
       class StaleDependencyStateError < RuntimeError; end
 
-      # @param staleness [Dev::Deps::Staleness] the project's digest checks
+      # A name given to lock is not one the manifest declares.
+      class UnknownDeclarationError < ArgumentError; end
+
+      NEVER_LOCKED = T.let("#{Dev::Deps::Integration::MANIFEST_FILE} has never been locked — run dev deps update".freeze, String)
+      NEVER_INSTALLED = "dependencies have never been installed on this machine — run dev up"
+      LOCK_CHANGED = "lockfiles changed since the last install — run dev up"
+
+      # @param manifest_store [Dev::Deps::DependencyManifestStore] the project's dependencies.rb, present or not
+      # @param lockfile_service [Dev::Deps::LockfileService] the project's lock
+      # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
       # @param env [String] "ci" or "dev" (Dev::Deps.detect_env): where a
       #   stale state is a pipeline bug rather than a reminder
-      sig { params(staleness: Dev::Deps::Staleness, env: String).void }
-      def initialize(staleness:, env: Dev::Deps.detect_env)
-        @staleness = staleness
+      sig do
+        params(
+          manifest_store: Dev::Deps::DependencyManifestStore,
+          lockfile_service: Dev::Deps::LockfileService,
+          install_stamp: Dev::Deps::InstallStamp,
+          env: String,
+        ).void
+      end
+      def initialize(manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env)
+        @manifest_store = manifest_store
+        @lockfile_service = lockfile_service
+        @install_stamp = install_stamp
         @env = env
       end
 
-      # All current staleness messages (see Dev::Deps::Staleness#messages).
+      # Lock the named declarations: their pins and what they need move,
+      # every other pin stays.
+      #
+      # @param names [Array<String>] names the manifest declares
+      # @return [Dev::Deps::LockfileService::Outcome]
+      # @raise [UnknownDeclarationError] when a name is not in the manifest
+      # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
+      sig { params(names: T::Array[String]).returns(Dev::Deps::LockfileService::Outcome) }
+      def lock(names)
+        declarations = @manifest_store.read.declarations
+        known = declarations.map(&:name).uniq
+        unknown = names - known
+        if unknown.any?
+          raise UnknownDeclarationError,
+            "#{Dev::Deps::Integration::MANIFEST_FILE} declares no #{unknown.join(", ")} — its declarations are: #{known.sort.join(", ")}"
+        end
+
+        @lockfile_service.lock(declarations.select { |decl| names.include?(decl.name) }, within: declarations)
+      end
+
+      # Lock every declaration: every pin moves to the newest its
+      # declaration admits.
+      #
+      # @return [Dev::Deps::LockfileService::Outcome]
+      # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
+      sig { returns(Dev::Deps::LockfileService::Outcome) }
+      def lock_all
+        @lockfile_service.lock_all(@manifest_store.read.declarations)
+      end
+
+      # All current drift messages, oldest layer first.
       #
       # @return [Array<String>] empty when everything is in sync
       sig { returns(T::Array[String]) }
       def messages
-        @staleness.messages
+        [lock_message, install_message].compact
       end
 
-      # Two O(1) digest checks at every command start: manifest vs lockfile,
-      # lockfile vs installed stamp. Warn on workstations; error in CI.
+      # The guard at every command start. Warn on workstations; error in CI.
       #
       # @return [void]
       # @raise [StaleDependencyStateError] in CI, when any project layer is stale
@@ -60,20 +116,63 @@ module Dev
       #
       # @return [void]
       sig { void }
-      def lock!
-        @staleness.stamp_installed!
-        @staleness.prune_orphans!
+      def installed!
+        @install_stamp.record!
+        @install_stamp.prune_orphans!
+      end
+
+      private
+
+      # Does the lock answer the manifest? A project without a manifest
+      # declares nothing and has nothing to answer. One that declares and
+      # was never locked is told so; one whose lock no longer answers it is
+      # told what is not locked and what is no longer declared. A manifest
+      # that cannot be read is a state to fix, reported like the others: the
+      # guard runs before every command, and the one verb that reads the
+      # manifest for real is the remediation, not the thing to block.
+      #
+      # @return [String, nil]
+      sig { returns(T.nilable(String)) }
+      def lock_message
+        return nil unless @manifest_store.exists?
+
+        begin
+          declarations = @manifest_store.read.declarations
+        rescue StandardError, ScriptError => e
+          return "#{Dev::Deps::Integration::MANIFEST_FILE} cannot be read (#{e.message.lines.first&.strip}) — fix it, then run dev deps update"
+        end
+        return nil if declarations.empty?
+
+        drift = @lockfile_service.drift(declarations)
+        return NEVER_LOCKED unless drift.locked
+        return nil if drift.none?
+
+        details = []
+        details << "not locked: #{drift.unanswered.map(&:name).join(", ")}" if drift.unanswered.any?
+        details << "no longer declared: #{drift.orphans.map(&:name).join(", ")}" if drift.orphans.any?
+        "#{Dev::Deps::LockfileStore::DEPS_LOCK_FILE} no longer answers #{Dev::Deps::Integration::MANIFEST_FILE} " \
+          "(#{details.join("; ")}) — run dev deps update"
+      end
+
+      # Is the lock what this machine last installed?
+      #
+      # @return [String, nil]
+      sig { returns(T.nilable(String)) }
+      def install_message
+        return nil if @install_stamp.current?
+
+        @install_stamp.recorded? ? LOCK_CHANGED : NEVER_INSTALLED
       end
     end
 
     # The null service for runs outside any project: with no dev.yml there is
     # no dependency state to check or stamp, so the guard and the stamp are
     # honest no-ops — the command pipeline stays uniform instead of branching
-    # on project presence at every staleness touchpoint.
+    # on project presence at every guard touchpoint.
     class NoProjectDependencyService < DependencyService
       extend T::Sig
 
-      # No staleness collaborator: there is no project to be stale about.
+      # No collaborators: there is no project to be stale about.
       sig { void }
       def initialize; end
 
@@ -89,7 +188,7 @@ module Dev
 
       # @return [void]
       sig { void }
-      def lock!; end
+      def installed!; end
     end
   end
 end

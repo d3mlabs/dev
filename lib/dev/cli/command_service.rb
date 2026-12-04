@@ -67,7 +67,7 @@ module Dev
         args = @flag_vocabulary.parse(command, path: resolution.path, args: resolution.args)
         @dependency_service.guard! unless command.staleness_exempt?
         @executor.execute(command, args:, context:)
-        @dependency_service.lock! if command.stamps?
+        @dependency_service.installed! if command.stamps?
       end
 
       # The tree help and completion walk (the repository stays

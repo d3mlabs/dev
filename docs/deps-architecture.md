@@ -7,7 +7,7 @@ integrity works per ecosystem, and what to build when adding a new one.
 
 ## Ontology
 
-Five ideas, kept strictly apart. Each has one class, and no class plays
+Six ideas, kept strictly apart. Each has one class, and no class plays
 two roles.
 
 | Concept | Class | What it is |
@@ -17,7 +17,8 @@ two roles.
 | Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `source` coordinate + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
 | Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`platform`, `post_install`, `materialization` — install instructions like asset globs, build recipes, artifact targets). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lockfile serializes and integrations install. |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. |
+| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
 published digest), `Scope` (the walk-inherited context, projected onto
@@ -52,9 +53,12 @@ flowchart LR
 | --- | --- | --- | --- |
 | Repository | `Repository#find(id) -> Package`, `Repository#at(id, revision) -> PackageVersion` | "What published versions of this package exist, and what are their facts?" (`find`) / "Lift this address into a version" (`at`) | Evaluate requirements; choose among candidates; see install instructions |
 | Scheme | `VersionScheme#supports?/#satisfies?/#sort/#refusal` | "Which forms of the requirement language can this channel evaluate, does this version satisfy this requirement, and how do versions order?" | Talk to the network; know about declarations |
-| Locker | `Locker#lock(declarations)` | "Given this whole declaration set, make the ecosystem tool solve it" | Read the result (that's the repository's find) |
+| Locker | `Locker#lock(declarations, floating:, lockfile:)` | "Given this whole declaration set, make the ecosystem tool solve it, moving the floating names and reading the interpreter from the lock" | Read the result (that's the repository's find) |
 | Resolver | `Resolver#resolve(declarations) -> [Dependency]` | "Which version do we pin, and what transitives follow?" | Fetch bytes; know how an ecosystem orders versions |
-| Integration | `Integration#install_all` | "How do these pins become installed software on this machine?" | Resolve versions |
+| Integration | `Integration#install_all`, `Integration#lock(lockfile)` | "How do these pins become installed software on this machine?" and "what does this integration say about the lock being written?" (the image integration stamps each image pin's digest; every other integration says nothing) | Resolve versions |
+| Lock store | `LockfileStore#read/#write` | "What does `deps.lock` say, and write this lock to it" | Know what a declaration is |
+| Lock service | `LockfileService#lock/#lock_all/#drift` | "Write the lock these declarations ask for, over the lock there is; does the lock answer the manifest?" | Resolve versions; record anything about the manifest in the lock |
+| Install stamp | `InstallStamp#current?/#record!` | "Is the lock what this machine last installed?" | Read the manifest; know what a pin is |
 
 The registry (`Registry::INTEGRATIONS`) is the single wiring table: one
 `Entry` per integration symbol declaring its repository, optional scheme
@@ -112,16 +116,23 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
 
 `dev deps update` runs:
 
-1. **Lock** — first provision the project's pinned Ruby
-   (`ShadowenvRuby.ensure!`, the same call `dev deps install` makes), then
-   for each integration with a registered `Locker`, run it over that
-   integration's declarations. Today that is bundler only: `BundlerLocker`
-   writes the Gemfile and runs `bundle lock` through the `ShadowenvExec`
-   seam — under the pinned Ruby and its bundler, never the invoking
-   shell's — producing `Gemfile.lock`. Provisioning comes first because a
-   fresh checkout has no `.shadowenv.d` yet; wrapping alone would still
-   solve under the ambient Ruby. After this step, tool-solved universes
-   are materialized on disk.
+1. **Lock** — `LockfileService#lock(declarations, within:)` is the one
+   verb: the declarations to re-resolve, within the manifest's whole set.
+   `dev deps update` gives all within all (`lock_all`, after each
+   repository's `refresh!` — `brew update` — so "today" is the clock's);
+   `dev deps update <name>…` gives the named within all. First the
+   interpreters among the declarations given (`ruby`, `python`) are
+   resolved and installed, merged over the lock on disk, so the lockers
+   that follow run under the Ruby the lock is about to pin (a fresh
+   checkout has no `.shadowenv.d` yet; wrapping alone would still solve
+   under the ambient Ruby). Then each integration with a registered
+   `Locker` runs over that integration's declarations, told which are
+   floating and given the merged lock. Today that is bundler only:
+   `BundlerLocker` writes the Gemfile — its `ruby` line is the lock's
+   `ruby` pin — and runs `bundle lock` through the `ShadowenvExec` seam,
+   `--update` when every gem floats, `--update <gem>…` for some, neither
+   for none, producing `Gemfile.lock`. After this step, tool-solved
+   universes are materialized on disk.
 2. **Resolve** — the `Resolver`, per declaration:
    - rejects declaration sets where one package (integration + name)
      carries disagreeing requirements, options, sources, revisions, or
@@ -134,15 +145,10 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      loudly (`NoAddressableSpaceError`);
    - otherwise builds the `PackageId` (the declaration's `source` rides
      the id) and calls `find(id)` — identity in, universe out; nothing
-     version-shaped crosses this seam. This is the walk's one I/O, and
-     its failure is the one failure that is not a verdict on the
-     declaration: the repository's error (a registry refusing the host's
-     token, a network down, no such package) comes back as an
-     `Unresolved` — the declaration, the error, and the `needed_by` a pin
-     would have carried — in the pin's place in the result, and the walk
-     goes on (the declaration's needs still queue; it has no version
-     whose edges could). What a missing universe means is the caller's
-     policy (`PinCarryover`, below);
+     version-shaped crosses this seam. This is the walk's one I/O; the
+     repository's failure (a registry refusing the host's token, a
+     network down, no such package) propagates, and the lock on disk is
+     left as it was;
    - holds the requirement to the channel's contract before any I/O:
      a form the scheme does not support (`supports?` — a range on a
      cask or a Steam branch) is an `UnsupportedRequirementError` naming
@@ -195,33 +201,21 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      through `ConflictingDeclarationError` when they don't), and their
      integration's needs queue in turn. Provenance is stamped last, as
      the pin's `needed_by` metadata (sorted integration names).
-3. **Carry the lock's pins** — `PinCarryover` decides, pin by pin, whether
-   the lock being written takes the pin just resolved or the one the lock
-   on disk has. One rule for every channel: a pin with no prior is new; a
-   floated pin — the author named its declaration, or an integration it
-   is `needed_by`, or the update is bare — is today's; a pin whose
-   declaration changed (group, host and env, the declared source — brew
-   tap, image floor, gh repo — or a requirement the locked version no
-   longer satisfies under the integration's `VersionScheme`) is today's;
-   an unchanged pin is the lock's when the lock records a `source` for it,
-   and today's, with that said once, when it does not. A bare `dev deps
-   update` therefore floats everything after `brew update` (`bundle lock
-   --update`), and `dev deps update <name>` keeps all it can (`bundle
-   update <gem>`). A pin that re-resolves to the very facts the lock has
-   keeps the lock's provenance (`source`, `tap_commit`), so an update that
-   moves nothing changes no lock line. In a subset re-lock an unchanged,
-   unfloated pin needs nothing from today's universe: when the Resolver
-   hands back an `Unresolved` for such a declaration (its registry
-   refused the host's token, dev#373), the lock's pin stands, reported as
-   kept with the registry's refusal; any other re-lock — bare, the
-   declaration named, no pin to keep, a declaration that changed — needs
-   the answer that never came, and the repository's failure propagates.
-   The outcome names the moves, each with its cause when the author did
-   not ask for it, for the command to report. This is a policy of the
-   lock being written, so it lives in `dev deps update`, not in the
-   Resolver, which never sees the previous lock; the `UnlockSet` also
-   reaches each `Locker`, whose tool owns its own solve (`bundle lock
-   --update [<gem>]`).
+3. **Merge** — the resolved pins replace the lock's by identity
+   (integration, name), in place; a pin the lock did not have is appended;
+   every other pin the manifest still asks for — declared by identity, or
+   `needed_by` an integration the manifest declares through — stays
+   verbatim, whatever its declaration now says; a pin nothing asks for is
+   dropped. A re-resolved pin whose facts are the lock's (version, hash,
+   group, metadata but provenance) keeps the lock's provenance (`source`,
+   `tap_commit`), so an update that moves nothing changes no lock line
+   (ADR-0005). The outcome is the lock written and the lock it replaced;
+   the moves between them — added, moved, dropped, each with the rule that
+   chose its version where one did — are what the command reports. Only
+   the Resolver sees the universe and only the lock service sees the
+   previous lock. Last, each integration has its say in the lock
+   (`Integration#lock`): the image integration stamps each image pin with
+   the digest this dev computes for its Dockerfile.
 4. **Write** — every pin goes to `deps.lock`, whatever its group
    (ADR-0011), nested by integration (`brew:` → `zlib:` → attrs) so the
    on-disk key carries the same (integration, name) identity the resolver
@@ -252,21 +246,25 @@ sequenceDiagram
     participant rep as Repository (per integration)
     participant backing as Backing service
     participant sch as VersionScheme (per integration)
-    participant carry as PinCarryover
-    participant lock as Lockfile
+    participant svc as Cli::DependencyService
+    participant lock as LockfileService
+    participant store as LockfileStore
+    participant integ as Integration (per type)
 
-    Note over cmd: load dependencies.rb into ScopedDeclaration[]; the UnlockSet from argv (names, or all when bare); brew update before a bare resolution
-    cmd->>lock: read_for_relock
-    lock-->>cmd: previous pins
-    cmd->>res: resolve(ruby / python declarations)
-    cmd->>carry: apply(declarations, previous, interpreter pins, unlock)
-    Note over cmd: the interpreters first - the kept (or floated) pins installed through brew (BrewIntegration) before any locker runs
-    cmd->>lkr: lock(bundler declarations, unlock, ruby_version: the locked ruby)
-    lkr->>lkr: write Gemfile from declarations
+    Note over cmd: bare is lock_all; names are lock(names); no dependencies.rb is nothing to lock
+    cmd->>svc: lock_all / lock(names)
+    Note over svc: DependencyManifestStore reads dependencies.rb into ScopedDeclaration[]; a name it does not declare is refused
+    svc->>lock: lock_all(declarations) / lock(named, within: declarations)
+    Note over lock: lock_all first asks each declaration's repository to refresh! (brew update; a failure is noted, resolution goes on)
+    lock->>store: read deps.lock as it is (a retired build-deps.lock beside it is not refused here)
+    lock->>res: resolve(the ruby / python declarations given)
+    Note over lock: merge over the previous lock; install the interpreter pins the run asks for through their integrations, before any locker runs
+    lock->>lkr: lock(bundler declarations, floating: the names given, lockfile: the merged lock)
+    lkr->>lkr: write Gemfile from declarations, ruby from the lock's ruby pin
     lkr->>bundler: shadowenv exec -- bundle lock [--update [gem...]]
     bundler-->>lkr: Gemfile.lock written (or LockError)
-    Note over cmd: IntegrationNeeds reads each integration's own dependencies.rb as a library - its exports are the needs table
-    cmd->>res: resolve(all declarations)
+    Note over res: IntegrationNeeds reads each integration's own dependencies.rb as a library - its exports are the needs table
+    lock->>res: resolve(the declarations given)
     Note over res: reject disagreeing requirements per (integration, name) - ConflictingDeclarationError
     loop until queue empty (declared + transitive + needs)
         alt declaration carries a revision (continuous space)
@@ -280,7 +278,7 @@ sequenceDiagram
             rep->>backing: query universe (registry API / Gemfile.lock / ls-remote / GraphQL)
             backing-->>rep: raw versions, platforms, declared deps, digests
             Note over rep: translate upstream requirements into dev's language, stamp its integration, state its Declarations claim (Resolved | ToolOwned)
-            rep-->>res: Package (PackageVersion facts) — or a failure (token refused, network down), recorded as an Unresolved verdict in the pin's place; the walk goes on
+            rep-->>res: Package (PackageVersion facts) — or a failure (token refused, network down), which propagates and leaves deps.lock as it was
             res->>sch: refusal(name, requirement, versions), then satisfies?(version, requirement) each, then sort
             sch-->>res: ordered satisfying candidates
             Note over res: drop versions missing an explicitly requested platform, pick max (NoSatisfyingVersionError if none), mint the Dependency pin into the PackageId-keyed resolved set — version facts + declaration materialization + artifact projection + Scope
@@ -293,41 +291,47 @@ sequenceDiagram
         end
     end
     Note over res: stamp needed_by provenance onto the needed pins
-    res-->>cmd: verdicts (Dependency pins, Unresolved declarations)
-    cmd->>carry: apply(declarations, previous, verdicts, unlock)
-    Note over carry: per pin - new or floated (named, needed by a named integration, or a bare update)? today's; declaration changed? today's; unchanged with a source? the lock's pin; unchanged without one? today's, with that reason. Subset re-lock - an unchanged, unfloated Unresolved keeps the lock's pin (kept, registry unreachable); any other Unresolved raises the repository's error
-    carry-->>cmd: Outcome (pins, kept, moved, unreachable)
-    cmd->>lock: lock(pins, manifest_digest)
-    Note over lock: writes deps.lock, nested by integration
-    Note over cmd: report each move with its reason, each pin kept for want of an answer with the registry's refusal, and what was kept
+    res-->>lock: Dependency pins
+    Note over lock: merge - a resolved pin replaces the lock's by identity (keeping the lock's provenance when its facts did not change), a new one is appended, a pin the manifest still asks for stays verbatim, a pin nothing asks for is dropped
+    lock->>integ: lock(Lockfile) each - the image integration stamps each image pin with the digest this dev computes for it
+    lock->>store: write(Lockfile)
+    Note over store: writes deps.lock, nested by integration; an empty lock removes the file; a retired build-deps.lock is removed
+    lock-->>cmd: Outcome (lockfile, previous)
+    Note over cmd: report each move - added, moved, dropped - with the rule that chose it; then whether the lockfiles changed
 ```
 
 ### Install flow (`dev deps install`)
 
 ```mermaid
 sequenceDiagram
+    participant guard as Cli::DependencyService
+    participant lock as LockfileService
+    participant store as LockfileStore
+    participant stamp as InstallStamp
     participant up as install command
-    participant st as Staleness
     participant inst as Installer
-    participant lock as Lockfile
     participant integ as Integration (per type)
     participant tool as Backing tool
 
-    up->>st: install_message (manifest vs lock vs installed-stamp digests)
+    Note over guard: before every command that is not itself the remediation
+    guard->>lock: drift(declarations)
+    lock-->>guard: Drift (unanswered declarations, orphan pins)
+    guard->>stamp: current?
+    Note over guard: a lock that no longer answers the manifest, or one this machine has not installed, is a warning (an error in CI) naming the verb that fixes it
+    up->>store: read
+    store-->>up: Lockfile
     up->>inst: install(env:, host:)
-    inst->>lock: read
-    lock-->>inst: Dependency[] pins
-    Note over inst: filter by env/host, batch per integration, order by the graph - host prerequisite (brew) first, then a pin's batch before each integration in its needed_by; cycle refused
+    Note over inst: Lockfile#installable - filter by env/host; batch per integration, order by the graph - host prerequisite (brew) first, then a pin's batch before each integration in its needed_by; cycle refused
     inst->>integ: install_all(pins)
     integ->>tool: shadowenv exec -- bundle install / brew / pip / steamcmd ...
     tool-->>integ: installed (typed InstallError on failure)
-    up->>st: stamp_installed!
+    up->>stamp: record!
 ```
 
 The repositories never appear in the install flow: pins are read from the
 lockfiles, and each Integration drives its backing tool. The Locker never
 appears inside the resolution loop: it runs once, before, sequenced by the
-command.
+lock service.
 
 ### Activation
 

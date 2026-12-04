@@ -1,0 +1,405 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/deps/brew_repository"
+require "dev/deps/brew_scheme"
+require "dev/deps/declaration"
+require "dev/deps/dependency"
+require "dev/deps/integration"
+require "dev/deps/locker"
+require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
+require "dev/deps/pin_service"
+require "dev/deps/repository"
+require "dev/deps/requirement"
+require "dev/deps/resolver"
+require "dev/deps/scope"
+require "dev/deps/scoped_declaration"
+require "dev/deps/selection_rule"
+require "support/recording_ui"
+require "tmpdir"
+
+# LockfileService over a real lock on disk, with the resolver, the lockers
+# and the integrations as roles: what a lock writes, and how the lock on
+# disk stands against the manifest.
+transform!(RSpock::AST::Transformation)
+class Dev::Deps::LockfileServiceTest < Minitest::Test
+  include SorbetHelper
+
+  def setup
+    @dir = Dir.mktmpdir("dev-lockfile-service-test-")
+    @store = Dev::Deps::LockfileStore.new(dir: @dir)
+    @resolver = typed_mock(Dev::Deps::Resolver)
+    @ui = RecordingUi.new
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  def service(lockers: {}, integrations: {})
+    Dev::Deps::LockfileService.new(
+      store: @store,
+      pin_service: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      resolver: @resolver,
+      lockers:,
+      integrations:,
+      ui: @ui,
+    )
+  end
+
+  def dep(name, integration, group: :app, version: "1.0", hash: nil, source: nil, metadata: {}, rule: nil)
+    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, rule:)
+  end
+
+  def brew(name, version, source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core" })
+    dep(name, :brew, group: :build, version:, source:, metadata:)
+  end
+
+  def pip(name, version)
+    dep(name, :pip, version:)
+  end
+
+  def declared(name, integration: :brew, requirement: nil, source: "homebrew/core", group: :build)
+    source = nil unless integration == :brew
+    Dev::Deps::ScopedDeclaration.new(
+      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:),
+      scope: Dev::Deps::Scope.new(group:),
+    )
+  end
+
+  def versions
+    @store.read.pins.to_h { |pin| [pin.name, pin.version] }
+  end
+
+  def lock_text
+    File.read(File.join(@dir, "deps.lock"))
+  end
+
+  # -- lock: the merge into the lock on disk --
+
+  test "lock_all moves every pin to the resolution's, across channels, after refreshing the universes" do
+    Given "a lock on disk, and a resolution that moves each pin"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), pip("black", "24.1")]))
+    manifest = [declared("cmake"), declared("black", integration: :pip)]
+    order = sequence("refresh, then resolve")
+    @resolver.expects(:refresh!).with(manifest).in_sequence(order)
+    @resolver.expects(:resolve).with(manifest).in_sequence(order).returns([brew("cmake", "4.4.5"), pip("black", "24.2")])
+
+    When "locking all"
+    outcome = service.lock_all(manifest)
+
+    Then "the lock written is today's, and the moves are the diff"
+    versions == { "cmake" => "4.4.5", "black" => "24.2" }
+    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["cmake", "4.4.4", "4.4.5"], ["black", "24.1", "24.2"]]
+    !outcome.current?
+  end
+
+  test "lock_all notes a refresh that failed and resolves against the index as it is" do
+    Given "a brew whose update fails"
+    manifest = [declared("cmake")]
+    @resolver.stubs(:refresh!).with(manifest).raises(Dev::Deps::BrewRepository::IndexRefreshError.new(stderr: "offline\n"))
+    @resolver.stubs(:resolve).with(manifest).returns([brew("cmake", "4.4.4")])
+
+    When "locking all"
+    outcome = service.lock_all(manifest)
+
+    Then "the warning is noted, and the lock is written"
+    @ui.rows == [[:note, "warning: brew update failed (offline) — resolving against the index as it is", 0]]
+    outcome.lockfile.pins.map(&:name) == ["cmake"]
+  end
+
+  test "lock <name> moves the named pin and keeps every other pin the manifest asks for verbatim, whatever its channel" do
+    Given "a lock on disk of three pins, and a resolution of the one named"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), brew("jq", "1.7"), pip("black", "24.1")]))
+    manifest = [declared("cmake"), declared("jq"), declared("black", integration: :pip)]
+    @resolver.stubs(:resolve).with([declared("jq")]).returns([brew("jq", "1.8")])
+
+    When "locking jq"
+    outcome = service.lock([declared("jq")], within: manifest)
+
+    Then "jq moves; cmake and black are the lock's, byte for byte; nothing else was resolved"
+    versions == { "cmake" => "4.4.4", "jq" => "1.8", "black" => "24.1" }
+    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["jq", "1.7", "1.8"]]
+    @store.read.pin(:brew, "cmake") == brew("cmake", "4.4.4")
+  end
+
+  test "lock <name> leaves a changed-but-unnamed declaration's pin alone: the author did not name it" do
+    Given "a lock whose cmake no longer satisfies its declaration, and jq named"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "3.9.0"), brew("jq", "1.7")]))
+    manifest = [declared("cmake", requirement: "^4.4"), declared("jq")]
+    @resolver.stubs(:resolve).with([declared("jq")]).returns([brew("jq", "1.8")])
+
+    When "locking jq"
+    service.lock([declared("jq")], within: manifest)
+
+    Then "cmake stays at 3.9.0 (the guard will say it is not locked)"
+    versions == { "cmake" => "3.9.0", "jq" => "1.8" }
+    service.drift(manifest).unanswered.map(&:name) == ["cmake"]
+  end
+
+  test "every lock drops the pins the manifest no longer asks for, and adds the pins it gained" do
+    Given "a lock with a pin the manifest dropped, and a manifest with a declaration the lock lacks"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), brew("gone", "0.1")]))
+    manifest = [declared("cmake"), declared("ninja")]
+    @resolver.stubs(:resolve).with([declared("ninja")]).returns([brew("ninja", "1.12")])
+
+    When "locking ninja"
+    outcome = service.lock([declared("ninja")], within: manifest)
+
+    Then "ninja is added, gone is dropped, cmake stays"
+    versions == { "cmake" => "4.4.4", "ninja" => "1.12" }
+    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["ninja", nil, "1.12"], ["gone", "0.1", nil]]
+  end
+
+  test "a pin an integration needs is asked for by any declaration of that integration, and moves with a named one" do
+    Given "a lock where xcodes is needed by xcode, and Xcode named"
+    xcode = dep("Xcode", :xcode, version: "26.1")
+    xcodes = brew("xcodes", "1.6.1", metadata: { "tap" => "homebrew/core", "needed_by" => ["xcode"] })
+    @store.write(Dev::Deps::Lockfile.new([xcode, xcodes, brew("cmake", "4.4.4")]))
+    manifest = [declared("Xcode", integration: :xcode), declared("cmake")]
+    @resolver.stubs(:resolve).with([declared("Xcode", integration: :xcode)]).returns([xcode.with(version: "26.2"), xcodes.with(version: "1.6.2")])
+
+    When "locking Xcode"
+    service.lock([declared("Xcode", integration: :xcode)], within: manifest)
+
+    Then "both move; cmake stays; and with xcode gone from the manifest, xcodes would be an orphan"
+    versions == { "Xcode" => "26.2", "xcodes" => "1.6.2", "cmake" => "4.4.4" }
+    service.drift([declared("cmake")]).orphans.map(&:name) == ["Xcode", "xcodes"]
+  end
+
+  test "a re-resolved pin keeps the lock's provenance when nothing else about it changed, so an unmoved pin changes no lock line (ADR-0005)" do
+    Given "a lock whose cmake carries a source and a tap commit, and a resolution landing on the same version from today's commit"
+    locked = brew("cmake", "4.4.4", source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core", "tap_commit" => "0f1ba9ea" })
+    @store.write(Dev::Deps::Lockfile.new([locked]))
+    before = lock_text
+    today = brew("cmake", "4.4.4", source: "homebrew/core@7d2877eb", metadata: { "tap" => "homebrew/core", "tap_commit" => "7d2877eb" })
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([today])
+
+    When "locking all"
+    outcome = service.lock_all([declared("cmake")])
+
+    Then "the lock is byte-identical and current"
+    lock_text == before
+    outcome.current?
+    outcome.moves == []
+  end
+
+  test "a re-resolved pin takes today's provenance when anything about it changed: #{description}" do
+    Given "a lock, and a resolution that changes one fact"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4", metadata: { "tap" => "homebrew/core", "tap_commit" => "0f1ba9ea" })]))
+    today = brew("cmake", version, source: "homebrew/core@7d2877eb", metadata: { "tap" => "homebrew/core", "tap_commit" => "7d2877eb" }.merge(extra))
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([today])
+
+    When "locking all"
+    service.lock_all([declared("cmake")])
+
+    Then "the pin is today's, source and commit included"
+    @store.read.pin(:brew, "cmake") == today
+
+    Where
+    description      | version | extra
+    "the version"    | "4.4.5" | {}
+    "a metadata key" | "4.4.4" | { "format" => "bottle" }
+  end
+
+  test "a pin the lock recorded no source for gains today's when re-resolved unmoved" do
+    Given "a lock written before sources were recorded"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4", source: nil, metadata: { "tap" => "homebrew/core" })]))
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([brew("cmake", "4.4.4")])
+
+    When "locking all"
+    outcome = service.lock_all([declared("cmake")])
+
+    Then "no move, but the lock changed: it gained the source"
+    outcome.moves == []
+    !outcome.current?
+    @store.read.pin(:brew, "cmake").source == "homebrew/core@0f1ba9ea"
+  end
+
+  test "a move carries the rule that chose its version" do
+    Given "a resolution whose pin carries a rule"
+    rule = Dev::Deps::SelectionRule::Greatest.new(beside: [], passed_over: [])
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([dep("ai-flow", :gh, version: "1.4.0", rule:)])
+
+    When "locking all"
+    outcome = service.lock_all([declared("ai-flow", integration: :gh)])
+
+    Then
+    outcome.moves.map(&:rule) == [rule]
+  end
+
+  test "a repository that cannot answer fails the lock, and the lock on disk is untouched" do
+    Given "a resolution the registry refuses"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
+    before = lock_text
+    @resolver.stubs(:resolve).raises(Dev::Deps::Repository::PackageNotFoundError, "no package cmake")
+
+    When "locking cmake"
+    service.lock([declared("cmake")], within: [declared("cmake")])
+
+    Then
+    raises Dev::Deps::Repository::PackageNotFoundError
+    lock_text == before
+  end
+
+  test "lock reads deps.lock beside a retired build-deps.lock, which read refuses, and the write removes it" do
+    Given "a deps.lock beside a retired build-deps.lock"
+    File.write(File.join(@dir, "deps.lock"), "brew:\n  boost: { group: build, version: '1.90.0', tap: homebrew/core }\n")
+    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([brew("boost", "1.90.0"), brew("cmake", "4.4.4")])
+
+    When "locking all"
+    outcome = service.lock_all([declared("boost"), declared("cmake")])
+
+    Then "the lock started from deps.lock's pins alone; cmake is added from today's resolution; the retired file is gone"
+    outcome.previous.pins.map(&:name) == ["boost"]
+    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["cmake", nil, "4.4.4"]]
+    !File.exist?(File.join(@dir, "build-deps.lock"))
+  end
+
+  # -- inside one lock: interpreters, lockers, the integrations' say --
+
+  test "lock installs the interpreters among the declarations before any locker runs, and the locker sees the lock with them pinned" do
+    Given "a manifest with a ruby range and a gem; brew installs the interpreter; bundler locks the gem"
+    ruby = declared("ruby", integration: :ruby, requirement: "^4.0")
+    rake = declared("rake", integration: :bundler)
+    ruby_pin = dep("ruby", :ruby, version: "4.0.9", source: "d3mlabs/tap@0f1")
+    rake_pin = dep("rake", :bundler, version: "13.3")
+    brew = typed_mock(Dev::Deps::Integration)
+    locker = typed_mock(Dev::Deps::Locker)
+    order = sequence("install the interpreter, then lock")
+    @resolver.stubs(:resolve).with([ruby]).returns([ruby_pin])
+    @resolver.stubs(:resolve).with([ruby, rake]).returns([ruby_pin, rake_pin])
+    brew.expects(:install_all).with([ruby_pin]).in_sequence(order)
+    locker.expects(:lock).with([rake], floating: ["rake"], lockfile: Dev::Deps::Lockfile.new([ruby_pin])).in_sequence(order)
+    brew.expects(:lock).with(Dev::Deps::Lockfile.new([ruby_pin, rake_pin])).returns(Dev::Deps::Lockfile.new([ruby_pin, rake_pin]))
+
+    When "locking all"
+    service(lockers: { bundler: locker }, integrations: { brew: brew, ruby: brew }).lock([ruby, rake], within: [ruby, rake])
+
+    Then "the install spoke in its own frame"
+    @ui.rows == [[:frame, "ruby: 1 pin", 0]]
+    versions == { "ruby" => "4.0.9", "rake" => "13.3" }
+  end
+
+  test "lock <name> installs the kept Ruby, not today's, so the locker solves under the version the lock keeps" do
+    Given "a lock pinning Ruby 4.0.6, and rake named"
+    ruby = declared("ruby", integration: :ruby, requirement: "^4.0")
+    rake = declared("rake", integration: :bundler)
+    kept = dep("ruby", :ruby, version: "4.0.6", source: "d3mlabs/tap@0f1")
+    @store.write(Dev::Deps::Lockfile.new([kept, dep("rake", :bundler, version: "13.2")]))
+    brew = typed_mock(Dev::Deps::Integration)
+    locker = typed_mock(Dev::Deps::Locker)
+    brew.stubs(:lock).returns(Dev::Deps::Lockfile.new([kept, dep("rake", :bundler, version: "13.3")]))
+
+    When "locking rake"
+    service(lockers: { bundler: locker }, integrations: { brew: brew, ruby: brew }).lock([rake], within: [ruby, rake])
+
+    Then "nothing was resolved for the interpreter; the lock's Ruby installed; the locker floated rake alone under it"
+    1 * @resolver.resolve([rake]) >> [dep("rake", :bundler, version: "13.3")]
+    1 * brew.install_all([kept])
+    1 * locker.lock([rake], floating: ["rake"], lockfile: Dev::Deps::Lockfile.new([kept, dep("rake", :bundler, version: "13.2")]))
+    versions == { "ruby" => "4.0.6", "rake" => "13.3" }
+  end
+
+  test "lock installs nothing when the manifest declares no interpreter, and a locker floats nothing of its own when none is named" do
+    Given "a gem and a formula; cmake named"
+    rake = declared("rake", integration: :bundler)
+    cmake = declared("cmake")
+    @store.write(Dev::Deps::Lockfile.new([dep("rake", :bundler, version: "13.2"), brew("cmake", "4.4.4")]))
+    brew = typed_mock(Dev::Deps::Integration)
+    locker = typed_mock(Dev::Deps::Locker)
+    brew.stubs(:lock).returns(Dev::Deps::Lockfile.new([dep("rake", :bundler, version: "13.2"), brew("cmake", "4.4.5")]))
+
+    When "locking cmake"
+    service(lockers: { bundler: locker }, integrations: { brew: brew, ruby: brew }).lock([cmake], within: [rake, cmake])
+
+    Then
+    1 * @resolver.resolve([cmake]) >> [brew("cmake", "4.4.5")]
+    0 * brew.install_all(anything)
+    1 * locker.lock([rake], floating: [], lockfile: anything)
+    @ui.rows == []
+  end
+
+  test "each integration has its say in the lock once, aliased types through their one instance, before the write" do
+    Given "two integrations, one instance under two keys"
+    brew = typed_mock(Dev::Deps::Integration)
+    image = typed_mock(Dev::Deps::Integration)
+    @resolver.stubs(:refresh!)
+    @resolver.stubs(:resolve).returns([brew("cmake", "4.4.4")])
+
+    When "locking all"
+    outcome = service(integrations: { brew: brew, ruby: brew, image: image }).lock_all([declared("cmake")])
+
+    Then "the lock written is what the last integration handed back"
+    1 * brew.lock(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")])) >> Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), dep("extra", :brew)])
+    1 * image.lock(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), dep("extra", :brew)])) >> Dev::Deps::Lockfile.new([brew("cmake", "4.4.5")])
+    versions == { "cmake" => "4.4.5" }
+    outcome.lockfile == Dev::Deps::Lockfile.new([brew("cmake", "4.4.5")])
+  end
+
+  # -- drift: the lock on disk against the manifest --
+
+  test "drift is the manifest's declarations the lock does not answer, and the lock's pins the manifest no longer asks for" do
+    Given "a lock answering some of a manifest, with a pin the manifest dropped and a need of a declared integration"
+    @store.write(Dev::Deps::Lockfile.new([
+      brew("cmake", "4.4.4"), brew("gone", "1.0"),
+      brew("xcodes", "1.6.2", metadata: { "tap" => "homebrew/core", "needed_by" => ["xcode"] }),
+      dep("Xcode", :xcode, group: :build, version: "26.1"),
+    ]))
+    manifest = [declared("cmake"), declared("ninja"), declared("Xcode", integration: :xcode)]
+
+    When "reading the drift"
+    drift = service.drift(manifest)
+
+    Then "ninja is unanswered; gone is an orphan; xcodes is asked for by Xcode"
+    drift.locked
+    drift.unanswered.map(&:name) == ["ninja"]
+    drift.orphans.map(&:name) == ["gone"]
+    !drift.none?
+  end
+
+  test "drift is none when every declaration is answered and every pin asked for, and every declaration when nothing was ever locked" do
+    Given "a lock answering its manifest, and a directory never locked"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
+    never_locked = Dev::Deps::LockfileService.new(
+      store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-")),
+      pin_service: Dev::Deps::PinService.new(schemes: {}), resolver: @resolver, lockers: {}, integrations: {},
+    )
+
+    Expect
+    service.drift([declared("cmake")]).none?
+    service.drift([declared("cmake")]).locked
+    !never_locked.drift([declared("cmake")]).locked
+    never_locked.drift([declared("cmake")]).unanswered.map(&:name) == ["cmake"]
+    never_locked.drift([declared("cmake")]).orphans == []
+  end
+
+  test "drift reads a declaration the lock answers at another version as unanswered" do
+    Given "a lock whose cmake no longer satisfies the manifest"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "3.9.0")]))
+
+    Expect
+    service.drift([declared("cmake", requirement: "^4.4")]).unanswered.map(&:name) == ["cmake"]
+    service.drift([declared("cmake", requirement: "^3.9")]).none?
+  end
+
+  test "drift refuses a checkout that still carries build-deps.lock, as the store does" do
+    Given
+    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
+
+    When "reading the drift"
+    service.drift([declared("cmake")])
+
+    Then
+    raises Dev::Deps::LockfileStore::RetiredBuildLockError
+  end
+end

@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
+require_relative "lockfile"
 require_relative "scoped_declaration"
-require_relative "unlock_set"
 
 module Dev
   module Deps
@@ -17,10 +17,10 @@ module Dev
     # Integrations without a tool-owned solve have no Locker. See
     # docs/deps-architecture.md.
     #
-    # A whole-set solve is where a subset re-lock cannot be a filter: the
-    # tool is told which of its packages to float (`bundle lock --update
-    # <gem>`) and keeps the rest of its own lockfile, so the UnlockSet
-    # reaches the Locker rather than the Resolver.
+    # A whole-set solve is where a subset lock cannot be a filter: the tool
+    # is told which of its packages float (`bundle lock --update <gem>`)
+    # and keeps the rest of its own lockfile, so the names reach the
+    # Locker rather than the Resolver.
     class Locker
       extend T::Sig
 
@@ -28,12 +28,13 @@ module Dev
       #
       # @param declarations [Array<ScopedDeclaration>] every declaration
       #   of this integration type
-      # @param unlock [UnlockSet] which declarations float: all (the bare
-      #   re-lock) floats the whole set; names float those packages and
-      #   keep the tool's lockfile where it still satisfies the rest
+      # @param floating [Array<String>] the names among them the lock
+      #   moves; the tool keeps its lockfile where the rest still satisfies
+      # @param lockfile [Lockfile] the lock as it stands when the tool
+      #   solves — the interpreters it must solve under are pinned
       # @return [void]
-      sig { params(declarations: T::Array[ScopedDeclaration], unlock: UnlockSet).void }
-      def lock(declarations, unlock: UnlockSet.all)
+      sig { overridable.params(declarations: T::Array[ScopedDeclaration], floating: T::Array[String], lockfile: Lockfile).void }
+      def lock(declarations, floating:, lockfile:)
         raise NotImplementedError, "#{self.class}#lock must be implemented"
       end
     end

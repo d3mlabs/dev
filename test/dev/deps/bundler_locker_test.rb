@@ -4,8 +4,9 @@
 require "test_helper"
 require "dev/deps"
 require "dev/deps/bundler_locker"
+require "dev/deps/dependency"
+require "dev/deps/lockfile"
 require "dev/deps/shadowenv_exec"
-require "dev/deps/unlock_set"
 require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
@@ -16,12 +17,22 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
 
   # A locker whose bundler boundary is the fake seam: the test owns what
   # `shadowenv exec -- bundle lock` answers, and can assert what it was sent.
-  def build_locker(dir, shadowenv_exec, ruby_version: nil)
-    Dev::Deps::BundlerLocker.new(
-      project_root: dir,
-      ruby_version: ruby_version,
-      shadowenv_exec: shadowenv_exec,
-    )
+  def build_locker(dir, shadowenv_exec)
+    Dev::Deps::BundlerLocker.new(project_root: dir, shadowenv_exec: shadowenv_exec)
+  end
+
+  # The lock as it stands when the locker runs: a Ruby pinned, or none.
+  def lockfile(ruby_version: nil)
+    return Dev::Deps::Lockfile::EMPTY if ruby_version.nil?
+
+    Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :app, version: ruby_version, hash: nil, metadata: {}),
+    ])
+  end
+
+  # Every gem floating: the bare verb's shape.
+  def all(declarations)
+    declarations.map(&:name)
   end
 
   def succeeded
@@ -40,7 +51,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     Given "gem declarations in the default and test groups"
     dir = Dir.mktmpdir("dev-bundler-locker-test-")
     shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
-    locker = build_locker(dir, shadowenv_exec, ruby_version: "4.0.9")
+    locker = build_locker(dir, shadowenv_exec)
     decls = bundler_declarations do
       gem "ffi", "^1.17"
       group :test do
@@ -48,8 +59,8 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
       end
     end
 
-    When "locking the declaration set"
-    locker.lock(decls)
+    When "locking the declaration set, the lock pinning Ruby 4.0.9"
+    locker.lock(decls, floating: all(decls), lockfile: lockfile(ruby_version: "4.0.9"))
     gemfile = (Pathname(dir) / "Gemfile").read
 
     Then "the Gemfile names the verb that regenerates it, and pins the source, the locked ruby, default gem, and grouped gem with options — ranges in bundler's grammar"
@@ -65,17 +76,19 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "lock runs bundle lock through the project's shadowenv, against the generated Gemfile, floating every gem by default" do
-    Given "a locker over the spawn seam"
+  test "lock runs bundle lock through the project's shadowenv, against the generated Gemfile, floating every gem when every gem floats" do
+    Given "a locker over the spawn seam, and a lock pinning no Ruby"
     dir = Dir.mktmpdir("dev-bundler-locker-test-")
     shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
     locker = build_locker(dir, shadowenv_exec)
+    decls = bundler_declarations { gem "ffi" }
 
-    When "locking with no unlock given — the bare verb's shape"
-    locker.lock(bundler_declarations { gem "ffi" })
+    When "locking with every gem floating — the bare verb's shape"
+    locker.lock(decls, floating: all(decls), lockfile: lockfile)
 
-    Then "bundle lock --update was sent to the seam, not spawned bare"
+    Then "bundle lock --update was sent to the seam, not spawned bare; the Gemfile names no ruby"
     1 * shadowenv_exec.capture3("bundle", "lock", "--update", env: gemfile_env(dir)) >> succeeded
+    !(Pathname(dir) / "Gemfile").read.include?("ruby ")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -92,7 +105,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     end
 
     When "dev deps update rake cmake"
-    locker.lock(decls, unlock: Dev::Deps::UnlockSet.new(names: ["rake", "cmake"]))
+    locker.lock(decls, floating: ["rake", "cmake"], lockfile: lockfile)
 
     Then "bundle lock --update rake was sent"
     1 * shadowenv_exec.capture3("bundle", "lock", "--update", "rake", env: gemfile_env(dir)) >> succeeded
@@ -108,7 +121,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     locker = build_locker(dir, shadowenv_exec)
 
     When "dev deps update cmake"
-    locker.lock(bundler_declarations { gem "ffi" }, unlock: Dev::Deps::UnlockSet.new(names: ["cmake"]))
+    locker.lock(bundler_declarations { gem "ffi" }, floating: ["cmake"], lockfile: lockfile)
 
     Then "plain bundle lock: Gemfile.lock keeps every gem that still satisfies the Gemfile"
     1 * shadowenv_exec.capture3("bundle", "lock", env: gemfile_env(dir)) >> succeeded
@@ -117,14 +130,18 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "lock floats every gem for the full re-lock" do
-    Given "a locker over the spawn seam"
+  test "lock floats every gem, as --update alone, when every gem is named: bundler's whole-set update, transitives included" do
+    Given "a locker over the spawn seam, two gems declared and both named"
     dir = Dir.mktmpdir("dev-bundler-locker-test-")
     shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
     locker = build_locker(dir, shadowenv_exec)
+    decls = bundler_declarations do
+      gem "ffi"
+      gem "rake"
+    end
 
-    When "dev deps update, bare"
-    locker.lock(bundler_declarations { gem "ffi" }, unlock: Dev::Deps::UnlockSet.all)
+    When "dev deps update ffi rake"
+    locker.lock(decls, floating: ["rake", "ffi"], lockfile: lockfile)
 
     Then "bundle lock --update was sent"
     1 * shadowenv_exec.capture3("bundle", "lock", "--update", env: gemfile_env(dir)) >> succeeded
@@ -140,7 +157,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     locker = build_locker(dir, shadowenv_exec)
 
     When "locking"
-    locker.lock([])
+    locker.lock([], floating: [], lockfile: lockfile)
 
     Then "no Gemfile is written"
     0 * shadowenv_exec.capture3
@@ -157,7 +174,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     locker = build_locker(dir, shadowenv_exec)
 
     When "locking"
-    locker.lock(bundler_declarations { gem "ffi" })
+    locker.lock(bundler_declarations { gem "ffi" }, floating: ["ffi"], lockfile: lockfile)
 
     Then
     _ * shadowenv_exec.capture3 >> ["", "could not resolve", exit_status(1)]

@@ -5,7 +5,7 @@ require "pathname"
 require "shellwords"
 require_relative "dependency"
 require_relative "integration"
-require_relative "lockfile"
+require_relative "lockfile_store"
 require_relative "toolchain_exec"
 
 module Dev
@@ -68,7 +68,7 @@ module Dev
         # @return [Boolean]
         sig { params(tree: Pathname).returns(T::Boolean) }
         def carried_by?(tree)
-          (tree / Integration::MANIFEST_FILE).file? && (tree / Lockfile::DEPS_LOCK_FILE).file?
+          (tree / Integration::MANIFEST_FILE).file? && (tree / LockfileStore::DEPS_LOCK_FILE).file?
         end
       end
 
@@ -84,16 +84,16 @@ module Dev
       sig { params(root: Pathname).void }
       def initialize(root:)
         @root = root
-        @lockfile = T.let(Lockfile.new(dir: root), Lockfile)
+        @lockfile_store = T.let(LockfileStore.new(dir: root), LockfileStore)
         @gem_bundle = T.let(GemBundle.new(tree: self), GemBundle)
       end
 
-      # What the tree's own lock pins.
+      # The tree's own lock.
       #
-      # @return [Array<Dependency>]
-      sig { returns(T::Array[Dependency]) }
-      def pins
-        @lockfile.read
+      # @return [Lockfile]
+      sig { returns(Lockfile) }
+      def lockfile
+        @lockfile_store.read
       end
 
       # The tree's executables: the files of its `exe/`, sorted. None for a
@@ -123,8 +123,8 @@ module Dev
       sig { returns(T::Array[String]) }
       def gaps
         return [] unless manifest? || lock?
-        return ["ships #{Integration::MANIFEST_FILE} without #{Lockfile::DEPS_LOCK_FILE} — #{PAIR_RULE}"] unless lock?
-        return ["ships #{Lockfile::DEPS_LOCK_FILE} without #{Integration::MANIFEST_FILE} — #{PAIR_RULE}"] unless manifest?
+        return ["ships #{Integration::MANIFEST_FILE} without #{LockfileStore::DEPS_LOCK_FILE} — #{PAIR_RULE}"] unless lock?
+        return ["ships #{LockfileStore::DEPS_LOCK_FILE} without #{Integration::MANIFEST_FILE} — #{PAIR_RULE}"] unless manifest?
 
         gaps = @gem_bundle.gaps
         gaps << "has no #{EXE_DIR}/ — a self-contained tree's executables are its #{EXE_DIR}/, one #{BIN_DIR}/ launcher is written per entry" if executables.empty?
@@ -202,7 +202,7 @@ module Dev
           # @param tree [Pathname]
           sig { params(tree: Pathname).void }
           def initialize(tree:)
-            super("#{tree / Lockfile::DEPS_LOCK_FILE} pins no ruby — a self-contained Ruby tree needs one to run its executables under")
+            super("#{tree / LockfileStore::DEPS_LOCK_FILE} pins no ruby — a self-contained Ruby tree needs one to run its executables under")
           end
         end
 
@@ -263,7 +263,7 @@ module Dev
         def gaps
           return [] if ruby_pinned?
 
-          ["pins no ruby in #{Lockfile::DEPS_LOCK_FILE} — its executables and gems run under the Ruby its lock pins"]
+          ["pins no ruby in #{LockfileStore::DEPS_LOCK_FILE} — its executables and gems run under the Ruby its lock pins"]
         end
 
         # Whether the tree has gems to run under: a Gemfile beside the lock.
@@ -343,7 +343,7 @@ module Dev
         # @return [Dependency, nil] the lock's `ruby` pin, if it has one
         sig { returns(T.nilable(Dependency)) }
         def find_pinned_ruby
-          @tree.pins.find { |dep| dep.integration == :ruby }
+          @tree.lockfile.of(:ruby).first
         end
 
         # The binstub's source: bin/dev's sh half for this tree. No `export`
@@ -376,7 +376,7 @@ module Dev
       # @return [Boolean] whether the tree ships its lock
       sig { returns(T::Boolean) }
       def lock?
-        (@root / Lockfile::DEPS_LOCK_FILE).file?
+        @lockfile_store.exists?
       end
 
       # The `bin/<name>` the tree already carries for an `exe/<name>` — the

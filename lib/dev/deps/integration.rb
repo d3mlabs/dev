@@ -6,6 +6,7 @@ require "dev/ui"
 require_relative "../data_root"
 require_relative "artifact_store"
 require_relative "dependency"
+require_relative "lockfile"
 require_relative "repository"
 
 module Dev
@@ -125,6 +126,28 @@ module Dev
         def host_prerequisite?
           false
         end
+
+        # Whether this integration installs its pins on a build host. False
+        # for one whose pins another layer consumes from the lock (an
+        # image: the container layer builds or pulls it), which has a say
+        # in the lock ({#lock}) and no install batch.
+        #
+        # @return [Boolean]
+        sig { overridable.returns(T::Boolean) }
+        def installs?
+          true
+        end
+      end
+
+      # The integration's say in the lock being written: the lock with
+      # whatever its pins must carry that the resolution does not produce.
+      # Most integrations have none, and return the lock as given.
+      #
+      # @param lockfile [Lockfile] the lock about to be written
+      # @return [Lockfile] the lock to write
+      sig { overridable.params(lockfile: Lockfile).returns(Lockfile) }
+      def lock(lockfile)
+        lockfile
       end
 
       # Install all dependencies of this integration type.

@@ -1,0 +1,324 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "sorbet-runtime"
+require "dev/ui"
+require_relative "brew_repository"
+require_relative "dependency"
+require_relative "integration"
+require_relative "locker"
+require_relative "lockfile"
+require_relative "lockfile_store"
+require_relative "pin_service"
+require_relative "resolver"
+require_relative "scoped_declaration"
+require_relative "selection_rule"
+
+module Dev
+  module Deps
+    # The domain service over the project's lock: writes it from the
+    # manifest's declarations (lock, lock_all) and reads it against them
+    # (drift). The lock itself is a value (Lockfile); the file is the
+    # store's (LockfileStore).
+    #
+    # A lock is a merge into the lock on disk. The declarations given are
+    # resolved — with what their integrations need — and their pins replace
+    # the lock's; every other pin the manifest still asks for stays
+    # verbatim; a pin nothing asks for is dropped. `lock_all` gives every
+    # declaration, so every pin is today's; `lock` with some of them moves
+    # those and what they need, and no other.
+    #
+    # Provenance — a pin's `source`, and metadata that records where it was
+    # resolved from rather than what it is (brew's `tap_commit`) — moves
+    # only when the pin does: a re-resolved pin whose facts are the lock's
+    # keeps the lock's provenance, so a lock that changes no version
+    # changes no lock line.
+    #
+    # Inside one lock, in order: the interpreters among the declarations
+    # resolve and install first, so the lockers that follow run under the
+    # Ruby the lock is about to pin (a fresh checkout has no .shadowenv.d
+    # yet); each integration's locker solves its whole set, floating the
+    # declarations given; the resolution runs; the merge; each
+    # integration's say in the lock (Integration#lock); the write.
+    class LockfileService
+      extend T::Sig
+
+      # The integrations whose pins are interpreters the lockers run under.
+      INTERPRETERS = T.let(%i[ruby python].freeze, T::Array[Symbol])
+
+      # Metadata that records where a pin was resolved from rather than
+      # what it is. It rides with the pin's source, and a re-resolved pin
+      # whose facts did not change keeps the lock's.
+      PROVENANCE_KEYS = T.let([BrewRepository::TAP_COMMIT].freeze, T::Array[String])
+
+      # One difference between the lock written and the lock it replaced:
+      # a pin added (`from` nil), moved, or dropped (`to` nil), with the
+      # rule that chose the version it moved to, where one did (an
+      # addressed pin has none: the author chose).
+      class Move < T::Struct
+        const :integration, Symbol
+        const :name, String
+        const :from, T.nilable(String)
+        const :to, T.nilable(String)
+        const :rule, T.nilable(SelectionRule), default: nil
+      end
+
+      # The lock written and the lock it replaced; what changed is the
+      # difference between the two.
+      class Outcome < T::Struct
+        extend T::Sig
+
+        const :lockfile, Lockfile
+        const :previous, Lockfile
+
+        # @return [Boolean] whether the lock written is the lock there was
+        sig { returns(T::Boolean) }
+        def current?
+          lockfile == previous
+        end
+
+        # The pins that differ between the two locks, by identity: added
+        # and moved in the written lock's order, then dropped in the
+        # previous lock's.
+        #
+        # @return [Array<Move>]
+        sig { returns(T::Array[Move]) }
+        def moves
+          before = previous.pins.to_h { |pin| [[pin.integration, pin.name], pin] }
+          changed = lockfile.pins.filter_map do |pin|
+            prior = before[[pin.integration, pin.name]]
+            next if prior && prior.version == pin.version
+
+            Move.new(integration: pin.integration, name: pin.name, from: prior&.version, to: pin.version, rule: pin.rule)
+          end
+          dropped = previous.pins.filter_map do |pin|
+            next if lockfile.pin(pin.integration, pin.name)
+
+            Move.new(integration: pin.integration, name: pin.name, from: pin.version, to: nil)
+          end
+          changed + dropped
+        end
+      end
+
+      # How the lock on disk stands against the manifest: the declarations
+      # no pin answers, and the pins no declaration asks for.
+      class Drift < T::Struct
+        extend T::Sig
+
+        # Whether the project was ever locked; with no lock, every
+        # declaration is unanswered.
+        const :locked, T::Boolean
+        const :unanswered, T::Array[ScopedDeclaration]
+        const :orphans, T::Array[Dependency]
+
+        # @return [Boolean] whether the lock answers the manifest exactly
+        sig { returns(T::Boolean) }
+        def none?
+          unanswered.empty? && orphans.empty?
+        end
+      end
+
+      # @param store [LockfileStore] the file: the lock on disk, read and written
+      # @param pin_service [PinService] reads a pin against a declaration,
+      #   under the integrations' schemes
+      # @param resolver [Resolver] chooses each declaration's version in
+      #   its universe, with what its integration needs
+      # @param lockers [Hash{Symbol => Locker}] integration → the tool that
+      #   solves its whole set before the resolution reads it
+      # @param integrations [Hash{Symbol => Integration}] integration → its
+      #   instance: installs the interpreter pins, and has its say in the
+      #   lock (Integration#lock)
+      # @param ui [Dev::Ui] what the interpreter install says its work
+      #   through, and where a refresh that failed is noted
+      sig do
+        params(
+          store: LockfileStore,
+          pin_service: PinService,
+          resolver: Resolver,
+          lockers: T::Hash[Symbol, Locker],
+          integrations: T::Hash[Symbol, Integration],
+          ui: Dev::Ui,
+        ).void
+      end
+      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, ui: NoUi.new)
+        @store = store
+        @pin_service = pin_service
+        @resolver = resolver
+        @lockers = lockers
+        @integrations = integrations
+        @ui = ui
+      end
+
+      # Lock every declaration: each pin is today's, at the newest version
+      # its declaration admits, after the universes read through a local
+      # index are brought up to today (brew's). A refresh that fails —
+      # offline, a prefix this user cannot write — is noted, and the
+      # resolution reads the index as it is.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the manifest's
+      # @return [Outcome]
+      sig { params(declarations: T::Array[ScopedDeclaration]).returns(Outcome) }
+      def lock_all(declarations)
+        begin
+          @resolver.refresh!(declarations)
+        rescue Repository::RefreshError => e
+          @ui.note("warning: #{e.message} — resolving against the index as it is")
+        end
+        lock(declarations, within: declarations)
+      end
+
+      # Lock the declarations given, among the manifest's: their pins and
+      # the pins of what their integrations need are today's; every other
+      # pin the manifest asks for stays as the lock has it; a pin nothing
+      # asks for is dropped.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the declarations to
+      #   move, each one of `within`
+      # @param within [Array<ScopedDeclaration>] the manifest's declarations
+      # @return [Outcome]
+      # @raise [StandardError] a repository's failure, a locker's, an
+      #   interpreter install's: the lock is not written
+      sig { params(declarations: T::Array[ScopedDeclaration], within: T::Array[ScopedDeclaration]).returns(Outcome) }
+      def lock(declarations, within:)
+        previous = @store.read_for_relock
+        interpreters = install_interpreters(declarations, within:, previous:)
+        run_lockers(declarations, within:, lockfile: Lockfile.new(merge(previous, interpreters)))
+
+        merged = merge(previous, @resolver.resolve(declarations))
+        lockfile = Lockfile.new(merged.select { |pin| asked?(pin, within) })
+        lockfile = @integrations.values.uniq.reduce(lockfile) { |lock, integration| integration.lock(lock) }
+        @store.write(lockfile)
+        Outcome.new(lockfile:, previous:)
+      end
+
+      # Read the lock against the manifest: which of its declarations no
+      # pin answers (PinService), and which pins no declaration asks for. A
+      # pin an integration's manifest needs is asked for by any declaration
+      # of that integration. A project never locked has every declaration
+      # unanswered.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the manifest's
+      # @return [Drift]
+      # @raise [LockfileStore::RetiredBuildLockError] if build-deps.lock is still present
+      sig { params(declarations: T::Array[ScopedDeclaration]).returns(Drift) }
+      def drift(declarations)
+        lockfile = @store.read
+        asks = declarations.each_with_object({}) { |decl, acc| acc[[decl.integration, decl.name]] ||= decl }
+
+        Drift.new(
+          locked: @store.exists?,
+          unanswered: asks.values.reject do |decl|
+            pin = lockfile.pin(decl.integration, decl.name)
+            pin && @pin_service.satisfies?(pin, decl)
+          end,
+          orphans: lockfile.pins.reject { |pin| asked?(pin, declarations) },
+        )
+      end
+
+      private
+
+      # The interpreter pins the lock will carry, installed: the ones among
+      # the declarations resolve to today's, the rest are the lock's. Each
+      # batch installs through its integration, in a frame of its own, as
+      # the Installer would open for it.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the declarations to move
+      # @param within [Array<ScopedDeclaration>] the manifest's declarations
+      # @param previous [Lockfile] the lock on disk
+      # @return [Array<Dependency>] the interpreter pins, installed
+      sig do
+        params(declarations: T::Array[ScopedDeclaration], within: T::Array[ScopedDeclaration], previous: Lockfile)
+          .returns(T::Array[Dependency])
+      end
+      def install_interpreters(declarations, within:, previous:)
+        named = declarations.select { |decl| INTERPRETERS.include?(decl.integration) }
+        resolved = named.empty? ? [] : @resolver.resolve(named)
+        pins = merge(previous, resolved).select { |pin| INTERPRETERS.include?(pin.integration) && asked?(pin, within) }
+
+        pins.group_by { |pin| @integrations.fetch(pin.integration) }.each do |integration, batch|
+          keys = batch.map(&:integration).uniq.join("+")
+          @ui.frame("#{keys}: #{batch.size} #{batch.size == 1 ? "pin" : "pins"}") { integration.install_all(batch) }
+        end
+        pins
+      end
+
+      # Each integration's locker over the manifest's declarations of its
+      # type, told which of them float.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the declarations to move
+      # @param within [Array<ScopedDeclaration>] the manifest's declarations
+      # @param lockfile [Lockfile] the lock as it stands, interpreters pinned
+      # @return [void]
+      sig { params(declarations: T::Array[ScopedDeclaration], within: T::Array[ScopedDeclaration], lockfile: Lockfile).void }
+      def run_lockers(declarations, within:, lockfile:)
+        within.group_by(&:integration).each do |integration, typed|
+          floating = declarations.select { |decl| decl.integration == integration }.map(&:name).uniq
+          @lockers[integration]&.lock(typed, floating:, lockfile:)
+        end
+      end
+
+      # The lock's pins with the resolved ones merged in: a resolved pin
+      # replaces the lock's of the same identity, in place, and keeps the
+      # lock's provenance when nothing else about it changed; a pin the
+      # lock did not have is appended.
+      #
+      # @param previous [Lockfile] the lock on disk
+      # @param resolved [Array<Dependency>] today's pins
+      # @return [Array<Dependency>]
+      sig { params(previous: Lockfile, resolved: T::Array[Dependency]).returns(T::Array[Dependency]) }
+      def merge(previous, resolved)
+        today = resolved.to_h { |pin| [identity(pin), pin] }
+        kept = previous.pins.map do |prior|
+          pin = today.delete(identity(prior))
+          next prior if pin.nil?
+
+          facts(pin) == facts(prior) ? with_provenance(pin, prior) : pin
+        end
+        kept + today.values
+      end
+
+      # Whether the declarations ask for a pin: one of them is the pin's,
+      # or an integration one of them is of needs it.
+      #
+      # @param pin [Dependency]
+      # @param declarations [Array<ScopedDeclaration>]
+      # @return [Boolean]
+      sig { params(pin: Dependency, declarations: T::Array[ScopedDeclaration]).returns(T::Boolean) }
+      def asked?(pin, declarations)
+        declarations.any? { |decl| decl.integration == pin.integration && decl.name == pin.name } ||
+          Array(pin.metadata[Dependency::NEEDED_BY]).map(&:to_s).intersect?(declarations.map { |decl| decl.integration.to_s })
+      end
+
+      # The resolution's pin with the lock's provenance, where the lock has
+      # any: its source, and its provenance metadata.
+      #
+      # @param pin [Dependency] the resolved pin
+      # @param prior [Dependency] the lock's pin, whose facts are pin's
+      # @return [Dependency]
+      sig { params(pin: Dependency, prior: Dependency).returns(Dependency) }
+      def with_provenance(pin, prior)
+        pin.with(
+          source: prior.source || pin.source,
+          metadata: pin.metadata.merge(prior.metadata.slice(*PROVENANCE_KEYS)),
+        )
+      end
+
+      # Everything the lock says about a pin but where it came from and
+      # who needs it.
+      #
+      # @param pin [Dependency]
+      # @return [Array] the pin's fact tuple
+      sig { params(pin: Dependency).returns(T::Array[T.untyped]) }
+      def facts(pin)
+        [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY)]
+      end
+
+      # @param pin [Dependency]
+      # @return [Array(Symbol, String)] the lock's identity for the pin
+      sig { params(pin: Dependency).returns([Symbol, String]) }
+      def identity(pin)
+        [pin.integration, pin.name]
+      end
+    end
+  end
+end

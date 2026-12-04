@@ -154,7 +154,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
 
     Then "the guard was never consulted"
     0 * dependency_service.guard!
-    _ * dependency_service.lock!
+    _ * dependency_service.installed!
   end
 
   test "execute records the installed stamp after a stamping command succeeds" do
@@ -170,7 +170,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
 
     Then "the stamp was recorded"
     _ * dependency_service.guard!
-    1 * dependency_service.lock!
+    1 * dependency_service.installed!
   end
 
   test "execute never stamps for a non-stamping command" do
@@ -186,7 +186,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
 
     Then "no stamp was recorded"
     _ * dependency_service.guard!
-    0 * dependency_service.lock!
+    0 * dependency_service.installed!
   end
 
   test "a failed execution skips the stamp" do
@@ -205,7 +205,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     Then "the failure bubbled and the stamp was skipped"
     _ * dependency_service.guard!
     _ * executor.execute >> raises(Dev::Cli::CommandRunner::CommandFailedError.new(exit_status: 7))
-    0 * dependency_service.lock!
+    0 * dependency_service.installed!
     raises Dev::Cli::CommandRunner::CommandFailedError
   end
 
@@ -236,7 +236,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
 
     Then "it ran with the flag, guarded and stamped once each"
     1 * dependency_service.guard!
-    1 * dependency_service.lock!
+    1 * dependency_service.installed!
     parent.calls == [[parsed(["--fast"], switches: ["--fast"]), context]]
   end
 
@@ -254,7 +254,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     Then "the executor got the group node; neither guard nor stamp was touched"
     1 * executor.execute(group, args: no_args, context: context)
     0 * dependency_service.guard!
-    0 * dependency_service.lock!
+    0 * dependency_service.installed!
   end
 
   # --- the flag vocabulary gate (#217) --------------------------------------
