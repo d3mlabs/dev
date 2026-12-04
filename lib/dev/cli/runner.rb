@@ -18,8 +18,11 @@ require "dev/cli/command_runner"
 require "dev/cli/command_service"
 require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
+require "dev/deps/install_stamp"
+require "dev/deps/integration"
 require "dev/deps/lockfile_service"
-require "dev/deps/staleness"
+require "dev/deps/pin_match"
+require "dev/deps/registry"
 require "dev/cli/dispatch_resolver"
 require "dev/environment_image"
 require "dev/cli/execution_context"
@@ -265,8 +268,12 @@ module Dev
       def build_command_service(manifest, context)
         return build_projectless_command_service if manifest.nil?
 
+        project_root = context.project!.root
         dependency_service = DependencyService.new(
-          staleness: Dev::Deps::Staleness.new(project_root: context.project!.root),
+          manifest: project_root / Dev::Deps::Integration::MANIFEST_FILE,
+          lockfile_service: Dev::Deps::LockfileService.new(dir: project_root),
+          match: Dev::Deps::PinMatch.new(schemes: Dev::Deps::Registry.schemes),
+          install_stamp: Dev::Deps::InstallStamp.new(project_root:),
         )
         # Help and completion walk the tree the service serves, and that tree
         # contains them — a self-reference by construction. The provider

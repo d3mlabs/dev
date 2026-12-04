@@ -9,20 +9,17 @@ require_relative "lockfile_service"
 
 module Dev
   module Deps
-    # Detects drift between the lockfiles and what was last installed on
-    # this machine, with one O(1) digest comparison at every command start:
-    # a digest of the lockfile contents against the stamp written after the
-    # last fully-successful install → "lock changed since last install — run
-    # dev up".
+    # What this machine last installed for a checkout: a digest of the
+    # lockfiles as the install consumed them, written after the last fully
+    # successful install, compared with one O(1) digest at every command
+    # start → "lock changed since last install — run dev up".
     #
     # The stamp lives per-machine, outside the repo (never committed), at
     # ~/.dev/state/<project-key>/installed-digest, with the checkout's
     # absolute path beside it in `checkout`. It is content-addressed (no
     # mtimes — git rewrites them) and written only on success, so a
     # crashed install keeps nagging. A missing stamp means never installed —
-    # the same nag. Checks warn on workstations and error in CI (frozen
-    # semantics — CI environments install fresh, so a mismatch there is a
-    # pipeline bug, not a reminder).
+    # the same nag.
     #
     # A checkout that goes away — a removed clone, a merged worktree —
     # leaves its stamp behind, and the key is a one-way hash of the path,
@@ -31,10 +28,11 @@ module Dev
     # stamps naming none. A wrong sweep costs one "run dev up" nag on a
     # checkout that still exists, which dev up heals.
     #
-    # Stamps catch sequence drift (edit without dev deps update, lock bump without
-    # dev up), not out-of-band mutation of installed artifacts — that's a
-    # deferred doctor-style per-integration sweep.
-    class Staleness
+    # The stamp catches sequence drift (a lock bump without dev up), not
+    # out-of-band mutation of installed artifacts — that's a deferred
+    # doctor-style per-integration sweep. Whether the lock still answers
+    # the manifest is LockfileService#drift's question, not the stamp's.
+    class InstallStamp
       extend T::Sig
 
       STAMP_FILE = "installed-digest"
@@ -55,7 +53,7 @@ module Dev
         T::Array[String],
       )
 
-      # @param project_root [Pathname, String] repo root (holds dependencies.rb + lockfiles)
+      # @param project_root [Pathname, String] repo root (holds the lockfiles)
       # @param state_dir [Pathname, String] per-machine state root (default ~/.dev/state)
       sig do
         params(
@@ -68,31 +66,23 @@ module Dev
         @state_dir = T.let(Pathname(state_dir), Pathname)
       end
 
-      # All current staleness messages.
+      # Whether what this machine last installed is what the lockfiles say
+      # now. A checkout with no lockfiles has nothing to install, and is
+      # current whatever the stamp says.
       #
-      # @return [Array<String>] empty when everything is in sync
-      sig { returns(T::Array[String]) }
-      def messages
-        [install_message].compact
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def current?
+        current = lockfile_digest
+        return true unless current
+
+        current == (recorded? ? path.read.strip : nil)
       end
 
-      # Layer 2: have the lockfiles changed since the last successful install
-      # on this machine?
-      #
-      # @return [String, nil]
-      sig { returns(T.nilable(String)) }
-      def install_message
-        current = lockfile_digest
-        return nil unless current # no lockfiles: nothing declared, nothing to install
-
-        stamped = stamp_path.exist? ? stamp_path.read.strip : nil
-        return nil if current == stamped
-
-        if stamped
-          "lockfiles changed since the last install — run dev up"
-        else
-          "dependencies have never been installed on this machine — run dev up"
-        end
+      # @return [Boolean] whether this machine has ever installed the checkout
+      sig { returns(T::Boolean) }
+      def recorded?
+        path.exist?
       end
 
       # Record the just-installed lockfile state, and the checkout it is
@@ -101,13 +91,13 @@ module Dev
       #
       # @return [void]
       sig { void }
-      def stamp_installed!
+      def record!
         digest = lockfile_digest
         return unless digest
 
-        FileUtils.mkdir_p(stamp_path.dirname)
-        stamp_path.write(digest)
-        (stamp_path.dirname / CHECKOUT_FILE).write(File.expand_path(@project_root.to_s))
+        FileUtils.mkdir_p(path.dirname)
+        path.write(digest)
+        (path.dirname / CHECKOUT_FILE).write(File.expand_path(@project_root.to_s))
       end
 
       # Remove every stamp in the state dir whose checkout is gone — or
@@ -124,6 +114,14 @@ module Dev
         orphans
       end
 
+      # @return [Pathname] where this checkout's stamp is, written or not
+      sig { returns(Pathname) }
+      def path
+        @state_dir / project_key / STAMP_FILE
+      end
+
+      private
+
       # SHA-256 over the concatenated lockfile contents (fixed order, missing
       # files marked absent so adding a lockfile changes the digest).
       #
@@ -134,29 +132,21 @@ module Dev
         return nil if paths.none?(&:exist?)
 
         digest = Digest::SHA256.new
-        paths.each do |path|
-          digest << (path.exist? ? consumed(path) : "<absent:#{path.basename}>")
+        paths.each do |lock|
+          digest << (lock.exist? ? consumed(lock) : "<absent:#{lock.basename}>")
         end
         digest.hexdigest
       end
 
       # A lockfile's contents as an install consumed them.
       #
-      # @param path [Pathname] an existing lockfile
+      # @param lock [Pathname] an existing lockfile
       # @return [String]
-      sig { params(path: Pathname).returns(String) }
-      def consumed(path)
-        text = path.read
-        path.basename.to_s == GemfileLock::FILE_NAME ? GemfileLock.new(text).without_own_version : text
+      sig { params(lock: Pathname).returns(String) }
+      def consumed(lock)
+        text = lock.read
+        lock.basename.to_s == GemfileLock::FILE_NAME ? GemfileLock.new(text).without_own_version : text
       end
-
-      # @return [Pathname]
-      sig { returns(Pathname) }
-      def stamp_path
-        @state_dir / project_key / STAMP_FILE
-      end
-
-      private
 
       # @param stamp_dir [Pathname] a directory holding an `installed-digest`
       # @return [Boolean] the checkout it records still exists

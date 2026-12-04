@@ -96,16 +96,17 @@ module Dev
         satisfies?(pin, ask)
       end
 
+      # A pin without a version (a cask pins none) and an integration
+      # without a scheme both answer an unconstrained ask and no other.
+      #
       # @param pin [Dependency] the lock's pin, read as a version of the universe
       # @param ask [ScopedDeclaration]
       # @return [Boolean] whether the locked version satisfies the ask
       sig { params(pin: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
       def satisfies?(pin, ask)
         locked = pin.version
-        return false if locked.nil?
-
         scheme = @schemes[ask.integration]
-        return ask.requirement.any? if scheme.nil?
+        return ask.requirement.any? if locked.nil? || scheme.nil?
 
         scheme.satisfies?(PackageVersion.new(version: locked, metadata: pin.metadata), ask.requirement)
       rescue VersionScheme::InvalidVersionError

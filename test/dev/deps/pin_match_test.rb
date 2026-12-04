@@ -68,6 +68,15 @@ class Dev::Deps::PinMatchTest < Minitest::Test
     match.answers?(pin("cmake", version: "4.4.4"), declared("cmake", requirement: "^4.4"))
     match.answers?(pin("cmake", version: "3.9.0"), declared("cmake", requirement: "^4.4")) == false
     match.answers?(pin("cmake", version: "not-a-version"), declared("cmake", requirement: "^4.4")) == false
+  end
+
+  test "a pin without a version (a cask) answers an unconstrained declaration and no other" do
+    Given
+    cask = pin("blender", integration: :cask, group: :asset, version: nil, source: nil, metadata: { "cask" => true, "host" => "darwin" })
+
+    Expect
+    match.answers?(cask, declared("blender", integration: :cask, group: :asset, host: "darwin"))
+    match.answers?(cask, declared("blender", integration: :cask, group: :asset, host: "darwin", requirement: ">= 4")) == false
     match.answers?(pin("cmake", version: nil), declared("cmake", requirement: "^4.4")) == false
   end
 
