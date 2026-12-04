@@ -14,14 +14,14 @@ module ToolTreeFixtures
 
     ruby:
       ruby:
-        group: app
+        group: project
         version: 4.0.6
         tap: d3mlabs/d3mlabs
         version_suffix: 4.0.6
   YAML
 
   # A lock pinning a formula and no Ruby.
-  FORMULA_LOCK = "brew:\n  zstd:\n    group: app\n    version: 1.5.6\n"
+  FORMULA_LOCK = "brew:\n  zstd:\n    group: project\n    version: 1.5.6\n"
 
   # @param tree [Pathname] where the tree is laid; created
   # @param lock [String] the deps.lock body

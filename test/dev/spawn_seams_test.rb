@@ -79,7 +79,7 @@ class Dev::SpawnSeamsTest < Minitest::Test
     root = Pathname(Dir.mktmpdir("dev-spawn-seams-"))
     (root / "exe").mkpath
     (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\" }\n")
-    (root / "deps.lock").write("ruby:\n  ruby:\n    group: app\n    version: 4.0.6\n")
+    (root / "deps.lock").write("ruby:\n  ruby:\n    group: project\n    version: 4.0.6\n")
     (root / "Gemfile").write(%(source "https://rubygems.org"\n))
     (root / "exe/tool").write("#!/usr/bin/env ruby\n")
     Dev::Deps::SelfContainedTree.new(root:).gem_bundle.binstub!(ruby: Pathname("/opt/homebrew/opt/ruby/bin/ruby"))

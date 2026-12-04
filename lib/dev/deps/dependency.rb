@@ -8,7 +8,7 @@ module Dev
     #
     # - name:         dependency name (e.g. "boost", "luaunit")
     # - integration:  symbol identifying the Integration type (:cmake, :luarocks, :brew, …)
-    # - group:        the purpose it was declared for (:app, :test, :build, …) — selection only,
+    # - group:        the group it was declared in (:project, :test, :build, …) — selection only,
     #                 never install order
     # - version:      exact version string (tag, semver, commit SHA — depends on repo type)
     # - hash:         integrity hash ("SHA256=…") computed during fetch

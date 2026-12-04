@@ -171,7 +171,7 @@ module Dev
         private
 
         # The images this up is for, and a line for each one it is not: an
-        # image is a pin, and an ask narrowed past its group (`--except app`
+        # image is a pin, and an ask narrowed past its group (`--except project`
         # on a library whose ungrouped pins are its consumers') leaves its
         # container down rather than pulling an image the verbs will not use.
         #

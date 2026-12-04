@@ -580,7 +580,7 @@ Everything the step needs to know about the project is in the checkout:
 `dev.yml` and the lock. Its one input, `args`, is appended to `dev up` —
 the install's narrowing flags (`--group`, `--except`, `--integration`),
 for a job that must install less than the lock: a library whose ungrouped
-declarations are its consumers' pins runs `with: { args: --except app }`
+declarations are its consumers' pins runs `with: { args: --except project }`
 on a hosted runner. It runs, in order:
 
 1. **Install Homebrew + dev**, each when the host lacks it: the Homebrew

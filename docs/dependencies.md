@@ -46,7 +46,7 @@ require "dev/deps"
 Dev::Deps.define do
   ruby "4.0.6"                 # the project Ruby
   python "3.12"                # optional: a Python and a project .venv
-  gem "cli-ui"                 # default bundler group
+  gem "cli-ui"                 # ungrouped: the root group, `project`
   tap "d3mlabs/d3mlabs"        # a brew tap formulae below may come from
 
   image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
@@ -63,10 +63,8 @@ Dev::Deps.define do
     end
   end
 
-  group :app do
-    cmake "boost", url: "https://example.com/boost-1.90.0.tar.gz", tag: "boost-1.90.0"
-    cmake "cereal", github: "USCiLab/cereal", tag: "v1.3.2"
-  end
+  cmake "boost", url: "https://example.com/boost-1.90.0.tar.gz", tag: "boost-1.90.0"
+  cmake "cereal", github: "USCiLab/cereal", tag: "v1.3.2"
 
   group :test do
     cmake "googletest", github: "google", tag: "v1.17.0", targets: ["gtest", "gmock"]
@@ -145,13 +143,33 @@ Four independent axes:
 
 | Axis | Values | Meaning |
 |---|---|---|
-| `group` | any symbol (`:app`, `:test`, `:build`, …) | Purpose. Selected at install with `--group` / `--except`. |
+| `group` | any symbol (`:project`, `:test`, `:build`, …) | Purpose. Selected at install with `--group` / `--except`. |
 | `env` | `:ci`, `:dev` | The execution context. `env :ci do … end` inside a group. Detected from the `CI` variable. |
 | `host` | `:darwin`, `:linux` | The OS the dependency installs on. Per group (`group :editor, host: :darwin`) or per declaration (`gh …, host: :linux`). Dependencies for other hosts are still locked. |
 | `platform` | integration-specific (`"LinuxServer"`) | The artifact variant, for integrations like ficsit and steam. |
 
 Nothing installs first because of its group's name; install order follows
 the lock's dependency graph.
+
+### Groups
+
+Two groups are named by dev. **`project`** is the root group: an
+ungrouped declaration lands in it, as do `ruby`, `python` and `image`.
+It holds the project's own declarations — what the manifest exports when
+read as a library — and the lock writes it as `group: project` on every
+such pin. `group :project do … end` is the same group spelled out; its
+lines land where ungrouped ones do. **`build`** is the toolchain group:
+what builds the project rather than what it is made of. Every other
+group is the project's own name for a purpose.
+
+The root group's former name is `app`: a lock written by an earlier dev
+says `group: app` on every root pin. dev reads that lock, a `group :app
+do … end` block and a `--group app` / `--except app` flag as the root
+group, so nothing changes until the next `dev deps update`, which writes
+`project`. A later dev drops the alias and refuses a lock still naming
+`app`, so re-lock before then — and move any `--group app` /
+`--except app` spelling in workflows and scripts to `project` in the same
+change.
 
 ### image
 
@@ -191,9 +209,7 @@ require_relative "lib/my_integration"
 Dev::Deps.define do
   register :my_type, MyIntegration
 
-  group :app do
-    my_type "some_dep", ">= 1.0"
-  end
+  my_type "some_dep", ">= 1.0"
 end
 ```
 
@@ -330,14 +346,14 @@ Outside a project it converges the host layer only. `--no-cache` runs the
 project half from an empty data root ([Containers](containers.md#the-cold-run)).
 
 `dev up` takes `dev deps install`'s narrowing flags, and the one ask
-reaches both halves. An `image` block is a pin in the ungrouped default
-(`app`), so a selection that leaves its group out — `dev up --except app`
-on a library whose ungrouped declarations are its consumers' pins — pulls
-no image and starts no container; the line `dev: <image> left down —
-outside this up's selection (--except app)` says so. A selection that
-keeps the image is what the container's own `dev deps install` is run
-with: `dev up --except integration` on a Mac leaves the Steam depot out
-inside as well as outside.
+reaches both halves. An `image` block is a pin in the root group
+(`project`), so a selection that leaves its group out — `dev up --except
+project` on a library whose ungrouped declarations are its consumers'
+pins — pulls no image and starts no container; the line `dev: <image>
+left down — outside this up's selection (--except project)` says so. A
+selection that keeps the image is what the container's own `dev deps
+install` is run with: `dev up --except integration` on a Mac leaves the
+Steam depot out inside as well as outside.
 
 ### `dev deps check`
 

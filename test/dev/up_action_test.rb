@@ -210,9 +210,9 @@ class UpActionTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    given                        | args                              | expected
-    "no input: the bare verb"    | ""                                | "up"
-    "one flag"                   | "--except app"                    | "up --except app"
-    "several, however spaced"    | " --except app  --integration brew " | "up --except app --integration brew"
+    given                        | args                                      | expected
+    "no input: the bare verb"    | ""                                        | "up"
+    "one flag"                   | "--except project"                        | "up --except project"
+    "several, however spaced"    | " --except project  --integration brew "  | "up --except project --integration brew"
   end
 end

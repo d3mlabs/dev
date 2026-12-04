@@ -21,7 +21,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def dep(name, integration, group: :app, version: "1.0", hash: nil, source: nil, metadata: {})
+  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {})
     Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:)
   end
 
@@ -66,12 +66,32 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     @service.write(lockfile)
     read = @service.read
 
-    Then "the lock reads back equal, and a source is its own key beside the hash"
+    Then "the lock reads back equal, the root group is written as project, and a source is its own key beside the hash"
     read == lockfile
     read.pin(:brew, "xcodes").metadata[Dev::Deps::Dependency::NEEDED_BY] == ["xcode"]
     read.pin(:image, "snappy-linux").metadata == image_metadata
     YAML.safe_load(lock_text).fetch("pip").fetch("kimimaro") ==
-      { "group" => "app", "version" => "5.9.0", "hash" => "SHA256=k", "source" => "kimimaro==5.9.0" }
+      { "group" => "project", "version" => "5.9.0", "hash" => "SHA256=k", "source" => "kimimaro==5.9.0" }
+  end
+
+  test "read takes the root group under its former name: a lock written before `project` says `group: app` on every root pin" do
+    Given "a lock as a dev before the rename wrote it, a root pin beside a grouped one"
+    File.write(File.join(@dir, "deps.lock"), <<~YAML)
+      brew:
+        zlib: { group: app, version: "1.3", source: homebrew/core@0f1ba9ea }
+        cmake: { group: build, version: "4.4.4", source: homebrew/core@0f1ba9ea }
+    YAML
+
+    When "reading"
+    lockfile = @service.read
+
+    Then "the root pin's group is the root group; every other group is read as written"
+    lockfile.pin(:brew, "zlib").group == Dev::Deps::Scope::ROOT_GROUP
+    lockfile.pin(:brew, "cmake").group == :build
+    lockfile == Dev::Deps::Lockfile.new([
+      dep("zlib", :brew, version: "1.3", source: "homebrew/core@0f1ba9ea"),
+      dep("cmake", :brew, group: :build, version: "4.4.4", source: "homebrew/core@0f1ba9ea"),
+    ])
   end
 
   test "the file is one deps.lock, sections by integration, pins keyed by name, scope attributes beside the version" do

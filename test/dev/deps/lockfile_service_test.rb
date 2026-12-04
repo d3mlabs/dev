@@ -50,7 +50,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     )
   end
 
-  def dep(name, integration, group: :app, version: "1.0", hash: nil, source: nil, metadata: {}, rule: nil)
+  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {}, rule: nil)
     Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, rule:)
   end
 
@@ -390,6 +390,17 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     Expect
     service.drift([declared("cmake", requirement: "^4.4")]).unanswered.map(&:name) == ["cmake"]
     service.drift([declared("cmake", requirement: "^3.9")]).none?
+  end
+
+  test "drift reads a lock naming the root group `app` as answering the manifest's ungrouped declarations — the guard sees the root group, never its former name" do
+    Given "a lock written before the root group was `project`, and an ungrouped declaration"
+    File.write(File.join(@dir, "deps.lock"), <<~YAML)
+      brew:
+        jq: { group: app, version: "1.7", source: homebrew/core@0f1ba9ea, tap: homebrew/core }
+    YAML
+
+    Expect
+    service.drift([declared("jq", group: Dev::Deps::Scope::ROOT_GROUP)]).none?
   end
 
   test "drift refuses a checkout that still carries build-deps.lock, as the store does" do

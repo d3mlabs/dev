@@ -19,11 +19,11 @@ module Dev
     # Top-level DSL evaluated inside Dev::Deps.define { ... }.
     #
     # Every declaration verb GroupDSL offers works here too, ungrouped. An
-    # ungrouped declaration lands in the default group for the project's
-    # own lock and is what the manifest exports when read as a library (an
-    # integration's dependencies.rb): top-level lines are the public
-    # interface, grouped ones are private. `env` is not offered ungrouped,
-    # since env never propagates to a consumer.
+    # ungrouped declaration lands in the root group (Scope::ROOT_GROUP) for
+    # the project's own lock and is what the manifest exports when read as
+    # a library (an integration's dependencies.rb): top-level lines are the
+    # public interface, grouped ones are private. `env` is not offered
+    # ungrouped, since env never propagates to a consumer.
     class DSL
       extend T::Sig
 
@@ -31,10 +31,6 @@ module Dev
       # dev.yml's `environment: host`, so an image of that name could never
       # be named as an environment.
       class ReservedImageNameError < StandardError; end
-
-      # Group an ungrouped declaration lands in. Bundler's default (unscoped)
-      # group, mirroring a hand-written Gemfile's top section.
-      DEFAULT_GROUP = :app
 
       # The GroupDSL verbs available ungrouped (every declaration verb; env
       # excluded — see the class comment). Registered integration verbs join
@@ -105,7 +101,7 @@ module Dev
         @taps[RUBY_TAP] ||= { "name" => RUBY_TAP, "url" => nil }
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, source: RUBY_TAP),
-          scope: Scope.new(group: DEFAULT_GROUP),
+          scope: Scope.new(group: Scope::ROOT_GROUP),
         )
       end
 
@@ -135,7 +131,7 @@ module Dev
         spec = FormulaSpec.parse("python@#{version.to_s.strip}")
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: spec.name, integration: :python, requirement: spec.requirement),
-          scope: Scope.new(group: DEFAULT_GROUP),
+          scope: Scope.new(group: Scope::ROOT_GROUP),
         )
       end
 
@@ -166,9 +162,11 @@ module Dev
         @registered_methods << sym
       end
 
-      # Declare a dependency group, optionally pinned to a platform and/or host OS.
+      # Declare a dependency group, optionally pinned to a platform and/or
+      # host OS. A block named for the root group (`group :project`, or its
+      # former name) declares into it, as ungrouped lines do.
       #
-      # @param name [String, Symbol] group name (e.g. :app, :test, :integration)
+      # @param name [String, Symbol] group name (e.g. :test, :integration)
       # @param platform [String, nil] platform the group's deps target (e.g. "LinuxServer").
       #   Stamped onto every declaration in the group so the resolver can union platforms
       #   across groups for multi-arch integrations. nil lets each integration pick its default.
@@ -186,8 +184,7 @@ module Dev
         ).void
       end
       def group(name, platform: nil, host: nil, &block)
-        group_name = name.to_s
-        group_dsl = GroupDSL.new(group: group_name.to_sym, platform:, host:, registered_methods: @registered_methods)
+        group_dsl = GroupDSL.new(group: Scope.group_named(name.to_sym), platform:, host:, registered_methods: @registered_methods)
         group_dsl.instance_eval(&block) if block
         @declarations.concat(group_dsl.declarations)
       end
@@ -228,7 +225,7 @@ module Dev
         image_dsl.instance_eval(&block) if block
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: name_str, integration: :image, source: from),
-          scope: Scope.new(group: DEFAULT_GROUP),
+          scope: Scope.new(group: Scope::ROOT_GROUP),
           materialization: {
             "platform" => image_dsl.platform_value,
             "apt" => image_dsl.packages,
@@ -249,7 +246,7 @@ module Dev
 
       private
 
-      # Run a GroupDSL verb in the default group and record the result as
+      # Run a GroupDSL verb in the root group and record the result as
       # both a declaration and an export. A fresh GroupDSL per call keeps
       # declaration order exactly as written across grouped and ungrouped
       # lines — the resolver's first-wins scoping reads it.
@@ -261,7 +258,7 @@ module Dev
       # @return [void]
       sig { params(verb: Symbol, args: T::Array[T.untyped], kwargs: T::Hash[Symbol, T.untyped], block: T.nilable(Proc)).void }
       def ungrouped(verb, args, kwargs, block)
-        group_dsl = GroupDSL.new(group: DEFAULT_GROUP, registered_methods: @registered_methods)
+        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
         T.unsafe(group_dsl).public_send(verb, *args, **kwargs, &block)
         @declarations.concat(group_dsl.declarations)
         @exports.concat(group_dsl.declarations)
@@ -562,7 +559,7 @@ module Dev
           env: T.nilable(String),
         ).void
       end
-      def initialize(group: :app, platform: nil, host: nil, env: nil)
+      def initialize(group: Scope::ROOT_GROUP, platform: nil, host: nil, env: nil)
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @group = group
         @platform = platform
@@ -592,7 +589,7 @@ module Dev
       end
     end
 
-    # DSL for group-scoped deps: declarations (app/test), brew + nested env (build).
+    # DSL for group-scoped deps: declarations (project/test), brew + nested env (build).
     class GroupDSL
       extend T::Sig
 
@@ -653,7 +650,7 @@ module Dev
       sig { returns(T::Array[ScopedDeclaration]) }
       attr_reader :declarations
 
-      # @param group [Symbol] group name (e.g. :app, :test, :build)
+      # @param group [Symbol] group name (e.g. :project, :test, :build)
       # @param platform [String, nil] platform stamped onto every declaration in this group
       # @param host [Symbol, nil] host OS stamped onto every declaration in this group
       # @param registered_methods [Array<Symbol>] dynamically registered integration methods

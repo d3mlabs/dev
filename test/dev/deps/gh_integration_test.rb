@@ -868,7 +868,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
 
     ruby:
       ruby:
-        group: app
+        group: project
         version: 4.0.6
         tap: d3mlabs/d3mlabs
         version_suffix: 4.0.6
@@ -1018,7 +1018,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
   test "a self-contained tree whose lock pins no Ruby is this dep's failure and publishes nothing" do
     Given
     dir = Dir.mktmpdir("dev-gh-tool-test-")
-    tarball = build_source_tarball(dir, files: tool_files(lock: "brew:\n  zstd:\n    group: app\n    version: 1.5.6\n"))
+    tarball = build_source_tarball(dir, files: tool_files(lock: "brew:\n  zstd:\n    group: project\n    version: 1.5.6\n"))
     brew = RecordingBrew.new(keg: lay_keg(dir), repository: nil, store: nil)
     integration = build_tool_integration(tarball, dir, brew:)
 
