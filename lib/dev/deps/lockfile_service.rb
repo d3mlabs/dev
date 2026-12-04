@@ -8,12 +8,20 @@ require "pathname"
 require_relative "brew_repository"
 require_relative "dependency"
 require_relative "lockfile"
+require_relative "pin_carryover"
+require_relative "pin_match"
+require_relative "resolver"
+require_relative "scoped_declaration"
+require_relative "unlock_set"
 
 module Dev
   module Deps
-    # The project's lock as a file: the one object that knows deps.lock
-    # exists, where it is and how it is written. Reads it into a Lockfile
-    # and writes a Lockfile back; nothing else reads or writes the file.
+    # The project's lock: the one object that knows deps.lock exists, where
+    # it is and how it is written, and the questions asked over the lock and
+    # the manifest together. Reads the file into a Lockfile and writes a
+    # Lockfile back; re-locks it against a resolution (PinCarryover); reads
+    # it against the manifest's declarations (drift). Nothing else reads or
+    # writes the file, and nothing about the manifest is recorded in it.
     #
     # One lockfile, deps.lock, every group in it. Entries nest by
     # integration, mirroring package identity (integration + name), so the
@@ -59,10 +67,28 @@ module Dev
       # would skip it.
       RETIRED_BUILD_LOCK_FILE = "build-deps.lock"
 
+      # What the manifest asks that the lock does not answer, and what the
+      # lock pins that the manifest no longer asks for. None of either is a
+      # lock that answers its manifest.
+      class Drift < T::Struct
+        extend T::Sig
+
+        const :unanswered, T::Array[ScopedDeclaration]
+        const :orphans, T::Array[Dependency]
+
+        # @return [Boolean] whether the lock answers the manifest exactly
+        sig { returns(T::Boolean) }
+        def none?
+          unanswered.empty? && orphans.empty?
+        end
+      end
+
       # @param dir [Pathname] directory containing the lockfile
-      sig { params(dir: T.any(Pathname, String)).void }
-      def initialize(dir:)
+      # @param carryover [PinCarryover] the re-lock rule
+      sig { params(dir: T.any(Pathname, String), carryover: PinCarryover).void }
+      def initialize(dir:, carryover: PinCarryover.new)
         @dir = T.let(Pathname(dir), Pathname)
+        @carryover = carryover
       end
 
       # @return [Boolean] whether the directory carries a deps.lock
@@ -103,10 +129,67 @@ module Dev
         read_for_relock
       end
 
-      # The lock a re-lock starts from (PinCarryover's previous): deps.lock
-      # as it is, with no refusal of a build-deps.lock, since this read
-      # precedes the write that removes it. That file's own pins are not
-      # read; a formula that only it named resolves afresh once.
+      # Re-lock the project: the lock on disk carried through the re-lock
+      # rule against a resolution. Returns the lock to write and how it got
+      # there; writes nothing, so the caller can finish the lock (an image's
+      # digest is dev's, not the resolution's) before `write`.
+      #
+      # @param declarations [Array<ScopedDeclaration>] every declaration the
+      #   resolution answered — the project's and the integration needs'
+      # @param resolved [Array<Dependency, Resolver::Unresolved>] the
+      #   resolution's verdicts
+      # @param unlock [UnlockSet] which declarations the author floats
+      # @param match [PinMatch] reads the lock's pins against the
+      #   declarations, under the schemes the resolution ran with
+      # @return [PinCarryover::Outcome]
+      # @raise [StandardError] the repository's failure for an unresolved
+      #   declaration whose pin the lock cannot carry
+      sig do
+        params(
+          declarations: T::Array[ScopedDeclaration],
+          resolved: T::Array[Resolver::Verdict],
+          unlock: UnlockSet,
+          match: PinMatch,
+        ).returns(PinCarryover::Outcome)
+      end
+      def relock(declarations:, resolved:, unlock:, match:)
+        @carryover.apply(declarations:, previous: read_for_relock, resolved:, unlock:, match:)
+      end
+
+      # Read the lock against the manifest: which of its declarations no
+      # pin answers (PinMatch), and which pins no declaration asks for. A
+      # pin an integration's manifest needs is asked for by any declaration
+      # of that integration. A project never locked has every declaration
+      # unanswered.
+      #
+      # @param declarations [Array<ScopedDeclaration>] the manifest's
+      # @param match [PinMatch]
+      # @return [Drift]
+      # @raise [RetiredBuildLockError] if build-deps.lock is still present
+      sig { params(declarations: T::Array[ScopedDeclaration], match: PinMatch).returns(Drift) }
+      def drift(declarations:, match:)
+        lockfile = read
+        asks = declarations.each_with_object({}) { |decl, acc| acc[[decl.integration, decl.name]] ||= decl }
+        integrations = declarations.map { |decl| decl.integration.to_s }.uniq
+
+        Drift.new(
+          unanswered: asks.values.reject do |decl|
+            pin = lockfile.pin(decl.integration, decl.name)
+            pin && match.answers?(pin, decl)
+          end,
+          orphans: lockfile.pins.reject do |pin|
+            asks.key?([pin.integration, pin.name]) ||
+              Array(pin.metadata[Dependency::NEEDED_BY]).map(&:to_s).intersect?(integrations)
+          end,
+        )
+      end
+
+      private
+
+      # The lock a re-lock starts from: deps.lock as it is, with no refusal
+      # of a build-deps.lock, since this read precedes the write that
+      # removes it. That file's own pins are not read; a formula that only
+      # it named resolves afresh once.
       #
       # @return [Lockfile]
       sig { returns(Lockfile) }
@@ -118,8 +201,6 @@ module Dev
 
         Lockfile.new(yaml_hash_to_deps(yaml))
       end
-
-      private
 
       # @return [Pathname]
       sig { returns(Pathname) }

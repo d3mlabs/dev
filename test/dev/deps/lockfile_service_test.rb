@@ -2,9 +2,16 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/deps/lockfile_service"
-require "dev/deps/lockfile"
+require "dev/deps/brew_scheme"
+require "dev/deps/declaration"
 require "dev/deps/dependency"
+require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
+require "dev/deps/pin_match"
+require "dev/deps/requirement"
+require "dev/deps/scope"
+require "dev/deps/scoped_declaration"
+require "dev/deps/unlock_set"
 require "tmpdir"
 require "yaml"
 
@@ -210,17 +217,93 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     @service.read.pins.map(&:name) == ["cmake"]
   end
 
-  test "read refuses a checkout that still carries build-deps.lock; read_for_relock reads deps.lock beside it so the re-lock can run" do
+  test "read refuses a checkout that still carries build-deps.lock; a re-lock reads deps.lock beside it so it can run" do
     Given "a deps.lock beside a retired build-deps.lock"
     File.write(File.join(@dir, "deps.lock"), "cmake:\n  boost: { group: app, version: '1.90.0' }\n")
     File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
 
-    When "reading"
+    When "reading, and re-locking"
     error = assert_raises(Dev::Deps::LockfileService::RetiredBuildLockError) { @service.read }
+    outcome = @service.relock(declarations: [], resolved: [], unlock: Dev::Deps::UnlockSet.all, match:)
 
-    Then "the refusal names the file and the command that folds it in; the relock read returns deps.lock's pins alone"
+    Then "the refusal names the file and the command that folds it in; the re-lock started from deps.lock's pins alone"
     error.message.include?("build-deps.lock")
     error.message.include?("dev deps update")
-    @service.read_for_relock.pins.map(&:name) == ["boost"]
+    outcome.previous.pins.map(&:name) == ["boost"]
+  end
+
+  test "relock carries the lock on disk through the re-lock rule and writes nothing: the caller writes the lock it is handed" do
+    Given "a lock on disk, and a subset re-lock that resolves its one pin to another version"
+    on_disk = Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), brew("jq", "1.7")])
+    @service.write(on_disk)
+    resolved = [brew("cmake", "4.4.5"), brew("jq", "1.8")]
+
+    When "re-locking cmake alone"
+    outcome = @service.relock(
+      declarations: [declared("cmake"), declared("jq")], resolved:, unlock: Dev::Deps::UnlockSet.new(names: ["cmake"]), match:,
+    )
+
+    Then "cmake moves, jq is kept from the lock on disk, and the file is as it was until written"
+    outcome.previous == on_disk
+    outcome.lockfile.pins.map(&:version) == ["4.4.5", "1.7"]
+    outcome.moved.map(&:name) == ["cmake"]
+    outcome.kept.map(&:name) == ["jq"]
+    @service.read == on_disk
+  end
+
+  test "drift is the manifest's declarations the lock does not answer, and the lock's pins the manifest no longer asks for" do
+    Given "a lock answering one declaration, holding one pin nobody asks for and one an integration needs"
+    @service.write(Dev::Deps::Lockfile.new([
+      brew("cmake", "4.4.4"),
+      brew("ninja", "1.12"),
+      brew("xcodes", "1.6.2", metadata: { "tap" => "homebrew/core", Dev::Deps::Dependency::NEEDED_BY => ["xcode"] }),
+      dep("Xcode", :xcode, group: :build, version: "26.1"),
+    ]))
+    declarations = [declared("cmake"), declared("jq"), declared("Xcode", integration: :xcode)]
+
+    When
+    drift = @service.drift(declarations:, match:)
+
+    Then "jq is unanswered, ninja is an orphan, xcodes is accounted for by the xcode declaration that needs it"
+    drift.unanswered.map(&:name) == ["jq"]
+    drift.orphans.map(&:name) == ["ninja"]
+    !drift.none?
+  end
+
+  test "drift is none when every declaration is answered and every pin asked for, and every declaration when nothing was ever locked" do
+    Given "a lock answering its manifest, and a directory never locked"
+    @service.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
+    never_locked = Dev::Deps::LockfileService.new(dir: Dir.mktmpdir("never-locked-"))
+
+    Expect
+    @service.drift(declarations: [declared("cmake")], match:).none?
+    never_locked.drift(declarations: [declared("cmake")], match:).unanswered.map(&:name) == ["cmake"]
+    never_locked.drift(declarations: [declared("cmake")], match:).orphans == []
+  end
+
+  test "drift reads a declaration the lock answers at another version as unanswered" do
+    Given "a lock whose cmake no longer satisfies the manifest"
+    @service.write(Dev::Deps::Lockfile.new([brew("cmake", "3.9.0")]))
+
+    Expect
+    @service.drift(declarations: [declared("cmake", requirement: "^4.4")], match:).unanswered.map(&:name) == ["cmake"]
+  end
+
+  private
+
+  def brew(name, version, metadata: { "tap" => "homebrew/core" })
+    dep(name, :brew, group: :build, version:, source: "homebrew/core@0f1ba9ea", metadata:)
+  end
+
+  def declared(name, integration: :brew, requirement: nil, source: "homebrew/core", group: :build)
+    source = nil unless integration == :brew
+    Dev::Deps::ScopedDeclaration.new(
+      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:),
+      scope: Dev::Deps::Scope.new(group:),
+    )
+  end
+
+  def match
+    Dev::Deps::PinMatch.new(schemes: { brew: Dev::Deps::BrewScheme.new })
   end
 end

@@ -7,7 +7,7 @@ require "dev/deps"
 require "dev/deps/brew_repository"
 require "dev/deps/integration_needs"
 require "dev/deps/lockfile_service"
-require "dev/deps/pin_carryover"
+require "dev/deps/pin_match"
 require "dev/deps/registry"
 require "dev/deps/resolver"
 require "dev/deps/scoped_declaration"
@@ -25,7 +25,7 @@ module Dev
       # `brew update` so the brew index it reads is today's (`bundle lock
       # --update`). Naming declarations moves those and what they need, and
       # keeps every other pin the lock can keep (`bundle update <gem>`;
-      # PinCarryover has the rule). The universe it resolves against comes
+      # LockfileService#relock has the rule). The universe it resolves against comes
       # from the registry it is given — what dev's integrations contribute
       # for a project — and the resolver over that universe from a factory,
       # so a test scripts both without reaching into either.
@@ -124,16 +124,16 @@ module Dev
 
           # The Resolver is a pure function of the declarations and the
           # universe; which pin the lock being written takes — today's or the
-          # one on disk — is a question about that lock, answered here against
-          # the lock on disk (PinCarryover), once per resolution. That includes
-          # a declaration whose registry did not answer: a subset re-lock keeps
-          # the lock's pin for one it would carry anyway, and any
-          # other re-lock surfaces the registry's failure. The needs'
-          # declarations are part of what the resolution answered.
+          # one on disk — is a question about that lock, answered by the
+          # lock's own service against the lock on disk, once per resolution.
+          # That includes a declaration whose registry did not answer: a
+          # subset re-lock keeps the lock's pin for one it would carry anyway,
+          # and any other re-lock surfaces the registry's failure. The needs'
+          # declarations are part of what the resolution answered, and the
+          # lock's pins are read against them under the schemes the
+          # resolution ran with.
           lockfile_service = Dev::Deps::LockfileService.new(dir: project_root)
-          previous_lock = lockfile_service.read_for_relock
-          previous = previous_lock.pins
-          carryover = Dev::Deps::PinCarryover.new(schemes: @registry.schemes)
+          match = Dev::Deps::PinMatch.new(schemes: @registry.schemes)
           answered = declarations + needs.values.flatten
 
           # Interpreters before lockers: the lockers run their ecosystem tool
@@ -147,9 +147,9 @@ module Dev
           # Only the interpreter pins install here — whatever else that
           # resolution carries (an integration's needs) waits for dev up.
           interpreter_declarations = declarations.select { |decl| INTERPRETER_TYPES.include?(decl.integration) }
-          interpreters = carryover.apply(
-            declarations: answered, previous:, resolved: resolver.resolve(interpreter_declarations), unlock:,
-          ).pins.select { |dep| INTERPRETER_TYPES.include?(dep.integration) }
+          interpreters = lockfile_service.relock(
+            declarations: answered, resolved: resolver.resolve(interpreter_declarations), unlock:, match:,
+          ).lockfile.pins.select { |dep| INTERPRETER_TYPES.include?(dep.integration) }
           install_interpreters!(project, interpreters, ui: context.ui) if interpreters.any?
 
           # Lock, then resolve: integrations whose ecosystem tool owns the
@@ -164,18 +164,18 @@ module Dev
             lockers[integration]&.lock(typed_declarations, unlock:)
           end
 
-          outcome = carryover.apply(declarations: answered, previous:, resolved: resolver.resolve(declarations), unlock:)
+          outcome = lockfile_service.relock(declarations: answered, resolved: resolver.resolve(declarations), unlock:, match:)
           # An image's identity is a function of its pin and of dev's template
           # (EnvironmentImage); the lock stores it so a dev with another
           # template refuses the entry as stale instead of re-minting it.
-          resolved = Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(outcome.pins))
+          resolved = Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(outcome.lockfile.pins))
           lockfile_service.write(resolved)
           report_moves(outcome)
           preflight_bottles(resolved)
           # The lock may change without a move — a pin gaining the source it
           # lacked — so the lock, not the move list, says whether there is
           # anything for dev up to install.
-          if resolved == previous_lock
+          if resolved == outcome.previous
             puts "dev: deps.lock is current."
           else
             puts "dev: lockfiles updated — now run dev up to install."

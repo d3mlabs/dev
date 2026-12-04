@@ -1,0 +1,85 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/deps/brew_scheme"
+require "dev/deps/declaration"
+require "dev/deps/dependency"
+require "dev/deps/pep440_scheme"
+require "dev/deps/pin_match"
+require "dev/deps/requirement"
+require "dev/deps/scope"
+require "dev/deps/scoped_declaration"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Deps::PinMatchTest < Minitest::Test
+  def pin(name, integration: :brew, group: :build, version: "4.4.4", source: "homebrew/core@abc", metadata: {})
+    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, source:, metadata:)
+  end
+
+  def declared(name, integration: :brew, requirement: nil, source: nil, group: :build, host: nil, env: nil, revision: nil)
+    Dev::Deps::ScopedDeclaration.new(
+      declaration: Dev::Deps::Declaration.new(
+        name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:, revision:,
+      ),
+      scope: Dev::Deps::Scope.new(group:, host:, env:),
+    )
+  end
+
+  def match
+    Dev::Deps::PinMatch.new(schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new })
+  end
+
+  test "a pin answers the declaration it was resolved from" do
+    Expect
+    match.answers?(pin("cmake"), declared("cmake"))
+  end
+
+  test "a pin answers only a declaration with the same group and scope" do
+    Expect
+    match.answers?(pin("cmake", group: :build), declared("cmake", group: :app)) == false
+    match.answers?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake", host: "darwin"))
+    match.answers?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake")) == false
+    match.answers?(pin("cmake"), declared("cmake", env: "ci")) == false
+  end
+
+  test "a pin whose declared source the declaration no longer names does not answer it" do
+    Expect
+    match.answers?(pin("cmake", metadata: { "tap" => "homebrew/core" }), declared("cmake", source: "homebrew/core"))
+    match.answers?(pin("cmake", metadata: { "tap" => "homebrew/core" }), declared("cmake", source: "d3mlabs/tap")) == false
+  end
+
+  test "an image pin's declared source is its floor at its tag" do
+    Given
+    image = pin("ue", integration: :image, group: :app, version: "5.8-3", source: nil, metadata: { "from" => "ghcr.io/x/ue" })
+
+    Expect
+    match.answers?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-3"))
+    match.answers?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-4")) == false
+  end
+
+  test "a channel with no declared source compares the name alone" do
+    Expect
+    match.answers?(pin("numpy", integration: :pip, group: :app, version: "2.1.0"), declared("numpy", integration: :pip, group: :app))
+  end
+
+  test "a pin answers a declaration whose requirement admits its version" do
+    Expect
+    match.answers?(pin("cmake", version: "4.4.4"), declared("cmake", requirement: "^4.4"))
+    match.answers?(pin("cmake", version: "3.9.0"), declared("cmake", requirement: "^4.4")) == false
+    match.answers?(pin("cmake", version: "not-a-version"), declared("cmake", requirement: "^4.4")) == false
+    match.answers?(pin("cmake", version: nil), declared("cmake", requirement: "^4.4")) == false
+  end
+
+  test "a declaration addressing a revision is answered by that revision only" do
+    Expect
+    match.answers?(pin("gh", integration: :gh, version: "b" * 40), declared("gh", integration: :gh, revision: "b" * 40))
+    match.answers?(pin("gh", integration: :gh, version: "a" * 40), declared("gh", integration: :gh, revision: "b" * 40)) == false
+  end
+
+  test "an integration with no scheme answers an unconstrained declaration and no other" do
+    Expect
+    match.answers?(pin("tool", integration: :url, version: "1"), declared("tool", integration: :url))
+    match.answers?(pin("tool", integration: :url, version: "1"), declared("tool", integration: :url, requirement: ">= 2")) == false
+  end
+end

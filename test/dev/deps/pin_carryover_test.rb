@@ -8,9 +8,11 @@ require "dev/deps/selection_rule"
 require "dev/deps/declaration"
 require "dev/deps/dependency"
 require "dev/deps/gem_scheme"
+require "dev/deps/lockfile"
 require "dev/deps/oci_repository"
 require "dev/deps/pep440_scheme"
 require "dev/deps/pin_carryover"
+require "dev/deps/pin_match"
 require "dev/deps/requirement"
 require "dev/deps/resolver"
 require "dev/deps/scope"
@@ -56,12 +58,20 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
   end
 
   def carryover
-    Dev::Deps::PinCarryover.new(
+    Dev::Deps::PinCarryover.new
+  end
+
+  def match
+    Dev::Deps::PinMatch.new(
       schemes: {
         brew: Dev::Deps::BrewScheme.new, ruby: Dev::Deps::GemScheme.new, python: Dev::Deps::BrewScheme.new,
         pip: Dev::Deps::Pep440Scheme.new, gh: Dev::Deps::TagScheme.new, steam: Dev::Deps::SteamScheme.new,
       },
     )
+  end
+
+  def lock(pins)
+    Dev::Deps::Lockfile.new(pins)
   end
 
   def versions(pins)
@@ -94,10 +104,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
                 Dev::Deps::Dependency.new(name: "gh", integration: :gh, group: :build, version: "v2.81.0", hash: nil, source: "b" * 40, metadata: { "repo" => "cli/cli" })]
 
     When "dev deps update"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: Dev::Deps::UnlockSet.all)
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then "every pin is today's; each move is reported with no reason beyond the verb"
-    outcome.pins == resolved
+    outcome.lockfile.pins == resolved
     outcome.kept == []
     moves(outcome) == [["cmake", "4.4.4", "4.4.5", nil], ["kimimaro", "5.8.5", "5.9.0", nil], ["gh", "v2.80.0", "v2.81.0", nil]]
   end
@@ -109,12 +119,12 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: NEW), formula("python", integration: :python, version: "3.12.16", suffix: "3.12", commit: NEW)]
 
     When "dev deps update"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: Dev::Deps::UnlockSet.all)
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then "python is today's at today's commit and source; cmake's facts are the lock's, so its commit and source stay"
-    versions(outcome.pins) == { "cmake" => "4.4.4", "python" => "3.12.16" }
-    commits(outcome.pins) == { "cmake" => OLD, "python" => NEW }
-    sources(outcome.pins) == { "cmake" => "homebrew/core@#{OLD}", "python" => "homebrew/core@#{NEW}" }
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.4", "python" => "3.12.16" }
+    commits(outcome.lockfile.pins) == { "cmake" => OLD, "python" => NEW }
+    sources(outcome.lockfile.pins) == { "cmake" => "homebrew/core@#{OLD}", "python" => "homebrew/core@#{NEW}" }
     outcome.kept == []
     moves(outcome) == [["python", "3.12.15", "3.12.16", nil]]
   end
@@ -125,11 +135,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: NEW, **change)]
 
     When "dev deps update"
-    outcome = carryover.apply(declarations: [declared("cmake")], previous:, resolved:, unlock: Dev::Deps::UnlockSet.all)
+    outcome = carryover.apply(match:, declarations: [declared("cmake")], previous: lock(previous), resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then
-    commits(outcome.pins) == { "cmake" => NEW }
-    sources(outcome.pins) == { "cmake" => "homebrew/core@#{NEW}" }
+    commits(outcome.lockfile.pins) == { "cmake" => NEW }
+    sources(outcome.lockfile.pins) == { "cmake" => "homebrew/core@#{NEW}" }
 
     Where
     description             | change
@@ -144,11 +154,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: NEW)]
 
     When "dev deps update"
-    outcome = carryover.apply(declarations: [declared("cmake")], previous:, resolved:, unlock: Dev::Deps::UnlockSet.all)
+    outcome = carryover.apply(match:, declarations: [declared("cmake")], previous: lock(previous), resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then
-    commits(outcome.pins) == { "cmake" => NEW }
-    sources(outcome.pins) == { "cmake" => "homebrew/core@#{NEW}" }
+    commits(outcome.lockfile.pins) == { "cmake" => NEW }
+    sources(outcome.lockfile.pins) == { "cmake" => "homebrew/core@#{NEW}" }
   end
 
   test "update <name> moves the named pin and keeps every unchanged pin the lock records a source for, whatever its channel" do
@@ -160,13 +170,13 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.5", commit: NEW), pip("kimimaro", "5.9.0"), formula("python", integration: :python, version: "3.12.16", suffix: "3.12", commit: NEW)]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "cmake is today's at today's commit; kimimaro and python are the lock's, byte for byte"
-    versions(outcome.pins) == { "cmake" => "4.4.5", "kimimaro" => "5.8.5", "python" => "3.12.15" }
-    commits(outcome.pins) == { "cmake" => NEW, "kimimaro" => nil, "python" => OLD }
-    outcome.pins[1] == kimimaro
-    outcome.pins[2] == previous[2]
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.5", "kimimaro" => "5.8.5", "python" => "3.12.15" }
+    commits(outcome.lockfile.pins) == { "cmake" => NEW, "kimimaro" => nil, "python" => OLD }
+    outcome.lockfile.pins[1] == kimimaro
+    outcome.lockfile.pins[2] == previous[2]
     outcome.kept.map(&:name) == ["kimimaro", "python"]
     moves(outcome) == [["cmake", "4.4.4", "4.4.5", "named"]]
   end
@@ -178,10 +188,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: OLD), pip("nibabel", "5.5.0")]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "nibabel moves with the cause named; cmake, named but unmoved, is not a move"
-    versions(outcome.pins) == { "cmake" => "4.4.4", "nibabel" => "5.5.0" }
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.4", "nibabel" => "5.5.0" }
     moves(outcome) == [["nibabel", "5.4.2", "5.5.0", "declaration changed"]]
     outcome.kept == []
   end
@@ -193,11 +203,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.5", commit: NEW), pip("trimesh", "5.2.1")]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "trimesh is today's, with a source from now on, and the move names why it could not be kept"
-    versions(outcome.pins) == { "cmake" => "4.4.5", "trimesh" => "5.2.1" }
-    sources(outcome.pins) == { "cmake" => "homebrew/core@#{NEW}", "trimesh" => "trimesh==5.2.1" }
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.5", "trimesh" => "5.2.1" }
+    sources(outcome.lockfile.pins) == { "cmake" => "homebrew/core@#{NEW}", "trimesh" => "trimesh==5.2.1" }
     moves(outcome) == [["cmake", "4.4.4", "4.4.5", "named"], ["trimesh", "5.2.0", "5.2.1", format(NO_SOURCE, "5.2.0")]]
     outcome.kept == []
   end
@@ -211,11 +221,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("jq", version: "1.8", commit: NEW), formula("cmake", version: "4.4.5", commit: NEW), gh_today]
 
     When "dev deps update jq"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("jq"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("jq"))
 
     Then "cmake is kept by its lifted source; gh is today's, gaining its source without moving"
-    versions(outcome.pins) == { "jq" => "1.8", "cmake" => "4.4.4", "gh" => "v2.81.0" }
-    sources(outcome.pins) == { "jq" => "homebrew/core@#{NEW}", "cmake" => "homebrew/core@#{OLD}", "gh" => "b" * 40 }
+    versions(outcome.lockfile.pins) == { "jq" => "1.8", "cmake" => "4.4.4", "gh" => "v2.81.0" }
+    sources(outcome.lockfile.pins) == { "jq" => "homebrew/core@#{NEW}", "cmake" => "homebrew/core@#{OLD}", "gh" => "b" * 40 }
     outcome.kept.map(&:name) == ["cmake"]
     moves(outcome) == [["jq", "1.7", "1.8", "named"]]
   end
@@ -227,11 +237,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("ruby", integration: :ruby, version: "4.0.6", suffix: "4.0.6", tap: "d3mlabs/d3mlabs", group: :app, commit: NEW)]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "the lock keeps 4.0.5 — a patch upgrade is a re-lock the author asks for, bare or by name"
-    versions(outcome.pins) == { "ruby" => "4.0.5" }
-    commits(outcome.pins) == { "ruby" => OLD }
+    versions(outcome.lockfile.pins) == { "ruby" => "4.0.5" }
+    commits(outcome.lockfile.pins) == { "ruby" => OLD }
     outcome.moved == []
   end
 
@@ -242,10 +252,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
 
     When "dev deps update jq"
     declarations = [declared("llvm", **declaration), declared("jq")]
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("jq"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("jq"))
 
     Then "the resolution stands and the move names the cause"
-    outcome.pins == resolved
+    outcome.lockfile.pins == resolved
     moves(outcome) == [["llvm", "18.1.8", "19.1.0", "declaration changed"]]
 
     Where
@@ -263,10 +273,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("ruby", integration: :ruby, version: "4.0.6", suffix: "4.0.6", tap: "d3mlabs/d3mlabs", group: :app, commit: NEW)]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then
-    versions(outcome.pins) == { "ruby" => "4.0.6" }
+    versions(outcome.lockfile.pins) == { "ruby" => "4.0.6" }
     moves(outcome) == [["ruby", "4.0.5", "4.0.6", "declaration changed"]]
   end
 
@@ -277,10 +287,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("ruby", integration: :ruby, version: "4.0.6", suffix: "4.0.6", tap: "d3mlabs/d3mlabs", group: :app, commit: NEW)]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "an unreadable lock version cannot be shown to satisfy the ask, so the pin re-resolves"
-    versions(outcome.pins) == { "ruby" => "4.0.6" }
+    versions(outcome.lockfile.pins) == { "ruby" => "4.0.6" }
     moves(outcome) == [["ruby", "4.0.5_1", "4.0.6", "declaration changed"]]
   end
 
@@ -296,7 +306,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [xcode, Dev::Deps::Dependency.new(name: "json", integration: :gh, group: :build, version: "b" * 40, hash: nil, source: "b" * 40, metadata: { "repo" => "nlohmann/json" })]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then
     outcome.kept == [xcode]
@@ -312,8 +322,8 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     end
 
     When "dev deps update clang-format"
-    outcome = carryover.apply(declarations: [floor, declared("clang-format", integration: :pip, group: :app)],
-      previous: [image.call("ue5.8-3", "a")], resolved: [image.call("ue5.8-4", "b")], unlock: update("clang-format"))
+    outcome = carryover.apply(match:, declarations: [floor, declared("clang-format", integration: :pip, group: :app)],
+      previous: lock([image.call("ue5.8-3", "a")]), resolved: [image.call("ue5.8-4", "b")], unlock: update("clang-format"))
 
     Then
     moves(outcome) == [["cellbound-3d-linux", "ue5.8-3", "ue5.8-4", "declaration changed"]]
@@ -327,10 +337,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: OLD), server.call("15500000")]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "the tip is today's, and the move says why the lock could not hold the old one"
-    versions(outcome.pins) == { "cmake" => "4.4.4", "SatisfactoryServer" => "15500000" }
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.4", "SatisfactoryServer" => "15500000" }
     moves(outcome) == [["SatisfactoryServer", "15400000", "15500000", format(NO_SOURCE, "15400000")]]
   end
 
@@ -342,10 +352,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.5", commit: NEW), cask]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then
-    outcome.pins[1] == cask
+    outcome.lockfile.pins[1] == cask
     outcome.kept == []
     moves(outcome) == [["cmake", "4.4.4", "4.4.5", "named"]]
   end
@@ -362,10 +372,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
       metadata: { "host" => "darwin", "needed_by" => ["xcode"] })]
 
     When "dev deps update xcode"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("xcode"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("xcode"))
 
     Then "xcodes floats with the declaration that needs it"
-    versions(outcome.pins) == { "xcodes" => "1.6.2" }
+    versions(outcome.lockfile.pins) == { "xcodes" => "1.6.2" }
     moves(outcome) == [["xcodes", "1.6.1", "1.6.2", "named"]]
   end
 
@@ -374,10 +384,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.4", commit: NEW)]
 
     When "carrying over against no lock"
-    outcome = carryover.apply(declarations: [declared("cmake"), declared("jq")], previous: [], resolved:, unlock:)
+    outcome = carryover.apply(match:, declarations: [declared("cmake"), declared("jq")], previous: Dev::Deps::Lockfile::EMPTY, resolved:, unlock:)
 
     Then
-    outcome.pins == resolved
+    outcome.lockfile.pins == resolved
     moves(outcome) == [["cmake", nil, "4.4.4", "new"]]
 
     Where
@@ -395,14 +405,14 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [gh_pin("1.3.0", "a" * 40, rule: head), formula("cmake", version: "4.4.5", commit: NEW, rule: greatest)]
 
     When "dev deps update ai-flow, then a bare update of the first lock"
-    subset = carryover.apply(declarations:, previous:, resolved:, unlock: update("ai-flow"))
-    added = carryover.apply(declarations:, previous: [], resolved:, unlock: Dev::Deps::UnlockSet.all)
+    subset = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("ai-flow"))
+    added = carryover.apply(match:, declarations:, previous: Dev::Deps::Lockfile::EMPTY, resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then "the gh move names the head; cmake is the lock's, with no rule of this resolution behind it; a new pin names its rule too"
     subset.moved.map { |move| [move.name, move.from, move.to, move.reason, move.rule] } == [["ai-flow", "1.4.0", "1.3.0", "named", head]]
     subset.kept.map(&:name) == ["cmake"]
-    subset.pins.find { |pin| pin.name == "cmake" }.rule.nil?
-    subset.pins.find { |pin| pin.name == "ai-flow" }.rule == head
+    subset.lockfile.pins.find { |pin| pin.name == "cmake" }.rule.nil?
+    subset.lockfile.pins.find { |pin| pin.name == "ai-flow" }.rule == head
     added.moved.map { |move| [move.name, move.from, move.rule] } == [["ai-flow", nil, head], ["cmake", nil, greatest]]
   end
 
@@ -421,8 +431,8 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [gh_pin("1.3.0", "a" * 40, rule: head), formula("cmake", version: "4.4.4", commit: OLD)]
 
     When "dev deps update ai-flow, and a bare update"
-    subset = carryover.apply(declarations:, previous:, resolved:, unlock: update("ai-flow"))
-    bare = carryover.apply(declarations:, previous:, resolved:, unlock: Dev::Deps::UnlockSet.all)
+    subset = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("ai-flow"))
+    bare = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: Dev::Deps::UnlockSet.all)
 
     Then "the named pin is unchanged and says which rule confirmed it; nothing moved; the bare update has nothing to say"
     subset.moved.empty?
@@ -439,10 +449,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("xcodes", version: "1.6.2", tap: "xcodesorg/made", group: :app, commit: NEW, metadata: { "needed_by" => ["xcode"] })]
 
     When "dev deps update cmake"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("cmake"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("cmake"))
 
     Then "the version, bottles, commit and source are the lock's; needed_by is today's"
-    pin = outcome.pins.fetch(0)
+    pin = outcome.lockfile.pins.fetch(0)
     pin.version == "1.6.1"
     pin.metadata["tap_commit"] == OLD
     pin.source == "xcodesorg/made@#{OLD}"
@@ -461,11 +471,11 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [Dev::Deps::Resolver::Unresolved.new(declaration: floor, error: denied), pip("clang-format", "18.1.8")]
 
     When "dev deps update clang-format"
-    outcome = carryover.apply(declarations:, previous:, resolved:, unlock: update("clang-format"))
+    outcome = carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("clang-format"))
 
     Then "the floor is the lock's pin, in its place, reported with the registry's refusal; clang-format moves"
-    versions(outcome.pins) == { "cellbound-3d-linux" => "ue5.8-3", "clang-format" => "18.1.8" }
-    outcome.pins[0].equal?(floor_before)
+    versions(outcome.lockfile.pins) == { "cellbound-3d-linux" => "ue5.8-3", "clang-format" => "18.1.8" }
+    outcome.lockfile.pins[0].equal?(floor_before)
     outcome.unreachable.map { |kept| [kept.pin, kept.error] } == [[floor_before, denied]]
     outcome.kept == []
   end
@@ -479,7 +489,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [Dev::Deps::Resolver::Unresolved.new(declaration: floor, error: denied)]
 
     When "carrying over"
-    carryover.apply(declarations: [floor, declared("clang-format", integration: :pip)], previous: previous_for.call(floor_before), resolved:, unlock:)
+    carryover.apply(match:, declarations: [floor, declared("clang-format", integration: :pip)], previous: lock(previous_for.call(floor_before)), resolved:, unlock:)
 
     Then "the registry's own error surfaces"
     error = raises Dev::Deps::OciRepository::AccessDeniedError
@@ -501,7 +511,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [Dev::Deps::Resolver::Unresolved.new(declaration: floor, error: failure)]
 
     When "dev deps update clang-format"
-    carryover.apply(declarations: [floor, declared("clang-format", integration: :pip)], previous: [floor_before], resolved:,
+    carryover.apply(match:, declarations: [floor, declared("clang-format", integration: :pip)], previous: lock([floor_before]), resolved:,
       unlock: update("clang-format"))
 
     Then "the old digest is not kept behind a changed declaration: the repository's failure is the re-lock's"
@@ -523,7 +533,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     denied = Dev::Deps::OciRepository::AccessDeniedError.new("the registry refused gh's token")
 
     When "dev deps update clang-format"
-    carryover.apply(declarations: [floor, declared("clang-format", integration: :pip)], previous: [floor_before],
+    carryover.apply(match:, declarations: [floor, declared("clang-format", integration: :pip)], previous: lock([floor_before]),
       resolved: [Dev::Deps::Resolver::Unresolved.new(declaration: floor, error: denied)], unlock: update("clang-format"))
 
     Then
@@ -538,7 +548,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [Dev::Deps::Resolver::Unresolved.new(declaration: declarations.fetch(1), error: outage, needed_by: ["xcode"])]
 
     When "carrying over"
-    carryover.apply(declarations:, previous:, resolved:, unlock: update("xcode"))
+    carryover.apply(match:, declarations:, previous: lock(previous), resolved:, unlock: update("xcode"))
 
     Then
     raises Dev::Deps::BrewRepository::BrewInfoError
@@ -550,10 +560,10 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
     resolved = [formula("cmake", version: "4.4.5", commit: NEW)]
 
     When "dev deps update jq, with no declaration for cmake"
-    outcome = carryover.apply(declarations: [declared("jq")], previous:, resolved:, unlock: update("jq"))
+    outcome = carryover.apply(match:, declarations: [declared("jq")], previous: lock(previous), resolved:, unlock: update("jq"))
 
     Then
-    versions(outcome.pins) == { "cmake" => "4.4.5" }
+    versions(outcome.lockfile.pins) == { "cmake" => "4.4.5" }
     moves(outcome) == [["cmake", "4.4.4", "4.4.5", "declaration changed"]]
   end
 end

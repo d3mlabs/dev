@@ -5,11 +5,11 @@ require "sorbet-runtime"
 require_relative "brew_repository"
 require_relative "selection_rule"
 require_relative "dependency"
-require_relative "package_version"
+require_relative "lockfile"
+require_relative "pin_match"
 require_relative "resolver"
 require_relative "scoped_declaration"
 require_relative "unlock_set"
-require_relative "version_scheme"
 
 module Dev
   module Deps
@@ -42,29 +42,10 @@ module Dev
     # shape needs today's answer, and the repository's failure propagates.
     #
     # Pure over the declarations, the previous lock and the resolution; the
-    # Resolver never sees the previous lock.
+    # Resolver never sees the previous lock. Whether a declaration changed
+    # is PinMatch's answer, given with the resolution it reads.
     class PinCarryover
       extend T::Sig
-
-      # Per channel, the metadata key under which a pin records the source
-      # its declaration named (PackageId#source): brew's tap, a git or
-      # GitHub repository, an image's floor, a Steam app, a URL. A channel
-      # absent here has no declared source — the name is the whole
-      # coordinate (pip, gems, rocks, mods, casks, the addressable ones).
-      DECLARED_SOURCE_KEYS = T.let(
-        {
-          brew: "tap", ruby: "tap", python: "tap",
-          cmake: "repo", gh: "repo",
-          image: "from",
-          steam: "app",
-          url: "url", egs: "url",
-        }.freeze,
-        T::Hash[Symbol, String],
-      )
-
-      # The image channel, whose declared source carries the tag too
-      # (`<floor>:<tag>`): the pin's version is the tag.
-      IMAGE_INTEGRATION = :image
 
       # Metadata that records where a pin was resolved from rather than
       # what it is. It rides with the pin's source, and a re-resolved pin
@@ -91,15 +72,16 @@ module Dev
         const :error, StandardError
       end
 
-      # What the lock being written holds, and how it got there: the pins,
-      # which of them are the lock on disk's (kept, and kept because the
-      # universe did not answer), which moved, and which the author named
-      # that re-resolved to the version the lock already had (unchanged,
-      # carrying the rule that confirmed it — the one answer a named
-      # declaration that did not move owes its author; a bare update's
-      # unmoved pins are not listed, "nothing moved" says it).
+      # What the lock being written holds, and how it got there: the lock,
+      # the lock it started from, which of its pins are that lock's (kept,
+      # and kept because the universe did not answer), which moved, and
+      # which the author named that re-resolved to the version the lock
+      # already had (unchanged, carrying the rule that confirmed it — the
+      # one answer a named declaration that did not move owes its author; a
+      # bare update's unmoved pins are not listed, "nothing moved" says it).
       class Outcome < T::Struct
-        const :pins, T::Array[Dependency]
+        const :lockfile, Lockfile
+        const :previous, Lockfile
         const :kept, T::Array[Dependency]
         const :moved, T::Array[Move]
         const :unchanged, T::Array[Dependency]
@@ -115,21 +97,15 @@ module Dev
         const :unreachable, T.nilable(StandardError), default: nil
       end
 
-      # @param schemes [Hash{Symbol => VersionScheme}] integration → its
-      #   requirement semantics (Registry.schemes), asked whether a locked
-      #   version still satisfies its declaration
-      sig { params(schemes: T::Hash[Symbol, VersionScheme]).void }
-      def initialize(schemes:)
-        @schemes = schemes
-      end
-
       # @param declarations [Array<ScopedDeclaration>] every declaration the
       #   resolution answered — the project's and the integration needs'
-      # @param previous [Array<Dependency>] the pins the lock on disk carries
+      # @param previous [Lockfile] the lock on disk
       # @param resolved [Array<Dependency, Resolver::Unresolved>] the
       #   resolution's verdicts: the pins just resolved, and the declarations
       #   whose universe did not answer
       # @param unlock [UnlockSet] which declarations the author floats
+      # @param match [PinMatch] reads the lock's pins against the
+      #   declarations, under the schemes the resolution ran with
       # @return [Outcome] resolved, pin for pin, with the lock's pins carried
       #   where the rule says so
       # @raise [StandardError] the repository's failure for an unresolved
@@ -137,13 +113,14 @@ module Dev
       sig do
         params(
           declarations: T::Array[ScopedDeclaration],
-          previous: T::Array[Dependency],
+          previous: Lockfile,
           resolved: T::Array[Resolver::Verdict],
           unlock: UnlockSet,
+          match: PinMatch,
         ).returns(Outcome)
       end
-      def apply(declarations:, previous:, resolved:, unlock:)
-        before = previous.to_h { |dep| [identity(dep), dep] }
+      def apply(declarations:, previous:, resolved:, unlock:, match:)
+        before = previous.pins.to_h { |dep| [identity(dep), dep] }
         asks = declarations.each_with_object({}) { |decl, acc| acc[[decl.integration, decl.name]] ||= decl }
         floated_integrations = declarations.select { |decl| unlock.floats?(decl.name) }.map { |decl| decl.integration.to_s }.uniq
 
@@ -151,18 +128,19 @@ module Dev
           case verdict
           when Dependency
             floats = floats?(verdict.name, needed_by(verdict), floated_integrations, unlock)
-            decide(verdict, before[identity(verdict)], asks[identity(verdict)], floats:, unlock:)
+            decide(verdict, before[identity(verdict)], asks[identity(verdict)], floats:, unlock:, match:)
           when Resolver::Unresolved
             decl = verdict.declaration
             floats = floats?(decl.name, verdict.needed_by, floated_integrations, unlock)
-            decide_unresolved(verdict, before[[decl.integration, decl.name]], floats:, unlock:)
+            decide_unresolved(verdict, before[[decl.integration, decl.name]], floats:, unlock:, match:)
           else
             T.absurd(verdict)
           end
         end
 
         Outcome.new(
-          pins: decisions.map(&:pin),
+          lockfile: Lockfile.new(decisions.map(&:pin)),
+          previous:,
           kept: decisions.select(&:kept).map(&:pin),
           moved: decisions.filter_map(&:move),
           unchanged: decisions.select(&:unchanged).map(&:pin),
@@ -201,6 +179,7 @@ module Dev
       # @param ask [ScopedDeclaration, nil] the declaration it answers
       # @param floats [Boolean] whether the author asked for it to float
       # @param unlock [UnlockSet] for the reason's wording
+      # @param match [PinMatch]
       # @return [Decision]
       sig do
         params(
@@ -209,12 +188,13 @@ module Dev
           ask: T.nilable(ScopedDeclaration),
           floats: T::Boolean,
           unlock: UnlockSet,
+          match: PinMatch,
         ).returns(Decision)
       end
-      def decide(dep, prior, ask, floats:, unlock:)
+      def decide(dep, prior, ask, floats:, unlock:, match:)
         return Decision.new(pin: dep, move: Move.new(name: dep.name, from: nil, to: dep.version, reason: "new", rule: dep.rule)) if prior.nil?
         return re_resolved(dep, prior, reason: unlock.subset? ? "named" : nil, named: unlock.subset?) if floats
-        return re_resolved(dep, prior, reason: "declaration changed") unless ask && declaration_unchanged?(prior, ask)
+        return re_resolved(dep, prior, reason: "declaration changed") unless ask && match.answers?(prior, ask)
         return Decision.new(pin: carried(dep, prior), kept: true) if prior.source
 
         re_resolved(dep, prior, reason: "the lock records no source for #{prior.version}, so it cannot be kept")
@@ -231,6 +211,7 @@ module Dev
       # @param prior [Dependency, nil] the lock's pin of the same identity
       # @param floats [Boolean] whether the author asked for it to float
       # @param unlock [UnlockSet]
+      # @param match [PinMatch]
       # @return [Decision]
       # @raise [StandardError] the repository's failure, when the pin cannot be carried
       sig do
@@ -239,10 +220,11 @@ module Dev
           prior: T.nilable(Dependency),
           floats: T::Boolean,
           unlock: UnlockSet,
+          match: PinMatch,
         ).returns(Decision)
       end
-      def decide_unresolved(unresolved, prior, floats:, unlock:)
-        carried = unlock.subset? && prior && !floats && declaration_unchanged?(prior, unresolved.declaration)
+      def decide_unresolved(unresolved, prior, floats:, unlock:, match:)
+        carried = unlock.subset? && prior && !floats && match.answers?(prior, unresolved.declaration)
         raise unresolved.error unless carried
 
         Decision.new(pin: prior, unreachable: unresolved.error)
@@ -301,74 +283,6 @@ module Dev
         )
       end
 
-      # Whether the declaration still asks what the lock's pin answered:
-      # same group, same scope (host, env), the same declared source, and
-      # an ask the locked version still satisfies — the declaration's
-      # revision, or its requirement under the integration's scheme.
-      #
-      # @param prior [Dependency] the lock's pin
-      # @param ask [ScopedDeclaration] the declaration
-      # @return [Boolean]
-      sig { params(prior: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
-      def declaration_unchanged?(prior, ask)
-        [
-          prior.group == ask.scope.group,
-          scope_of(prior) == ask.scope.to_metadata,
-          resolved_from?(prior, ask),
-          still_asked?(prior, ask),
-        ].all?
-      end
-
-      # Whether the lock's pin was resolved from the source the declaration
-      # names, read from the metadata the pin's channel records it under.
-      # An image pin records its floor and resolved its tag, so the two
-      # together are the declared reference; a channel with no declared
-      # source has nothing to compare, and the name's agreement is the
-      # identity's.
-      #
-      # @param prior [Dependency] the lock's pin
-      # @param ask [ScopedDeclaration] the declaration
-      # @return [Boolean]
-      sig { params(prior: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
-      def resolved_from?(prior, ask)
-        key = DECLARED_SOURCE_KEYS[prior.integration]
-        return true if key.nil?
-
-        declared = prior.metadata[key]
-        declared = "#{declared}:#{prior.version}" if prior.integration == IMAGE_INTEGRATION
-        declared == ask.source
-      end
-
-      # Whether the locked version is what the declaration asks for: the
-      # revision it addresses, or a version its requirement admits.
-      #
-      # @param prior [Dependency] the lock's pin
-      # @param ask [ScopedDeclaration] the declaration
-      # @return [Boolean]
-      sig { params(prior: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
-      def still_asked?(prior, ask)
-        revision = ask.revision
-        return prior.version == revision if revision
-
-        satisfies?(ask, prior)
-      end
-
-      # @param ask [ScopedDeclaration]
-      # @param prior [Dependency] the lock's pin, read as a version of the universe
-      # @return [Boolean] whether the locked version satisfies the ask
-      sig { params(ask: ScopedDeclaration, prior: Dependency).returns(T::Boolean) }
-      def satisfies?(ask, prior)
-        locked = prior.version
-        return false if locked.nil?
-
-        scheme = @schemes[ask.integration]
-        return ask.requirement.any? if scheme.nil?
-
-        scheme.satisfies?(PackageVersion.new(version: locked, metadata: prior.metadata), ask.requirement)
-      rescue VersionScheme::InvalidVersionError
-        false
-      end
-
       # Everything the lock says about a pin but where it came from and
       # who needs it.
       #
@@ -377,13 +291,6 @@ module Dev
       sig { params(dep: Dependency).returns(T::Array[T.untyped]) }
       def facts(dep)
         [dep.version, dep.hash, dep.group, dep.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY)]
-      end
-
-      # @param dep [Dependency]
-      # @return [Hash{String => String}] the pin's install scoping (host, env)
-      sig { params(dep: Dependency).returns(T::Hash[String, T.untyped]) }
-      def scope_of(dep)
-        dep.metadata.slice("host", "env")
       end
 
       # @param dep [Dependency]
