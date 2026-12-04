@@ -217,8 +217,8 @@ platform builds carries a `platforms:` block with every published target
 (brew bottle tags, ficsit targets). A pin also carries its `source`: the
 fully qualified reference its service installs exactly this version from
 (a commit, a digest, `tap@commit`, `name==version`), which is what lets
-`dev deps update <name>` keep it. The same `dev deps update` on a Mac and
-a Linux box writes the same bytes.
+a host converge to the pin rather than to its own index. The same `dev
+deps update` on a Mac and a Linux box writes the same bytes.
 
 An `image` pin carries the floor's tag and digest, the platform, the sorted
 `apt` set, `target_platforms` when declared, and the generated Dockerfile's
@@ -239,30 +239,33 @@ Resolves `dependencies.rb` and writes `deps.lock`. Bare, it is `bundle
 lock --update`: after `brew update`, every pin moves to the newest version
 its declaration admits, so the lock is today's for every channel at once.
 Naming declarations is `bundle update <gem>`: the named declarations and
-what they pull in re-resolve, and every other pin is copied from the lock —
-provided its declaration still asks the same thing (group, scope, tap or
-floor, constraint) and the lock records a `source` for it.
+what their integrations need re-resolve, and every other pin stays as the
+lock has it — whatever its declaration now says. A pin whose declaration
+changed and was not named is not moved; `dev deps check` and every
+command's guard report it as no longer answering `dependencies.rb` until
+it is named or the bare verb runs. A name `dependencies.rb` does not
+declare is refused, naming the declarations it has. A pin no declaration
+asks for any more is dropped by either verb.
 
-A pin's `source` is the fully qualified reference its service gave it: a
-git or gh commit, an image digest, `name==version` for pip, `tap@commit`
-for brew. A pin without one cannot be kept — nothing could install exactly
-it again — so `update <name>` re-resolves it and says so once; from then on
-the lock has its source. A steam pin never has one (SteamCMD installs a
-branch tip and publishes no way to install a past build), so `dev deps
-check` names it as re-resolved on every update.
+A pin that re-resolves to the version, hash and facts the lock already
+has keeps the lock's `source` and `tap_commit`, so an update that moves
+nothing changes no line. A steam pin never has a `source` (SteamCMD
+installs a branch tip and publishes no way to install a past build), so
+`dev deps check` names it as re-resolved on every update.
 
-The output names every pin that moved; under `update <name>` each move
-beyond the names given carries its cause (`declaration changed`, or that
-the lock records no source for the old pin). A move on a channel that
-keeps series heads says which rule chose the version — `series head v1 →
-1.3.0` (the version as the repo's tags spell it), or `greatest
+The output names every pin added, moved or dropped, and a named
+declaration whose pin is already what its rule chooses as `unchanged` —
+silence would read as ignored. A move on a channel
+that keeps series heads says which rule chose the version — `series head
+v1 → 1.3.0` (the version as the repo's tags spell it), or `greatest
 satisfying` where the ask stopped short of the heads — and which releases
 the heads passed over ([Series heads](#series-heads)); on a channel with
-no heads there is one rule and nothing to say. It
-also warns per brew formula the image build would compile from source
-because its tap ships no `x86_64_linux` bottle. When `brew update` fails
-(offline, a prefix this user cannot write) the update warns and resolves
-against the index brew has.
+no heads there is one rule and nothing to say. It also warns per brew
+formula the image build would compile from source because its tap ships
+no `x86_64_linux` bottle. When `brew update` fails (offline, a prefix this
+user cannot write) the update warns and resolves against the index brew
+has. A repository that cannot answer (a registry refusing this host's
+token, a network down) fails the update and leaves `deps.lock` as it was.
 
 ### Series heads
 
