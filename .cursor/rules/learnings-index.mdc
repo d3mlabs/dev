@@ -114,8 +114,9 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
 - [architecture/one-release-alias] Renaming anything a project reads
  from dev (a `DEV_*` key a script reads, a dev.yml key, a flag) keeps the
  old name one release as a warning alias reported through the port that
- owns it; a path dev wrote in the store is not aliased — the docs name it
- for `rm -rf`, gc reclaims only what it placed.
+ owns it, on every surface the name is spelled (lock, manifest, flag)
+ through one resolver; a path dev wrote in the store is not aliased — the
+ docs name it for `rm -rf`, gc reclaims only what it placed.
  → .cursor/skills/learnings/one-release-alias/
 - [architecture/tree-key-segment-walks-the-store] When a tree's placement
  gains a segment between base and version (a `TreeKey#platform` for a pin

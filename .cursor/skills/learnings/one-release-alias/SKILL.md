@@ -35,5 +35,13 @@ branch in the verb; detection of a script's read is static over the
 declaration and the file it names (`Lifecycle::ScriptSource`) — a child's
 env reads are not observable, and a one-release courtesy earns no tracer.
 
-learned-from: dev#678 (`DEV_INSTALL` → `DEV_STAGE`), after dev#657's `--ai-flow` / `ai-orchestrator` aliases and dev#692's `build:`/`package:` aliases — three renames of a read contract in one week, each shipped the same way; ADR-0009's "a tree at the old path is reclaimed by hand" is the store half.
-date: 2026-11-24
+A name spelled on several surfaces is aliased on each through one
+resolver of the type that owns it: the root group `app` → `project` is
+spelled in the lock, the manifest (`group :app do`) and the flag line
+(`--except app`), and `Scope.group_named` reads all three — on the lock
+alone, `--except app` would match nothing. Enumerate the spellings first.
+A rename staged with per-adopter sub-issues and a gated drop (dev#778)
+aliases silently; the drop is a refusal naming the fix, the gate the warning.
+
+learned-from: dev#678 (`DEV_INSTALL` → `DEV_STAGE`), after dev#657's `--ai-flow` / `ai-orchestrator` aliases and dev#692's `build:`/`package:` aliases — three renames of a read contract in one week, each shipped the same way; ADR-0009's "a tree at the old path is reclaimed by hand" is the store half; dev#786 (root group `app` → `project`) for the several-surfaces rule.
+date: 2026-12-04
