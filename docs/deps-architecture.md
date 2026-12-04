@@ -12,13 +12,14 @@ two roles.
 
 | Concept | Class | What it is |
 | --- | --- | --- |
-| Identity | `PackageId` | Which package: `integration` + `name`, plus `source` for source-addressed deps (a git URL, an `owner/repo` slug, a tap, a Steam app id). Value object, works as a Hash key. Version is deliberately not identity: two versions of one package are related candidates in one universe, never two packages — keeping selection (semver, ranges) possible over them. If a legitimate same-package-twice case ever appears, the fix is per-context resolution in the solver, not versioned identity. |
+| Identity | `PackageId` | Which package: `integration` + `name`, and nothing else. A value, the key everything pairs on — the lock nests pins under it, a merge replaces by it, drift pairs a declaration with its pin by it, the Resolver resolves each identity once and refuses disagreeing asks for one. Both sides answer it: `ScopedDeclaration#id`, `Dependency#id`. Version is deliberately not identity: two versions of one package are related candidates in one universe, never two packages — keeping selection (semver, ranges) possible over them. |
+| Address | `PackageAddress` | Where a package is read from: its `PackageId` at the `source` coordinate the declaration names, where the channel has one (a tap, a git URL or `owner/repo` slug, an image floor, a Steam app on its branch); registry-backed channels have none. What crosses the repository seam — `find(address)`, and `address_of(pin)` reading it back from a pin `find` minted. The coordinate is not identity: one package declared at two coordinates is a conflict the Resolver refuses, never two packages. |
 | Universe | `Package` → `PackageVersion` | What exists: every version a repository reports, each carrying facts — `platforms`, `digest`, `artifacts` (the published bytes per platform — fetched by dev, or by the tool with dev recording them), `declarations` (its declared-deps claim), and `metadata` (ecosystem facts) — and the package's `heads` (`SeriesHead`: per series, the version the store's pointer names) where the store keeps pointers. Facts are unconditional: nothing in a universe depends on who asked. |
 | Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `source` coordinate + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
 | Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`platform`, `post_install`, `materialization` — install instructions like asset globs, build recipes, artifact targets). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. |
-| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package (the pin's repository's `id_of` against the declaration's `PackageId`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group, host and env it was minted under). |
+| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
 published digest), `Scope` (the walk-inherited context, projected onto
@@ -34,7 +35,7 @@ flowchart LR
     Scoped["ScopedDeclaration"] --> ScopeObj["Scope<br/>group, host, env"]
   end
   subgraph universe [Universe]
-    PackageId --> Package --> PackageVersion
+    PackageId --> PackageAddress --> Package --> PackageVersion
     PackageVersion --> Artifact
     PackageVersion -->|"#declarations"| DeclADT["Declarations<br/>Resolved | ToolOwned"]
   end
@@ -51,7 +52,7 @@ flowchart LR
 
 | Layer | Class(es) | The one question it answers | Never does |
 | --- | --- | --- | --- |
-| Repository | `Repository#find(id) -> Package`, `Repository#at(id, revision) -> PackageVersion`, `Repository#id_of(pin) -> PackageId` | "What published versions of this package exist, and what are their facts?" (`find`) / "Lift this address into a version" (`at`) / "Which package was this pin minted for?" (`id_of`, the inverse of `find`, read back from what `find` stamped — a tap, a repo, a floor at its tag, an app on its branch) | Evaluate requirements; choose among candidates; see install instructions |
+| Repository | `Repository#find(address) -> Package`, `Repository#at(address, revision) -> PackageVersion`, `Repository#address_of(pin) -> PackageAddress` | "What published versions of this package exist, and what are their facts?" (`find`) / "Lift this address into a version" (`at`) / "Where was this pin read from?" (`address_of`, the inverse of `find`, read back from what `find` stamped — a tap, a repo, a floor at its tag, an app on its branch) | Evaluate requirements; choose among candidates; see install instructions |
 | Scheme | `VersionScheme#supports?/#satisfies?/#sort/#refusal` | "Which forms of the requirement language can this channel evaluate, does this version satisfy this requirement, and how do versions order?" | Talk to the network; know about declarations |
 | Locker | `Locker#lock(declarations, floating:, lockfile:)` | "Given this whole declaration set, make the ecosystem tool solve it, moving the floating names and reading the interpreter from the lock" | Read the result (that's the repository's find) |
 | Resolver | `Resolver#resolve(declarations) -> [Dependency]` | "Which version do we pin, and what transitives follow?" | Fetch bytes; know how an ecosystem orders versions |
@@ -143,8 +144,8 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      directly — no universe query, no scheme, no selection (the author
      foreran resolution); integrations without a continuous space refuse
      loudly (`NoAddressableSpaceError`);
-   - otherwise builds the `PackageId` (the declaration's `source` rides
-     the id) and calls `find(id)` — identity in, universe out; nothing
+   - otherwise asks `find(address)` with the declaration's `PackageAddress`
+     (its `PackageId` at the declared `source`) — address in, universe out; nothing
      version-shaped crosses this seam. This is the walk's one I/O; the
      repository's failure (a registry refusing the host's token, a
      network down, no such package) propagates, and the lock on disk is
@@ -268,13 +269,13 @@ sequenceDiagram
     Note over res: reject disagreeing requirements per (integration, name) - ConflictingDeclarationError
     loop until queue empty (declared + transitive + needs)
         alt declaration carries a revision (continuous space)
-            res->>rep: at(PackageId, revision)
+            res->>rep: at(PackageAddress, revision)
             Note over rep: pure lift, no I/O — the address is trusted now, verified at install
             rep-->>res: PackageVersion
             Note over res: no scheme, no selection — mint the pin directly
         else requirement over the published universe (discrete space)
             res->>sch: supports?(requirement) — refuse an unsupported form before any I/O
-            res->>rep: find(PackageId)
+            res->>rep: find(PackageAddress)
             rep->>backing: query universe (registry API / Gemfile.lock / ls-remote / GraphQL)
             backing-->>rep: raw versions, platforms, declared deps, digests
             Note over rep: translate upstream requirements into dev's language, stamp its integration, state its Declarations claim (Resolved | ToolOwned)

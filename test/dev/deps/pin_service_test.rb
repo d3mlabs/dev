@@ -34,7 +34,7 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     )
   end
 
-  # The repositories answer a pin's identity (Repository#id_of); the schemes
+  # The repositories answer a pin's address (Repository#address_of); the schemes
   # answer whether its version is still asked for.
   def match
     Dev::Deps::PinService.new(
@@ -64,7 +64,7 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Given "a pin as its repository minted it"
     locked = pin("thing", integration:, group: :app, version:, source: nil, metadata:)
 
-    Expect "the repository reads the identity back from the pin (Repository#id_of); the declaration names it or another"
+    Expect "the repository reads the address back from the pin (Repository#address_of); the declaration names it or another"
     match.satisfies?(locked, declared("thing", integration:, group: :app, source: same, requirement:))
     match.satisfies?(locked, declared("thing", integration:, group: :app, source: other, requirement:)) == false
 

@@ -3,6 +3,8 @@
 
 require "sorbet-runtime"
 require_relative "declaration"
+require_relative "package_address"
+require_relative "package_id"
 require_relative "requirement"
 require_relative "scope"
 require_relative "../value_equality"
@@ -113,6 +115,24 @@ module Dev
       sig { returns(T::Hash[String, T.untyped]) }
       def options
         declaration.options
+      end
+
+      # The package declared: its identity in its integration's universe.
+      #
+      # @return [PackageId]
+      sig { returns(PackageId) }
+      def id
+        PackageId.new(integration:, name:)
+      end
+
+      # Where the package is read from: its identity at the source
+      # coordinate the declaration names — what the Resolver asks the
+      # repository for.
+      #
+      # @return [PackageAddress]
+      sig { returns(PackageAddress) }
+      def address
+        PackageAddress.new(integration:, name:, source:)
       end
 
       # @return [String, nil] the ask's source coordinate (delegated)

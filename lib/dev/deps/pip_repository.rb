@@ -6,7 +6,7 @@ require "net/http"
 require "uri"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -48,11 +48,11 @@ module Dev
       # the lock already carries installs by its `name==version` source
       # regardless, as pip allows.
       #
-      # @param id [PackageId] name is the PyPI project name
+      # @param id [PackageAddress] name is the PyPI project name
       # @return [Package]
       # @raise [ProjectNotFoundError] if PyPI has no such project
       # @raise [ApiError] if the API request fails otherwise
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         releases = project_json(id.name)["releases"] || {}
         versions = releases.filter_map do |version, files|

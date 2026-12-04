@@ -8,7 +8,7 @@ require "uri"
 require_relative "../gh_auth"
 require_relative "../http_client"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -112,10 +112,10 @@ module Dev
         @http = http
       end
 
-      # @param id [PackageId] its source is the floor reference
+      # @param id [PackageAddress] its source is the floor reference
       # @return [Package] the tag as one version: digest, `from`, `platforms`
       # @raise [ReferenceError, PackageNotFoundError, AccessDeniedError, RegistryError]
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         ref = parse(id.source)
         manifest, bearer = fetch_manifest(ref)
@@ -137,10 +137,10 @@ module Dev
       end
 
       # @param pin [Dependency] an image pin: its floor in `from`, the tag as its version
-      # @return [PackageId] the floor reference the declaration named
-      sig { override.params(pin: Dependency).returns(PackageId) }
-      def id_of(pin)
-        PackageId.new(integration: pin.integration, name: pin.name, source: "#{pin.metadata["from"]}:#{pin.version}")
+      # @return [PackageAddress] the floor reference the declaration named
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        PackageAddress.new(integration: pin.integration, name: pin.name, source: "#{pin.metadata["from"]}:#{pin.version}")
       end
 
       private

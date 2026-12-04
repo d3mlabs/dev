@@ -3,7 +3,7 @@
 
 require_relative "dependency"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 
 module Dev
@@ -47,20 +47,20 @@ module Dev
       # Identity in, universe out — nothing else crosses this seam. The
       # declaration's requirement never reaches a repository (evaluation
       # is VersionScheme's job, choosing is the Resolver's), source
-      # coordinates ride PackageId#source, and install instructions
+      # coordinates ride PackageAddress#source, and install instructions
       # (ScopedDeclaration#materialization) are merged into the pin by the
       # Resolver. This is the I/O operation: for degenerate universes (url,
       # cask) the query is the observation itself.
       #
-      # @param id [PackageId] the package's identity
+      # @param id [PackageAddress] the package's identity
       # @return [Package] the available versions and their facts
       # @raise [PackageNotFoundError] if the universe has no such package
-      sig { params(id: PackageId).returns(Package) }
+      sig { params(id: PackageAddress).returns(Package) }
       def find(id)
         raise NotImplementedError, "#{self.class}#find must be implemented"
       end
 
-      # The identity a pin of this universe was resolved for: the inverse of
+      # The address a pin of this universe was resolved at: the inverse of
       # find, read back from what find stamped on the version. A universe
       # addressed by name alone — the base — has no source coordinate; a
       # repository whose declarations name one (a tap, a repo, a floor, an
@@ -68,10 +68,10 @@ module Dev
       # disagree on where the coordinate lives in the pin.
       #
       # @param pin [Dependency] a pin this repository's find minted
-      # @return [PackageId] the identity find was asked for
-      sig { overridable.params(pin: Dependency).returns(PackageId) }
-      def id_of(pin)
-        PackageId.new(integration: pin.integration, name: pin.name)
+      # @return [PackageAddress] the address find was asked for
+      sig { overridable.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        PackageAddress.new(integration: pin.integration, name: pin.name)
       end
 
       # Lift an addressable revision into a version — the continuous-space
@@ -89,11 +89,11 @@ module Dev
       # continuous space at all (git commit SHAs, exact Xcode versions); the
       # base refuses, and the Resolver lets that refusal propagate.
       #
-      # @param id [PackageId] the package's identity
+      # @param id [PackageAddress] the package's identity
       # @param revision [String] address in the ecosystem's canonical spelling
       # @return [PackageVersion] the lifted version and its facts
       # @raise [NoAddressableSpaceError] unless the integration overrides
-      sig { params(id: PackageId, revision: String).returns(PackageVersion) }
+      sig { params(id: PackageAddress, revision: String).returns(PackageVersion) }
       def at(id, revision)
         raise NoAddressableSpaceError,
           "#{self.class} has no addressable space: #{id.name} cannot be pinned at #{revision.inspect}"

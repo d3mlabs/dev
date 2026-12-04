@@ -24,7 +24,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: auth, http: http)
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "snappy-linux", source: FLOOR))
 
     Then "the tag is the version, the manifest digest the integrity hash, the platform read off the config"
     _ * auth.token >> "gho_secret"
@@ -58,7 +58,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     }.to_json
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(200, { "docker-content-digest" => "sha256:#{"b" * 64}" }, index)
@@ -73,7 +73,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     body = single_manifest
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(200, {}, body)
@@ -87,7 +87,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(404, {}, '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
@@ -100,7 +100,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(503, {}, "upstream unavailable\n")
@@ -117,7 +117,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: FLOOR))
 
     Then
     _ * auth.token >> "t"
@@ -134,7 +134,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http_client)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: source))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", source: source))
 
     Then
     raises Dev::Deps::OciRepository::ReferenceError
@@ -169,9 +169,9 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     }.to_json
   end
 
-  test "id_of reads the floor find stamped back into the identity, at the tag the pin resolved" do
+  test "address_of reads the floor find stamped back into the address, at the tag the pin resolved" do
     Expect
-    Dev::Deps::OciRepository.new.id_of(Dev::Deps::Dependency.new(name: "ue", integration: :image, group: :app, version: "5.8-3", hash: nil, metadata: { "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platforms" => ["linux/amd64"] })) ==
-      Dev::Deps::PackageId.new(integration: :image, name: "ue", source: "ghcr.io/d3mlabs/unreal-engine-build-base:5.8-3")
+    Dev::Deps::OciRepository.new.address_of(Dev::Deps::Dependency.new(name: "ue", integration: :image, group: :app, version: "5.8-3", hash: nil, metadata: { "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platforms" => ["linux/amd64"] })) ==
+      Dev::Deps::PackageAddress.new(integration: :image, name: "ue", source: "ghcr.io/d3mlabs/unreal-engine-build-base:5.8-3")
   end
 end

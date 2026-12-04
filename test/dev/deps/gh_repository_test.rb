@@ -36,7 +36,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
   }.freeze
 
   def prebuilt_id
-    Dev::Deps::PackageId.new(integration: :gh, name: "UnrealEngine", source: SLUG)
+    Dev::Deps::PackageAddress.new(integration: :gh, name: "UnrealEngine", source: SLUG)
   end
 
   def tag_json(name, sha)
@@ -377,7 +377,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     sha = "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
 
     When "lifting"
-    version = repo.at(Dev::Deps::PackageId.new(integration: :gh, name: "json", source: "nlohmann/json"), sha)
+    version = repo.at(Dev::Deps::PackageAddress.new(integration: :gh, name: "json", source: "nlohmann/json"), sha)
 
     Then "the address is trusted at resolve; no release facts, existence surfaces at fetch"
     0 * Open3.capture3
@@ -399,9 +399,9 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     raises Dev::Deps::GhRepository::GhMissingError
   end
 
-  test "id_of reads the repo find stamped back into the identity" do
+  test "address_of reads the repo find stamped back into the address" do
     Expect
-    Dev::Deps::GhRepository.new.id_of(Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :app, version: "5.3.2-css", hash: nil, metadata: { "repo" => SLUG })) ==
-      Dev::Deps::PackageId.new(integration: :gh, name: "UnrealEngine", source: SLUG)
+    Dev::Deps::GhRepository.new.address_of(Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :app, version: "5.3.2-css", hash: nil, metadata: { "repo" => SLUG })) ==
+      Dev::Deps::PackageAddress.new(integration: :gh, name: "UnrealEngine", source: SLUG)
   end
 end

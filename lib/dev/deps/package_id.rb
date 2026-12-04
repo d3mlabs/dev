@@ -1,27 +1,24 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "sorbet-runtime"
 require_relative "../value_equality"
 
 module Dev
   module Deps
-    # Identity of a package within its integration's universe: requirement-free
-    # and version-free.
+    # The identity of a package in dev's domain: which integration's
+    # universe it lives in, and its name there. Nothing else — not where
+    # the universe is read from (PackageAddress#source), not a version.
     #
-    # This is the "which package are we talking about" half of the domain,
-    # separated from "which versions exist" (Package), "what does the project
-    # want" (ScopedDeclaration) and "what did we choose" (Dependency). It
-    # is the Resolver's resolved-set key, which is why identity includes the
-    # integration: two ecosystems can each publish a package named "ffi", and
-    # keying on the bare name would silently collapse them. The lockfile
-    # carries the same identity to disk by nesting entries under their
-    # integration (Lockfile).
+    # It is the key everything pairs on: the lock nests pins under it
+    # (`integration:` → `name:`), a merge replaces a pin by it, drift pairs
+    # a declaration with its pin by it, the Resolver resolves each identity
+    # once and refuses disagreeing asks for one (ConflictingDeclarationError).
+    # The integration is part of it because two ecosystems can each publish
+    # an "ffi", and keying on the bare name would silently collapse them.
     #
-    # A plain value class rather than Data.define: `source` carries a default,
-    # and Data.define with a keyword-args initialize override is rejected by
-    # Sorbet at `typed: strict` (error 4010).
-    #
-    # See docs/deps-architecture.md for the four-type ontology this belongs to.
+    # Declarations and pins both answer `id` (ScopedDeclaration#id,
+    # Dependency#id); the same value from either side is the same package.
     class PackageId
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -34,34 +31,25 @@ module Dev
       sig { returns(String) }
       attr_reader :name
 
-      # @return [String, nil] source coordinates for source-based packages
-      sig { returns(T.nilable(String)) }
-      attr_reader :source
-
       # @param integration [Symbol] :bundler, :ficsit, :cmake, …
       # @param name [String] the package's name within that integration
-      # @param source [String, nil] source coordinates for source-based
-      #   packages (a git repo URL); nil for registry-backed types, where the
-      #   name alone identifies the package
-      sig { params(integration: Symbol, name: String, source: T.nilable(String)).void }
-      def initialize(integration:, name:, source: nil)
+      sig { params(integration: Symbol, name: String).void }
+      def initialize(integration:, name:)
         @integration = integration
         @name = name
-        @source = source
         freeze
       end
 
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [integration, name, source]
+        [integration, name]
       end
 
-      # @return [String] "integration/name", with the source appended when the
-      #   package is source-based
+      # @return [String] "integration/name"
       sig { returns(String) }
       def to_s
-        source ? "#{integration}/#{name} (#{source})" : "#{integration}/#{name}"
+        "#{integration}/#{name}"
       end
     end
   end

@@ -14,7 +14,7 @@ require "dev/lifecycle/track"
 require "dev/lifecycle/unpacker"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 require_relative "steam_app_build"
@@ -118,12 +118,12 @@ module Dev
       # buildid is an observation of the tip, not a reference SteamCMD
       # installs by.
       #
-      # @param id [PackageId] source is the SteamBranch coordinate, `<app>/<branch>`
+      # @param id [PackageAddress] source is the SteamBranch coordinate, `<app>/<branch>`
       # @return [Package] the branch tip
       # @raise [BranchNotFoundError] if the app publishes no such branch,
       #   naming the branches it does
       # @raise [SteamCmd::SteamCmdError] if querying the app fails
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         coordinate = SteamBranch.parse(T.must(id.source))
         tips = @steam_cmd.resolve_branches(app: coordinate.app)
@@ -146,11 +146,11 @@ module Dev
       end
 
       # @param pin [Dependency] a steam pin: its app and branch in metadata
-      # @return [PackageId] the SteamBranch coordinate the declaration named
-      sig { override.params(pin: Dependency).returns(PackageId) }
-      def id_of(pin)
+      # @return [PackageAddress] the SteamBranch coordinate the declaration named
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
         coordinate = SteamBranch.new(app: pin.metadata.fetch("app").to_s, branch: pin.metadata.fetch("branch").to_s)
-        PackageId.new(integration: pin.integration, name: pin.name, source: coordinate.to_s)
+        PackageAddress.new(integration: pin.integration, name: pin.name, source: coordinate.to_s)
       end
 
       # Upload the shipments as one Steam build: one depot per archive, the

@@ -37,7 +37,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   end
 
   def find(client, mod_reference)
-    Dev::Deps::FicsitRepository.new(client:).find(Dev::Deps::PackageId.new(integration: :ficsit, name: mod_reference))
+    Dev::Deps::FicsitRepository.new(client:).find(Dev::Deps::PackageAddress.new(integration: :ficsit, name: mod_reference))
   end
 
   def mod(versions, id: "abc123", mod_reference: "SML")

@@ -4,6 +4,7 @@
 require "stringio"
 require_relative "dependency"
 require_relative "lockfile"
+require_relative "package_id"
 require_relative "artifact_store"
 require_relative "ficsit_integration"
 require_relative "xcode_integration"
@@ -167,7 +168,7 @@ module Dev
       # @return [Dependency]
       sig { params(integration: Symbol, name: String).returns(Dependency) }
       def find_dep(integration, name)
-        dep = @lockfile.pin(integration, name)
+        dep = @lockfile.pin(PackageId.new(integration:, name:))
         raise NotLockedError, "#{name} (#{integration}) is not in the lockfile — run dev deps update" unless dep
 
         dep

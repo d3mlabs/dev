@@ -11,7 +11,7 @@ class Dev::Deps::XcodeRepositoryTest < Minitest::Test
     repo = Dev::Deps::XcodeRepository.new
 
     When "lifting"
-    version = repo.at(Dev::Deps::PackageId.new(integration: :xcode, name: "xcode"), "26.1.1")
+    version = repo.at(Dev::Deps::PackageAddress.new(integration: :xcode, name: "xcode"), "26.1.1")
 
     Then "the version is the address; Apple ships the whole toolchain"
     version.version == "26.1.1"
@@ -25,7 +25,7 @@ class Dev::Deps::XcodeRepositoryTest < Minitest::Test
     repo = Dev::Deps::XcodeRepository.new
 
     When "finding"
-    repo.find(Dev::Deps::PackageId.new(integration: :xcode, name: "xcode"))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :xcode, name: "xcode"))
 
     Then
     raises Dev::Deps::XcodeRepository::NoEnumerableUniverseError

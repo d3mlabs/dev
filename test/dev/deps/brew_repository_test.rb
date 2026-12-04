@@ -90,7 +90,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding the package"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "cmake"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake"))
 
     Then "one version, publishing its one bottle as a platform with its artifact — no writer-side hash"
     _ * Open3.capture3(*brew_info_argv("cmake")) >> brew_json([formula_json("cmake", stable: "3.31.4", sha: "abc123def456")])
@@ -111,7 +111,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "tool"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "tool"))
 
     Then "nothing published means nothing recorded; the image build compiles it"
     _ * Open3.capture3(*brew_info_argv("tool")) >> brew_json([formula_json("tool", stable: "2.0.0")])
@@ -126,7 +126,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "llvm"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "llvm"))
 
     Then "one version per spec; the bare spec sits last as the unconstrained pick"
     _ * Open3.capture3(*brew_info_argv("llvm")) >>
@@ -146,7 +146,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "tool"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "tool"))
 
     Then "no stable version means not a version"
     _ * Open3.capture3(*brew_info_argv("tool")) >> brew_json([formula_json("tool", stable: "2.0.0", versioned: ["tool@head"])])
@@ -160,7 +160,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
     )
 
     Then
@@ -177,7 +177,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding the bare name with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :ruby, name: "ruby", source: "d3mlabs/d3mlabs"),
+      Dev::Deps::PackageAddress.new(integration: :ruby, name: "ruby", source: "d3mlabs/d3mlabs"),
     )
 
     Then "brew info reports an empty family for a tap formula, so the tap's list is the universe: every ruby@ file, nothing else"
@@ -202,7 +202,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :brew, name: "tool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "tool", source: "someorg/sometap"),
     )
 
     Then
@@ -222,7 +222,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"),
     )
 
     Then "the tap was registered and resolution succeeded on retry"
@@ -240,7 +240,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "mytool", source: "someorg/sometap"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"))
 
     Then "the error names the tap and the family it looked for"
     _ * Open3.capture3(*tap_info_argv("someorg/sometap")) >> tap_info("someorg/sometap", ["othertool"])
@@ -257,7 +257,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :brew, name: "wwise-cli", source: "d3mlabs/d3mlabs"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "wwise-cli", source: "d3mlabs/d3mlabs"),
     )
 
     Then "the commit rides the version as a fact the image build pins the tap to"
@@ -273,7 +273,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "cmake"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake"))
 
     Then
     _ * Open3.capture3(*brew_info_argv("cmake")) >>
@@ -343,7 +343,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageId.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
     )
 
     Then "every bottle is a platform, in a stable order; format is bottle only when the image platform has one"
@@ -366,7 +366,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "cmake"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake"))
 
     Then "the API's bottle list is the version's platforms and artifacts, and decides the format — this machine's bottle is not special"
     _ * Open3.capture3(*brew_info_argv("cmake")) >>
@@ -386,7 +386,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "cmake"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake"))
 
     Then "the formula's JSON document is what gets fetched"
     _ * Open3.capture3(*brew_info_argv("cmake")) >>
@@ -400,7 +400,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "cmake"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake"))
 
     Then
     _ * Open3.capture3(*brew_info_argv("cmake")) >> brew_json([formula_json("cmake", stable: "4.4.3", tap: "homebrew/core")])
@@ -415,7 +415,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding the package"
-    repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "nonexistent"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "nonexistent"))
 
     Then
     _ * Open3.capture3(*brew_info_argv("nonexistent")) >> ["", "Error: No available formula", exit_status(1)]
@@ -429,7 +429,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding with the tap on the id"
-    repository.find(Dev::Deps::PackageId.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"))
 
     Then "tap and info carry the env (tap-info above answers only under it): brew's implicit auto-update takes a lock under the prefix owner's var/homebrew/locks"
     1 * Open3.capture3(*tap_info_argv("xcodesorg/made")) >> tap_info("xcodesorg/made", ["xcodes"])
@@ -440,11 +440,11 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
       [JSON.generate([formula_json("xcodes", stable: "1.6.2")]), "", exit_status(0)]
   end
 
-  test "id_of reads the tap find stamped back into the identity: a formula of a tap, and one of core" do
+  test "address_of reads the tap find stamped back into the address: a formula of a tap, and one of core" do
     Expect
-    Dev::Deps::BrewRepository.new.id_of(Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :app, version: "1.6.2", hash: nil, metadata: { "tap" => "xcodesorg/made", "format" => "source" })) ==
-      Dev::Deps::PackageId.new(integration: :brew, name: "xcodes", source: "xcodesorg/made")
-    Dev::Deps::BrewRepository.new.id_of(Dev::Deps::Dependency.new(name: "ruby@4.0", integration: :ruby, group: :app, version: "4.0.9", hash: nil, metadata: { "version_suffix" => "4.0" })) ==
-      Dev::Deps::PackageId.new(integration: :ruby, name: "ruby@4.0")
+    Dev::Deps::BrewRepository.new.address_of(Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :app, version: "1.6.2", hash: nil, metadata: { "tap" => "xcodesorg/made", "format" => "source" })) ==
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made")
+    Dev::Deps::BrewRepository.new.address_of(Dev::Deps::Dependency.new(name: "ruby@4.0", integration: :ruby, group: :app, version: "4.0.9", hash: nil, metadata: { "version_suffix" => "4.0" })) ==
+      Dev::Deps::PackageAddress.new(integration: :ruby, name: "ruby@4.0")
   end
 end

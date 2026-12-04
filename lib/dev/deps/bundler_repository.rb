@@ -4,7 +4,7 @@
 require "pathname"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -36,10 +36,10 @@ module Dev
 
       # Report a gem's locked pin from Gemfile.lock as a singleton universe.
       #
-      # @param id [PackageId] name is the gem name
+      # @param id [PackageAddress] name is the gem name
       # @return [Package] a singleton universe
       # @raise [MissingGemError] if the gem is absent from the parsed Gemfile.lock
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         pin = pins.fetch(id.name) do
           raise MissingGemError,

@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/dependency"
+require "dev/deps/package_id"
 require "dev/deps/scope"
 
 transform!(RSpock::AST::Transformation)
@@ -214,5 +215,13 @@ class Dev::Deps::DependencyTest < Minitest::Test
     Expect
     scoped.scope == Dev::Deps::Scope.new(group: :build, host: :darwin, env: "ci")
     bare.scope == Dev::Deps::Scope.new(group: :build)
+  end
+
+  test "id is the pin's identity in the lock: its integration and name" do
+    Given
+    dep = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
+
+    Expect
+    dep.id == Dev::Deps::PackageId.new(integration: :brew, name: "cmake")
   end
 end

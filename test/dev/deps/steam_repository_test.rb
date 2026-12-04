@@ -29,7 +29,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   end
 
   def id(branch: "public")
-    Dev::Deps::PackageId.new(integration: :steam, name: "SatisfactoryServer", source: "1690800/#{branch}")
+    Dev::Deps::PackageAddress.new(integration: :steam, name: "SatisfactoryServer", source: "1690800/#{branch}")
   end
 
   # A real zip of a one-file install, wrapped as the shipment deploy hands a publisher.
@@ -291,8 +291,8 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
     raises Dev::Deps::Repository::PackageNotFoundError
   end
 
-  test "id_of reads the app and branch find stamped back into the identity" do
+  test "address_of reads the app and branch find stamped back into the address" do
     Expect
-    Dev::Deps::SteamRepository.new.id_of(Dev::Deps::Dependency.new(name: "SatisfactoryServer", integration: :steam, group: :app, version: "27064768", hash: nil, metadata: { "app" => "1690800", "branch" => "experimental" })) == id(branch: "experimental")
+    Dev::Deps::SteamRepository.new.address_of(Dev::Deps::Dependency.new(name: "SatisfactoryServer", integration: :steam, group: :app, version: "27064768", hash: nil, metadata: { "app" => "1690800", "branch" => "experimental" })) == id(branch: "experimental")
   end
 end

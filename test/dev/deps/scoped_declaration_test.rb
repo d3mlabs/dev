@@ -3,6 +3,8 @@
 
 require "test_helper"
 require "dev/deps/declaration"
+require "dev/deps/package_address"
+require "dev/deps/package_id"
 require "dev/deps/requirement"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
@@ -146,5 +148,19 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     rescoped.post_install.equal?(hook)
     rescoped.materialization == { "target" => "Linux" }
     original.scope == Dev::Deps::Scope.new(group: :app)
+  end
+
+  test "id is the package declared; address is where its repository reads it — the id at the declared source" do
+    Given "a source-addressed declaration and a registry-backed one"
+    gh = Dev::Deps::ScopedDeclaration.new(declaration: Dev::Deps::Declaration.new(
+      name: "ai-flow", integration: :gh, requirement: Dev::Deps::Requirement::Any.new, source: "d3mlabs/ai-flow",
+    ))
+    pip = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "numpy", integration: :pip))
+
+    Expect
+    gh.id == Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow")
+    gh.address == Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", source: "d3mlabs/ai-flow")
+    pip.address == Dev::Deps::PackageAddress.new(integration: :pip, name: "numpy")
+    pip.address.id == pip.id
   end
 end

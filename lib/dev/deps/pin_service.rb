@@ -3,7 +3,6 @@
 
 require "sorbet-runtime"
 require_relative "dependency"
-require_relative "package_id"
 require_relative "package_version"
 require_relative "repository"
 require_relative "scoped_declaration"
@@ -17,10 +16,11 @@ module Dev
     # admits under the integration's scheme.
     #
     # Each comparison is asked of the value that owns it: the package is the
-    # pin's repository's reading of the pin (Repository#id_of, the inverse of
-    # the find that minted it) against the declaration's PackageId; the
-    # scope is Dependency#scope against the declaration's; the version is
-    # the scheme's. Nothing per channel lives here.
+    # pin's repository's reading of the pin (Repository#address_of, the
+    # inverse of the find that minted it) against the declaration's address
+    # — the same identity at the same coordinate; the scope is
+    # Dependency#scope against the declaration's; the version is the
+    # scheme's. Nothing per channel lives here.
     #
     # The one place a pin is read against a declaration: the install guard
     # asks it whether the lock still answers the manifest
@@ -47,9 +47,7 @@ module Dev
       sig { params(pin: Dependency, declaration: ScopedDeclaration).returns(T::Boolean) }
       def satisfies?(pin, declaration)
         [
-          @repositories.fetch(pin.integration).id_of(pin) == PackageId.new(
-            integration: declaration.integration, name: declaration.name, source: declaration.source,
-          ),
+          @repositories.fetch(pin.integration).address_of(pin) == declaration.address,
           pin.scope == declaration.scope,
           still_asked?(pin, declaration),
         ].all?

@@ -7,7 +7,7 @@ require "tempfile"
 require_relative "artifact"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -31,10 +31,10 @@ module Dev
 
       # Report a URL dependency's universe: the one artifact behind the URL.
       #
-      # @param id [PackageId] source is the download URL
+      # @param id [PackageAddress] source is the download URL
       # @return [Package] a singleton universe
       # @raise [DownloadError] if the download fails
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         url = T.must(id.source)
         path = download_to_tempfile(url, id.name)
@@ -60,10 +60,10 @@ module Dev
       end
 
       # @param pin [Dependency] a url pin
-      # @return [PackageId] the URL it was downloaded from
-      sig { override.params(pin: Dependency).returns(PackageId) }
-      def id_of(pin)
-        PackageId.new(integration: pin.integration, name: pin.name, source: pin.metadata["url"])
+      # @return [PackageAddress] the URL it was downloaded from
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["url"])
       end
 
       private

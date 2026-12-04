@@ -4,7 +4,7 @@
 require "open3"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -26,11 +26,11 @@ module Dev
       # and no edges (rock dependencies would require fetching each rockspec).
       # Requirement evaluation is RockScheme's; this reports every version.
       #
-      # @param id [PackageId] name is the rock name
+      # @param id [PackageAddress] name is the rock name
       # @return [Package]
       # @raise [SearchError] if luarocks search fails
       # @raise [RockNotFoundError] if the search yields no versions
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         versions = search_versions(id.name)
         raise RockNotFoundError, "no rock named #{id.name} on luarocks.org" if versions.empty?

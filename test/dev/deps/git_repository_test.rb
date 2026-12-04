@@ -12,7 +12,7 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
   LS_REMOTE = ["git", "ls-remote", "--tags", "--heads", REMOTE].freeze
 
   def id(name: "googletest", source: REMOTE)
-    Dev::Deps::PackageId.new(integration: :cmake, name: name, source: source)
+    Dev::Deps::PackageAddress.new(integration: :cmake, name: name, source: source)
   end
 
   test "find enumerates every tag and branch head as SHA-versioned facts" do
@@ -94,8 +94,8 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
     version.declarations == Dev::Deps::Declarations::Resolved.new([])
   end
 
-  test "id_of reads the repo find stamped back into the identity" do
+  test "address_of reads the repo find stamped back into the address" do
     Expect
-    Dev::Deps::GitRepository.new.id_of(Dev::Deps::Dependency.new(name: "googletest", integration: :cmake, group: :app, version: "3" * 40, hash: nil, metadata: { "repo" => REMOTE, "ref" => "v1.17.0" })) == id
+    Dev::Deps::GitRepository.new.address_of(Dev::Deps::Dependency.new(name: "googletest", integration: :cmake, group: :app, version: "3" * 40, hash: nil, metadata: { "repo" => REMOTE, "ref" => "v1.17.0" })) == id
   end
 end

@@ -15,7 +15,7 @@ class Dev::Deps::LuaRocksRepositoryTest < Minitest::Test
       "3.5-1 (rockspec) - https://luarocks.org\n   3.4-1 (src) - https://luarocks.org\n"
 
     When "finding the package"
-    package = repository.find(Dev::Deps::PackageId.new(integration: :luarocks, name: "luaunit"))
+    package = repository.find(Dev::Deps::PackageAddress.new(integration: :luarocks, name: "luaunit"))
 
     Then "the universe holds bare versions — no digests, no edges"
     _ * Open3.capture3("luarocks", "search", "luaunit", "--porcelain") >> [search_output, "", exit_status(0)]
@@ -30,7 +30,7 @@ class Dev::Deps::LuaRocksRepositoryTest < Minitest::Test
     repository = Dev::Deps::LuaRocksRepository.new
 
     When "finding the package"
-    repository.find(Dev::Deps::PackageId.new(integration: :luarocks, name: "missing"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :luarocks, name: "missing"))
 
     Then
     _ * Open3.capture3("luarocks", "search", "missing", "--porcelain") >> ["missing\n", "", exit_status(0)]
@@ -42,7 +42,7 @@ class Dev::Deps::LuaRocksRepositoryTest < Minitest::Test
     repository = Dev::Deps::LuaRocksRepository.new
 
     When "finding the package"
-    repository.find(Dev::Deps::PackageId.new(integration: :luarocks, name: "broken"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :luarocks, name: "broken"))
 
     Then
     _ * Open3.capture3("luarocks", "search", "broken", "--porcelain") >> ["", "error", exit_status(1)]

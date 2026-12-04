@@ -8,7 +8,7 @@ require "dev/deps/resolver"
 require "dev/deps/repository"
 require "dev/deps/artifact"
 require "dev/deps/package"
-require "dev/deps/package_id"
+require "dev/deps/package_address"
 require "dev/deps/package_version"
 require "dev/deps/declaration"
 require "dev/deps/declarations"
@@ -433,7 +433,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(declarations)
 
     Then "the declaration's source rides the id; the tag stays scheme-side"
-    repo.finds == [{ id: Dev::Deps::PackageId.new(integration: :gh, name: "engine", source: "d3mlabs/unreal-engine") }]
+    repo.finds == [{ id: Dev::Deps::PackageAddress.new(integration: :gh, name: "engine", source: "d3mlabs/unreal-engine") }]
   end
 
   test "attaches host and env from the declaration onto minted metadata" do
@@ -786,7 +786,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then "the pin is minted straight from the lifted address, materialization merged as usual"
     repo.finds.empty?
-    repo.ats == [{ id: Dev::Deps::PackageId.new(integration: :cmake, name: "opencell",
+    repo.ats == [{ id: Dev::Deps::PackageAddress.new(integration: :cmake, name: "opencell",
       source: "https://github.com/d3mlabs/opencell"),
                    revision: sha }]
     result.size == 1

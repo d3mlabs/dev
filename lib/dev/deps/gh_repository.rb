@@ -7,7 +7,7 @@ require "dev/lifecycle/release_tag"
 require "dev/lifecycle/series"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 require_relative "series_head"
@@ -85,7 +85,7 @@ module Dev
       # ordering — or the series head, for a requirement that names whole
       # series on a repo that deploys heads.
       #
-      # @param id [PackageId] source is the "owner/repo" slug
+      # @param id [PackageAddress] source is the "owner/repo" slug
       # @return [Package] one version per tag/release, facts complete; one head per series tag
       # @raise [GhMissingError] if the gh CLI is not installed
       # @raise [AuthenticationError] if gh is not authenticated
@@ -93,7 +93,7 @@ module Dev
       # @raise [PackageNotFoundError] if the repo has no tags or releases
       # @raise [InconsistentReleasesError] if the releases list keeps answering
       #   empty while /releases/latest reports a release
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         repo_slug = T.must(id.source)
         releases = list(repo_slug, "releases")
@@ -124,10 +124,10 @@ module Dev
       end
 
       # @param pin [Dependency] a pin of a GitHub repository
-      # @return [PackageId] the repository it was resolved from
-      sig { override.params(pin: Dependency).returns(PackageId) }
-      def id_of(pin)
-        PackageId.new(integration: pin.integration, name: pin.name, source: pin.metadata["repo"])
+      # @return [PackageAddress] the repository it was resolved from
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["repo"])
       end
 
       # Lift a commit SHA into a version. Pure — no network: the SHA is the
@@ -136,10 +136,10 @@ module Dev
       # answers 404 for a commit the repo does not have). No release facts
       # ride along: a commit publishes none.
       #
-      # @param id [PackageId] source is the "owner/repo" slug
+      # @param id [PackageAddress] source is the "owner/repo" slug
       # @param revision [String] full 40-char commit SHA (DSL-validated)
       # @return [PackageVersion]
-      sig { override.params(id: PackageId, revision: String).returns(PackageVersion) }
+      sig { override.params(id: PackageAddress, revision: String).returns(PackageVersion) }
       def at(id, revision)
         PackageVersion.new(
           version: revision,

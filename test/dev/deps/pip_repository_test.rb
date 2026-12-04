@@ -27,7 +27,7 @@ class Dev::Deps::PipRepositoryTest < Minitest::Test
     }
 
     When "finding the package"
-    package = repo.find(Dev::Deps::PackageId.new(integration: :pip, name: "totalsegmentator"))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :pip, name: "totalsegmentator"))
 
     Then "the project's document is asked for once; sdist digest preferred, wheel fallback"
     1 * Net::HTTP.get_response(URI("#{PYPI}/pypi/totalsegmentator/json")) >> http_response("200", body: JSON.generate(project))
@@ -59,7 +59,7 @@ class Dev::Deps::PipRepositoryTest < Minitest::Test
     }
 
     When "finding the package"
-    package = repo.find(Dev::Deps::PackageId.new(integration: :pip, name: "scikit-image"))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :pip, name: "scikit-image"))
 
     Then "the universe is what pip can install; a partly yanked release stays, digested from a live file"
     1 * Net::HTTP.get_response(URI("#{PYPI}/pypi/scikit-image/json")) >> http_response("200", body: JSON.generate(project))
@@ -72,7 +72,7 @@ class Dev::Deps::PipRepositoryTest < Minitest::Test
     repo = Dev::Deps::PipRepository.new
 
     When "finding the package"
-    repo.find(Dev::Deps::PackageId.new(integration: :pip, name: "no-such-project"))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :pip, name: "no-such-project"))
 
     Then
     1 * Net::HTTP.get_response(URI("#{PYPI}/pypi/no-such-project/json")) >> http_response("404", body: "Not Found")
@@ -84,7 +84,7 @@ class Dev::Deps::PipRepositoryTest < Minitest::Test
     repo = Dev::Deps::PipRepository.new
 
     When "finding the package"
-    repo.find(Dev::Deps::PackageId.new(integration: :pip, name: "flaky"))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :pip, name: "flaky"))
 
     Then
     1 * Net::HTTP.get_response(URI("#{PYPI}/pypi/flaky/json")) >> http_response("500", body: "Server Error")

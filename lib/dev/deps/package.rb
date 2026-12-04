@@ -1,7 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "series_head"
 
@@ -25,8 +25,8 @@ module Dev
     class Package
       extend T::Sig
 
-      # @return [PackageId] the identity these versions belong to
-      sig { returns(PackageId) }
+      # @return [PackageAddress] the identity these versions belong to
+      sig { returns(PackageAddress) }
       attr_reader :id
 
       # @return [Array<PackageVersion>] available versions, in the order the
@@ -40,10 +40,10 @@ module Dev
       sig { returns(T::Array[SeriesHead]) }
       attr_reader :heads
 
-      # @param id [PackageId] the package's identity
+      # @param id [PackageAddress] the package's identity
       # @param versions [Array<PackageVersion>] the available versions
       # @param heads [Array<SeriesHead>] the per-series heads, each naming one of the versions
-      sig { params(id: PackageId, versions: T::Array[PackageVersion], heads: T::Array[SeriesHead]).void }
+      sig { params(id: PackageAddress, versions: T::Array[PackageVersion], heads: T::Array[SeriesHead]).void }
       def initialize(id:, versions:, heads: [])
         @id = id
         @versions = T.let(versions.dup.freeze, T::Array[PackageVersion])

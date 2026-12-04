@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/package_id"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
@@ -68,8 +69,8 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
 
     Then "the lock reads back equal, the root group is written as project, and a source is its own key beside the hash"
     read == lockfile
-    read.pin(:brew, "xcodes").metadata[Dev::Deps::Dependency::NEEDED_BY] == ["xcode"]
-    read.pin(:image, "snappy-linux").metadata == image_metadata
+    read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")).metadata[Dev::Deps::Dependency::NEEDED_BY] == ["xcode"]
+    read.pin(Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")).metadata == image_metadata
     YAML.safe_load(lock_text).fetch("pip").fetch("kimimaro") ==
       { "group" => "project", "version" => "5.9.0", "hash" => "SHA256=k", "source" => "kimimaro==5.9.0" }
   end
@@ -86,8 +87,8 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     lockfile = @service.read
 
     Then "the root pin's group is the root group; every other group is read as written"
-    lockfile.pin(:brew, "zlib").group == Dev::Deps::Scope::ROOT_GROUP
-    lockfile.pin(:brew, "cmake").group == :build
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "zlib")).group == Dev::Deps::Scope::ROOT_GROUP
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "cmake")).group == :build
     lockfile == Dev::Deps::Lockfile.new([
       dep("zlib", :brew, version: "1.3", source: "homebrew/core@0f1ba9ea"),
       dep("cmake", :brew, group: :build, version: "4.4.4", source: "homebrew/core@0f1ba9ea"),
@@ -129,7 +130,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     lock_text.lines.count { |line| line.start_with?("#") } == 2
     !lock_text.include?("post_install")
     @service.read.unkeepable.map(&:name) == ["SatisfactoryServer"]
-    @service.read.pin(:cmake, "gtest").post_install.nil?
+    @service.read.pin(Dev::Deps::PackageId.new(integration: :cmake, name: "gtest")).post_install.nil?
   end
 
   test "a lock that pins nothing is no file: reading an empty directory is the empty lock, writing the empty lock removes the file" do
@@ -214,8 +215,8 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     lockfile = @service.read
 
     Then "every entry parses with its recorded integration"
-    lockfile.pin(:cmake, "boost").version == "1.90.0"
-    lockfile.pin(:brew, "ccache").metadata["env"] == "ci"
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :cmake, name: "boost")).version == "1.90.0"
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "ccache")).metadata["env"] == "ci"
   end
 
   test "write removes a retired build-deps.lock beside the deps.lock it writes" do

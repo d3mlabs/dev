@@ -16,7 +16,7 @@ class Dev::Deps::UrlRepositoryTest < Minitest::Test
     expected_hash = "SHA256=#{Digest::SHA256.hexdigest("")}"
 
     When "finding"
-    package = repo.find(Dev::Deps::PackageId.new(integration: :url, name: "boost", source: url))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :url, name: "boost", source: url))
 
     Then "TOFU integrity: the downloaded bytes' SHA256 is the digest; no version exists"
     1 * Open3.capture3("curl", "-fsSL", "-o", anything, url) >> ["", "", exit_status(0)]
@@ -36,7 +36,7 @@ class Dev::Deps::UrlRepositoryTest < Minitest::Test
 
     When "finding a non-existent URL"
     repo.find(
-      Dev::Deps::PackageId.new(
+      Dev::Deps::PackageAddress.new(
         integration: :url, name: "missing", source: "https://example.com/missing.tar.gz",
       ),
     )
@@ -59,9 +59,9 @@ class Dev::Deps::UrlRepositoryTest < Minitest::Test
     File.exist?(path) == true
   end
 
-  test "id_of reads the url find stamped back into the identity" do
+  test "address_of reads the url find stamped back into the address" do
     Expect
-    Dev::Deps::UrlRepository.new.id_of(Dev::Deps::Dependency.new(name: "tool", integration: :url, group: :app, version: nil, hash: nil, metadata: { "url" => "https://example.com/tool.zip" })) ==
-      Dev::Deps::PackageId.new(integration: :url, name: "tool", source: "https://example.com/tool.zip")
+    Dev::Deps::UrlRepository.new.address_of(Dev::Deps::Dependency.new(name: "tool", integration: :url, group: :app, version: nil, hash: nil, metadata: { "url" => "https://example.com/tool.zip" })) ==
+      Dev::Deps::PackageAddress.new(integration: :url, name: "tool", source: "https://example.com/tool.zip")
   end
 end
