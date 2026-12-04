@@ -10,6 +10,7 @@ require "dev/deps/pin_service"
 require "dev/deps/requirement"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
+require "dev/deps/steam_scheme"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::PinServiceTest < Minitest::Test
@@ -27,7 +28,7 @@ class Dev::Deps::PinServiceTest < Minitest::Test
   end
 
   def match
-    Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new })
+    Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new, steam: Dev::Deps::SteamScheme.new })
   end
 
   test "a pin answers the declaration it was resolved from" do
@@ -56,6 +57,18 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Expect
     match.satisfies?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-3"))
     match.satisfies?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-4")) == false
+  end
+
+  test "a steam pin's declared source is its app on its branch" do
+    Given
+    server = pin("SatisfactoryServer", integration: :steam, group: :integration, version: "27064768", source: nil,
+      metadata: { "app" => "1690800", "branch" => "public", "host" => "linux" })
+
+    Expect
+    match.satisfies?(server, declared("SatisfactoryServer", integration: :steam, group: :integration, host: "linux",
+      source: "1690800/public", requirement: "27064768"))
+    match.satisfies?(server, declared("SatisfactoryServer", integration: :steam, group: :integration, host: "linux",
+      source: "1690800/experimental", requirement: "27064768")) == false
   end
 
   test "a channel with no declared source compares the name alone" do

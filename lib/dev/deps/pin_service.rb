@@ -3,9 +3,9 @@
 
 require "sorbet-runtime"
 require_relative "dependency"
-require_relative "lockfile"
 require_relative "package_version"
 require_relative "scoped_declaration"
+require_relative "steam_branch"
 require_relative "version_scheme"
 
 module Dev
@@ -23,20 +23,25 @@ module Dev
     class PinService
       extend T::Sig
 
-      # Per channel, the metadata key under which a pin records the source
-      # its declaration named (PackageId#source): brew's tap, a git or
-      # GitHub repository, an image's floor, a Steam app, a URL. A channel
-      # absent here has no declared source — the name is the whole
-      # coordinate (pip, gems, rocks, mods, casks, the addressable ones).
-      DECLARED_SOURCE_KEYS = T.let(
+      # Per channel, the source its declaration named (PackageId#source),
+      # read back from what the pin records: brew's tap, a git or GitHub
+      # repository, a URL — one metadata key; an image's floor at its tag
+      # and a Steam app on its branch — composed from two. A channel absent
+      # here has no declared source — the name is the whole coordinate
+      # (pip, gems, rocks, mods, casks, the addressable ones).
+      DECLARED_SOURCES = T.let(
         {
-          brew: "tap", ruby: "tap", python: "tap",
-          cmake: "repo", gh: "repo",
-          image: "from",
-          steam: "app",
-          url: "url", egs: "url",
+          brew: ->(pin) { pin.metadata["tap"] },
+          ruby: ->(pin) { pin.metadata["tap"] },
+          python: ->(pin) { pin.metadata["tap"] },
+          cmake: ->(pin) { pin.metadata["repo"] },
+          gh: ->(pin) { pin.metadata["repo"] },
+          image: ->(pin) { "#{pin.metadata["from"]}:#{pin.version}" },
+          steam: ->(pin) { SteamBranch.new(app: pin.metadata["app"].to_s, branch: pin.metadata["branch"].to_s).to_s },
+          url: ->(pin) { pin.metadata["url"] },
+          egs: ->(pin) { pin.metadata["url"] },
         }.freeze,
-        T::Hash[Symbol, String],
+        T::Hash[Symbol, T.proc.params(pin: Dependency).returns(T.nilable(String))],
       )
 
       # @param schemes [Hash{Symbol => VersionScheme}] integration → its
@@ -63,22 +68,19 @@ module Dev
       private
 
       # Whether the pin was resolved from the source the declaration names,
-      # read from the metadata the pin's channel records it under. An image
-      # pin records its floor and resolved its tag, so the two together are
-      # the declared reference; a channel with no declared source has
-      # nothing to compare, and the name's agreement is the identity's.
+      # read back from what the pin's channel records (DECLARED_SOURCES). A
+      # channel with no declared source has nothing to compare, and the
+      # name's agreement is the identity's.
       #
       # @param pin [Dependency] the lock's pin
       # @param ask [ScopedDeclaration] the declaration
       # @return [Boolean]
       sig { params(pin: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
       def resolved_from?(pin, ask)
-        key = DECLARED_SOURCE_KEYS[pin.integration]
-        return true if key.nil?
+        declared = DECLARED_SOURCES[pin.integration]
+        return true if declared.nil?
 
-        declared = pin.metadata[key]
-        declared = "#{declared}:#{pin.version}" if pin.integration == Lockfile::IMAGE_INTEGRATION
-        declared == ask.source
+        declared.call(pin) == ask.source
       end
 
       # Whether the locked version is what the declaration asks for: the
