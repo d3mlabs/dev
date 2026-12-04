@@ -209,7 +209,9 @@ tooling. Design notes: [deps-architecture.md](deps-architecture.md).
 exact version plus integrity facts, nested by integration. `dev deps
 update` writes it; commit it; never edit it by hand.
 
-A lock records what a dependency publishes, not the machine that wrote it.
+A lock records what a dependency publishes, not the machine that wrote it
+and nothing about the manifest it was resolved from: whether it still
+answers `dependencies.rb` is checked at every command start, never stored.
 A pin with one published file carries that file's hash; a pin with several
 platform builds carries a `platforms:` block with every published target
 (brew bottle tags, ficsit targets). A pin also carries its `source`: the
@@ -246,8 +248,8 @@ git or gh commit, an image digest, `name==version` for pip, `tap@commit`
 for brew. A pin without one cannot be kept — nothing could install exactly
 it again — so `update <name>` re-resolves it and says so once; from then on
 the lock has its source. A steam pin never has one (SteamCMD installs a
-branch tip and publishes no way to install a past build), so the lock's
-header names it as re-resolved on every update, as does `dev deps check`.
+branch tip and publishes no way to install a past build), so `dev deps
+check` names it as re-resolved on every update.
 
 The output names every pin that moved; under `update <name>` each move
 beyond the names given carries its cause (`declaration changed`, or that
@@ -521,7 +523,7 @@ A steam pin is the branch's build id at lock time, with no `source`:
 SteamCMD's `app_update` installs the branch tip, and its `download_depot`
 writes one depot's files without the app manifest and refuses large
 depots, so no past build is installable by reference. `dev deps update`
-re-resolves it every time, and the lock's header says so.
+re-resolves it every time, and `dev deps check` says so.
 
 ## What the checkout carries
 

@@ -98,9 +98,9 @@ touches.
 is current.` when nothing changed), `pushed <file> to <issue>`. What it
 lists is what changed, not what it left alone — a lock's kept pins are
 not enumerated. A stale state found on the way to something else is a message
-naming the verb that fixes it — `dependencies.rb changed since the
-lockfiles were generated — run dev deps update` — never that verb run on
-the user's behalf.
+naming the verb that fixes it — `deps.lock no longer answers
+dependencies.rb (not locked: ninja) — run dev deps update` — never that
+verb run on the user's behalf.
 
 **Help names everything.** `dev help <path>` for a leaf lists each of its
 positionals and flags. The one-line description is one sentence with no
@@ -206,7 +206,12 @@ Each builtin runs in one of three scopes:
 
 ## Staleness check
 
-Every command starts with two cheap checks: `dependencies.rb` against
-`deps.lock`, and `deps.lock` against what this machine last installed. A
-mismatch is a warning on a workstation and an error in CI. `dev deps check`
-runs the same checks on demand; `dev deps path` is exempt.
+Every command starts with two checks: whether `deps.lock` answers every
+declaration in `dependencies.rb` and pins nothing it no longer declares,
+and whether `deps.lock` is what this machine last installed. A mismatch is
+a warning on a workstation and an error in CI, naming the verb that fixes
+it: `dev deps update` for the lock, `dev up` for the install. A
+`dependencies.rb` dev cannot read is reported the same way. A project
+without a `dependencies.rb` declares nothing and is not checked against a
+lock. `dev deps check` runs the same checks on demand; `dev deps path` is
+exempt.
