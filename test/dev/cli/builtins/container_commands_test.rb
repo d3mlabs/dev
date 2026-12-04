@@ -120,30 +120,30 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   end
 
   test "up for a selection that leaves the image's group out touches nothing and says the container stays down" do
-    Given "a persisted pin in the ungrouped default (app) and an up asked for everything but app"
+    Given "a persisted pin in the root group (project) and an up asked for everything but project"
     context = pinned_project(persist: true)
     provisioner = typed_mock(Dev::EngineProvisioner)
     client = client()
     deps_installer = typed_mock(Dev::ContainerDepsInstaller)
     out = StringIO.new
 
-    When "bringing the service up for --except app"
+    When "bringing the service up for --except project"
     Dev::Cli::Builtins::ContainerUpCommand.new(
       container_client: client, engine_provisioner: provisioner, deps_installer: deps_installer, out: out,
-    ).up(project: context.project!, selection: Dev::Deps::Selection.new(except: [:app]))
+    ).up(project: context.project!, selection: Dev::Deps::Selection.new(except: [:project]))
 
     Then "no engine, no image, no install — one line naming the image and the ask"
     0 * provisioner.provision!
     0 * deps_installer.install!
     client.engine.runs.empty?
-    out.string == "dev: myapp-linux left down — outside this up's selection (--except app)\n"
+    out.string == "dev: myapp-linux left down — outside this up's selection (--except project)\n"
   end
 
   test "up for a selection that keeps the image installs that same selection inside" do
     Given "a persisted pin and an up narrowed to the group it is in, by integration"
     context = pinned_project(persist: true)
     root = context.project!.root
-    selection = Dev::Deps::Selection.new(groups: [:app], integration_types: [:image, :brew])
+    selection = Dev::Deps::Selection.new(groups: [:project], integration_types: [:image, :brew])
     provisioner = typed_mock(Dev::EngineProvisioner)
     client = client()
     user_aligner = typed_mock(Dev::ContainerUserAligner)

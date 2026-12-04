@@ -519,7 +519,7 @@ an integration provider ([#300](https://github.com/d3mlabs/dev/issues/300)).
 
 - *Ungrouped declarations export.* `brew "xcodes"` at the top level is
   what the manifest offers a consumer. Every declaration verb works
-  ungrouped (in the default group, `:app`) and lands in `Config#exports`
+  ungrouped (in the root group, `:project`) and lands in `Config#exports`
   as well as `Config#declarations`.
 - *Grouped declarations are private.* Anything inside `group :x do … end`
   (or an `env` block within it) is the library's own business and never

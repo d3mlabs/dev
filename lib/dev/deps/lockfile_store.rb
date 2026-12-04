@@ -8,6 +8,7 @@ require "pathname"
 require_relative "brew_repository"
 require_relative "dependency"
 require_relative "lockfile"
+require_relative "scope"
 
 module Dev
   module Deps
@@ -24,18 +25,20 @@ module Dev
     # source — the service's exact reference for it — beside its hash:
     #
     #   brew:
-    #     zlib: { group: app, version: "1.3", source: homebrew/core@0f1ba9e… }
+    #     zlib: { group: project, version: "1.3", source: homebrew/core@0f1ba9e… }
     #     powershell: { group: build, version: "7.4.0", env: ci }
     #   cmake:
-    #     zlib: { group: app, version: "1.3.1", source: 3e93b23a… }
+    #     zlib: { group: project, version: "1.3.1", source: 3e93b23a… }
     #
     # A lock that pins nothing is no file: a project that declares nothing
     # has an empty lock, and writing the empty lock removes the file. The
     # reader also accepts the flat format (name-keyed, integration recorded
     # in the value hash) so a lock written in it still installs until its
     # next `dev deps update`, lifts a brew pin's source from the `tap_commit`
-    # a lock written before pins carried one records, and ignores the
-    # comment header older devs wrote.
+    # a lock written before pins carried one records, reads the root group
+    # under its former name (`group: app`) so a pin's group is the root's
+    # by the time anything compares it with its declaration, and ignores
+    # the comment header older devs wrote.
     class LockfileStore
       extend T::Sig
 
@@ -208,7 +211,7 @@ module Dev
         Dependency.new(
           name: name,
           integration: integration || attrs["integration"].to_sym,
-          group: attrs["group"].to_sym,
+          group: Scope.group_named(attrs["group"].to_sym),
           version: attrs["version"],
           hash: attrs["hash"],
           source: attrs["source"] || lifted_source(metadata),

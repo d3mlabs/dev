@@ -5,6 +5,7 @@ require "pathname"
 require_relative "gem_scheme"
 require_relative "locker"
 require_relative "lockfile"
+require_relative "scope"
 require_relative "scoped_declaration"
 require_relative "shadowenv_exec"
 
@@ -78,7 +79,7 @@ module Dev
       private
 
       # Generate a Gemfile from the declarations, mapping each dev group to a
-      # bundler group (the default group stays unscoped, like a hand-written
+      # bundler group (the root group stays unscoped, like a hand-written
       # Gemfile's top section).
       #
       # @param declarations [Array<ScopedDeclaration>]
@@ -90,7 +91,7 @@ module Dev
         lines = [GENERATED_HEADER, %(source "#{RUBYGEMS_SOURCE}")]
         lines << %(ruby "#{ruby_version}") if ruby_version
 
-        ungrouped, grouped = declarations.partition { |decl| decl.scope.group == DSL::DEFAULT_GROUP }
+        ungrouped, grouped = declarations.partition { |decl| decl.scope.group == Scope::ROOT_GROUP }
 
         ungrouped.each { |decl| lines << gem_line(decl) }
         grouped.group_by { |decl| decl.scope.group }.each do |group, group_decls|

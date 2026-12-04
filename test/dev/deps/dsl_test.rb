@@ -11,7 +11,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake url: routes to the :url integration — the URL is the whole address" do
     When "defining a url-backed cmake dep"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "boost",
           url: "https://example.com/boost.tar.gz",
           tag: "boost-1.90.0"
@@ -23,7 +23,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decls.size == 1
     decls[0].name == "boost"
     decls[0].integration == :url
-    decls[0].scope.group == :app
+    decls[0].scope.group == :project
     decls[0].source == "https://example.com/boost.tar.gz"
     decls[0].requirement.any?
     decls[0].options == {}
@@ -33,7 +33,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "github: shorthand expands org/repo to full URL" do
     When "defining with github: shorthand"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "cereal", github: "USCiLab/cereal", tag: "v1.3.2"
       end
     end
@@ -48,7 +48,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "github: shorthand with org only appends dep name" do
     When "defining with org-only github: shorthand"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "axmol", github: "axmolengine", tag: "v2.11.2"
       end
     end
@@ -76,7 +76,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "custom() produces ScopedDeclaration with arbitrary integration" do
     When "defining a custom integration dep"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         custom "CombatMode", ">= 1.0", integration: :wow_curseforge, release_type: "stable"
       end
     end
@@ -104,7 +104,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     config = Dev::Deps.define do
       register :wow_curseforge, "WoWCurseforgeIntegration"
 
-      group :app do
+      group :project do
         wow_curseforge "CombatMode", ">= 1.0"
       end
     end
@@ -120,7 +120,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "ficsit() version: is the requirement under the keyword SMR writes it as" do
     When "defining a ficsit mod dep the way SMR writes the range"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", version: "^3.12.0"
       end
     end
@@ -129,14 +129,14 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl = config.declarations[0]
     decl.name == "SML"
     decl.integration == :ficsit
-    decl.scope.group == :app
+    decl.scope.group == :project
     decl.requirement == Requirement.parse("^3.12.0")
   end
 
   test "ficsit() takes the positional in dev's language" do
     When
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", "^3.12"
       end
     end
@@ -148,7 +148,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "ficsit() refuses the requirement said twice" do
     When "giving both the positional and version:"
     Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", "^3.12", version: "^3.12.0"
       end
     end
@@ -160,7 +160,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "ficsit() without a requirement asks Any" do
     When "defining a ficsit dep without version"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "AreaActions"
       end
     end
@@ -176,7 +176,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "ficsit() with target rides materialization, not the options" do
     When "defining a ficsit dep with target"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "MyMod", version: "^1.0", target: "LinuxServer"
       end
     end
@@ -191,7 +191,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "ficsit() defaults the materialization target to the Windows game build" do
     When "defining a ficsit dep with no target"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", version: "^3.12.0"
       end
     end
@@ -218,7 +218,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "group without platform leaves declaration platform nil" do
     When "defining a group with no platform"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", version: "^3.12.0"
       end
     end
@@ -228,9 +228,9 @@ class Dev::Deps::DSLTest < Minitest::Test
   end
 
   test "the same dep declared in two groups produces two declarations with each group's platform" do
-    When "declaring SML in :app (default) and :integration (LinuxServer)"
+    When "declaring SML in :project (the root group) and :integration (LinuxServer)"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         ficsit "SML", version: "^3.12.0"
       end
       group :integration, platform: "LinuxServer" do
@@ -242,7 +242,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     sml = config.declarations.select { |d| d.name == "SML" }
     sml.size == 2
     sml.map(&:platform).sort_by(&:to_s) == [nil, "LinuxServer"].sort_by(&:to_s)
-    sml.map { |d| d.scope.group }.sort == [:app, :integration]
+    sml.map { |d| d.scope.group }.sort == [:integration, :project]
   end
 
   test "group host: stamps the host onto every declaration in the group" do
@@ -431,7 +431,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh() stringifies a :none build recipe for header-only deps" do
     When "defining a header-only gh dep"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
       end
     end
@@ -468,7 +468,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh sha: is an address — full SHA to the revision slot, requirement stays Any" do
     When "pinning a commit"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json",
           sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", build: :none
       end
@@ -486,7 +486,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh rejects a short sha — the same canonical-spelling rule as cmake commit:" do
     When "pinning an abbreviated SHA"
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json", sha: "9cca280", build: :none
       end
     end
@@ -498,7 +498,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh rejects assets: at a sha — a commit publishes no release to download from" do
     When "asking for release assets of a bare commit"
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "engine", github: "d3mlabs/unreal-engine",
           sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", assets: "*.tar.zst.*"
       end
@@ -511,7 +511,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh() with {os}/{arch} in assets: carries the pattern and the upstream's spellings as install instruction" do
     When "declaring a per-platform prebuilt tool"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         gh "DepotDownloader", github: "SteamRE/DepotDownloader", tag: "DepotDownloader_3.4.0",
           assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }
       end
@@ -546,7 +546,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh rejects os:/arch: without assets: — a source build selects no asset to spell" do
     When
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none, os: { darwin: "macos" }
       end
     end
@@ -558,7 +558,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh refuses a placeholder the host cannot fill, at definition" do
     When
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "tool", github: "o/tool", tag: "v1", assets: "tool-{platform}.zip"
       end
     end
@@ -570,7 +570,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh refuses a spelling for a placeholder assets: does not use, at definition" do
     When
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "tool", github: "o/tool", tag: "v1", assets: "tool-{os}.zip", arch: { x86_64: "x64" }
       end
     end
@@ -582,7 +582,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh rejects tag: alongside sha: — an address forgoes the selection a requirement asks for" do
     When "stating both"
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json", tag: "v3.11.3",
           sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", build: :none
       end
@@ -595,7 +595,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh takes a range over the repo's version tags as the positional" do
     When
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", "^3.11", github: "nlohmann/json", build: :none
       end
     end
@@ -607,7 +607,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh refuses the requirement said twice" do
     When "giving both the positional and tag:"
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", "^3.11", github: "nlohmann/json", tag: "v3.11.3", build: :none
       end
     end
@@ -619,7 +619,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "gh rejects a dep naming neither tag: nor sha:" do
     When "declaring with no version at all"
     Dev::Deps.define do
-      group :app do
+      group :project do
         gh "json", github: "nlohmann/json", build: :none
       end
     end
@@ -771,7 +771,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake commit: is an address — full SHA to the revision slot, requirement stays Any" do
     When "pinning a commit"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "opencell", github: "d3mlabs/opencell",
           commit: "ee3042f8b0279856061f91069a487e4ed6f69475"
       end
@@ -786,7 +786,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake tag: and branch: are exact refs; the positional ranges over version tags" do
     When
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "fmt", github: "fmtlib/fmt", tag: "11.0.2"
         cmake "spdlog", github: "gabime/spdlog", branch: "v1.x"
         cmake "googletest", "^1.17", github: "google/googletest"
@@ -805,7 +805,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake refuses the requirement said twice" do
     When
     Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "fmt", "^11.0", github: "fmtlib/fmt", tag: "11.0.2"
       end
     end
@@ -817,7 +817,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake rejects a short commit — no more silent resolve-as-tag fallthrough" do
     When "pinning an abbreviated SHA"
     Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "opencell", github: "d3mlabs/opencell", commit: "ee3042f8b027"
       end
     end
@@ -829,7 +829,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake rejects a git dep naming no ref at all" do
     When "declaring with neither tag:, branch:, nor commit:"
     Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "boost", github: "boostorg/boost"
       end
     end
@@ -841,7 +841,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "cmake raises EmptyNameError for empty name" do
     When "defining a cmake dep with empty name"
     Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "", url: "https://example.com"
       end
     end
@@ -940,7 +940,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "declarations span multiple groups" do
     When "defining deps in app and test groups"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "boost", tag: "boost-1.90.0"
       end
       group :test do
@@ -950,7 +950,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then
     config.declarations.size == 2
-    config.declarations[0].scope.group == :app
+    config.declarations[0].scope.group == :project
     config.declarations[1].scope.group == :test
   end
 
@@ -988,7 +988,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "post_install defaults to nil when not specified" do
     When "defining a cmake dep without post_install"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "boost", tag: "boost-1.90.0"
       end
     end
@@ -1000,7 +1000,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "last_config returns the most recently defined config" do
     When "defining a config"
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "mylib", tag: "v1.0"
       end
     end
@@ -1021,7 +1021,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then "one declaration in the default group, and it is the manifest's one export"
     config.declarations.size == 1
-    config.declarations[0].scope.group == Dev::Deps::DSL::DEFAULT_GROUP
+    config.declarations[0].scope.group == Dev::Deps::Scope::ROOT_GROUP
     config.exports == config.declarations
 
     Where
@@ -1056,7 +1056,25 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then "all four declare, in written order; only the ungrouped two export"
     config.declarations.map(&:name) == ["xcodes", "ccache", "jq", "rake"]
     config.exports.map(&:name) == ["xcodes", "rake"]
-    config.exports.map { |decl| decl.scope.group }.uniq == [Dev::Deps::DSL::DEFAULT_GROUP]
+    config.exports.map { |decl| decl.scope.group }.uniq == [Dev::Deps::Scope::ROOT_GROUP]
+  end
+
+  test "a group block named for the root group declares into it: `group :#{name}` is the root group spelled out" do
+    When "a manifest declares the same formula ungrouped and inside the block"
+    config = Dev::Deps.define do
+      brew "xcodes"
+      group name do
+        brew "jq"
+      end
+    end
+
+    Then "both land in the root group, so the lock holds them alike"
+    config.declarations.map { |decl| decl.scope.group }.uniq == [Dev::Deps::Scope::ROOT_GROUP]
+
+    Where
+    name     | _
+    :project | "the root group's name"
+    :app     | "its former name, read as the root group until every adopter has re-locked"
   end
 
   test "a per-declaration host survives an ungrouped line — the only scoping an export carries" do
@@ -1103,7 +1121,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     declaration.integration == :ruby
     declaration.source == "d3mlabs/d3mlabs"
     declaration.requirement == Requirement.parse(requirement)
-    declaration.scope.group == Dev::Deps::DSL::DEFAULT_GROUP
+    declaration.scope.group == Dev::Deps::Scope::ROOT_GROUP
     # The tap is registered for the install, so no tap line is needed.
     config.taps.map(&:name) == ["d3mlabs/d3mlabs"]
 

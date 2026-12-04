@@ -6,14 +6,27 @@ require "dev/deps/scope"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::ScopeTest < Minitest::Test
-  test "defaults to the app group, all hosts, all envs" do
+  test "defaults to the root group, all hosts, all envs" do
     Given "a scope with no explicit context"
     scope = Dev::Deps::Scope.new
 
-    Expect "group defaults and host/env are the all-encompassing empty form"
-    scope.group == :app
+    Expect "group defaults to the root group; host/env are the all-encompassing empty form"
+    scope.group == Dev::Deps::Scope::ROOT_GROUP
+    scope.group == :project
     scope.host.nil?
     scope.env.nil?
+  end
+
+  test "group_named reads #{name.inspect} as #{meant.inspect}: the root group under its former name, any other name itself" do
+    Expect
+    Dev::Deps::Scope.group_named(name) == meant
+
+    Where
+    name     | meant
+    :app     | :project
+    :project | :project
+    :build   | :build
+    :test    | :test
   end
 
   test "coerces host to a symbol and env to a string at construction" do

@@ -291,8 +291,8 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
       install_deps_command: install_deps, host_service: host_service, service_dependencies: [service], data_root_provisioner: nil,
     )
 
-    When "running dev up --no-cache --group app"
-    command.call(args: parsed_args(command, ["--no-cache", "--group", "app"]), context: context)
+    When "running dev up --no-cache --group project"
+    command.call(args: parsed_args(command, ["--no-cache", "--group", "project"]), context: context)
 
     Then "both halves ran under one throwaway sibling of the warm root, which is gone and restored afterwards"
     _ * install_deps.flags >> INSTALL_DEPS_FLAGS
@@ -301,8 +301,8 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     cold_ups.length == 1
     install_args, install_root, installed_project = installs.fetch(0)
     cold_root, cold_project, cold_selection = cold_ups.fetch(0)
-    install_args == parsed_args(command, ["--no-cache", "--group", "app"])
-    cold_selection == Dev::Deps::Selection.new(groups: [:app])
+    install_args == parsed_args(command, ["--no-cache", "--group", "project"])
+    cold_selection == Dev::Deps::Selection.new(groups: [:project])
     installed_project == context.project
     cold_project == context.project
     install_root.start_with?("#{warm}-cold-")
@@ -396,10 +396,11 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     1 * service.up(project: context.project, selection: selection)
 
     Where
-    words                 | selection
-    []                    | Dev::Deps::Selection::ALL
-    ["--group", "app"]    | Dev::Deps::Selection.new(groups: [:app])
-    ["--except", "app"]   | Dev::Deps::Selection.new(except: [:app])
+    words                   | selection
+    []                      | Dev::Deps::Selection::ALL
+    ["--group", "project"]  | Dev::Deps::Selection.new(groups: [:project])
+    ["--except", "project"] | Dev::Deps::Selection.new(except: [:project])
+    ["--except", "app"]     | Dev::Deps::Selection.new(except: [:project])
   end
 
   private

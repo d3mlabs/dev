@@ -70,7 +70,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   end
 
   test "--group narrows the install to the named groups" do
-    Given "a project locking a build-group brew dep and an app-group gem"
+    Given "a project locking a build-group brew dep and a root-group gem"
     root = Pathname.new(Dir.mktmpdir("install-deps-group-"))
     lock(root, gem_dep, brew_build_dep)
     installer = typed_mock(Dev::Deps::Installer)
@@ -94,7 +94,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   end
 
   test "--group=value is read like --group value" do
-    Given "a project locking an app-group gem"
+    Given "a project locking a root-group gem"
     root = Pathname.new(Dir.mktmpdir("install-deps-group-gems-"))
     lock(root, gem_dep, brew_build_dep)
     installer = typed_mock(Dev::Deps::Installer)
@@ -102,15 +102,15 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     trust = typed_mock(Dev::ShadowenvTrust)
     command = build_command(installer:, host_service:, trust:)
 
-    When "running dev deps install --group=app"
-    command.call(args: parsed_args(command, ["--group=app"]), context: build_context(root))
+    When "running dev deps install --group=project"
+    command.call(args: parsed_args(command, ["--group=project"]), context: build_context(root))
 
-    Then "the app group installed"
+    Then "the root group installed"
     _ * trust.ensure! >> true
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:app])
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:project])
     )
 
     Cleanup
@@ -143,7 +143,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   end
 
   test "--except drops the named groups from the install" do
-    Given "a project locking a build-group brew dep and an app-group gem"
+    Given "a project locking a build-group brew dep and a root-group gem"
     root = Pathname.new(Dir.mktmpdir("install-deps-except-"))
     lock(root, gem_dep, brew_build_dep)
     installer = typed_mock(Dev::Deps::Installer)
@@ -151,15 +151,15 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     trust = typed_mock(Dev::ShadowenvTrust)
     command = build_command(installer:, host_service:, trust:)
 
-    When "running dev deps install --except app"
-    command.call(args: parsed_args(command, ["--except", "app"]), context: build_context(root))
+    When "running dev deps install --except project"
+    command.call(args: parsed_args(command, ["--except", "project"]), context: build_context(root))
 
     Then "the installer received the exclusion"
     _ * trust.ensure! >> true
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:app])
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:project])
     )
 
     Cleanup
@@ -167,7 +167,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   end
 
   test "inside the container, the install excludes nothing by default (the container owns its data root, ADR-0008)" do
-    Given "an inside command over a project locking a build-group brew dep and an app-group gem"
+    Given "an inside command over a project locking a build-group brew dep and a root-group gem"
     root = Pathname.new(Dir.mktmpdir("install-deps-inside-"))
     lock(root, gem_dep, brew_build_dep)
     installer = typed_mock(Dev::Deps::Installer)
@@ -195,13 +195,13 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     trust = typed_mock(Dev::ShadowenvTrust)
     command = build_command(installer:, host_service: typed_mock(Dev::HostService), trust:, inside_container: true)
 
-    When "running dev deps install --except app"
-    command.call(args: parsed_args(command, ["--except", "app"]), context: build_context(root))
+    When "running dev deps install --except project"
+    command.call(args: parsed_args(command, ["--except", "project"]), context: build_context(root))
 
     Then "the user's exclusion is the whole exclusion, and with no gems selected no Ruby is provisioned"
     _ * trust.ensure! >> true
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:app])
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:project])
     )
 
     Cleanup
@@ -357,7 +357,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   end
 
   def gem_dep
-    Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :app,
+    Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project,
       version: "13.0.0", hash: nil, metadata: {})
   end
 

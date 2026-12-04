@@ -872,7 +872,7 @@ class RunnerTest < Minitest::Test
     (root / "exe").mkpath
     (root / "exe/ai-flow").write("#!/usr/bin/env ruby\n")
     (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\" }\n")
-    (root / "deps.lock").write("ruby:\n  ruby:\n    group: app\n    version: 4.0.6\n")
+    (root / "deps.lock").write("ruby:\n  ruby:\n    group: project\n    version: 4.0.6\n")
     outside = Pathname.new(Dir.mktmpdir("runner-test-"))
     @tmp_roots.push(outside)
     ENV["DEV_DATA_ROOT"] = (outside / "data").to_s

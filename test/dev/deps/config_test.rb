@@ -27,7 +27,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
     gems = config.declarations.select { |d| d.integration == :bundler }
     gems.size == 2
     gems[0].name == "cli-ui"
-    gems[0].scope.group == Dev::Deps::DSL::DEFAULT_GROUP
+    gems[0].scope.group == Dev::Deps::Scope::ROOT_GROUP
     gems[0].requirement.any?
     gems[1].name == "rake"
     gems[1].requirement == Requirement.parse("^13.0")
@@ -124,10 +124,10 @@ class Dev::Deps::ConfigTest < Minitest::Test
     by_name["powershell"].requirement.any?
   end
 
-  test "define app group with cmake deps produces declarations" do
+  test "define a project-group block with cmake deps produces declarations" do
     When
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "boost",
           url: "https://example.com/boost.tar.gz",
           tag: "boost-1.90.0",
@@ -140,7 +140,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
     end
 
     Then "the url dep rides :url with the tag as a label; the git dep rides :cmake"
-    decls = config.declarations.select { |d| d.scope.group == :app }
+    decls = config.declarations.select { |d| d.scope.group == :project }
     decls.size == 2
 
     decls[0].name == "boost"
@@ -201,7 +201,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
   test "cmake dep with commit pin lands as the declaration's revision" do
     When
     config = Dev::Deps.define do
-      group :app do
+      group :project do
         cmake "entityx",
           repo: "https://github.com/alecthomas/entityx",
           commit: "ee3042f8b0279856061f91069a487e4ed6f69475"

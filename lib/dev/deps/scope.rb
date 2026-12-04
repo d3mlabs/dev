@@ -16,12 +16,25 @@ module Dev
     # host and env use nil as their all-encompassing empty form ("installs
     # everywhere"), matching the declaration axes in docs/dependencies.md,
     # "Scoping a declaration";
-    # group always names a purpose and defaults to :app.
+    # group always names one and defaults to ROOT_GROUP.
     class Scope
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      # @return [Symbol] purpose the dep was declared for (:app, :test, :build, …)
+      # The root group: where an ungrouped declaration lands — the project's
+      # own declarations, what every buildable target shares. Named for what
+      # it is (a group of the project, not a target of it); `group :project
+      # do … end` spells it out and merges with it.
+      ROOT_GROUP = :project
+
+      # The root group's name before it was `project`. A lock written then
+      # says `group: app` on every root pin, and a manifest or an install
+      # flag may still spell it; each is read as ROOT_GROUP (group_named)
+      # until every adopter has re-locked, after which the former name is
+      # refused (dev#778, step 3).
+      ROOT_GROUP_FORMER_NAME = :app
+
+      # @return [Symbol] the group the dep was declared in (:project, :test, :build, …)
       sig { returns(Symbol) }
       attr_reader :group
 
@@ -35,7 +48,7 @@ module Dev
       sig { returns(T.nilable(String)) }
       attr_reader :env
 
-      # @param group [Symbol] purpose group; defaults to :app
+      # @param group [Symbol] the group; defaults to ROOT_GROUP
       # @param host [Symbol, String, nil] host OS, coerced to a Symbol
       # @param env [String, Symbol, nil] environment name, coerced to a String
       sig do
@@ -45,11 +58,26 @@ module Dev
           env: T.nilable(T.any(String, Symbol)),
         ).void
       end
-      def initialize(group: :app, host: nil, env: nil)
+      def initialize(group: ROOT_GROUP, host: nil, env: nil)
         @group = group
         @host = T.let(host&.to_sym, T.nilable(Symbol))
         @env = T.let(env&.to_s, T.nilable(String))
         freeze
+      end
+
+      class << self
+        extend T::Sig
+
+        # The group a name means, wherever one is spelled — a lock pin's
+        # `group:`, a manifest's `group :name do`, a `--group`/`--except`
+        # flag: the root group under its former name, any other name itself.
+        #
+        # @param name [Symbol] a group as named
+        # @return [Symbol]
+        sig { params(name: Symbol).returns(Symbol) }
+        def group_named(name)
+          name == ROOT_GROUP_FORMER_NAME ? ROOT_GROUP : name
+        end
       end
 
       # The context this scope resolves under when reached beneath a parent

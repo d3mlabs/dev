@@ -27,7 +27,7 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     decl.source == FLOOR
     decl.requirement.any?
     decl.options == {}
-    decl.scope.group == :app
+    decl.scope.group == Dev::Deps::Scope::ROOT_GROUP
     decl.materialization == {
       "platform" => "linux/amd64",
       "apt" => ["dos2unix", "lib32stdc++6", "winbind"],
