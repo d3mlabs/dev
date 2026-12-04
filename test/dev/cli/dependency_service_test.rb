@@ -11,6 +11,7 @@ require "dev/deps/dependency_manifest_store"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
 require "dev/deps/pin_service"
+require "dev/deps/resolver"
 require "fileutils"
 require "pathname"
 require "stringio"
@@ -20,6 +21,8 @@ require "tmpdir"
 # written from it, and the per-machine stamp, each present or not.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::DependencyServiceTest < Minitest::Test
+  include SorbetHelper
+
   MANIFEST = <<~RUBY
     Dev::Deps.define do
       group :build do
@@ -59,14 +62,79 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     Dev::Deps::InstallStamp.new(project_root: @project, state_dir: @dir / "state")
   end
 
-  def service(env: "dev")
+  # The real lock service over the project's lock, for the questions the
+  # guard asks of it; nothing here resolves.
+  def lockfile_service
+    Dev::Deps::LockfileService.new(
+      store: lockfile_store,
+      pin_service: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      resolver: typed_mock(Dev::Deps::Resolver),
+      lockers: {},
+      integrations: {},
+    )
+  end
+
+  def service(env: "dev", lockfile_service: self.lockfile_service)
     Dev::Cli::DependencyService.new(
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
-      lockfile_service: Dev::Deps::LockfileService.new(store: lockfile_store),
-      match: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      lockfile_service:,
       install_stamp:,
       env:,
     )
+  end
+
+  def outcome
+    @outcome ||= Dev::Deps::LockfileService::Outcome.new(lockfile: Dev::Deps::Lockfile::EMPTY, previous: Dev::Deps::Lockfile::EMPTY)
+  end
+
+  test "lock reads the manifest and locks the named declarations among all of them" do
+    Given "a manifest declaring cmake and ninja, and the lock service"
+    declare(MANIFEST.sub('brew "cmake"', "brew \"cmake\"\n    brew \"ninja\""))
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+    declarations = Dev::Deps::DependencyManifestStore.new(dir: @project).read.declarations
+
+    When "locking ninja"
+    answer = service(lockfile_service: lock_service).lock(["ninja"])
+
+    Then "the lock service locks ninja's declaration within both"
+    1 * lock_service.lock(declarations.select { |decl| decl.name == "ninja" }, within: declarations) >> outcome
+    answer.equal?(outcome)
+  end
+
+  test "lock refuses a name the manifest does not declare, listing the names it does, and locks nothing" do
+    Given
+    declare
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+
+    When "locking a name the manifest lacks"
+    error = assert_raises(Dev::Cli::DependencyService::UnknownDeclarationError) { service(lockfile_service: lock_service).lock(["ninja"]) }
+
+    Then
+    error.message == "dependencies.rb declares no ninja — its declarations are: cmake"
+    0 * lock_service.lock(anything, within: anything)
+  end
+
+  test "lock_all locks every declaration" do
+    Given
+    declare
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+    declarations = Dev::Deps::DependencyManifestStore.new(dir: @project).read.declarations
+
+    When "locking all"
+    answer = service(lockfile_service: lock_service).lock_all
+
+    Then
+    1 * lock_service.lock_all(declarations) >> outcome
+    answer.equal?(outcome)
+  end
+
+  test "lock and lock_all without a manifest raise ManifestNotFoundError: a project without one has nothing to lock" do
+    Given "no dependencies.rb"
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+
+    Expect
+    assert_raises(Dev::Deps::ManifestNotFoundError) { service(lockfile_service: lock_service).lock(["cmake"]) }.message.include?("dependencies.rb")
+    assert_raises(Dev::Deps::ManifestNotFoundError) { service(lockfile_service: lock_service).lock_all }.message.include?("dependencies.rb")
   end
 
   test "a project whose lock answers its manifest and was installed has no messages, and guard! is silent" do
@@ -166,7 +234,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     raises Dev::Cli::DependencyService::StaleDependencyStateError
   end
 
-  test "lock! records the installed stamp and sweeps the stamps of checkouts that are gone (dev#529)" do
+  test "installed! records the installed stamp and sweeps the stamps of checkouts that are gone (dev#529)" do
     Given "a locked project, and the stamp of a checkout that is gone"
     declare
     lock("cmake")
@@ -179,8 +247,8 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     gone_stamp.record!
     FileUtils.rm_rf(gone)
 
-    When "locking"
-    service.lock!
+    When "recording the install"
+    service.installed!
 
     Then "this checkout's stamp is written and the orphan swept"
     install_stamp.current?
@@ -194,7 +262,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
 
     When "running both lifecycle calls"
     service.guard!
-    service.lock!
+    service.installed!
 
     Then "no messages, no warnings, no raise"
     service.messages == []

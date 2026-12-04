@@ -266,7 +266,7 @@ module Dev
             repository_needs: %i[project_root],
             scheme: GemScheme,
             locker: BundlerLocker,
-            locker_needs: %i[project_root ruby_version],
+            locker_needs: %i[project_root],
             integration: BundlerIntegration,
             integration_needs: %i[project_root],
             publisher: RubygemsPublisher,
@@ -473,17 +473,10 @@ module Dev
         # Resolver so each tool lockfile is materialized when find reads it.
         #
         # @param project_root [Pathname] project root (threaded to lockers that need it)
-        # @param ruby_version [String, nil] the exact Ruby the lock pins, for
-        #   the bundler-generated Gemfile's `ruby` directive
         # @return [Hash{Symbol => Locker}]
-        sig do
-          params(
-            project_root: Pathname,
-            ruby_version: T.nilable(String),
-          ).returns(T::Hash[Symbol, Locker])
-        end
-        def lockers(project_root:, ruby_version: nil)
-          context = { project_root:, ruby_version: }
+        sig { params(project_root: Pathname).returns(T::Hash[Symbol, Locker]) }
+        def lockers(project_root:)
+          context = { project_root: }
           INTEGRATIONS.each_with_object({}) do |entry, lockers|
             locker = entry.locker
             next unless locker

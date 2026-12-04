@@ -5,19 +5,19 @@ require "dev/deps"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
-require "dev/deps/pin_service"
 
 module Dev
   module Cli
-    # The dependency state's front for the command use case: the guard
-    # policy before a command runs, the current drift messages, and the
-    # installed-stamp write (lock!) after a stamping command succeeds.
+    # The dependency state's front for the command use case: the lock
+    # written from the manifest (lock, lock_all), the guard policy before a
+    # command runs, the current drift messages, and the installed-stamp
+    # write (installed!) after a stamping command succeeds.
     #
     # Three layers of state — the manifest (dependencies.rb), the lock
     # (deps.lock) and what this machine last installed — and two questions
     # at every command start, oldest layer first (a manifest the lock does
     # not answer implies a stale install; fixing them in order is the happy
-    # path): does the lock answer the manifest (LockfileStore#drift), and
+    # path): does the lock answer the manifest (LockfileService#drift), and
     # is the lock what was last installed (InstallStamp#current?). Each
     # message names the verb that fixes it.
     class DependencyService
@@ -27,13 +27,15 @@ module Dev
       # pipeline bug, not a reminder.
       class StaleDependencyStateError < RuntimeError; end
 
+      # A name given to lock is not one the manifest declares.
+      class UnknownDeclarationError < ArgumentError; end
+
       NEVER_LOCKED = T.let("#{Dev::Deps::Integration::MANIFEST_FILE} has never been locked — run dev deps update".freeze, String)
       NEVER_INSTALLED = "dependencies have never been installed on this machine — run dev up"
       LOCK_CHANGED = "lockfiles changed since the last install — run dev up"
 
       # @param manifest_store [Dev::Deps::DependencyManifestStore] the project's dependencies.rb, present or not
       # @param lockfile_service [Dev::Deps::LockfileService] the project's lock
-      # @param match [Dev::Deps::PinService] reads the lock's pins against the manifest
       # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
       # @param env [String] "ci" or "dev" (Dev::Deps.detect_env): where a
       #   stale state is a pipeline bug rather than a reminder
@@ -41,17 +43,45 @@ module Dev
         params(
           manifest_store: Dev::Deps::DependencyManifestStore,
           lockfile_service: Dev::Deps::LockfileService,
-          match: Dev::Deps::PinService,
           install_stamp: Dev::Deps::InstallStamp,
           env: String,
         ).void
       end
-      def initialize(manifest_store:, lockfile_service:, match:, install_stamp:, env: Dev::Deps.detect_env)
+      def initialize(manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env)
         @manifest_store = manifest_store
         @lockfile_service = lockfile_service
-        @match = match
         @install_stamp = install_stamp
         @env = env
+      end
+
+      # Lock the named declarations: their pins and what they need move,
+      # every other pin stays.
+      #
+      # @param names [Array<String>] names the manifest declares
+      # @return [Dev::Deps::LockfileService::Outcome]
+      # @raise [UnknownDeclarationError] when a name is not in the manifest
+      # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
+      sig { params(names: T::Array[String]).returns(Dev::Deps::LockfileService::Outcome) }
+      def lock(names)
+        declarations = @manifest_store.read.declarations
+        known = declarations.map(&:name).uniq
+        unknown = names - known
+        if unknown.any?
+          raise UnknownDeclarationError,
+            "#{Dev::Deps::Integration::MANIFEST_FILE} declares no #{unknown.join(", ")} — its declarations are: #{known.sort.join(", ")}"
+        end
+
+        @lockfile_service.lock(declarations.select { |decl| names.include?(decl.name) }, within: declarations)
+      end
+
+      # Lock every declaration: every pin moves to the newest its
+      # declaration admits.
+      #
+      # @return [Dev::Deps::LockfileService::Outcome]
+      # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
+      sig { returns(Dev::Deps::LockfileService::Outcome) }
+      def lock_all
+        @lockfile_service.lock_all(@manifest_store.read.declarations)
       end
 
       # All current drift messages, oldest layer first.
@@ -86,7 +116,7 @@ module Dev
       #
       # @return [void]
       sig { void }
-      def lock!
+      def installed!
         @install_stamp.record!
         @install_stamp.prune_orphans!
       end
@@ -113,7 +143,7 @@ module Dev
         end
         return nil if declarations.empty?
 
-        drift = @lockfile_service.drift(declarations:, match: @match)
+        drift = @lockfile_service.drift(declarations)
         return NEVER_LOCKED unless drift.locked
         return nil if drift.none?
 
@@ -158,7 +188,7 @@ module Dev
 
       # @return [void]
       sig { void }
-      def lock!; end
+      def installed!; end
     end
   end
 end

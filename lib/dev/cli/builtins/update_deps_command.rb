@@ -1,71 +1,41 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "pathname"
 require "dev/cli/command"
+require "dev/cli/dependency_service"
 require "dev/deps"
 require "dev/deps/brew_repository"
-require "dev/deps/dependency_manifest_store"
-require "dev/deps/integration_needs"
+require "dev/deps/integration"
+require "dev/deps/lockfile"
 require "dev/deps/lockfile_service"
-require "dev/deps/lockfile_store"
-require "dev/deps/pin_service"
-require "dev/deps/registry"
-require "dev/deps/resolver"
-require "dev/deps/scoped_declaration"
 require "dev/deps/selection"
-require "dev/deps/unlock_set"
-require "dev/deps/local_store"
+require "dev/deps/selection_rule"
 
 module Dev
   module Cli
     module Builtins
-      # `dev deps update [<name>…]`: resolve the dependencies.rb declarations
-      # and write the lockfiles — the one verb that writes the lock. Bare, it
-      # moves every pin to the newest version its declaration admits, after
-      # `brew update` so the brew index it reads is today's (`bundle lock
-      # --update`). Naming declarations moves those and what they need, and
-      # keeps every other pin the lock can keep (`bundle update <gem>`;
-      # LockfileStore#relock has the rule). The universe it resolves against comes
-      # from the registry it is given — what dev's integrations contribute
-      # for a project — and the resolver over that universe from a factory,
-      # so a test scripts both without reaching into either.
+      # `dev deps update [<name>…]`: write the lock from dependencies.rb —
+      # the one verb that writes it. Bare, it moves every pin to the newest
+      # version its declaration admits, after `brew update` so the brew
+      # index it reads is today's (`bundle lock --update`). Naming
+      # declarations moves those and what they need, and no other pin
+      # (`bundle update <gem>`). The lock is the dependency service's to
+      # write; the command reads the names, says what moved, and names the
+      # formulae the image build would compile from source.
       class UpdateDepsCommand < BuiltinCommand
         extend T::Sig
-
-        # Builds the resolver over a universe: the repositories and schemes
-        # the registry contributed and the needs table, in that order
-        # (positional: Sorbet's proc types have no keyword parameters).
-        ResolverFactory = T.type_alias do
-          T.proc.params(
-            repositories: T::Hash[Symbol, Dev::Deps::Repository],
-            schemes: T::Hash[Symbol, Dev::Deps::VersionScheme],
-            needs: T::Hash[Symbol, T::Array[Dev::Deps::ScopedDeclaration]],
-          ).returns(Dev::Deps::Resolver)
-        end
-
-        # A positional that is not a declaration of the manifest.
-        class UnknownDeclarationError < ArgumentError; end
 
         # The host and env axes of an image build's `dev deps install`
         # (bin/docker-install-build-deps.sh runs it on Linux under CI=true).
         IMAGE_HOST = "linux"
         IMAGE_ENV = "ci"
-        # The pin types that are interpreters: installed before the lockers
-        # run, since the lockers' tools run under them.
-        INTERPRETER_TYPES = T.let(%i[ruby python].freeze, T::Array[Symbol])
 
-        # @param registry [T.class_of(Dev::Deps::Registry)] what dev's integrations
-        #   contribute for a project: repositories, schemes, lockers, host integrations
-        # @param resolver_factory [ResolverFactory] builds the resolver over the universe
-        sig { params(registry: T.class_of(Dev::Deps::Registry), resolver_factory: ResolverFactory).void }
-        def initialize(
-          registry: Dev::Deps::Registry,
-          resolver_factory: ->(repositories, schemes, needs) { Dev::Deps::Resolver.new(repositories:, schemes:, needs:) }
-        )
+        # @param dependency_service [DependencyService] the project's
+        #   dependency state: what writes the lock
+        sig { params(dependency_service: DependencyService).void }
+        def initialize(dependency_service:)
           super()
-          @registry = registry
-          @resolver_factory = resolver_factory
+          @dependency_service = dependency_service
         end
 
         sig { override.returns(String) }
@@ -98,190 +68,67 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
-          project = context.project!
-          project_root = project.root
+          names = args.positionals
+          outcome = names.empty? ? @dependency_service.lock_all : @dependency_service.lock(names)
 
-          # A project without a manifest declares nothing: nothing to resolve,
-          # nothing to lock, and no lock written to say so.
-          manifest_store = Dev::Deps::DependencyManifestStore.new(dir: project_root)
-          unless manifest_store.exists?
-            puts "dev: no #{Dev::Deps::Integration::MANIFEST_FILE} — nothing to lock."
-            return
-          end
-
-          declarations = manifest_store.read.declarations
-          unlock = unlock_set(args, declarations)
-
-          # The needs table: each integration's own manifest, so a declaration
-          # pulls the tooling its integration shells to into this project's
-          # lock.
-          needs = Dev::Deps::IntegrationNeeds.new.table(@registry.integration_classes)
-          repositories = @registry.repositories(project_root: project_root)
-          refresh_brew_index(repositories, declarations) if unlock.all?
-          resolver = @resolver_factory.call(repositories, @registry.schemes, needs)
-
-          # The Resolver is a pure function of the declarations and the
-          # universe; which pin the lock being written takes — today's or the
-          # one on disk — is a question about that lock, answered by the
-          # lock's own service against the lock on disk, once per resolution.
-          # That includes a declaration whose registry did not answer: a
-          # subset re-lock keeps the lock's pin for one it would carry anyway,
-          # and any other re-lock surfaces the registry's failure. The needs'
-          # declarations are part of what the resolution answered, and the
-          # lock's pins are read against them under the schemes the
-          # resolution ran with.
-          lockfile_store = Dev::Deps::LockfileStore.new(dir: project_root)
-          lockfile_service = Dev::Deps::LockfileService.new(store: lockfile_store)
-          match = Dev::Deps::PinService.new(schemes: @registry.schemes)
-          answered = declarations + needs.values.flatten
-          integrations = @registry.integrations(
-            project_root: project_root, project_name: project.name, store: Dev::Deps::LocalStore.new, ui: context.ui,
-          )
-
-          # Interpreters before lockers: the lockers run their ecosystem tool
-          # under the project's shadowenv (bundle lock under the project Ruby),
-          # and a fresh checkout has no .shadowenv.d yet — wrapping alone would
-          # solve under the ambient Ruby. So the interpreter pins are
-          # resolved and installed first, through brew like any formula, which
-          # activates them; the Gemfile's ruby directive is the locked version.
-          # The carry-over runs on this resolution too: the Ruby that bundle
-          # lock runs under must be the one the lock is about to keep.
-          # Only the interpreter pins install here — whatever else that
-          # resolution carries (an integration's needs) waits for dev up.
-          interpreter_declarations = declarations.select { |decl| INTERPRETER_TYPES.include?(decl.integration) }
-          interpreters = lockfile_service.relock(
-            declarations: answered, resolved: resolver.resolve(interpreter_declarations), unlock:, match:,
-          ).lockfile.pins.select { |dep| INTERPRETER_TYPES.include?(dep.integration) }
-          install_interpreters!(integrations.fetch(:brew), interpreters, ui: context.ui) if interpreters.any?
-
-          # Lock, then resolve: integrations whose ecosystem tool owns the
-          # whole-set solve (bundler) materialize their tool lockfile first, so
-          # the repositories read an already-solved universe. The tool is told
-          # what floats; it keeps the rest of its own lockfile.
-          lockers = @registry.lockers(
-            project_root: project_root,
-            ruby_version: interpreters.find { |dep| dep.integration == :ruby }&.version,
-          )
-          declarations.group_by(&:integration).each do |integration, typed_declarations|
-            lockers[integration]&.lock(typed_declarations, unlock:)
-          end
-
-          outcome = lockfile_service.relock(declarations: answered, resolved: resolver.resolve(declarations), unlock:, match:)
-          # Each integration's say in the lock (an image's digest), once per
-          # instance: aliased types share their target's.
-          resolved = integrations.values.uniq.reduce(outcome.lockfile) { |lockfile, integration| integration.lock(lockfile) }
-          lockfile_store.write(resolved)
-          report_moves(outcome)
-          preflight_bottles(resolved)
+          report_moves(outcome, named: names)
+          preflight_bottles(outcome.lockfile)
           # The lock may change without a move — a pin gaining the source it
           # lacked — so the lock, not the move list, says whether there is
           # anything for dev up to install.
-          if resolved == outcome.previous
+          if outcome.current?
             puts "dev: deps.lock is current."
           else
             puts "dev: lockfiles updated — now run dev up to install."
           end
+        rescue Dev::Deps::ManifestNotFoundError
+          # A project without a manifest declares nothing: nothing to
+          # resolve, nothing to lock, and no lock written to say so.
+          puts "dev: no #{Dev::Deps::Integration::MANIFEST_FILE} — nothing to lock."
         end
 
         private
 
-        # What the author floats: the names given, or everything.
-        #
-        # @param args [Cli::ParsedArgs]
-        # @param declarations [Array<Dev::Deps::ScopedDeclaration>] the manifest's
-        # @return [Dev::Deps::UnlockSet]
-        # @raise [UnknownDeclarationError] when a name is not in the manifest
-        sig { params(args: Cli::ParsedArgs, declarations: T::Array[Dev::Deps::ScopedDeclaration]).returns(Dev::Deps::UnlockSet) }
-        def unlock_set(args, declarations)
-          names = args.positionals
-          return Dev::Deps::UnlockSet.all if names.empty?
-
-          known = declarations.map(&:name).uniq
-          unknown = names - known
-          if unknown.any?
-            raise UnknownDeclarationError,
-              "dev deps update: dependencies.rb declares no #{unknown.join(", ")} — its declarations are: #{known.sort.join(", ")}"
-          end
-
-          Dev::Deps::UnlockSet.new(names:)
-        end
-
-        # Refresh brew's index before a bare update, when the manifest has
-        # anything brew answers for: the verb asks for today's version of
-        # every formula, and today is the clock's, not the writing machine's
-        # last `brew update`. A refresh that fails — offline, or a prefix
-        # this user cannot write — is a warning: the resolution reads the
-        # index brew has, and the lock diff shows what it read.
-        #
-        # @param repositories [Hash{Symbol => Dev::Deps::Repository}] the resolution's universes
-        # @param declarations [Array<Dev::Deps::ScopedDeclaration>] the manifest's
-        # @return [void]
-        sig { params(repositories: T::Hash[Symbol, Dev::Deps::Repository], declarations: T::Array[Dev::Deps::ScopedDeclaration]).void }
-        def refresh_brew_index(repositories, declarations)
-          brew = declarations.filter_map { |decl| repositories[decl.integration] }.find { |repo| repo.is_a?(Dev::Deps::BrewRepository) }
-          return unless brew.is_a?(Dev::Deps::BrewRepository)
-
-          brew.refresh_index!
-        rescue Dev::Deps::BrewRepository::IndexRefreshError => e
-          $stderr.puts "dev: warning: #{e.message} — resolving against the index brew has"
-        end
-
         # Say what moved, and nothing about what did not: a lock has as many
         # pins as the project has dependencies, and listing the kept ones
-        # grows with it while saying nothing. A bare update moves whatever
-        # is newer; a subset re-lock says why each move it made beyond the
-        # names given (a changed declaration, a pin the lock could not
-        # keep), so a move the author did not name is visible with its
-        # cause. A move says which rule chose the version where another
-        # rule could have — the series head (`v1 → v1.3.0`) or, beside
-        # heads the ask did not cover, the greatest satisfying tag — so a
-        # pin that followed a rolled-back head reads as what it is; the rule
-        # accounts for itself (SelectionRule#explanation). The one unmoved
-        # pin that gets a line is one the author named: silence would read
-        # as "ignored", so it is said unchanged, with the rule that
-        # confirmed it. A pin kept because its registry did not answer is
-        # named with the registry's refusal: the lock is right, but the
-        # next re-lock that needs that registry will want what the message
-        # asks for.
+        # grows with it while saying nothing. A move says which rule chose
+        # the version where another rule could have — the series head
+        # (`v1 → v1.3.0`) or, beside heads the ask did not cover, the
+        # greatest satisfying tag — so a pin that followed a rolled-back
+        # head reads as what it is; the rule accounts for itself
+        # (SelectionRule#explanation). The one unmoved pin that gets a line
+        # is one the author named: silence would read as "ignored", so it
+        # is said unchanged, with the rule that confirmed it.
         #
-        # @param outcome [Dev::Deps::PinCarryover::Outcome]
+        # @param outcome [Dev::Deps::LockfileService::Outcome]
+        # @param named [Array<String>] the declarations the author named
         # @return [void]
-        sig { params(outcome: Dev::Deps::PinCarryover::Outcome).void }
-        def report_moves(outcome)
-          outcome.moved.each do |move|
-            explained = [move.from.nil? ? nil : move.reason, move.rule&.explanation].compact
-            detail = explained.empty? ? "" : " (#{explained.join("; ")})"
+        sig { params(outcome: Dev::Deps::LockfileService::Outcome, named: T::Array[String]).void }
+        def report_moves(outcome, named:)
+          moves = outcome.moves
+          moves.each do |move|
             if move.from.nil?
-              puts "dev: added #{move.name} #{move.to}#{detail}"
+              puts "dev: added #{move.name} #{move.to}#{explained(move.rule)}"
+            elsif move.to.nil?
+              puts "dev: dropped #{move.name} #{move.from}"
             else
-              puts "dev: moved #{move.name} #{move.from} → #{move.to}#{detail}"
+              puts "dev: moved #{move.name} #{move.from} → #{move.to}#{explained(move.rule)}"
             end
           end
-          outcome.unchanged.each do |pin|
-            explanation = pin.rule&.explanation
-            puts "dev: #{pin.name} #{pin.version} unchanged#{explanation ? " (#{explanation})" : ""}"
-          end
-          outcome.unreachable.each do |kept|
-            puts "dev: kept (registry unreachable): #{kept.pin.name} #{kept.pin.version} — #{kept.error.message}"
+          moved = moves.map { |move| [move.integration, move.name] }
+          outcome.lockfile.pins.each do |pin|
+            next unless named.include?(pin.name) && !moved.include?([pin.integration, pin.name])
+
+            puts "dev: #{pin.name} #{pin.version} unchanged#{explained(pin.rule)}"
           end
         end
 
-        # Install the resolved interpreter pins through the brew integration —
-        # the same install `dev deps install` would run for them, bottle,
-        # verification and activation included — so the lockers that follow
-        # run under the interpreters the lock is about to pin. One frame, as
-        # the Installer would open for the batch.
-        #
-        # @param brew [Dev::Deps::Integration] the integration interpreters install through
-        # @param interpreters [Array<Dev::Deps::Dependency>] the :ruby/:python pins
-        # @param ui [Dev::Ui] what the install says its work through
-        # @return [void]
-        sig { params(brew: Dev::Deps::Integration, interpreters: T::Array[Dev::Deps::Dependency], ui: Dev::Ui).void }
-        def install_interpreters!(brew, interpreters, ui:)
-          keys = interpreters.map(&:integration).uniq.join("+")
-          ui.frame("#{keys}: #{interpreters.size} #{interpreters.size == 1 ? "pin" : "pins"}") do
-            brew.install_all(interpreters)
-          end
+        # @param rule [Dev::Deps::SelectionRule, nil] the rule that chose a version
+        # @return [String] the rule's account, parenthesised, or nothing
+        sig { params(rule: T.nilable(Dev::Deps::SelectionRule)).returns(String) }
+        def explained(rule)
+          explanation = rule&.explanation
+          explanation ? " (#{explanation})" : ""
         end
 
         # Name each formula the image build would compile from source: a

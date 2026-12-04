@@ -16,11 +16,10 @@ module Dev
     # it addresses, or one its requirement admits under the integration's
     # scheme.
     #
-    # The one place a pin is read against a declaration. A re-lock asks it
-    # to tell a pin it may keep from one whose declaration changed
-    # (PinCarryover); the install guard asks it whether the lock still
-    # answers the manifest (LockfileService#drift). Neither records the
-    # answer: conformance is computed from the two, never stored in either.
+    # The one place a pin is read against a declaration: the install guard
+    # asks it whether the lock still answers the manifest
+    # (LockfileService#drift). The answer is never recorded: conformance is
+    # computed from the two, never stored in either.
     class PinService
       extend T::Sig
 

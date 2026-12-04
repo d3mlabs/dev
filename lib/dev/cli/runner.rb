@@ -20,10 +20,13 @@ require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
+require "dev/deps/integration_needs"
+require "dev/deps/local_store"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
 require "dev/deps/pin_service"
 require "dev/deps/registry"
+require "dev/deps/resolver"
 require "dev/cli/dispatch_resolver"
 require "dev/environment_image"
 require "dev/cli/execution_context"
@@ -272,8 +275,7 @@ module Dev
         project_root = context.project!.root
         dependency_service = DependencyService.new(
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
-          lockfile_service: Dev::Deps::LockfileService.new(store: Dev::Deps::LockfileStore.new(dir: project_root)),
-          match: Dev::Deps::PinService.new(schemes: Dev::Deps::Registry.schemes),
+          lockfile_service: build_lockfile_service(context.project!, ui: context.ui),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),
         )
         # Help and completion walk the tree the service serves, and that tree
@@ -304,6 +306,33 @@ module Dev
           dependency_service: dependency_service,
         )
         service
+      end
+
+      # The project's lock service over what dev's integrations contribute
+      # for it (Registry): the lock on disk, the resolver over the
+      # integrations' universes with the needs table — each integration's
+      # own manifest, read as a library — the lockers, and the integrations
+      # themselves.
+      #
+      # @param project [ProjectContext]
+      # @param ui [Ui] what the lock says its work through
+      # @return [Dev::Deps::LockfileService]
+      sig { params(project: ProjectContext, ui: Ui).returns(Dev::Deps::LockfileService) }
+      def build_lockfile_service(project, ui:)
+        registry = Dev::Deps::Registry
+        project_root = project.root
+        Dev::Deps::LockfileService.new(
+          store: Dev::Deps::LockfileStore.new(dir: project_root),
+          pin_service: Dev::Deps::PinService.new(schemes: registry.schemes),
+          resolver: Dev::Deps::Resolver.new(
+            repositories: registry.repositories(project_root:),
+            schemes: registry.schemes,
+            needs: Dev::Deps::IntegrationNeeds.new.table(registry.integration_classes),
+          ),
+          lockers: registry.lockers(project_root:),
+          integrations: registry.integrations(project_root:, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:),
+          ui:,
+        )
       end
 
       # Bind every lock-referencing name in dev.yml before the tree is
@@ -488,7 +517,7 @@ module Dev
             desc: "Manage dependencies",
             category: Command::Category::Environment,
             children: {
-              "update" => Builtins::UpdateDepsCommand.new,
+              "update" => Builtins::UpdateDepsCommand.new(dependency_service:),
               "install" => install_deps,
               "check" => Builtins::CheckCommand.new(dependency_service:),
               "path" => Builtins::DepsPathCommand.new,
