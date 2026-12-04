@@ -359,7 +359,8 @@ class EnvironmentIntegrationTest < Minitest::Test
 
   # Lock the pins and return their images.
   def lock(*pins)
-    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
+    stamped = Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins))
+    Dev::Deps::LockfileStore.new(dir: @root).write(stamped)
     Dev::Deps::LockfileStore.new(dir: @root).read.images
       .map { |pin| Dev::EnvironmentImage.from_pin(pin) }
   end

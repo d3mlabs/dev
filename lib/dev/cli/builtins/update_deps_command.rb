@@ -16,7 +16,6 @@ require "dev/deps/scoped_declaration"
 require "dev/deps/selection"
 require "dev/deps/unlock_set"
 require "dev/deps/local_store"
-require "dev/environment_image"
 
 module Dev
   module Cli
@@ -135,6 +134,9 @@ module Dev
           lockfile_service = Dev::Deps::LockfileService.new(store: lockfile_store)
           match = Dev::Deps::PinService.new(schemes: @registry.schemes)
           answered = declarations + needs.values.flatten
+          integrations = @registry.integrations(
+            project_root: project_root, project_name: project.name, store: Dev::Deps::LocalStore.new, ui: context.ui,
+          )
 
           # Interpreters before lockers: the lockers run their ecosystem tool
           # under the project's shadowenv (bundle lock under the project Ruby),
@@ -150,7 +152,7 @@ module Dev
           interpreters = lockfile_service.relock(
             declarations: answered, resolved: resolver.resolve(interpreter_declarations), unlock:, match:,
           ).lockfile.pins.select { |dep| INTERPRETER_TYPES.include?(dep.integration) }
-          install_interpreters!(project, interpreters, ui: context.ui) if interpreters.any?
+          install_interpreters!(integrations.fetch(:brew), interpreters, ui: context.ui) if interpreters.any?
 
           # Lock, then resolve: integrations whose ecosystem tool owns the
           # whole-set solve (bundler) materialize their tool lockfile first, so
@@ -165,10 +167,9 @@ module Dev
           end
 
           outcome = lockfile_service.relock(declarations: answered, resolved: resolver.resolve(declarations), unlock:, match:)
-          # An image's identity is a function of its pin and of dev's template
-          # (EnvironmentImage); the lock stores it so a dev with another
-          # template refuses the entry as stale instead of re-minting it.
-          resolved = Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(outcome.lockfile.pins))
+          # Each integration's say in the lock (an image's digest), once per
+          # instance: aliased types share their target's.
+          resolved = integrations.values.uniq.reduce(outcome.lockfile) { |lockfile, integration| integration.lock(lockfile) }
           lockfile_store.write(resolved)
           report_moves(outcome)
           preflight_bottles(resolved)
@@ -271,18 +272,15 @@ module Dev
         # run under the interpreters the lock is about to pin. One frame, as
         # the Installer would open for the batch.
         #
-        # @param project [ProjectContext]
+        # @param brew [Dev::Deps::Integration] the integration interpreters install through
         # @param interpreters [Array<Dev::Deps::Dependency>] the :ruby/:python pins
         # @param ui [Dev::Ui] what the install says its work through
         # @return [void]
-        sig { params(project: ProjectContext, interpreters: T::Array[Dev::Deps::Dependency], ui: Dev::Ui).void }
-        def install_interpreters!(project, interpreters, ui:)
-          integrations = @registry.host_integrations(
-            project_root: project.root, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:,
-          )
+        sig { params(brew: Dev::Deps::Integration, interpreters: T::Array[Dev::Deps::Dependency], ui: Dev::Ui).void }
+        def install_interpreters!(brew, interpreters, ui:)
           keys = interpreters.map(&:integration).uniq.join("+")
           ui.frame("#{keys}: #{interpreters.size} #{interpreters.size == 1 ? "pin" : "pins"}") do
-            integrations.fetch(:brew).install_all(interpreters)
+            brew.install_all(interpreters)
           end
         end
 

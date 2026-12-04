@@ -8,6 +8,7 @@ require "dev/cli/builtins/container_reset_command"
 require "dev/cli/builtins/container_status_command"
 require "dev/container_dev_provisioner"
 require "dev/deps/dependency"
+require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/deps/selection"
 require "dev/environment_image"
@@ -775,7 +776,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
         }.merge(metadata),
       )
     end
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 

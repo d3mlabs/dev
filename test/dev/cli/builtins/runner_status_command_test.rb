@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/cli/builtins/runner_status_command"
 require "dev/deps/dependency"
+require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/lifecycle/project_version"
@@ -293,7 +294,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
+    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     root
   end
 end

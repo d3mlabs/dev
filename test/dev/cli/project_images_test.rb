@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/dependency"
+require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/environment_ref"
@@ -202,7 +203,7 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
 
   def checkout(pins:)
     root = Pathname(Dir.mktmpdir("project-images"))
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 

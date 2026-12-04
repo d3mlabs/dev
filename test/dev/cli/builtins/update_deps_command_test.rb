@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/image_integration"
 require "dev/environment_image"
 require "dev/cli/builtins/update_deps_command"
 require "dev/deps/gh_repository"
@@ -132,7 +133,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
       metadata: { "tap" => "d3mlabs/d3mlabs", "version_suffix" => "4.0.9" })
     resolver = mock
     brew_repo = typed_mock(Dev::Deps::BrewRepository)
-    brew = mock
+    brew = typed_mock(Dev::Deps::Integration)
     locker = mock
     ui = RecordingUi.new
     registry = catalog
@@ -142,6 +143,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     # call order: the locker runs bundle lock under the Ruby the install just activated, so install-then-lock is the contract
     order = sequence("install the interpreter, then lock")
     brew.expects(:install_all).with([ruby_pin]).in_sequence(order)
+    brew.expects(:lock).with(Dev::Deps::Lockfile.new([ruby_pin])).returns(Dev::Deps::Lockfile.new([ruby_pin]))
     locker.expects(:lock).in_sequence(order)
 
     When "running dev deps update"
@@ -152,7 +154,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     1 * brew_repo.refresh_index!
     1 * resolver.resolve(manifest.select { |decl| decl.integration == :ruby }) >> [ruby_pin]
     1 * resolver.resolve(manifest) >> [ruby_pin]
-    1 * registry.host_integrations(project_root: root, project_name: "TestProject", store: instance_of(Dev::Deps::LocalStore), ui: ui) >>
+    1 * registry.integrations(project_root: root, project_name: "TestProject", store: instance_of(Dev::Deps::LocalStore), ui: ui) >>
       { brew: brew, ruby: brew }
     1 * registry.lockers(project_root: root, ruby_version: "4.0.9") >> { bundler: locker }
     $stdout.string.include?("lockfiles updated")
@@ -183,7 +185,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
 
     Then "no Ruby is provisioned for a project that declares none"
     _ * registry.repositories(project_root: root) >> {}
-    0 * registry.host_integrations(anything)
+    1 * registry.integrations(project_root: root, project_name: "TestProject", store: instance_of(Dev::Deps::LocalStore), ui: anything) >> {}
     1 * registry.lockers(project_root: root, ruby_version: nil) >> { bundler: locker }
     1 * locker.lock(anything, unlock: anything)
     _ * resolver.resolve(anything) >> []
@@ -588,7 +590,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Given "dev#373: a lock with an image floor and a pip pin, a token GHCR refuses, and a pip index that answers"
     root = Pathname.new(Dir.mktmpdir("update-deps-floor-denied-"))
     write_floor_manifest(root)
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
+    Dev::Deps::LockfileStore.new(dir: root).write(stamped([floor_pin, pip_pin("clang-format", "17.0.6")]))
     floor_before = (root / "deps.lock").read[/image:.*?(?=\npip:)/m]
     ghcr = typed_mock(Dev::HttpClient)
     pip_index = typed_mock(Dev::Deps::Repository)
@@ -619,7 +621,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Given "the same lock and the same refused token"
     root = Pathname.new(Dir.mktmpdir("update-deps-floor-denied-all-"))
     write_floor_manifest(root)
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
+    Dev::Deps::LockfileStore.new(dir: root).write(stamped([floor_pin, pip_pin("clang-format", "17.0.6")]))
     before = (root / "deps.lock").read
     ghcr = typed_mock(Dev::HttpClient)
     pip_index = typed_mock(Dev::Deps::Repository)
@@ -699,7 +701,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     end
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([ruby_pin.call("4.0.6", "0f1ba9ea")]))
     resolver = mock
-    brew = mock
+    brew = typed_mock(Dev::Deps::Integration)
     locker = mock
     registry = catalog
     command = Dev::Cli::Builtins::UpdateDepsCommand.new(registry:, resolver_factory: ->(*_universe) { resolver })
@@ -712,9 +714,10 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Then "the lock still pins 4.0.6; the install and the locker saw that version, not today's"
     _ * registry.repositories(project_root: root) >> {}
     _ * resolver.resolve(anything) >> [ruby_pin.call("4.0.9", "7d2877eb")]
-    1 * registry.host_integrations(project_root: root, project_name: "TestProject", store: instance_of(Dev::Deps::LocalStore), ui: anything) >>
+    1 * registry.integrations(project_root: root, project_name: "TestProject", store: instance_of(Dev::Deps::LocalStore), ui: anything) >>
       { brew: brew, ruby: brew }
     1 * brew.install_all([ruby_pin.call("4.0.6", "0f1ba9ea")])
+    1 * brew.lock(Dev::Deps::Lockfile.new([ruby_pin.call("4.0.6", "0f1ba9ea")])) >> Dev::Deps::Lockfile.new([ruby_pin.call("4.0.6", "0f1ba9ea")])
     1 * registry.lockers(project_root: root, ruby_version: "4.0.6") >> { bundler: locker }
     1 * locker.lock(anything, unlock: anything)
     Dev::Deps::LockfileStore.new(dir: root).read.pins.map(&:version) == ["4.0.6"]
@@ -793,7 +796,19 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     registry = typed_mock(Dev::Deps::Registry, class_of: true)
     registry.define_singleton_method(:schemes) { Dev::Deps::Registry.schemes }
     registry.define_singleton_method(:integration_classes) { Dev::Deps::Registry.integration_classes }
+    # The integrations, as every run asks for them: the image's (its say in
+    # the lock) unless a test states its own.
+    registry.stubs(:integrations).returns({ image: image_integration })
     registry
+  end
+
+  def image_integration
+    Dev::Deps::ImageIntegration.new(repository: nil, store: nil)
+  end
+
+  # The lock's image pins stamped, as the command writes them.
+  def stamped(pins)
+    image_integration.lock(Dev::Deps::Lockfile.new(pins))
   end
 
   # The declarations a manifest body produces, equal by value to what the

@@ -7,6 +7,7 @@ require "dev/build_container"
 require "dev/container_github_token"
 require "dev/deps"
 require "dev/deps/dependency"
+require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/host_environment"
@@ -201,7 +202,7 @@ class HostRuleIntegrationTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => ["winbind"],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
+    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: @root).read.pins.first)
   end
 
