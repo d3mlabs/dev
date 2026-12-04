@@ -4,7 +4,7 @@
 require "test_helper"
 require "dev/cli/builtins/runner_status_command"
 require "dev/deps/dependency"
-require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
@@ -219,8 +219,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Given "a checkout pinning ai-flow at 2.4.1 and referencing its agent role"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins
     loader = FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT)
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
@@ -293,7 +293,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileService.new(dir: Pathname(root)).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
+    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
     root
   end
 end

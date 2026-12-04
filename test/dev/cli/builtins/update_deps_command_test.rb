@@ -77,7 +77,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
 
     Then "the lock's image entry carries the digest this dev computes"
     _ * resolver.resolve(anything) >> [image_pin]
-    locked = Dev::Deps::LockfileService.new(dir: root).read.images.first
+    locked = Dev::Deps::LockfileStore.new(dir: root).read.images.first
     locked.metadata["digest"] == Dev::EnvironmentImage.from_pin(image_pin).digest
 
     Cleanup
@@ -156,7 +156,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
       { brew: brew, ruby: brew }
     1 * registry.lockers(project_root: root, ruby_version: "4.0.9") >> { bundler: locker }
     $stdout.string.include?("lockfiles updated")
-    Dev::Deps::LockfileService.new(dir: root).read.pins.map { |dep| [dep.integration, dep.name, dep.version] } == [[:ruby, "ruby", "4.0.9"]]
+    Dev::Deps::LockfileStore.new(dir: root).read.pins.map { |dep| [dep.integration, dep.name, dep.version] } == [[:ruby, "ruby", "4.0.9"]]
     ui.rows == [[:frame, "ruby: 1 pin", 0]]
 
     Cleanup
@@ -253,7 +253,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Then "one lockfile holds both pins and the retired file is gone"
     _ * resolver.resolve(anything) >> resolved
     !(root / "build-deps.lock").exist?
-    Dev::Deps::LockfileService.new(dir: root).read.pins.map(&:name).sort == ["boost", "cmake"]
+    Dev::Deps::LockfileStore.new(dir: root).read.pins.map(&:name).sort == ["boost", "cmake"]
 
     Cleanup
     $stdout = old_stdout
@@ -270,7 +270,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
         pip "kimimaro", ">=5"
       end
     RUBY
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), pip_pin("kimimaro", "5.8.5")]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), pip_pin("kimimaro", "5.8.5")]))
     today = [brew_pin("cmake", "4.4.5", commit: "7d2877eb"), pip_pin("kimimaro", "5.9.0")]
     resolver = mock
     brew_repo = typed_mock(Dev::Deps::BrewRepository)
@@ -287,7 +287,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     1 * brew_repo.refresh_index!
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
     _ * resolver.resolve(anything) >> today
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
     pins == { "cmake" => ["4.4.5", "homebrew/core@7d2877eb"], "kimimaro" => ["5.9.0", "kimimaro==5.9.0"] }
     $stdout.string.include?("dev: moved cmake 4.4.4 → 4.4.5\n")
     $stdout.string.include?("dev: moved kimimaro 5.8.5 → 5.9.0\n")
@@ -358,7 +358,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     1 * brew_repo.refresh_index! >> raises(Dev::Deps::BrewRepository::IndexRefreshError.new(stderr: "fatal: unable to access github.com"))
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
     _ * resolver.resolve(anything) >> [brew_pin("cmake", "4.4.5", commit: "7d2877eb")]
-    Dev::Deps::LockfileService.new(dir: root).read.pins.map(&:version) == ["4.4.5"]
+    Dev::Deps::LockfileStore.new(dir: root).read.pins.map(&:version) == ["4.4.5"]
     $stderr.string.include?("dev: warning: brew update failed (fatal: unable to access github.com) — resolving against the index brew has")
     $stdout.string.include?("lockfiles updated")
 
@@ -379,7 +379,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
         pip "kimimaro", ">=5"
       end
     RUBY
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), brew_pin("jq", "1.7", commit: "0f1ba9ea"), pip_pin("kimimaro", "5.8.5")]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), brew_pin("jq", "1.7", commit: "0f1ba9ea"), pip_pin("kimimaro", "5.8.5")]))
     today = [brew_pin("cmake", "4.4.5", commit: "7d2877eb"), brew_pin("jq", "1.8", commit: "7d2877eb"), pip_pin("kimimaro", "5.9.0")]
     resolver = mock
     command = Dev::Cli::Builtins::UpdateDepsCommand.new(resolver_factory: ->(*_universe) { resolver })
@@ -391,7 +391,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
 
     Then "jq moved to today's pin with today's commit; cmake and kimimaro are the lock's, tap_commit included"
     _ * resolver.resolve(anything) >> today
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.metadata["tap_commit"]]] }
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.metadata["tap_commit"]]] }
     pins == { "cmake" => ["4.4.4", "0f1ba9ea"], "jq" => ["1.8", "7d2877eb"], "kimimaro" => ["5.8.5", nil] }
     $stdout.string.include?("dev: moved jq 1.7 → 1.8 (named)")
     !$stdout.string.include?("cmake")
@@ -414,7 +414,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
       end
     RUBY
     unsourced = Dev::Deps::Dependency.new(name: "kimimaro", integration: :pip, group: :app, version: "5.8.5", hash: nil, metadata: {})
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), unsourced]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea"), unsourced]))
     resolver = mock
     command = Dev::Cli::Builtins::UpdateDepsCommand.new(resolver_factory: ->(*_universe) { resolver })
     old_stdout = $stdout
@@ -425,7 +425,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
 
     Then "kimimaro is today's with a source from now on, and the move names the cause"
     _ * resolver.resolve(anything) >> [brew_pin("cmake", "4.4.5", commit: "7d2877eb"), pip_pin("kimimaro", "5.9.0")]
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
     pins == { "cmake" => ["4.4.5", "homebrew/core@7d2877eb"], "kimimaro" => ["5.9.0", "kimimaro==5.9.0"] }
     $stdout.string.include?("dev: moved cmake 4.4.4 → 4.4.5 (named)")
     $stdout.string.include?("dev: moved kimimaro 5.8.5 → 5.9.0 (the lock records no source for 5.8.5, so it cannot be kept)")
@@ -455,7 +455,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     gem_pin = ->(name, version) do
       Dev::Deps::Dependency.new(name:, integration: :bundler, group: :app, version:, hash: nil, source: version, metadata: {})
     end
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4"), gem_pin.call("rake", "13.2.1"), gem_pin.call("ffi", "1.16.3")]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4"), gem_pin.call("rake", "13.2.1"), gem_pin.call("ffi", "1.16.3")]))
     locker = mock
     today = [brew_pin("cmake", "4.4.5"), gem_pin.call("rake", "13.3.0"), gem_pin.call("ffi", "1.17.0")]
     resolver = mock
@@ -472,7 +472,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     1 * registry.lockers(project_root: root, ruby_version: nil) >> { bundler: locker }
     1 * locker.lock(gems, unlock: Dev::Deps::UnlockSet.new(names: ["rake"]))
     _ * resolver.resolve(anything) >> today
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, dep.version] }
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, dep.version] }
     pins == { "cmake" => "4.4.4", "rake" => "13.3.0", "ffi" => "1.16.3" }
 
     Cleanup
@@ -487,7 +487,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
       require "dev/deps"
       Dev::Deps.define { brew "cmake" }
     RUBY
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea")]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([brew_pin("cmake", "4.4.4", commit: "0f1ba9ea")]))
     before = (root / "deps.lock").read
     resolver = mock
     brew_repo = typed_mock(Dev::Deps::BrewRepository)
@@ -522,7 +522,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
         gh "ai-flow-newest", "1.4.0", github: "d3mlabs/ai-flow", assets: "*.zip"
       end
     RUBY
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([gh_pin("ai-flow", "1.4.0", "b" * 40)]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([gh_pin("ai-flow", "1.4.0", "b" * 40)]))
     registry = catalog
     command = Dev::Cli::Builtins::UpdateDepsCommand.new(registry:)
     old_stdout = $stdout
@@ -536,7 +536,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     _ * Open3.capture3("gh", "api", "repos/d3mlabs/ai-flow/releases?per_page=100&page=1") >> [AI_FLOW_RELEASES, "", exit_status(0)]
     _ * Open3.capture3("gh", "api", "repos/d3mlabs/ai-flow/tags?per_page=100&page=1") >> [AI_FLOW_TAGS, "", exit_status(0)]
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
-    pins = Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
+    pins = Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, [dep.version, dep.source]] }
     pins == { "ai-flow" => ["1.3.0", "a" * 40], "ai-flow-newest" => ["1.4.0", "b" * 40] }
     $stdout.string.include?("dev: moved ai-flow 1.4.0 → 1.3.0 (series head v1 → 1.3.0; 1.4.0 cut, not deployed)\n")
     $stdout.string.include?("dev: added ai-flow-newest 1.4.0 (greatest satisfying)\n")
@@ -558,7 +558,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     locked = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :app, version: "1.3.0", hash: nil, source: "a" * 40,
       metadata: { "repo" => "d3mlabs/ai-flow", "commit" => "a" * 40,
                   "assets" => [{ "name" => "ai-flow-1.3.0.zip", "size" => 1, "sha256" => "a3" }], "asset_pattern" => "*.zip" })
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([locked]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([locked]))
     before = (root / "deps.lock").read
     registry = catalog
     command = Dev::Cli::Builtins::UpdateDepsCommand.new(registry:)
@@ -588,7 +588,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Given "dev#373: a lock with an image floor and a pip pin, a token GHCR refuses, and a pip index that answers"
     root = Pathname.new(Dir.mktmpdir("update-deps-floor-denied-"))
     write_floor_manifest(root)
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
     floor_before = (root / "deps.lock").read[/image:.*?(?=\npip:)/m]
     ghcr = typed_mock(Dev::HttpClient)
     pip_index = typed_mock(Dev::Deps::Repository)
@@ -606,7 +606,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     _ * pip_index.find(responds_with(:name, "clang-format")) >> clang_format_package("18.1.8")
     _ * registry.lockers(project_root: root, ruby_version: nil) >> {}
     (root / "deps.lock").read[/image:.*?(?=\npip:)/m] == floor_before
-    Dev::Deps::LockfileService.new(dir: root).read.pins.to_h { |dep| [dep.name, dep.version] } == { "cellbound-3d-linux" => "ue5.8-3", "clang-format" => "18.1.8" }
+    Dev::Deps::LockfileStore.new(dir: root).read.pins.to_h { |dep| [dep.name, dep.version] } == { "cellbound-3d-linux" => "ue5.8-3", "clang-format" => "18.1.8" }
     $stdout.string.include?("dev: kept (registry unreachable): cellbound-3d-linux ue5.8-3 — the registry refused gh's token")
     $stdout.string.include?("lockfiles updated")
 
@@ -619,7 +619,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Given "the same lock and the same refused token"
     root = Pathname.new(Dir.mktmpdir("update-deps-floor-denied-all-"))
     write_floor_manifest(root)
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([floor_pin, pip_pin("clang-format", "17.0.6")])))
     before = (root / "deps.lock").read
     ghcr = typed_mock(Dev::HttpClient)
     pip_index = typed_mock(Dev::Deps::Repository)
@@ -697,7 +697,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
         metadata: { "tap" => "d3mlabs/d3mlabs", "tap_commit" => commit, "version_suffix" => version, "format" => "bottle",
                     "platforms" => { "arm64_sequoia" => { "hash" => "SHA256=m", "link" => "https://x/m" } } })
     end
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([ruby_pin.call("4.0.6", "0f1ba9ea")]))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([ruby_pin.call("4.0.6", "0f1ba9ea")]))
     resolver = mock
     brew = mock
     locker = mock
@@ -717,7 +717,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     1 * brew.install_all([ruby_pin.call("4.0.6", "0f1ba9ea")])
     1 * registry.lockers(project_root: root, ruby_version: "4.0.6") >> { bundler: locker }
     1 * locker.lock(anything, unlock: anything)
-    Dev::Deps::LockfileService.new(dir: root).read.pins.map(&:version) == ["4.0.6"]
+    Dev::Deps::LockfileStore.new(dir: root).read.pins.map(&:version) == ["4.0.6"]
 
     Cleanup
     $stdout = old_stdout
@@ -751,23 +751,20 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "call does not mistake a previously loaded project's config for this one" do
+  test "call does not mistake a previously loaded project's config for this one: a manifest that never defines is refused, not served the stale one" do
     Given "a stale config from an earlier load, and a dependencies.rb that never calls Dev::Deps.define"
     Dev::Deps.define { ruby "9.9.9" }
     root = Pathname.new(Dir.mktmpdir("update-deps-stale-"))
     File.write(root / "dependencies.rb", "UPDATE_DEPS_TEST_CONSTANT = 1 unless defined?(UPDATE_DEPS_TEST_CONSTANT)\n")
     command = Dev::Cli::Builtins::UpdateDepsCommand.new
-    old_stdout = $stdout
-    $stdout = StringIO.new
 
     When "running dev deps update"
-    command.call(args: no_args, context: build_context(root))
+    error = assert_raises(Dev::Deps::UndefinedManifestError) { command.call(args: no_args, context: build_context(root)) }
 
-    Then "the run resolved an empty config (a leaked ruby pin would try to resolve it)"
-    Dev::Deps.last_config.declarations.empty?
+    Then "the manifest is refused by name (a leaked ruby pin would have resolved instead)"
+    error.message.include?("dependencies.rb never calls Dev::Deps.define")
 
     Cleanup
-    $stdout = old_stdout
     FileUtils.rm_rf(root)
   end
 

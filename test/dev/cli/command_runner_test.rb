@@ -14,7 +14,7 @@ require "dev/shadowenv_llvm"
 require "dev/shadowenv_python"
 require "dev/shadowenv_ruby"
 require "dev/deps/dependency"
-require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/environment_ref"
 require "dev/host_environment"
@@ -148,7 +148,7 @@ class CommandRunnerTest < Minitest::Test
         name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: metadata,
       )
     end
-    Dev::Deps::LockfileService.new(dir: @project_root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
+    Dev::Deps::LockfileStore.new(dir: @project_root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
   end
 
   # --- Child env ---

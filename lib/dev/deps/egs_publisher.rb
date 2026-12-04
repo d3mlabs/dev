@@ -19,7 +19,7 @@ require_relative "build_patch_tool"
 require_relative "egs_channel_options"
 require_relative "egs_integration"
 require_relative "local_store"
-require_relative "lockfile_service"
+require_relative "lockfile_store"
 
 module Dev
   module Deps
@@ -91,7 +91,7 @@ module Dev
       end
       def initialize(project_root:, store: LocalStore.new, host: Dev::Platform.os, unpacker: Lifecycle::Unpacker.new, ui: NoUi.new,
         credentials: Credentials)
-        @lockfile = T.let(LockfileService.new(dir: project_root), LockfileService)
+        @lockfile = T.let(LockfileStore.new(dir: project_root), LockfileStore)
         @store = store
         @host = host
         @unpacker = unpacker

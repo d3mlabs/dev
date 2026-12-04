@@ -6,7 +6,7 @@ require "dev/cli/builtins/container_up_command"
 require "dev/cli/builtins/install_deps_command"
 require "dev/cli/builtins/up_command"
 require "dev/deps/dependency"
-require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/host_environment"
@@ -426,8 +426,8 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
-    current = Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileService.new(dir: root).read.pins.first)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
+    current = Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: root).read.pins.first)
     older = Dev::EnvironmentImage.new(
       name: current.name, from: current.from, from_digest: current.from_digest, platform: current.platform,
       apt: ["libnss3"], registry: current.registry,

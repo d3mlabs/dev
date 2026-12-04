@@ -19,7 +19,7 @@ module Dev
     # The one place a pin is read against a declaration. A re-lock asks it
     # to tell a pin it may keep from one whose declaration changed
     # (PinCarryover); the install guard asks it whether the lock still
-    # answers the manifest (LockfileService#drift). Neither records the
+    # answers the manifest (LockfileStore#drift). Neither records the
     # answer: conformance is computed from the two, never stored in either.
     class PinMatch
       extend T::Sig

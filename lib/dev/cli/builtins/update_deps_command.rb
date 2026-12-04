@@ -5,8 +5,10 @@ require "pathname"
 require "dev/cli/command"
 require "dev/deps"
 require "dev/deps/brew_repository"
+require "dev/deps/dependency_manifest_store"
 require "dev/deps/integration_needs"
 require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/pin_match"
 require "dev/deps/registry"
 require "dev/deps/resolver"
@@ -25,7 +27,7 @@ module Dev
       # `brew update` so the brew index it reads is today's (`bundle lock
       # --update`). Naming declarations moves those and what they need, and
       # keeps every other pin the lock can keep (`bundle update <gem>`;
-      # LockfileService#relock has the rule). The universe it resolves against comes
+      # LockfileStore#relock has the rule). The universe it resolves against comes
       # from the registry it is given — what dev's integrations contribute
       # for a project — and the resolver over that universe from a factory,
       # so a test scripts both without reaching into either.
@@ -102,16 +104,13 @@ module Dev
 
           # A project without a manifest declares nothing: nothing to resolve,
           # nothing to lock, and no lock written to say so.
-          deps_rb = project_root / Dev::Deps::Integration::MANIFEST_FILE
-          unless deps_rb.exist?
+          manifest_store = Dev::Deps::DependencyManifestStore.new(dir: project_root)
+          unless manifest_store.exists?
             puts "dev: no #{Dev::Deps::Integration::MANIFEST_FILE} — nothing to lock."
             return
           end
 
-          Dev::Deps.reset!
-          Kernel.load(deps_rb.to_s)
-          deps_config = Dev::Deps.last_config || Dev::Deps.define {}
-          declarations = deps_config.declarations
+          declarations = manifest_store.read.declarations
           unlock = unlock_set(args, declarations)
 
           # The needs table: each integration's own manifest, so a declaration
@@ -132,7 +131,8 @@ module Dev
           # declarations are part of what the resolution answered, and the
           # lock's pins are read against them under the schemes the
           # resolution ran with.
-          lockfile_service = Dev::Deps::LockfileService.new(dir: project_root)
+          lockfile_store = Dev::Deps::LockfileStore.new(dir: project_root)
+          lockfile_service = Dev::Deps::LockfileService.new(store: lockfile_store)
           match = Dev::Deps::PinMatch.new(schemes: @registry.schemes)
           answered = declarations + needs.values.flatten
 
@@ -169,7 +169,7 @@ module Dev
           # (EnvironmentImage); the lock stores it so a dev with another
           # template refuses the entry as stale instead of re-minting it.
           resolved = Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(outcome.lockfile.pins))
-          lockfile_service.write(resolved)
+          lockfile_store.write(resolved)
           report_moves(outcome)
           preflight_bottles(resolved)
           # The lock may change without a move — a pin gaining the source it

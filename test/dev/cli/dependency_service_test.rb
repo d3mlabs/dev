@@ -7,7 +7,9 @@ require "dev/deps/brew_scheme"
 require "dev/deps/dependency"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile"
+require "dev/deps/dependency_manifest_store"
 require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/pin_match"
 require "fileutils"
 require "pathname"
@@ -44,13 +46,13 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
   end
 
   def lock(*names)
-    lockfile_service.write(Dev::Deps::Lockfile.new(names.map do |name|
+    lockfile_store.write(Dev::Deps::Lockfile.new(names.map do |name|
       Dev::Deps::Dependency.new(name:, integration: :brew, group: :build, version: "4.4.4", hash: nil, source: "homebrew/core@0f1", metadata: {})
     end))
   end
 
-  def lockfile_service
-    Dev::Deps::LockfileService.new(dir: @project)
+  def lockfile_store
+    Dev::Deps::LockfileStore.new(dir: @project)
   end
 
   def install_stamp
@@ -59,8 +61,8 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
 
   def service(env: "dev")
     Dev::Cli::DependencyService.new(
-      manifest: @project / "dependencies.rb",
-      lockfile_service:,
+      manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
+      lockfile_service: Dev::Deps::LockfileService.new(store: lockfile_store),
       match: Dev::Deps::PinMatch.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
       install_stamp:,
       env:,
@@ -130,7 +132,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     declare
     lock("cmake")
     install_stamp.record!
-    lockfile_service.write(Dev::Deps::Lockfile.new([
+    lockfile_store.write(Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.5", hash: nil, source: "homebrew/core@0f2", metadata: {}),
     ]))
 
@@ -170,7 +172,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     lock("cmake")
     gone = @dir / "gone"
     FileUtils.mkdir_p(gone)
-    Dev::Deps::LockfileService.new(dir: gone).write(Dev::Deps::Lockfile.new([
+    Dev::Deps::LockfileStore.new(dir: gone).write(Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "jq", integration: :brew, group: :build, version: "1.8", hash: nil, metadata: {}),
     ]))
     gone_stamp = Dev::Deps::InstallStamp.new(project_root: gone, state_dir: @dir / "state")

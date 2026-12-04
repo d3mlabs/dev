@@ -12,11 +12,11 @@ module Dev
     # two locks with the same pins are the same lock, whatever file either
     # came from. The questions a consumer asks of a lock are answered here,
     # so no caller filters pins by hand; reading and writing the file is
-    # LockfileService's.
+    # LockfileStore's.
     #
     # The lock knows nothing of the manifest it was resolved from: whether
     # it still satisfies the manifest's declarations is a question over
-    # both, asked of LockfileService, never recorded in either.
+    # both, asked of LockfileStore, never recorded in either.
     class Lockfile
       extend T::Sig
       include Dev::ValueEquality::Derived

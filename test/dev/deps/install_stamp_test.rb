@@ -3,7 +3,7 @@
 
 require "test_helper"
 require "dev/deps/install_stamp"
-require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/lockfile"
 require "dev/deps/dependency"
 require "tmpdir"
@@ -28,7 +28,7 @@ class Dev::Deps::InstallStampTest < Minitest::Test
   end
 
   def write_lock(project, version:)
-    Dev::Deps::LockfileService.new(dir: project).write(Dev::Deps::Lockfile.new(
+    Dev::Deps::LockfileStore.new(dir: project).write(Dev::Deps::Lockfile.new(
       [Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app, version:, hash: nil, metadata: {})],
     ))
   end
@@ -56,7 +56,7 @@ class Dev::Deps::InstallStampTest < Minitest::Test
     stamp.record!
     File.write(File.join(project, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
 
-    Expect "the install digest does not move: the file is LockfileService#read's to refuse, not a lock input"
+    Expect "the install digest does not move: the file is LockfileStore#read's to refuse, not a lock input"
     stamp.current?
   end
 

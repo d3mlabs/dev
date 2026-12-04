@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "pathname"
 require "dev/deps"
+require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
 require "dev/deps/pin_match"
@@ -17,7 +17,7 @@ module Dev
     # (deps.lock) and what this machine last installed — and two questions
     # at every command start, oldest layer first (a manifest the lock does
     # not answer implies a stale install; fixing them in order is the happy
-    # path): does the lock answer the manifest (LockfileService#drift), and
+    # path): does the lock answer the manifest (LockfileStore#drift), and
     # is the lock what was last installed (InstallStamp#current?). Each
     # message names the verb that fixes it.
     class DependencyService
@@ -31,7 +31,7 @@ module Dev
       NEVER_INSTALLED = "dependencies have never been installed on this machine — run dev up"
       LOCK_CHANGED = "lockfiles changed since the last install — run dev up"
 
-      # @param manifest [Pathname] the project's dependencies.rb, present or not
+      # @param manifest_store [Dev::Deps::DependencyManifestStore] the project's dependencies.rb, present or not
       # @param lockfile_service [Dev::Deps::LockfileService] the project's lock
       # @param match [Dev::Deps::PinMatch] reads the lock's pins against the manifest
       # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
@@ -39,15 +39,15 @@ module Dev
       #   stale state is a pipeline bug rather than a reminder
       sig do
         params(
-          manifest: Pathname,
+          manifest_store: Dev::Deps::DependencyManifestStore,
           lockfile_service: Dev::Deps::LockfileService,
           match: Dev::Deps::PinMatch,
           install_stamp: Dev::Deps::InstallStamp,
           env: String,
         ).void
       end
-      def initialize(manifest:, lockfile_service:, match:, install_stamp:, env: Dev::Deps.detect_env)
-        @manifest = manifest
+      def initialize(manifest_store:, lockfile_service:, match:, install_stamp:, env: Dev::Deps.detect_env)
+        @manifest_store = manifest_store
         @lockfile_service = lockfile_service
         @match = match
         @install_stamp = install_stamp
@@ -104,23 +104,23 @@ module Dev
       # @return [String, nil]
       sig { returns(T.nilable(String)) }
       def lock_message
-        return nil unless @manifest.file?
+        return nil unless @manifest_store.exists?
 
         begin
-          declarations = Dev::Deps.evaluate(@manifest).declarations
+          declarations = @manifest_store.read.declarations
         rescue StandardError, ScriptError => e
           return "#{Dev::Deps::Integration::MANIFEST_FILE} cannot be read (#{e.message.lines.first&.strip}) — fix it, then run dev deps update"
         end
         return nil if declarations.empty?
-        return NEVER_LOCKED unless @lockfile_service.exists?
 
         drift = @lockfile_service.drift(declarations:, match: @match)
+        return NEVER_LOCKED unless drift.locked
         return nil if drift.none?
 
         details = []
         details << "not locked: #{drift.unanswered.map(&:name).join(", ")}" if drift.unanswered.any?
         details << "no longer declared: #{drift.orphans.map(&:name).join(", ")}" if drift.orphans.any?
-        "#{Dev::Deps::LockfileService::DEPS_LOCK_FILE} no longer answers #{Dev::Deps::Integration::MANIFEST_FILE} " \
+        "#{Dev::Deps::LockfileStore::DEPS_LOCK_FILE} no longer answers #{Dev::Deps::Integration::MANIFEST_FILE} " \
           "(#{details.join("; ")}) — run dev deps update"
       end
 

@@ -18,9 +18,10 @@ require "dev/cli/command_runner"
 require "dev/cli/command_service"
 require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
+require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
-require "dev/deps/integration"
 require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/pin_match"
 require "dev/deps/registry"
 require "dev/cli/dispatch_resolver"
@@ -270,8 +271,8 @@ module Dev
 
         project_root = context.project!.root
         dependency_service = DependencyService.new(
-          manifest: project_root / Dev::Deps::Integration::MANIFEST_FILE,
-          lockfile_service: Dev::Deps::LockfileService.new(dir: project_root),
+          manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
+          lockfile_service: Dev::Deps::LockfileService.new(store: Dev::Deps::LockfileStore.new(dir: project_root)),
           match: Dev::Deps::PinMatch.new(schemes: Dev::Deps::Registry.schemes),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),
         )
@@ -344,7 +345,7 @@ module Dev
           [name, BoundChannel.new(channel:, placement: fault ? nil : placements.fetch(name), fault:)]
         end
         Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:)
-      rescue EnvironmentImage::StaleDigestError, Deps::LockfileService::RetiredBuildLockError,
+      rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
              PlacementBinder::ImageDoesNotProduceError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }

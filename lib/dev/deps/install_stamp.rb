@@ -5,7 +5,7 @@ require "digest"
 require "fileutils"
 require "pathname"
 require "dev/gemfile_lock"
-require_relative "lockfile_service"
+require_relative "lockfile_store"
 
 module Dev
   module Deps
@@ -31,7 +31,7 @@ module Dev
     # The stamp catches sequence drift (a lock bump without dev up), not
     # out-of-band mutation of installed artifacts — that's a deferred
     # doctor-style per-integration sweep. Whether the lock still answers
-    # the manifest is LockfileService#drift's question, not the stamp's.
+    # the manifest is LockfileStore#drift's question, not the stamp's.
     class InstallStamp
       extend T::Sig
 
@@ -47,7 +47,7 @@ module Dev
       # is not an install change.
       LOCK_FILES = T.let(
         [
-          LockfileService::DEPS_LOCK_FILE,
+          LockfileStore::DEPS_LOCK_FILE,
           GemfileLock::FILE_NAME,
         ].freeze,
         T::Array[String],

@@ -65,7 +65,7 @@ module Dev
           project = context.project
           return if project.nil?
 
-          Dev::Deps::LockfileService.new(dir: project.root).read.unkeepable.each do |pin|
+          Dev::Deps::LockfileStore.new(dir: project.root).read.unkeepable.each do |pin|
             puts "dev: #{pin.integration}/#{pin.name} #{pin.version}: #{UNKEEPABLE_NOTE}"
           end
         end

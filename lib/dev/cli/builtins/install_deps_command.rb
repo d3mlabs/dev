@@ -7,7 +7,7 @@ require "dev/container_context"
 require "dev/deps"
 require "dev/deps/local_store"
 require "dev/deps/integration"
-require "dev/deps/lockfile_service"
+require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/selection"
 require "dev/host_service"
@@ -123,7 +123,7 @@ module Dev
           env = Dev::Deps.detect_env
           host = Dev::Deps.detect_host
           selection = self.class.selection_of(args)
-          lockfile = Dev::Deps::LockfileService.new(dir: project.root).read
+          lockfile = Dev::Deps::LockfileStore.new(dir: project.root).read
 
           # The integrations spawn under this side's shadowenv (bundler, pip
           # — ShadowenvExec), which refuses a directory this user has not
