@@ -48,7 +48,7 @@ class Dev::Deps::SelfContainedTreeTest < Minitest::Test
     tree = Dev::Deps::SelfContainedTree.new(root: tool_tree(root / "tree"))
 
     Expect
-    tree.pins.map { |pin| [pin.integration, pin.version] } == [[:ruby, "4.0.6"]]
+    tree.lockfile.pins.map { |pin| [pin.integration, pin.version] } == [[:ruby, "4.0.6"]]
 
     Cleanup
     FileUtils.rm_rf(root)

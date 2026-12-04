@@ -19,7 +19,7 @@ require_relative "build_patch_tool"
 require_relative "egs_channel_options"
 require_relative "egs_integration"
 require_relative "local_store"
-require_relative "lockfile"
+require_relative "lockfile_service"
 
 module Dev
   module Deps
@@ -91,7 +91,7 @@ module Dev
       end
       def initialize(project_root:, store: LocalStore.new, host: Dev::Platform.os, unpacker: Lifecycle::Unpacker.new, ui: NoUi.new,
         credentials: Credentials)
-        @lockfile = T.let(Lockfile.new(dir: project_root), Lockfile)
+        @lockfile = T.let(LockfileService.new(dir: project_root), LockfileService)
         @store = store
         @host = host
         @unpacker = unpacker
@@ -164,7 +164,7 @@ module Dev
       # @raise [ToolNotInstalledError]
       sig { returns(Pathname) }
       def tool_binary
-        dep = @lockfile.read.find { |pin| pin.integration == :egs }
+        dep = @lockfile.read.of(:egs).first
         raise NoToolPinnedError, "the lock pins no egs dependency — declare `egs \"#{BuildPatchTool::NAME}\"` in dependencies.rb" if dep.nil?
 
         key = EgsIntegration.tree_key(dep)

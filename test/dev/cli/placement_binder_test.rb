@@ -6,7 +6,7 @@ require "dev/cli/channel_parser"
 require "dev/cli/command"
 require "dev/cli/command_parser"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/environment_image"
 require "dev/environment_ref"
 require "dev/cli/placement"
@@ -295,7 +295,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
   end
 
   def lock(*pins)
-    Dev::Deps::Lockfile.new(dir: @root).lock(Dev::EnvironmentImage.stamp(pins))
+    Dev::Deps::LockfileService.new(dir: @root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
   end
 
   def image_pin(name, target_platforms: nil)

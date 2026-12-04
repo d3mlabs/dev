@@ -18,7 +18,7 @@ require "dev/cli/command_runner"
 require "dev/cli/command_service"
 require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/deps/staleness"
 require "dev/cli/dispatch_resolver"
 require "dev/environment_image"
@@ -337,7 +337,7 @@ module Dev
           [name, BoundChannel.new(channel:, placement: fault ? nil : placements.fetch(name), fault:)]
         end
         Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:)
-      rescue EnvironmentImage::StaleDigestError, Deps::Lockfile::RetiredBuildLockError,
+      rescue EnvironmentImage::StaleDigestError, Deps::LockfileService::RetiredBuildLockError,
              PlacementBinder::ImageDoesNotProduceError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }

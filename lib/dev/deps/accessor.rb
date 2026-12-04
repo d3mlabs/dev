@@ -37,7 +37,7 @@ module Dev
       USAGE = "usage: dev deps path ficsit <mod> <platform> | dev deps path xcode | " \
         "dev deps path gh <name> | dev deps path steam <name> | dev deps path egs <name> | dev deps path wwise <name>"
 
-      # @param lockfile [Lockfile]
+      # @param lockfile [Lockfile] the project's lock
       # @param store [ArtifactStore] where published trees and cached blobs live
       # @param xcode_install_root [String] where Xcode bundles live (tests use a tmpdir)
       # @param host [String] this build host's OS ("darwin" / "linux"): a tree
@@ -167,7 +167,7 @@ module Dev
       # @return [Dependency]
       sig { params(integration: Symbol, name: String).returns(Dependency) }
       def find_dep(integration, name)
-        dep = @lockfile.read.find { |d| d.integration == integration && d.name == name }
+        dep = @lockfile.pin(integration, name)
         raise NotLockedError, "#{name} (#{integration}) is not in the lockfile — run dev deps update" unless dep
 
         dep

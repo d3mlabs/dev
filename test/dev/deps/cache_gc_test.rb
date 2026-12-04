@@ -46,16 +46,14 @@ class Dev::Deps::CacheGcTest < Minitest::Test
 
   ENGINE_REPO = "d3mlabs/unreal-engine"
 
-  # Lock a gh engine; the store places it at <data root>/gh/<repo>/<version>.
-  def lock_engine(lock_dir, version:, name: "UnrealEngine")
-    lockfile = Dev::Deps::Lockfile.new(dir: lock_dir)
-    lockfile.lock([
+  # A lock pinning a gh engine; the store places it at <data root>/gh/<repo>/<version>.
+  def lock_engine(version:, name: "UnrealEngine")
+    Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: name, integration: :gh, group: :build,
         version: version, hash: nil, metadata: { "repo" => ENGINE_REPO },
       ),
     ])
-    lockfile
   end
 
   # The base the store derives for ENGINE_REPO under data root dir.
@@ -72,7 +70,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
     seed_versions(base, "a", "b", "c", "d") # d newest
-    lockfile = lock_engine(dir, version: "c")
+    lockfile = lock_engine(version: "c")
     ui = RecordingUi.new
     gc = build_gc(dir, lockfile, ui: ui)
 
@@ -99,8 +97,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
     seed_versions(base, "a", "b", "c") # c newest
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build,
         version: "a", hash: nil, metadata: { "repo" => ENGINE_REPO }),
       Dev::Deps::Dependency.new(name: "UnrealEngineToo", integration: :gh, group: :build,
@@ -126,8 +123,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     other = mine == "linux-x86_64" ? "darwin-arm64" : "linux-x86_64"
     seed_versions(File.join(base, mine), "DepotDownloader_3.2.0", "DepotDownloader_3.3.0", "DepotDownloader_3.4.0")
     seed_versions(File.join(base, other), "DepotDownloader_3.4.0")
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "DepotDownloader", integration: :gh, group: :app,
         version: "DepotDownloader_3.4.0", hash: nil,
         metadata: { "repo" => "SteamRE/DepotDownloader", "asset_pattern" => "DepotDownloader-{os}-{arch}.zip",
@@ -159,8 +155,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = File.join(dir, "cmake", "example.com", "boost-1.90.0.tar.gz")
     seed_versions(base, "SHA256=aaaa", "SHA256=bbbb", "SHA256=cccc") # cccc newest
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "boost", integration: :url, group: :app,
         version: "1.90.0", hash: "SHA256=aaaa", metadata: { "url" => "https://example.com/boost-1.90.0.tar.gz" }),
     ])
@@ -181,7 +176,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
     seed_versions(base, "a", "b", "c") # c newest
-    lockfile = lock_engine(dir, version: "c")
+    lockfile = lock_engine(version: "c")
     gc = build_gc(dir, lockfile, in_use: [File.join(base, "a")])
 
     When "collecting with a tight keep: 1"
@@ -202,7 +197,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     (store.tool_cache("brew") / "bottle.tar.gz").write("bottle")
     base = engine_base(dir)
     seed_versions(base, "c")
-    lockfile = lock_engine(dir, version: "c")
+    lockfile = lock_engine(version: "c")
     ui = RecordingUi.new
     gc = FixtureCacheGc.new(lockfile: lockfile, store: store, ui: ui)
 
@@ -230,7 +225,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     base = engine_base(dir)
     seed_versions(base, "c")
     FileUtils.mkdir_p(File.join(base, ".staging-999-deadbeef"))
-    lockfile = lock_engine(dir, version: "c")
+    lockfile = lock_engine(version: "c")
     gc = build_gc(dir, lockfile)
 
     When "collecting"
@@ -248,7 +243,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
     seed_versions(base, "old", "mid", "new") # locked = old (oldest)
-    lockfile = lock_engine(dir, version: "old")
+    lockfile = lock_engine(version: "old")
     gc = build_gc(dir, lockfile)
 
     When "collecting with keep: 2"
@@ -272,7 +267,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile.new(dir: dir), engine: engine)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
 
     When "collecting mount sources"
     sources = gc.send(:running_mount_sources)
@@ -301,7 +296,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     })
     volumes = Dev::PrefixVolumes.new(engine: engine, host_os: "linux", user_exists: ->(name) { %w[jp runner].include?(name) })
     ui = RecordingUi.new
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile.new(dir: dir), engine: engine, ui: ui, prefix_volumes: volumes)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui, prefix_volumes: volumes)
 
     When
     gc.gc
@@ -332,7 +327,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       end
     })
     ui = RecordingUi.new
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile.new(dir: dir), engine: engine, ui: ui)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui)
 
     When "reaping for the lock's images"
     gc.send(:gc_docker, images: [image])
@@ -365,7 +360,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile.new(dir: dir), engine: engine)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
 
     When "reaping for both, then for none"
     gc.send(:gc_docker, images: [linux, server])
@@ -382,7 +377,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
   test "gc hands the images through to gc_docker beside the tree sweep" do
     Given "a lock, one pinned image, and an engine that records what it was asked"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
-    lockfile = lock_engine(dir, version: "5.6.1-css-83")
+    lockfile = lock_engine(version: "5.6.1-css-83")
     image = pinned_image("snappy-linux")
     engine = FakeContainerEngine.new
     gc = Dev::Deps::CacheGc.new(lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), engine: engine)

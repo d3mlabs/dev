@@ -19,12 +19,11 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::AccessorTest < Minitest::Test
   # Lock an SML dep with the given platforms and seed the cache for each.
   def setup_locked_sml(dir, platforms:, cache_platforms: platforms.keys)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
     dep = Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
       version: "3.12.0", hash: nil, metadata: { "platforms" => platforms },
     )
-    lockfile.lock([dep])
+    lockfile = Dev::Deps::Lockfile.new([dep])
 
     store = Dev::Deps::LocalStore.new(data_root: dir)
     cache_platforms.each do |platform|
@@ -48,8 +47,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
 
   # Lock an xcode pin and return an accessor whose install root is inside dir.
   def setup_locked_xcode(dir, version: "26.1.1", installed: true)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "xcode", integration: :xcode, group: :build,
         version: version, hash: nil, metadata: {},
@@ -72,8 +70,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   # Lock a gh engine dep; the store places it under the injected data root
   # by identity (gh/<owner>/<repo>/<tag>), optionally published with its marker.
   def setup_locked_gh(dir, installed: true, marker_version: GH_ENGINE_TAG)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "UnrealEngineMac", integration: :gh, group: :editor,
         version: GH_ENGINE_TAG, hash: nil,
@@ -98,8 +95,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   # Lock a wwise dep; the store places it under the injected data root by
   # identity (wwise/<sdk>), optionally published with its marker.
   def setup_locked_wwise(dir, installed: true)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "Wwise", integration: :wwise, group: :build,
         version: WWISE_SDK, hash: nil,
@@ -172,8 +168,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   # Lock a steam dep; the store places it under the injected data root by
   # identity (steam/<app>), optionally published with its marker.
   def setup_locked_steam(dir, installed: true)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "SatisfactoryServer", integration: :steam, group: :integration,
         version: STEAM_BUILD, hash: nil,
@@ -230,8 +225,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
 
   # Lock the egs tool; the store places it by identity and digest (egs/<name>/<digest>).
   def setup_locked_egs(dir, installed: true)
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "BuildPatchTool", integration: :egs, group: :default, version: nil, hash: EGS_DIGEST,
         metadata: { "url" => Dev::Deps::BuildPatchTool::DOWNLOAD_URL },
@@ -296,8 +290,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   test "path gh for a platform-keyed tree answers this platform's tree — each side of a build container its own" do
     Given "a per-platform prebuilt tool locked, installed under this process's platform and under another"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "DepotDownloader", integration: :gh, group: :app,
         version: "DepotDownloader_3.4.0", hash: nil,
@@ -347,8 +340,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   test "path gh for a tree locked to another host says whose data root holds it, not 'run dev up' (ADR-0008)" do
     Given "a Mac host asking for the linux engine, which only the container's data root holds"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    lockfile = Dev::Deps::Lockfile.new(dir: dir)
-    lockfile.lock([
+    lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "UnrealEngine", integration: :gh, group: :build,
         version: GH_ENGINE_TAG, hash: nil,
@@ -525,7 +517,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     Given "an empty lockfile"
     dir = Dir.mktmpdir("dev-accessor-test-")
     accessor = Dev::Deps::Accessor.new(
-      lockfile: Dev::Deps::Lockfile.new(dir: dir),
+      lockfile: Dev::Deps::Lockfile::EMPTY,
       store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 
@@ -573,7 +565,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     Given "an accessor"
     dir = Dir.mktmpdir("dev-accessor-test-")
     accessor = Dev::Deps::Accessor.new(
-      lockfile: Dev::Deps::Lockfile.new(dir: dir),
+      lockfile: Dev::Deps::Lockfile::EMPTY,
       store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 

@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/deps/selection"
 require "dev/environment_image"
 require "dev/environment_ref"
@@ -79,7 +79,7 @@ module Dev
       sig { returns(T::Boolean) }
       def containerized?
         pins.any?
-      rescue Deps::Lockfile::RetiredBuildLockError
+      rescue Deps::LockfileService::RetiredBuildLockError
         # Membership never blocks the verb that fixes the lock (`dev deps
         # update`); the verbs that need the pins raise this themselves.
         false
@@ -140,7 +140,7 @@ module Dev
       # @return [Array<Deps::Dependency>]
       sig { returns(T::Array[Deps::Dependency]) }
       def pins
-        @pins ||= Deps::Lockfile.new(dir: @root).read.select { |pin| pin.integration == :image }
+        @pins ||= Deps::LockfileService.new(dir: @root).read.images
       end
 
       # @return [String] the pinned names, comma-separated, or "none"

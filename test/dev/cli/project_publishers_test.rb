@@ -4,7 +4,7 @@
 require "test_helper"
 require "dev/cli/project_publishers"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/deps/registry"
 require "dev/deps/brew_repository"
 require "dev/deps/git_repository"
@@ -33,7 +33,7 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
   test "the publishers are the write sides of what deps.lock pins and of the channels dev.yml declares, read once, over the checkout: #{what}" do
     Given "a checkout with that lock"
     root = Pathname(Dir.mktmpdir("project-publishers-"))
-    Dev::Deps::Lockfile.new(dir: root).lock(pins.map { |name, integration, tap| pin(name, integration, tap:) })
+    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new(pins.map { |name, integration, tap| pin(name, integration, tap:) }))
     publishers = Dev::Cli::ProjectPublishers.new(root:, ui: Dev::NoUi.new, declared:, entries: ENTRIES)
 
     When
@@ -83,7 +83,7 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
     Dev::Cli::ProjectPublishers.new(root:, ui: Dev::NoUi.new, declared: [], entries: ENTRIES).contributed
 
     Then
-    raises Dev::Deps::Lockfile::RetiredBuildLockError
+    raises Dev::Deps::LockfileService::RetiredBuildLockError
 
     Cleanup
     FileUtils.rm_rf(root)

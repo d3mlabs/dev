@@ -32,7 +32,7 @@ module Dev
         # @param stage [Pathname]
         sig { params(stage: Pathname).void }
         def initialize(stage:)
-          super("vendor: #{stage} carries no #{Deps::Integration::MANIFEST_FILE} and #{Deps::Lockfile::DEPS_LOCK_FILE} — " \
+          super("vendor: #{stage} carries no #{Deps::Integration::MANIFEST_FILE} and #{Deps::LockfileService::DEPS_LOCK_FILE} — " \
             "a vendored archive is of a self-contained tree with its own lock")
         end
       end

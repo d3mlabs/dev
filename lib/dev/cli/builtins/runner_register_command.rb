@@ -210,7 +210,7 @@ module Dev
           data_root_provisioner: Dev::LinuxDataRootProvisioner.for_host,
           # The Windows side a WSL runner needs; nil off WSL.
           wsl_runner_host: Dev::WslRunnerHost.for_host,
-          pins_reader: ->(root) { Dev::Deps::Lockfile.new(dir: root).read },
+          pins_reader: ->(root) { Dev::Deps::LockfileService.new(dir: root).read.pins },
           reach_factory: ->(identity) { Dev::HostReach.new(identity: identity) },
           # The org's runner groups, converged over the same registry.
           groups: nil,

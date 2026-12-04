@@ -3,28 +3,27 @@
 
 require "test_helper"
 require "dev/deps/staleness"
+require "dev/deps/lockfile_service"
 require "dev/deps/lockfile"
 require "dev/deps/dependency"
-require "digest"
 require "tmpdir"
 require "fileutils"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::StalenessTest < Minitest::Test
-  # A project dir with dependencies.rb plus lockfiles generated from it (the
-  # manifest digest recorded in the header, like dev deps update does).
+  # A project dir with dependencies.rb plus the lock generated from it.
   def build_synced_project(dir)
     project = File.join(dir, "project")
     FileUtils.mkdir_p(project)
-    manifest = File.join(project, "dependencies.rb")
-    File.write(manifest, "group :app do\n  cmake \"boost\", url: \"https://example.com\"\nend\n")
-    lockfile = Dev::Deps::Lockfile.new(dir: project)
-    lockfile.lock(
-      [Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
-        version: "1.90.0", hash: nil, metadata: {})],
-      manifest_digest: Digest::SHA256.file(manifest).hexdigest,
-    )
+    File.write(File.join(project, "dependencies.rb"), "group :app do\n  cmake \"boost\", url: \"https://example.com\"\nend\n")
+    write_lock(project, version: "1.90.0")
     project
+  end
+
+  def write_lock(project, version:)
+    Dev::Deps::LockfileService.new(dir: project).write(Dev::Deps::Lockfile.new(
+      [Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app, version:, hash: nil, metadata: {})],
+    ))
   end
 
   def build_staleness(dir, project)
@@ -53,23 +52,8 @@ class Dev::Deps::StalenessTest < Minitest::Test
     staleness.stamp_installed!
     File.write(File.join(project, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
 
-    Expect "the install digest does not move: the file is Lockfile#read's to refuse, not a lock input"
+    Expect "the install digest does not move: the file is LockfileService#read's to refuse, not a lock input"
     staleness.lockfile_digest == staleness.stamp_path.read
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "editing dependencies.rb after dev deps update reports the manifest message" do
-    Given "a synced project whose manifest then changes"
-    dir = Dir.mktmpdir("dev-staleness-test-")
-    project = build_synced_project(dir)
-    staleness = build_staleness(dir, project)
-    staleness.stamp_installed!
-    File.write(File.join(project, "dependencies.rb"), "group :app do\nend\n")
-
-    Expect "the fix points at dev deps update"
-    staleness.messages == ["dependencies.rb changed since the lockfiles were generated — run dev deps update"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -81,12 +65,7 @@ class Dev::Deps::StalenessTest < Minitest::Test
     project = build_synced_project(dir)
     staleness = build_staleness(dir, project)
     staleness.stamp_installed!
-    manifest_digest = Digest::SHA256.file(File.join(project, "dependencies.rb")).hexdigest
-    Dev::Deps::Lockfile.new(dir: project).lock(
-      [Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
-        version: "1.91.0", hash: nil, metadata: {})],
-      manifest_digest: manifest_digest,
-    )
+    write_lock(project, version: "1.91.0")
 
     Expect "the fix points at dev up"
     staleness.messages == ["lockfiles changed since the last install — run dev up"]
@@ -154,26 +133,6 @@ class Dev::Deps::StalenessTest < Minitest::Test
 
     Expect
     staleness.messages == ["dependencies have never been installed on this machine — run dev up"]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "legacy lockfiles without a manifest digest stay quiet on layer 1" do
-    Given "a lockfile written before the staleness check existed, then stamped"
-    dir = Dir.mktmpdir("dev-staleness-test-")
-    project = File.join(dir, "project")
-    FileUtils.mkdir_p(project)
-    File.write(File.join(project, "dependencies.rb"), "group :app do\nend\n")
-    Dev::Deps::Lockfile.new(dir: project).lock(
-      [Dev::Deps::Dependency.new(name: "boost", integration: :cmake, group: :app,
-        version: "1.90.0", hash: nil, metadata: {})],
-    )
-    staleness = build_staleness(dir, project)
-    staleness.stamp_installed!
-
-    Expect "no nag until the next dev deps update records a digest"
-    staleness.messages == []
 
     Cleanup
     FileUtils.rm_rf(dir)

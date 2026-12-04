@@ -4,7 +4,7 @@
 require "test_helper"
 require "dev/cli/builtins/runner_register_command"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/engine_provisioner"
 require "dev/engine_resources"
 require "dev/enrolled_runner"
@@ -2079,7 +2079,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
     context = build_context(name: "snappy", root: root)
     reach = typed_mock(Dev::HostReach)
-    the_lock = Dev::Deps::Lockfile.new(dir: Pathname(root)).read
+    the_lock = Dev::Deps::LockfileService.new(dir: Pathname(root)).read.pins
     registry = typed_mock(Dev::RunnerRegistry)
     setup = typed_mock(Dev::RunnerSetup)
 
@@ -2481,7 +2481,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::Lockfile.new(dir: Pathname(root)).lock(Dev::EnvironmentImage.stamp([pin]))
+    Dev::Deps::LockfileService.new(dir: Pathname(root)).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp([pin])))
     root
   end
 

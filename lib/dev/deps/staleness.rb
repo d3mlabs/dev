@@ -5,20 +5,15 @@ require "digest"
 require "fileutils"
 require "pathname"
 require "dev/gemfile_lock"
-require_relative "lockfile"
+require_relative "lockfile_service"
 
 module Dev
   module Deps
-    # Detects drift between the three layers of dependency state — the
-    # manifest (dependencies.rb), the lockfiles, and what was last installed —
-    # with two O(1) digest comparisons at every command start:
-    #
-    #   1. manifest vs lockfile: dependencies.rb digest against the digest
-    #      recorded in the lockfile header by `dev deps update` →
-    #      "declarations changed — run dev deps update".
-    #   2. lockfile vs installed stamp: a digest of the lockfile contents
-    #      against the stamp written after the last fully-successful install →
-    #      "lock changed since last install — run dev up".
+    # Detects drift between the lockfiles and what was last installed on
+    # this machine, with one O(1) digest comparison at every command start:
+    # a digest of the lockfile contents against the stamp written after the
+    # last fully-successful install → "lock changed since last install — run
+    # dev up".
     #
     # The stamp lives per-machine, outside the repo (never committed), at
     # ~/.dev/state/<project-key>/installed-digest, with the checkout's
@@ -54,7 +49,7 @@ module Dev
       # is not an install change.
       LOCK_FILES = T.let(
         [
-          Lockfile::DEPS_LOCK_FILE,
+          LockfileService::DEPS_LOCK_FILE,
           GemfileLock::FILE_NAME,
         ].freeze,
         T::Array[String],
@@ -73,33 +68,12 @@ module Dev
         @state_dir = T.let(Pathname(state_dir), Pathname)
       end
 
-      # All current staleness messages, oldest layer first (a stale manifest
-      # implies a stale install; fixing them in order is the happy path).
+      # All current staleness messages.
       #
       # @return [Array<String>] empty when everything is in sync
       sig { returns(T::Array[String]) }
       def messages
-        [manifest_message, install_message].compact
-      end
-
-      # Layer 1: has dependencies.rb changed since the lockfiles were generated?
-      #
-      # @return [String, nil]
-      sig { returns(T.nilable(String)) }
-      def manifest_message
-        manifest = @project_root / "dependencies.rb"
-        return nil unless manifest.exist?
-
-        recorded = Lockfile.new(dir: @project_root).manifest_digest
-        # No digest recorded: a legacy lockfile (predates the check) — stay
-        # quiet until its next dev deps update stamps one. No lockfile at all is
-        # layer-2's problem (nothing was ever installed either).
-        return nil unless recorded
-
-        current = Digest::SHA256.file(manifest.to_s).hexdigest
-        return nil if current == recorded
-
-        "dependencies.rb changed since the lockfiles were generated — run dev deps update"
+        [install_message].compact
       end
 
       # Layer 2: have the lockfiles changed since the last successful install

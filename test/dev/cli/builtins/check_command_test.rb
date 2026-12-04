@@ -4,7 +4,7 @@
 require "test_helper"
 require "dev/cli/builtins/check_command"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "fileutils"
 require "pathname"
 require "stringio"
@@ -65,12 +65,12 @@ class Dev::Cli::Builtins::CheckCommandTest < Minitest::Test
   test "call names each pin the lock cannot keep, so a lock that moves on every update is no surprise" do
     Given "an in-sync project whose lock holds a steam branch tip and a sourced formula"
     root = Pathname.new(Dir.mktmpdir("check-unkeepable-"))
-    Dev::Deps::Lockfile.new(dir: root).lock([
+    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "zlib", integration: :brew, group: :app, version: "1.3", hash: nil,
         source: "homebrew/core@0f1ba9ea", metadata: {}),
       Dev::Deps::Dependency.new(name: "SatisfactoryServer", integration: :steam, group: :app, version: "15400000", hash: nil,
         metadata: { "app" => "1690800", "branch" => "public" }),
-    ])
+    ]))
     dependency_service = typed_mock(Dev::Cli::DependencyService)
     command = Dev::Cli::Builtins::CheckCommand.new(dependency_service: dependency_service)
     old_stdout = $stdout

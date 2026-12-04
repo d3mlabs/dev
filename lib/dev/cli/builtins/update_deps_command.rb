@@ -1,14 +1,12 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "digest"
 require "pathname"
 require "dev/cli/command"
 require "dev/deps"
 require "dev/deps/brew_repository"
-require "dev/deps/installer"
 require "dev/deps/integration_needs"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/deps/pin_carryover"
 require "dev/deps/registry"
 require "dev/deps/resolver"
@@ -102,10 +100,16 @@ module Dev
           project = context.project!
           project_root = project.root
 
-          deps_rb = project_root / "dependencies.rb"
-          Dev::Deps.reset!
-          Kernel.load(deps_rb.to_s) if deps_rb.exist?
+          # A project without a manifest declares nothing: nothing to resolve,
+          # nothing to lock, and no lock written to say so.
+          deps_rb = project_root / Dev::Deps::Integration::MANIFEST_FILE
+          unless deps_rb.exist?
+            puts "dev: no #{Dev::Deps::Integration::MANIFEST_FILE} — nothing to lock."
+            return
+          end
 
+          Dev::Deps.reset!
+          Kernel.load(deps_rb.to_s)
           deps_config = Dev::Deps.last_config || Dev::Deps.define {}
           declarations = deps_config.declarations
           unlock = unlock_set(args, declarations)
@@ -126,8 +130,9 @@ module Dev
           # the lock's pin for one it would carry anyway, and any
           # other re-lock surfaces the registry's failure. The needs'
           # declarations are part of what the resolution answered.
-          lockfile = Dev::Deps::Lockfile.new(dir: project_root)
-          previous = lockfile.read_for_relock
+          lockfile_service = Dev::Deps::LockfileService.new(dir: project_root)
+          previous_lock = lockfile_service.read_for_relock
+          previous = previous_lock.pins
           carryover = Dev::Deps::PinCarryover.new(schemes: @registry.schemes)
           answered = declarations + needs.values.flatten
 
@@ -163,19 +168,14 @@ module Dev
           # An image's identity is a function of its pin and of dev's template
           # (EnvironmentImage); the lock stores it so a dev with another
           # template refuses the entry as stale instead of re-minting it.
-          resolved = Dev::EnvironmentImage.stamp(outcome.pins)
-          # Record the manifest digest so the staleness check can tell whether
-          # dependencies.rb changed after this resolution (Dev::Deps::Staleness).
-          manifest_digest = deps_rb.exist? ? Digest::SHA256.file(deps_rb.to_s).hexdigest : nil
-          lock_path = project_root / Dev::Deps::Lockfile::DEPS_LOCK_FILE
-          before = lock_path.exist? ? lock_path.read : nil
-          lockfile.lock(resolved, manifest_digest:)
+          resolved = Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(outcome.pins))
+          lockfile_service.write(resolved)
           report_moves(outcome)
           preflight_bottles(resolved)
           # The lock may change without a move — a pin gaining the source it
-          # lacked, a manifest digest — so the file, not the move list, says
-          # whether there is anything for dev up to install.
-          if lock_path.exist? && lock_path.read == before
+          # lacked — so the lock, not the move list, says whether there is
+          # anything for dev up to install.
+          if resolved == previous_lock
             puts "dev: deps.lock is current."
           else
             puts "dev: lockfiles updated — now run dev up to install."
@@ -296,12 +296,12 @@ module Dev
         # brew formulae, on a Linux host, under CI=true) — asked of the same
         # predicate, so a formula gated to another host is never named.
         #
-        # @param resolved [Array<Dev::Deps::Dependency>] the resolution just locked
+        # @param resolved [Dev::Deps::Lockfile] the lock just written
         # @return [void]
-        sig { params(resolved: T::Array[Dev::Deps::Dependency]).void }
+        sig { params(resolved: Dev::Deps::Lockfile).void }
         def preflight_bottles(resolved)
-          image_deps = Dev::Deps::Installer.select(
-            resolved, env: IMAGE_ENV, host: IMAGE_HOST,
+          image_deps = resolved.installable(
+            env: IMAGE_ENV, host: IMAGE_HOST,
             selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]),
           )
           image_deps.each do |dep|

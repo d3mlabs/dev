@@ -3,7 +3,7 @@
 
 require "dev/cli/command"
 require "dev/cli/referenced_role_loader"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
 require "dev/runner_role_aliases"
@@ -51,7 +51,7 @@ module Dev
           # to each org scope's slots is reported and what its declared roles
           # bind to; none of it outside a checkout (an unresolvable checkout is
           # no repo).
-          pins = project_root ? Dev::Deps::Lockfile.new(dir: project_root).read : []
+          pins = project_root ? Dev::Deps::LockfileService.new(dir: project_root).read.pins : []
           repo = project_root ? self.class.current_repo : nil
           resolve = ->(reference) { referenced_role_loader.load(reference, pins) }
           roles = self.class.roles_at_hand(entries, project_root: project_root, repo: repo, resolve: resolve)

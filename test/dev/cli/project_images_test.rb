@@ -3,7 +3,7 @@
 
 require "test_helper"
 require "dev/deps/dependency"
-require "dev/deps/lockfile"
+require "dev/deps/lockfile_service"
 require "dev/environment_image"
 require "dev/environment_ref"
 require "dev/cli/placement"
@@ -105,8 +105,8 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
   test "bind of the host never reads the lock: a lock another dev locked still places a host command" do
     Given "a pin another dev locked"
     root = checkout(pins: [image_pin])
-    lock = Dev::Deps::Lockfile.new(dir: root)
-    lock.lock(lock.read.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) })
+    lock = Dev::Deps::LockfileService.new(dir: root)
+    lock.write(Dev::Deps::Lockfile.new(lock.read.pins.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) }))
 
     Expect
     Dev::Cli::ProjectImages.new(root:).bind(Dev::EnvironmentRef::Host.new, subject: "editor") == Dev::Cli::Placement::Host.new
@@ -166,8 +166,8 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
   test "containerized? decides membership without judging the project: a stale pin still gets its container verbs" do
     Given "a pin another dev locked"
     stale = checkout(pins: [image_pin])
-    lock = Dev::Deps::Lockfile.new(dir: stale)
-    lock.lock(lock.read.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) })
+    lock = Dev::Deps::LockfileService.new(dir: stale)
+    lock.write(Dev::Deps::Lockfile.new(lock.read.pins.map { |pin| pin.with(metadata: pin.metadata.merge(Dev::EnvironmentImage::DIGEST_KEY => "f" * 64)) }))
     stale_images = Dev::Cli::ProjectImages.new(root: stale)
 
     When "the verbs materialise the images"
@@ -188,7 +188,7 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
 
     When
     images = Dev::Cli::ProjectImages.new(root:)
-    error = assert_raises(Dev::Deps::Lockfile::RetiredBuildLockError) { images.pinned }
+    error = assert_raises(Dev::Deps::LockfileService::RetiredBuildLockError) { images.pinned }
 
     Then "no membership; the pins themselves still refuse"
     !images.containerized?
@@ -202,7 +202,7 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
 
   def checkout(pins:)
     root = Pathname(Dir.mktmpdir("project-images"))
-    Dev::Deps::Lockfile.new(dir: root).lock(Dev::EnvironmentImage.stamp(pins))
+    Dev::Deps::LockfileService.new(dir: root).write(Dev::Deps::Lockfile.new(Dev::EnvironmentImage.stamp(pins)))
     root
   end
 
