@@ -50,6 +50,24 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     match.satisfies?(pin("cmake", metadata: { "tap" => "homebrew/core" }), declared("cmake", source: "d3mlabs/tap")) == false
   end
 
+  test "a #{integration} pin's declared source is read back from the pin's #{key}" do
+    Given
+    locked = pin("thing", integration:, group: :app, version: "1.0.0", source: nil, metadata: { key => "the/source" })
+
+    Expect
+    match.satisfies?(locked, declared("thing", integration:, group: :app, source: "the/source"))
+    match.satisfies?(locked, declared("thing", integration:, group: :app, source: "another/source")) == false
+
+    Where
+    integration | key
+    :ruby       | "tap"
+    :python     | "tap"
+    :cmake      | "repo"
+    :gh         | "repo"
+    :url        | "url"
+    :egs        | "url"
+  end
+
   test "an image pin's declared source is its floor at its tag" do
     Given
     image = pin("ue", integration: :image, group: :app, version: "5.8-3", source: nil, metadata: { "from" => "ghcr.io/x/ue" })
