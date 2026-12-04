@@ -18,7 +18,7 @@ two roles.
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
 | Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`platform`, `post_install`, `materialization` — install instructions like asset globs, build recipes, artifact targets). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
 | Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. |
-| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileService` is the one object that reads and writes `deps.lock`, re-locks it against a resolution (`relock`) and reads it against the manifest (`drift`); `PinMatch` is the one reading of a pin against a declaration, which both use. |
+| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileService` is the one object that reads and writes `deps.lock`, re-locks it against a resolution (`relock`) and reads it against the manifest (`drift`); `PinService` is the one reading of a pin against a declaration, which both use. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
 published digest), `Scope` (the walk-inherited context, projected onto
@@ -221,7 +221,7 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
    the answer that never came, and the repository's failure propagates.
    The outcome names the moves, each with its cause when the author did
    not ask for it, for the command to report. Whether a declaration
-   changed is `PinMatch#answers?`: same group and scope, resolved from
+   changed is `PinService#satisfies?`: same group and scope, resolved from
    the declared source, a version the declaration still asks for under
    the integration's scheme. This is a policy of the lock being written,
    so it lives in `LockfileService#relock`, which reads the lock on disk
@@ -263,7 +263,7 @@ sequenceDiagram
 
     Note over cmd: load dependencies.rb into ScopedDeclaration[]; the UnlockSet from argv (names, or all when bare); brew update before a bare resolution; no dependencies.rb is nothing to lock
     cmd->>res: resolve(ruby / python declarations)
-    cmd->>lock: relock(declarations, interpreter pins, unlock, PinMatch)
+    cmd->>lock: relock(declarations, interpreter pins, unlock, PinService)
     Note over cmd: the interpreters first - the kept (or floated) pins installed through brew (BrewIntegration) before any locker runs
     cmd->>lkr: lock(bundler declarations, unlock, ruby_version: the locked ruby)
     lkr->>lkr: write Gemfile from declarations
@@ -298,10 +298,10 @@ sequenceDiagram
     end
     Note over res: stamp needed_by provenance onto the needed pins
     res-->>cmd: verdicts (Dependency pins, Unresolved declarations)
-    cmd->>lock: relock(declarations, verdicts, unlock, PinMatch)
+    cmd->>lock: relock(declarations, verdicts, unlock, PinService)
     Note over lock: reads deps.lock as it is (a retired build-deps.lock beside it is not refused here)
-    lock->>carry: apply(declarations, previous Lockfile, verdicts, unlock, PinMatch)
-    Note over carry: per pin - new or floated (named, needed by a named integration, or a bare update)? today's; declaration changed (PinMatch)? today's; unchanged with a source? the lock's pin; unchanged without one? today's, with that reason. Subset re-lock - an unchanged, unfloated Unresolved keeps the lock's pin (kept, registry unreachable); any other Unresolved raises the repository's error
+    lock->>carry: apply(declarations, previous Lockfile, verdicts, unlock, PinService)
+    Note over carry: per pin - new or floated (named, needed by a named integration, or a bare update)? today's; declaration changed (PinService)? today's; unchanged with a source? the lock's pin; unchanged without one? today's, with that reason. Subset re-lock - an unchanged, unfloated Unresolved keeps the lock's pin (kept, registry unreachable); any other Unresolved raises the repository's error
     carry-->>lock: Outcome (lockfile, previous, kept, moved, unreachable)
     lock-->>cmd: Outcome
     Note over cmd: stamp each image pin with the digest this dev computes for it
@@ -323,7 +323,7 @@ sequenceDiagram
     participant tool as Backing tool
 
     Note over guard: before every command that is not itself the remediation
-    guard->>lock: drift(declarations, PinMatch)
+    guard->>lock: drift(declarations, PinService)
     lock-->>guard: Drift (unanswered declarations, orphan pins)
     guard->>stamp: current?
     Note over guard: a lock that no longer answers the manifest, or one this machine has not installed, is a warning (an error in CI) naming the verb that fixes it

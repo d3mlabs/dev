@@ -19,9 +19,9 @@ module Dev
     # The one place a pin is read against a declaration. A re-lock asks it
     # to tell a pin it may keep from one whose declaration changed
     # (PinCarryover); the install guard asks it whether the lock still
-    # answers the manifest (LockfileStore#drift). Neither records the
+    # answers the manifest (LockfileService#drift). Neither records the
     # answer: conformance is computed from the two, never stored in either.
-    class PinMatch
+    class PinService
       extend T::Sig
 
       # Per channel, the metadata key under which a pin records the source
@@ -49,15 +49,15 @@ module Dev
       end
 
       # @param pin [Dependency] the lock's pin
-      # @param ask [ScopedDeclaration] the declaration
-      # @return [Boolean] whether the declaration still asks what the pin answered
-      sig { params(pin: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
-      def answers?(pin, ask)
+      # @param declaration [ScopedDeclaration] the declaration
+      # @return [Boolean] whether the pin satisfies the declaration
+      sig { params(pin: Dependency, declaration: ScopedDeclaration).returns(T::Boolean) }
+      def satisfies?(pin, declaration)
         [
-          pin.group == ask.scope.group,
-          pin.metadata.slice("host", "env") == ask.scope.to_metadata,
-          resolved_from?(pin, ask),
-          still_asked?(pin, ask),
+          pin.group == declaration.scope.group,
+          pin.metadata.slice("host", "env") == declaration.scope.to_metadata,
+          resolved_from?(pin, declaration),
+          still_asked?(pin, declaration),
         ].all?
       end
 
@@ -93,7 +93,7 @@ module Dev
         revision = ask.revision
         return pin.version == revision if revision
 
-        satisfies?(pin, ask)
+        admitted?(pin, ask)
       end
 
       # A pin without a version (a cask pins none) and an integration
@@ -101,9 +101,9 @@ module Dev
       #
       # @param pin [Dependency] the lock's pin, read as a version of the universe
       # @param ask [ScopedDeclaration]
-      # @return [Boolean] whether the locked version satisfies the ask
+      # @return [Boolean] whether the ask's requirement admits the locked version
       sig { params(pin: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
-      def satisfies?(pin, ask)
+      def admitted?(pin, ask)
         locked = pin.version
         scheme = @schemes[ask.integration]
         return ask.requirement.any? if locked.nil? || scheme.nil?

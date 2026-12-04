@@ -22,7 +22,7 @@ require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 require "dev/deps/registry"
 require "dev/cli/dispatch_resolver"
 require "dev/environment_image"
@@ -273,7 +273,7 @@ module Dev
         dependency_service = DependencyService.new(
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
           lockfile_service: Dev::Deps::LockfileService.new(store: Dev::Deps::LockfileStore.new(dir: project_root)),
-          match: Dev::Deps::PinMatch.new(schemes: Dev::Deps::Registry.schemes),
+          match: Dev::Deps::PinService.new(schemes: Dev::Deps::Registry.schemes),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),
         )
         # Help and completion walk the tree the service serves, and that tree

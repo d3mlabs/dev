@@ -12,7 +12,7 @@ require "dev/deps/lockfile"
 require "dev/deps/oci_repository"
 require "dev/deps/pep440_scheme"
 require "dev/deps/pin_carryover"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 require "dev/deps/requirement"
 require "dev/deps/resolver"
 require "dev/deps/scope"
@@ -62,7 +62,7 @@ class Dev::Deps::PinCarryoverTest < Minitest::Test
   end
 
   def match
-    Dev::Deps::PinMatch.new(
+    Dev::Deps::PinService.new(
       schemes: {
         brew: Dev::Deps::BrewScheme.new, ruby: Dev::Deps::GemScheme.new, python: Dev::Deps::BrewScheme.new,
         pip: Dev::Deps::Pep440Scheme.new, gh: Dev::Deps::TagScheme.new, steam: Dev::Deps::SteamScheme.new,

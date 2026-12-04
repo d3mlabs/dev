@@ -6,7 +6,7 @@ require_relative "brew_repository"
 require_relative "selection_rule"
 require_relative "dependency"
 require_relative "lockfile"
-require_relative "pin_match"
+require_relative "pin_service"
 require_relative "resolver"
 require_relative "scoped_declaration"
 require_relative "unlock_set"
@@ -43,7 +43,7 @@ module Dev
     #
     # Pure over the declarations, the previous lock and the resolution; the
     # Resolver never sees the previous lock. Whether a declaration changed
-    # is PinMatch's answer, given with the resolution it reads.
+    # is PinService's answer, given with the resolution it reads.
     class PinCarryover
       extend T::Sig
 
@@ -104,7 +104,7 @@ module Dev
       #   resolution's verdicts: the pins just resolved, and the declarations
       #   whose universe did not answer
       # @param unlock [UnlockSet] which declarations the author floats
-      # @param match [PinMatch] reads the lock's pins against the
+      # @param match [PinService] reads the lock's pins against the
       #   declarations, under the schemes the resolution ran with
       # @return [Outcome] resolved, pin for pin, with the lock's pins carried
       #   where the rule says so
@@ -116,7 +116,7 @@ module Dev
           previous: Lockfile,
           resolved: T::Array[Resolver::Verdict],
           unlock: UnlockSet,
-          match: PinMatch,
+          match: PinService,
         ).returns(Outcome)
       end
       def apply(declarations:, previous:, resolved:, unlock:, match:)
@@ -179,7 +179,7 @@ module Dev
       # @param ask [ScopedDeclaration, nil] the declaration it answers
       # @param floats [Boolean] whether the author asked for it to float
       # @param unlock [UnlockSet] for the reason's wording
-      # @param match [PinMatch]
+      # @param match [PinService]
       # @return [Decision]
       sig do
         params(
@@ -188,13 +188,13 @@ module Dev
           ask: T.nilable(ScopedDeclaration),
           floats: T::Boolean,
           unlock: UnlockSet,
-          match: PinMatch,
+          match: PinService,
         ).returns(Decision)
       end
       def decide(dep, prior, ask, floats:, unlock:, match:)
         return Decision.new(pin: dep, move: Move.new(name: dep.name, from: nil, to: dep.version, reason: "new", rule: dep.rule)) if prior.nil?
         return re_resolved(dep, prior, reason: unlock.subset? ? "named" : nil, named: unlock.subset?) if floats
-        return re_resolved(dep, prior, reason: "declaration changed") unless ask && match.answers?(prior, ask)
+        return re_resolved(dep, prior, reason: "declaration changed") unless ask && match.satisfies?(prior, ask)
         return Decision.new(pin: carried(dep, prior), kept: true) if prior.source
 
         re_resolved(dep, prior, reason: "the lock records no source for #{prior.version}, so it cannot be kept")
@@ -211,7 +211,7 @@ module Dev
       # @param prior [Dependency, nil] the lock's pin of the same identity
       # @param floats [Boolean] whether the author asked for it to float
       # @param unlock [UnlockSet]
-      # @param match [PinMatch]
+      # @param match [PinService]
       # @return [Decision]
       # @raise [StandardError] the repository's failure, when the pin cannot be carried
       sig do
@@ -220,11 +220,11 @@ module Dev
           prior: T.nilable(Dependency),
           floats: T::Boolean,
           unlock: UnlockSet,
-          match: PinMatch,
+          match: PinService,
         ).returns(Decision)
       end
       def decide_unresolved(unresolved, prior, floats:, unlock:, match:)
-        carried = unlock.subset? && prior && !floats && match.answers?(prior, unresolved.declaration)
+        carried = unlock.subset? && prior && !floats && match.satisfies?(prior, unresolved.declaration)
         raise unresolved.error unless carried
 
         Decision.new(pin: prior, unreachable: unresolved.error)

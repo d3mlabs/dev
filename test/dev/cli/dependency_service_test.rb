@@ -10,7 +10,7 @@ require "dev/deps/lockfile"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 require "fileutils"
 require "pathname"
 require "stringio"
@@ -63,7 +63,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     Dev::Cli::DependencyService.new(
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
       lockfile_service: Dev::Deps::LockfileService.new(store: lockfile_store),
-      match: Dev::Deps::PinMatch.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      match: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
       install_stamp:,
       env:,
     )

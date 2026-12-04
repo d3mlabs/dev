@@ -5,7 +5,7 @@ require "dev/deps"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 
 module Dev
   module Cli
@@ -33,7 +33,7 @@ module Dev
 
       # @param manifest_store [Dev::Deps::DependencyManifestStore] the project's dependencies.rb, present or not
       # @param lockfile_service [Dev::Deps::LockfileService] the project's lock
-      # @param match [Dev::Deps::PinMatch] reads the lock's pins against the manifest
+      # @param match [Dev::Deps::PinService] reads the lock's pins against the manifest
       # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
       # @param env [String] "ci" or "dev" (Dev::Deps.detect_env): where a
       #   stale state is a pipeline bug rather than a reminder
@@ -41,7 +41,7 @@ module Dev
         params(
           manifest_store: Dev::Deps::DependencyManifestStore,
           lockfile_service: Dev::Deps::LockfileService,
-          match: Dev::Deps::PinMatch,
+          match: Dev::Deps::PinService,
           install_stamp: Dev::Deps::InstallStamp,
           env: String,
         ).void

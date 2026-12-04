@@ -8,7 +8,7 @@ require "dev/deps/dependency"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 require "dev/deps/requirement"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
@@ -119,6 +119,6 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   end
 
   def match
-    Dev::Deps::PinMatch.new(schemes: { brew: Dev::Deps::BrewScheme.new })
+    Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new })
   end
 end

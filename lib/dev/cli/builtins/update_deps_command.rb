@@ -9,7 +9,7 @@ require "dev/deps/dependency_manifest_store"
 require "dev/deps/integration_needs"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
-require "dev/deps/pin_match"
+require "dev/deps/pin_service"
 require "dev/deps/registry"
 require "dev/deps/resolver"
 require "dev/deps/scoped_declaration"
@@ -133,7 +133,7 @@ module Dev
           # resolution ran with.
           lockfile_store = Dev::Deps::LockfileStore.new(dir: project_root)
           lockfile_service = Dev::Deps::LockfileService.new(store: lockfile_store)
-          match = Dev::Deps::PinMatch.new(schemes: @registry.schemes)
+          match = Dev::Deps::PinService.new(schemes: @registry.schemes)
           answered = declarations + needs.values.flatten
 
           # Interpreters before lockers: the lockers run their ecosystem tool

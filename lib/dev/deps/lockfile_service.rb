@@ -6,7 +6,7 @@ require_relative "dependency"
 require_relative "lockfile"
 require_relative "lockfile_store"
 require_relative "pin_carryover"
-require_relative "pin_match"
+require_relative "pin_service"
 require_relative "resolver"
 require_relative "scoped_declaration"
 require_relative "unlock_set"
@@ -58,7 +58,7 @@ module Dev
       # @param resolved [Array<Dependency, Resolver::Unresolved>] the
       #   resolution's verdicts
       # @param unlock [UnlockSet] which declarations the author floats
-      # @param match [PinMatch] reads the lock's pins against the
+      # @param match [PinService] reads the lock's pins against the
       #   declarations, under the schemes the resolution ran with
       # @return [PinCarryover::Outcome]
       # @raise [StandardError] the repository's failure for an unresolved
@@ -68,7 +68,7 @@ module Dev
           declarations: T::Array[ScopedDeclaration],
           resolved: T::Array[Resolver::Verdict],
           unlock: UnlockSet,
-          match: PinMatch,
+          match: PinService,
         ).returns(PinCarryover::Outcome)
       end
       def relock(declarations:, resolved:, unlock:, match:)
@@ -76,16 +76,16 @@ module Dev
       end
 
       # Read the lock against the manifest: which of its declarations no
-      # pin answers (PinMatch), and which pins no declaration asks for. A
+      # pin answers (PinService), and which pins no declaration asks for. A
       # pin an integration's manifest needs is asked for by any declaration
       # of that integration. A project never locked has every declaration
       # unanswered.
       #
       # @param declarations [Array<ScopedDeclaration>] the manifest's
-      # @param match [PinMatch]
+      # @param match [PinService]
       # @return [Drift]
       # @raise [LockfileStore::RetiredBuildLockError] if build-deps.lock is still present
-      sig { params(declarations: T::Array[ScopedDeclaration], match: PinMatch).returns(Drift) }
+      sig { params(declarations: T::Array[ScopedDeclaration], match: PinService).returns(Drift) }
       def drift(declarations:, match:)
         lockfile = @store.read
         asks = declarations.each_with_object({}) { |decl, acc| acc[[decl.integration, decl.name]] ||= decl }
@@ -95,7 +95,7 @@ module Dev
           locked: @store.exists?,
           unanswered: asks.values.reject do |decl|
             pin = lockfile.pin(decl.integration, decl.name)
-            pin && match.answers?(pin, decl)
+            pin && match.satisfies?(pin, decl)
           end,
           orphans: lockfile.pins.reject do |pin|
             asks.key?([pin.integration, pin.name]) ||
