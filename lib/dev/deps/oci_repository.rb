@@ -136,6 +136,13 @@ module Dev
         )
       end
 
+      # @param pin [Dependency] an image pin: its floor in `from`, the tag as its version
+      # @return [PackageId] the floor reference the declaration named
+      sig { override.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        PackageId.new(integration: pin.integration, name: pin.name, source: "#{pin.metadata["from"]}:#{pin.version}")
+      end
+
       private
 
       # @param source [String, nil]

@@ -145,6 +145,14 @@ module Dev
         Package.new(id: id, versions: [version])
       end
 
+      # @param pin [Dependency] a steam pin: its app and branch in metadata
+      # @return [PackageId] the SteamBranch coordinate the declaration named
+      sig { override.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        coordinate = SteamBranch.new(app: pin.metadata.fetch("app").to_s, branch: pin.metadata.fetch("branch").to_s)
+        PackageId.new(integration: pin.integration, name: pin.name, source: coordinate.to_s)
+      end
+
       # Upload the shipments as one Steam build: one depot per archive, the
       # branch the track names set live when Steam allows it.
       #

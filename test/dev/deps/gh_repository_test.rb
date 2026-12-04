@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/gh_repository"
 require "json"
 
@@ -396,5 +397,11 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     Then
     _ * Open3.capture3 >> raises(Errno::ENOENT, "gh")
     raises Dev::Deps::GhRepository::GhMissingError
+  end
+
+  test "id_of reads the repo find stamped back into the identity" do
+    Expect
+    Dev::Deps::GhRepository.new.id_of(Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :app, version: "5.3.2-css", hash: nil, metadata: { "repo" => SLUG })) ==
+      Dev::Deps::PackageId.new(integration: :gh, name: "UnrealEngine", source: SLUG)
   end
 end

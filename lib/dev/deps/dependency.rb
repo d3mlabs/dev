@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+require_relative "scope"
+
 module Dev
   module Deps
     # Fully resolved, immutable reference to a single dependency.
@@ -54,6 +56,14 @@ module Dev
       # lock, written by the Resolver's needs walk and read by the Installer
       # as the edges it orders batches by.
       NEEDED_BY = "needed_by"
+
+      # The scope the pin was minted under: its group, and the host/env
+      # Scope#to_metadata projected onto it — the projection read back.
+      #
+      # @return [Scope]
+      def scope
+        Scope.new(group: group, host: metadata["host"], env: metadata["env"])
+      end
     end
   end
 end

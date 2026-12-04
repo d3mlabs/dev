@@ -321,11 +321,12 @@ module Dev
       def build_lockfile_service(project, ui:)
         registry = Dev::Deps::Registry
         project_root = project.root
+        repositories = registry.repositories(project_root:)
         Dev::Deps::LockfileService.new(
           store: Dev::Deps::LockfileStore.new(dir: project_root),
-          pin_service: Dev::Deps::PinService.new(schemes: registry.schemes),
+          pin_service: Dev::Deps::PinService.new(repositories:, schemes: registry.schemes),
           resolver: Dev::Deps::Resolver.new(
-            repositories: registry.repositories(project_root:),
+            repositories:,
             schemes: registry.schemes,
             needs: Dev::Deps::IntegrationNeeds.new.table(registry.integration_classes),
           ),

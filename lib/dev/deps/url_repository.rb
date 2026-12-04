@@ -59,6 +59,13 @@ module Dev
         )
       end
 
+      # @param pin [Dependency] a url pin
+      # @return [PackageId] the URL it was downloaded from
+      sig { override.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        PackageId.new(integration: pin.integration, name: pin.name, source: pin.metadata["url"])
+      end
+
       private
 
       # Download a URL to a temp file via curl.

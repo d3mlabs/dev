@@ -159,6 +159,13 @@ module Dev
         Package.new(id: id, versions: versions)
       end
 
+      # @param pin [Dependency] a formula pin
+      # @return [PackageId] the formula in its tap, where the pin records one
+      sig { override.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        PackageId.new(integration: pin.integration, name: pin.name, source: pin.metadata["tap"])
+      end
+
       private
 
       # A core formula's family, as brew reports it: the bare spec's

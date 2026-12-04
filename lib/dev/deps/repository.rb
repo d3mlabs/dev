@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require_relative "dependency"
 require_relative "package"
 require_relative "package_id"
 require_relative "package_version"
@@ -57,6 +58,20 @@ module Dev
       sig { params(id: PackageId).returns(Package) }
       def find(id)
         raise NotImplementedError, "#{self.class}#find must be implemented"
+      end
+
+      # The identity a pin of this universe was resolved for: the inverse of
+      # find, read back from what find stamped on the version. A universe
+      # addressed by name alone — the base — has no source coordinate; a
+      # repository whose declarations name one (a tap, a repo, a floor, an
+      # app on its branch) overrides this beside find, so the two cannot
+      # disagree on where the coordinate lives in the pin.
+      #
+      # @param pin [Dependency] a pin this repository's find minted
+      # @return [PackageId] the identity find was asked for
+      sig { overridable.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        PackageId.new(integration: pin.integration, name: pin.name)
       end
 
       # Lift an addressable revision into a version — the continuous-space

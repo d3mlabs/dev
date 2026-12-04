@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/oci_repository"
 require "json"
 
@@ -166,5 +167,11 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
       config: { digest: CONFIG_DIGEST },
       layers: [],
     }.to_json
+  end
+
+  test "id_of reads the floor find stamped back into the identity, at the tag the pin resolved" do
+    Expect
+    Dev::Deps::OciRepository.new.id_of(Dev::Deps::Dependency.new(name: "ue", integration: :image, group: :app, version: "5.8-3", hash: nil, metadata: { "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platforms" => ["linux/amd64"] })) ==
+      Dev::Deps::PackageId.new(integration: :image, name: "ue", source: "ghcr.io/d3mlabs/unreal-engine-build-base:5.8-3")
   end
 end

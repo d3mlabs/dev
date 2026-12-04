@@ -55,6 +55,13 @@ module Dev
         )
       end
 
+      # @param pin [Dependency] a pin of a git repository
+      # @return [PackageId] the repository it was resolved from
+      sig { override.params(pin: Dependency).returns(PackageId) }
+      def id_of(pin)
+        PackageId.new(integration: pin.integration, name: pin.name, source: pin.metadata["repo"])
+      end
+
       # Lift a commit SHA into a version. Pure — no network: the SHA is the
       # version, the author already chose it, and a bad address surfaces at
       # fetch time exactly like a force-pushed ref would.

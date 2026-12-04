@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/brew_repository"
+require "dev/deps/dependency"
 require "dev/provisioning_guard"
 require "json"
 require "uri"
@@ -437,5 +438,13 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     1 * Open3.capture3(READ_ENV, "brew", "tap", "xcodesorg/made") >> ["", "", exit_status(0)]
     1 * Open3.capture3(READ_ENV, "brew", "info", "--json=v1", "xcodesorg/made/xcodes") >>
       [JSON.generate([formula_json("xcodes", stable: "1.6.2")]), "", exit_status(0)]
+  end
+
+  test "id_of reads the tap find stamped back into the identity: a formula of a tap, and one of core" do
+    Expect
+    Dev::Deps::BrewRepository.new.id_of(Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :app, version: "1.6.2", hash: nil, metadata: { "tap" => "xcodesorg/made", "format" => "source" })) ==
+      Dev::Deps::PackageId.new(integration: :brew, name: "xcodes", source: "xcodesorg/made")
+    Dev::Deps::BrewRepository.new.id_of(Dev::Deps::Dependency.new(name: "ruby@4.0", integration: :ruby, group: :app, version: "4.0.9", hash: nil, metadata: { "version_suffix" => "4.0" })) ==
+      Dev::Deps::PackageId.new(integration: :ruby, name: "ruby@4.0")
   end
 end

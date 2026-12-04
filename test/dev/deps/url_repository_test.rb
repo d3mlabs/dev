@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/url_repository"
 require "tmpdir"
 require "digest"
@@ -56,5 +57,11 @@ class Dev::Deps::UrlRepositoryTest < Minitest::Test
     Then "the tempfile path comes back for hashing"
     _ * Open3.capture3("curl", "-fsSL", "-o", anything, "https://example.com/ok.tar.gz") >> ["", "", exit_status(0)]
     File.exist?(path) == true
+  end
+
+  test "id_of reads the url find stamped back into the identity" do
+    Expect
+    Dev::Deps::UrlRepository.new.id_of(Dev::Deps::Dependency.new(name: "tool", integration: :url, group: :app, version: nil, hash: nil, metadata: { "url" => "https://example.com/tool.zip" })) ==
+      Dev::Deps::PackageId.new(integration: :url, name: "tool", source: "https://example.com/tool.zip")
   end
 end

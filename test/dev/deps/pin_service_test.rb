@@ -2,15 +2,22 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/brew_cask_repository"
+require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/declaration"
 require "dev/deps/dependency"
+require "dev/deps/gh_repository"
+require "dev/deps/oci_repository"
 require "dev/deps/pep440_scheme"
 require "dev/deps/pin_service"
+require "dev/deps/pip_repository"
 require "dev/deps/requirement"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
+require "dev/deps/steam_repository"
 require "dev/deps/steam_scheme"
+require "dev/deps/url_repository"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::PinServiceTest < Minitest::Test
@@ -27,8 +34,17 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     )
   end
 
+  # The repositories answer a pin's identity (Repository#id_of); the schemes
+  # answer whether its version is still asked for.
   def match
-    Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new, steam: Dev::Deps::SteamScheme.new })
+    Dev::Deps::PinService.new(
+      repositories: {
+        brew: Dev::Deps::BrewRepository.new, cask: Dev::Deps::BrewCaskRepository.new, pip: Dev::Deps::PipRepository.new,
+        gh: Dev::Deps::GhRepository.new, image: Dev::Deps::OciRepository.new, steam: Dev::Deps::SteamRepository.new,
+        url: Dev::Deps::UrlRepository.new,
+      },
+      schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new, steam: Dev::Deps::SteamScheme.new },
+    )
   end
 
   test "a pin answers the declaration it was resolved from" do
@@ -44,54 +60,25 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     match.satisfies?(pin("cmake"), declared("cmake", env: "ci")) == false
   end
 
-  test "a pin whose declared source the declaration no longer names does not answer it" do
-    Expect
-    match.satisfies?(pin("cmake", metadata: { "tap" => "homebrew/core" }), declared("cmake", source: "homebrew/core"))
-    match.satisfies?(pin("cmake", metadata: { "tap" => "homebrew/core" }), declared("cmake", source: "d3mlabs/tap")) == false
-  end
+  test "a pin answers only a declaration of the package its repository says it is: #{channel}" do
+    Given "a pin as its repository minted it"
+    locked = pin("thing", integration:, group: :app, version:, source: nil, metadata:)
 
-  test "a #{integration} pin's declared source is read back from the pin's #{key}" do
-    Given
-    locked = pin("thing", integration:, group: :app, version: "1.0.0", source: nil, metadata: { key => "the/source" })
-
-    Expect
-    match.satisfies?(locked, declared("thing", integration:, group: :app, source: "the/source"))
-    match.satisfies?(locked, declared("thing", integration:, group: :app, source: "another/source")) == false
+    Expect "the repository reads the identity back from the pin (Repository#id_of); the declaration names it or another"
+    match.satisfies?(locked, declared("thing", integration:, group: :app, source: same, requirement:))
+    match.satisfies?(locked, declared("thing", integration:, group: :app, source: other, requirement:)) == false
 
     Where
-    integration | key
-    :ruby       | "tap"
-    :python     | "tap"
-    :cmake      | "repo"
-    :gh         | "repo"
-    :url        | "url"
-    :egs        | "url"
+    channel          | integration | version    | metadata                                      | same                 | other                  | requirement
+    "a brew tap"     | :brew       | "4.4.4"    | { "tap" => "homebrew/core" }                  | "homebrew/core"      | "d3mlabs/tap"          | nil
+    "an image floor" | :image      | "5.8-3"    | { "from" => "ghcr.io/x/ue" }                  | "ghcr.io/x/ue:5.8-3" | "ghcr.io/x/ue:5.8-4"   | nil
+    "a steam branch" | :steam      | "27064768" | { "app" => "1690800", "branch" => "public" }  | "1690800/public"     | "1690800/experimental" | "27064768"
   end
 
-  test "an image pin's declared source is its floor at its tag" do
-    Given
-    image = pin("ue", integration: :image, group: :app, version: "5.8-3", source: nil, metadata: { "from" => "ghcr.io/x/ue" })
-
-    Expect
-    match.satisfies?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-3"))
-    match.satisfies?(image, declared("ue", integration: :image, group: :app, source: "ghcr.io/x/ue:5.8-4")) == false
-  end
-
-  test "a steam pin's declared source is its app on its branch" do
-    Given
-    server = pin("SatisfactoryServer", integration: :steam, group: :integration, version: "27064768", source: nil,
-      metadata: { "app" => "1690800", "branch" => "public", "host" => "linux" })
-
-    Expect
-    match.satisfies?(server, declared("SatisfactoryServer", integration: :steam, group: :integration, host: "linux",
-      source: "1690800/public", requirement: "27064768"))
-    match.satisfies?(server, declared("SatisfactoryServer", integration: :steam, group: :integration, host: "linux",
-      source: "1690800/experimental", requirement: "27064768")) == false
-  end
-
-  test "a channel with no declared source compares the name alone" do
+  test "a channel with no source coordinate compares the name alone" do
     Expect
     match.satisfies?(pin("numpy", integration: :pip, group: :app, version: "2.1.0"), declared("numpy", integration: :pip, group: :app))
+    match.satisfies?(pin("numpy", integration: :pip, group: :app, version: "2.1.0"), declared("scipy", integration: :pip, group: :app)) == false
   end
 
   test "a pin answers a declaration whose requirement admits its version" do

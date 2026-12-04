@@ -42,7 +42,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   def service(lockers: {}, integrations: {})
     Dev::Deps::LockfileService.new(
       store: @store,
-      pin_service: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new, xcode: Dev::Deps::Repository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
       resolver: @resolver,
       lockers:,
       integrations:,
@@ -372,7 +372,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
     never_locked = Dev::Deps::LockfileService.new(
       store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-")),
-      pin_service: Dev::Deps::PinService.new(schemes: {}), resolver: @resolver, lockers: {}, integrations: {},
+      pin_service: Dev::Deps::PinService.new(repositories: {}, schemes: {}), resolver: @resolver, lockers: {}, integrations: {},
     )
 
     Expect

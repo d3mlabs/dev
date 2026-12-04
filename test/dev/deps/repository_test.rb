@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/repository"
+require "dev/deps/dependency"
 require "dev/deps/package_id"
 
 transform!(RSpock::AST::Transformation)
@@ -28,5 +29,13 @@ class Dev::Deps::RepositoryTest < Minitest::Test
     Then "overriding at is the declaration of an addressable space; the base has none"
     error = assert_raises(Dev::Deps::Repository::NoAddressableSpaceError) { act.call }
     error.message.include?("llvm")
+  end
+
+  test "base class id_of is the pin's name in its universe: a channel with no source coordinate" do
+    Given "a pin of a universe addressed by name alone"
+    pin = Dev::Deps::Dependency.new(name: "numpy", integration: :pip, group: :app, version: "2.1.0", hash: nil, metadata: {})
+
+    Expect "the identity find was asked for"
+    Dev::Deps::Repository.new.id_of(pin) == Dev::Deps::PackageId.new(integration: :pip, name: "numpy")
   end
 end

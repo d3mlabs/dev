@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/cli/dependency_service"
+require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/dependency"
 require "dev/deps/install_stamp"
@@ -67,7 +68,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
   def lockfile_service
     Dev::Deps::LockfileService.new(
       store: lockfile_store,
-      pin_service: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
       resolver: typed_mock(Dev::Deps::Resolver),
       lockers: {},
       integrations: {},

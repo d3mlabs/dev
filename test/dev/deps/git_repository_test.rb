@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/git_repository"
 require "tmpdir"
 
@@ -91,5 +92,10 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
     version.digest.nil?
     version.metadata == { "repo" => "https://github.com/d3mlabs/opencell" }
     version.declarations == Dev::Deps::Declarations::Resolved.new([])
+  end
+
+  test "id_of reads the repo find stamped back into the identity" do
+    Expect
+    Dev::Deps::GitRepository.new.id_of(Dev::Deps::Dependency.new(name: "googletest", integration: :cmake, group: :app, version: "3" * 40, hash: nil, metadata: { "repo" => REMOTE, "ref" => "v1.17.0" })) == id
   end
 end
