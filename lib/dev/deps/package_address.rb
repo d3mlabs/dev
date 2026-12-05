@@ -64,13 +64,6 @@ module Dev
       def equality_members
         [integration, name, source]
       end
-
-      # @return [String] "integration/name", with the source appended when the
-      #   package is source-based
-      sig { returns(String) }
-      def to_s
-        source ? "#{integration}/#{name} (#{source})" : "#{integration}/#{name}"
-      end
     end
   end
 end

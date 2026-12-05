@@ -45,12 +45,6 @@ module Dev
       def equality_members
         [integration, name]
       end
-
-      # @return [String] "integration/name"
-      sig { returns(String) }
-      def to_s
-        "#{integration}/#{name}"
-      end
     end
   end
 end

@@ -335,10 +335,15 @@ class Dev::Deps::ResolverTest < Minitest::Test
     ]
 
     When "resolving"
-    resolver_for(:ficsit, repo).resolve(declarations)
+    error = assert_raises(Dev::Deps::Resolver::ConflictingDeclarationError) do
+      resolver_for(:ficsit, repo).resolve(declarations)
+    end
 
-    Then
-    raises Dev::Deps::Resolver::ConflictingDeclarationError
+    Then "the error carries the package and both asks, and names the package the way the manifest does"
+    error.id == Dev::Deps::PackageId.new(integration: :ficsit, name: "SML")
+    error.asks.size == 2
+    error.needed_by.nil?
+    error.message.start_with?("SML (ficsit) is declared with disagreeing asks: ")
   end
 
   test "resolves the same name declared under two integrations independently" do
@@ -1084,7 +1089,9 @@ class Dev::Deps::ResolverTest < Minitest::Test
       needs_resolver(needs:).resolve(declarations)
     end
 
-    Then "the error names the integration whose need disagrees"
+    Then "the error carries the package and the integration whose need disagrees"
+    error.id == Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")
+    error.needed_by == :xcode
     error.message.include?("needed by xcode")
   end
 

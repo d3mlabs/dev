@@ -13,7 +13,6 @@ class Dev::Deps::PackageIdTest < Minitest::Test
     Expect
     id.integration == :bundler
     id.name == "ffi"
-    id.to_s == "bundler/ffi"
   end
 
   test "is value-equal, so it works as a key: the lock's, the resolver's, the merge's" do

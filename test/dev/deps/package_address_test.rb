@@ -47,23 +47,6 @@ class Dev::Deps::PackageAddressTest < Minitest::Test
     id.id == Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost").id
   end
 
-  test "renders integration/name for registry addresses" do
-    Given "a registry-backed address"
-    id = Dev::Deps::PackageAddress.new(integration: :brew, name: "cmake")
-
-    Expect
-    id.to_s == "brew/cmake"
-  end
-
-  test "renders the source alongside for source-based addresses" do
-    Given "a source-based address"
-    id = Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost",
-      source: "https://github.com/boostorg/boost.git")
-
-    Expect
-    id.to_s == "cmake/boost (https://github.com/boostorg/boost.git)"
-  end
-
   test "id is the identity the address names: the package in its universe, wherever it is read from" do
     Expect
     Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", source: "d3mlabs/ai-flow").id ==

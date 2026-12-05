@@ -53,8 +53,36 @@ module Dev
       # the channel's reason and what it does take.
       class UnsupportedRequirementError < StandardError; end
 
-      # The same dependency is declared twice with disagreeing asks.
-      class ConflictingDeclarationError < StandardError; end
+      # The same package is declared twice with disagreeing asks. Carries
+      # the package and the asks; the message names the package the way its
+      # manifest line does (name, then channel), and the integration whose
+      # need disagreed when the second ask came from one.
+      class ConflictingDeclarationError < StandardError
+        extend T::Sig
+
+        sig { returns(PackageId) }
+        attr_reader :id
+
+        sig { returns(T::Array[Ask]) }
+        attr_reader :asks
+
+        sig { returns(T.nilable(Symbol)) }
+        attr_reader :needed_by
+
+        # @param id [PackageId] the package declared twice
+        # @param asks [Array<Ask>] the disagreeing asks, in declaration order
+        # @param needed_by [Symbol, nil] the integration whose need disagreed, if any
+        sig { params(id: PackageId, asks: T::Array[Ask], needed_by: T.nilable(Symbol)).void }
+        def initialize(id:, asks:, needed_by: nil)
+          @id = id
+          @asks = asks
+          @needed_by = needed_by
+          message = "#{id.name} (#{id.integration}) is declared with disagreeing asks: " \
+            "#{asks.map(&:inspect).join(" vs ")}"
+          message += " (needed by #{needed_by})" if needed_by
+          super(message)
+        end
+      end
 
       # No version in the package's universe satisfies the declaration —
       # requirement mismatch, missing requested platform, or empty universe.
@@ -487,11 +515,7 @@ module Dev
       def reject_conflicts(declarations)
         declarations.group_by(&:id).to_h do |id, decls|
           asks = decls.map { |d| ask(d) }.uniq
-          if asks.size > 1
-            raise ConflictingDeclarationError,
-              "#{id} is declared with disagreeing asks: " \
-                "#{asks.map(&:inspect).join(" vs ")}"
-          end
+          raise ConflictingDeclarationError.new(id:, asks:) if asks.size > 1
 
           [id, T.must(asks.first)]
         end
@@ -517,9 +541,7 @@ module Dev
       def reject_disagreement(need, asks, needed_by_integration:)
         earlier = asks[need.id]
         if earlier && earlier != ask(need)
-          raise ConflictingDeclarationError,
-            "#{need.id} is declared with disagreeing asks: #{earlier.inspect} " \
-              "vs #{ask(need).inspect} (needed by #{needed_by_integration})"
+          raise ConflictingDeclarationError.new(id: need.id, asks: [earlier, ask(need)], needed_by: needed_by_integration)
         end
 
         asks[need.id] = ask(need)
