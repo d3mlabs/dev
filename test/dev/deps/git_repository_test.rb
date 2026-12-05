@@ -11,8 +11,8 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
   REMOTE = "https://github.com/google/googletest"
   LS_REMOTE = ["git", "ls-remote", "--tags", "--heads", REMOTE].freeze
 
-  def id(name: "googletest", source: REMOTE)
-    Dev::Deps::PackageAddress.new(integration: :cmake, name: name, source: source)
+  def id(name: "googletest", remote: REMOTE)
+    Dev::Deps::PackageAddress.new(integration: :cmake, name: name, coordinate: Dev::Deps::GitRemote.new(url: remote))
   end
 
   test "find enumerates every tag and branch head as SHA-versioned facts" do
@@ -83,7 +83,7 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
     sha = "ee3042f8b0279856061f91069a487e4ed6f69475"
 
     When "lifting"
-    version = repo.at(id(name: "opencell", source: "https://github.com/d3mlabs/opencell"), sha)
+    version = repo.at(id(name: "opencell", remote: "https://github.com/d3mlabs/opencell"), sha)
 
     Then "the address is trusted at resolve; existence surfaces at fetch"
     0 * Open3.capture3

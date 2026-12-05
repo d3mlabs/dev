@@ -3,6 +3,7 @@
 
 require "open3"
 require_relative "declarations"
+require_relative "git_remote"
 require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
@@ -31,12 +32,12 @@ module Dev
       # Report a git dependency's universe: every tag and branch head,
       # resolved to full SHAs.
       #
-      # @param id [PackageAddress] source is the git remote URL
+      # @param id [PackageAddress] coordinate is the GitRemote
       # @return [Package] one version per ref, the ref riding as a fact
       # @raise [RefResolutionError] if the remote's refs cannot be listed
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        repo_url = T.must(id.source)
+        repo_url = T.cast(id.coordinate, GitRemote).url
         refs = enumerate_refs(repo_url)
         raise RefResolutionError, "no refs listable for #{id.name} at #{repo_url}" if refs.empty?
 
@@ -59,14 +60,14 @@ module Dev
       # @return [PackageAddress] the repository it was resolved from
       sig { override.params(pin: Dependency).returns(PackageAddress) }
       def address_of(pin)
-        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["repo"])
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate: GitRemote.new(url: pin.metadata.fetch("repo").to_s))
       end
 
       # Lift a commit SHA into a version. Pure — no network: the SHA is the
       # version, the author already chose it, and a bad address surfaces at
       # fetch time exactly like a force-pushed ref would.
       #
-      # @param id [PackageAddress] source is the git remote URL
+      # @param id [PackageAddress] coordinate is the GitRemote
       # @param revision [String] full 40-char commit SHA (DSL-validated)
       # @return [PackageVersion]
       sig { override.params(id: PackageAddress, revision: String).returns(PackageVersion) }
@@ -74,7 +75,7 @@ module Dev
         PackageVersion.new(
           version: revision,
           source: revision,
-          metadata: { "repo" => T.must(id.source) },
+          metadata: { "repo" => T.cast(id.coordinate, GitRemote).url },
           declarations: Declarations::Resolved.new([]),
         )
       end

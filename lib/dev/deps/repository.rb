@@ -46,8 +46,8 @@ module Dev
       #
       # Identity in, universe out — nothing else crosses this seam. The
       # declaration's requirement never reaches a repository (evaluation
-      # is VersionScheme's job, choosing is the Resolver's), source
-      # coordinates ride PackageAddress#source, and install instructions
+      # is VersionScheme's job, choosing is the Resolver's), where the
+      # universe lives rides PackageAddress#coordinate, and install instructions
       # (ScopedDeclaration#materialization) are merged into the pin by the
       # Resolver. This is the I/O operation: for degenerate universes (url,
       # cask) the query is the observation itself.
@@ -62,10 +62,11 @@ module Dev
 
       # The address a pin of this universe was resolved at: the inverse of
       # find, read back from what find stamped on the version. A universe
-      # addressed by name alone — the base — has no source coordinate; a
+      # addressed by name alone — the base — has no coordinate; a
       # repository whose declarations name one (a tap, a repo, a floor, an
       # app on its branch) overrides this beside find, so the two cannot
-      # disagree on where the coordinate lives in the pin.
+      # disagree on where the coordinate lives in the pin. find casts the
+      # coordinate to its channel's kind; address_of rebuilds that kind.
       #
       # @param pin [Dependency] a pin this repository's find minted
       # @return [PackageAddress] the address find was asked for

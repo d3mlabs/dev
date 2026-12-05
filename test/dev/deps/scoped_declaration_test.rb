@@ -77,16 +77,16 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     a != b
   end
 
-  test "delegates the atom's source" do
-    Given "a scoped declaration over a source-based atom"
+  test "delegates the atom's coordinate" do
+    Given "a scoped declaration over a git-backed atom"
     scoped = Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
-        name: "fmt", integration: :cmake, source: "https://github.com/fmtlib/fmt",
+        name: "fmt", integration: :cmake, coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/fmtlib/fmt"),
       ),
     )
 
     Expect
-    scoped.source == "https://github.com/fmtlib/fmt"
+    scoped.coordinate == Dev::Deps::GitRemote.new(url: "https://github.com/fmtlib/fmt")
   end
 
   test "delegates the atom's revision" do
@@ -94,7 +94,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped = Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name: "opencell", integration: :cmake,
-        source: "https://github.com/d3mlabs/opencell", revision: "a" * 40,
+        coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/d3mlabs/opencell"), revision: "a" * 40,
       ),
     )
 
@@ -150,16 +150,16 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     original.scope == Dev::Deps::Scope.new(group: :app)
   end
 
-  test "id is the package declared; address is where its repository reads it — the id at the declared source" do
-    Given "a source-addressed declaration and a registry-backed one"
+  test "id is the package declared; address is where its repository reads it — the id at the declared coordinate" do
+    Given "a declaration with a coordinate and a registry-backed one"
     gh = Dev::Deps::ScopedDeclaration.new(declaration: Dev::Deps::Declaration.new(
-      name: "ai-flow", integration: :gh, requirement: Dev::Deps::Requirement::Any.new, source: "d3mlabs/ai-flow",
+      name: "ai-flow", integration: :gh, requirement: Dev::Deps::Requirement::Any.new, coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow"),
     ))
     pip = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "numpy", integration: :pip))
 
     Expect
     gh.id == Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow")
-    gh.address == Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", source: "d3mlabs/ai-flow")
+    gh.address == Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow"))
     pip.address == Dev::Deps::PackageAddress.new(integration: :pip, name: "numpy")
     pip.address.id == pip.id
   end

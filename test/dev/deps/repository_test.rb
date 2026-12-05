@@ -31,7 +31,7 @@ class Dev::Deps::RepositoryTest < Minitest::Test
     error.message.include?("llvm")
   end
 
-  test "base class address_of is the pin's name in its universe: a channel with no source coordinate" do
+  test "base class address_of is the pin's name in its universe: a channel with no coordinate" do
     Given "a pin of a universe addressed by name alone"
     pin = Dev::Deps::Dependency.new(name: "numpy", integration: :pip, group: :app, version: "2.1.0", hash: nil, metadata: {})
 

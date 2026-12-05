@@ -9,6 +9,7 @@ require_relative "declarations"
 require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
+require_relative "repo_slug"
 require_relative "repository"
 require_relative "series_head"
 
@@ -85,7 +86,7 @@ module Dev
       # ordering — or the series head, for a requirement that names whole
       # series on a repo that deploys heads.
       #
-      # @param id [PackageAddress] source is the "owner/repo" slug
+      # @param id [PackageAddress] coordinate is the RepoSlug
       # @return [Package] one version per tag/release, facts complete; one head per series tag
       # @raise [GhMissingError] if the gh CLI is not installed
       # @raise [AuthenticationError] if gh is not authenticated
@@ -95,7 +96,7 @@ module Dev
       #   empty while /releases/latest reports a release
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        repo_slug = T.must(id.source)
+        repo_slug = T.cast(id.coordinate, RepoSlug).slug
         releases = list(repo_slug, "releases")
         tags = list(repo_slug, "tags")
         if releases.empty? && tags.empty?
@@ -127,7 +128,7 @@ module Dev
       # @return [PackageAddress] the repository it was resolved from
       sig { override.params(pin: Dependency).returns(PackageAddress) }
       def address_of(pin)
-        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["repo"])
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate: RepoSlug.new(slug: pin.metadata.fetch("repo").to_s))
       end
 
       # Lift a commit SHA into a version. Pure — no network: the SHA is the
@@ -136,7 +137,7 @@ module Dev
       # answers 404 for a commit the repo does not have). No release facts
       # ride along: a commit publishes none.
       #
-      # @param id [PackageAddress] source is the "owner/repo" slug
+      # @param id [PackageAddress] coordinate is the RepoSlug
       # @param revision [String] full 40-char commit SHA (DSL-validated)
       # @return [PackageVersion]
       sig { override.params(id: PackageAddress, revision: String).returns(PackageVersion) }
@@ -144,7 +145,7 @@ module Dev
         PackageVersion.new(
           version: revision,
           source: revision,
-          metadata: { "repo" => T.must(id.source) },
+          metadata: { "repo" => T.cast(id.coordinate, RepoSlug).slug },
           declarations: Declarations::Resolved.new([]),
         )
       end

@@ -11,10 +11,10 @@ class Dev::Deps::PackageAddressTest < Minitest::Test
     Given "an address for a registry-backed package"
     id = Dev::Deps::PackageAddress.new(integration: :bundler, name: "ffi")
 
-    Expect "the axes are readable and source defaults to nil"
+    Expect "the axes are readable and the coordinate defaults to nil"
     id.integration == :bundler
     id.name == "ffi"
-    id.source.nil?
+    id.coordinate.nil?
   end
 
   test "is value-equal" do
@@ -36,20 +36,20 @@ class Dev::Deps::PackageAddressTest < Minitest::Test
     gem_id != pip_id
   end
 
-  test "source-based addresses carry their source coordinates" do
+  test "addresses carry the coordinate their declaration named" do
     Given "a git-backed cmake dependency"
-    id = Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost",
-      source: "https://github.com/boostorg/boost.git")
+    remote = Dev::Deps::GitRemote.new(url: "https://github.com/boostorg/boost.git")
+    id = Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost", coordinate: remote)
 
     Expect "the coordinate participates in the address, not in the identity"
-    id.source == "https://github.com/boostorg/boost.git"
+    id.coordinate == remote
     id != Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost")
     id.id == Dev::Deps::PackageAddress.new(integration: :cmake, name: "boost").id
   end
 
   test "id is the identity the address names: the package in its universe, wherever it is read from" do
     Expect
-    Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", source: "d3mlabs/ai-flow").id ==
+    Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")).id ==
       Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow")
   end
 end

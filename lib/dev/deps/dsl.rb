@@ -7,12 +7,12 @@ require_relative "../environment_image"
 require_relative "../lifecycle/platform"
 require_relative "asset_pattern"
 require_relative "build_patch_tool"
+require_relative "coordinate"
 require_relative "declaration"
 require_relative "formula_spec"
 require_relative "requirement"
 require_relative "scope"
 require_relative "scoped_declaration"
-require_relative "steam_branch"
 
 module Dev
   module Deps
@@ -100,7 +100,7 @@ module Dev
         requirement = ruby_requirement(version.to_s.strip)
         @taps[RUBY_TAP] ||= { "name" => RUBY_TAP, "url" => nil }
         @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, source: RUBY_TAP),
+          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate: TapName.new(name: RUBY_TAP)),
           scope: Scope.new(group: Scope::ROOT_GROUP),
         )
       end
@@ -224,7 +224,7 @@ module Dev
         image_dsl = ImageDSL.new
         image_dsl.instance_eval(&block) if block
         @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: name_str, integration: :image, source: from),
+          declaration: Declaration.new(name: name_str, integration: :image, coordinate: ImageRef.parse(from)),
           scope: Scope.new(group: Scope::ROOT_GROUP),
           materialization: {
             "platform" => image_dsl.platform_value,
@@ -471,7 +471,7 @@ module Dev
 
     # What a `brew` line asks, read once for the group and env forms of the
     # verb. The arguments sort into the declaration's fields: the formula
-    # spec's name is the package, `tap:` is the source coordinate, `cask:`
+    # spec's name is the package, `tap:` is the coordinate (TapName), `cask:`
     # routes to the :cask integration (a separate universe), and the
     # requirement is whichever one form was given — the positional
     # (`brew "llvm", "~18"`), `version:` (brew's family suffix, `"18"`
@@ -530,7 +530,7 @@ module Dev
               integration: cask ? :cask : :brew,
               requirement: spellings.values.first || Requirement::Any.new,
               options: options.transform_keys(&:to_s),
-              source: tap&.to_s,
+              coordinate: tap.nil? ? nil : TapName.new(name: tap.to_s),
             ),
           )
         end
@@ -710,7 +710,7 @@ module Dev
         if url
           label = spec.delete(:tag)
           materialization["version_label"] = label.to_s if label
-          return add_declaration(name, :url, spec, requirement: Requirement.parse(requirement), source: url,
+          return add_declaration(name, :url, spec, requirement: Requirement.parse(requirement), coordinate: Url.new(url:),
             materialization: materialization)
         end
 
@@ -724,7 +724,8 @@ module Dev
               "would pin an arbitrary ref"
         end
 
-        add_declaration(name, :cmake, spec, requirement: asked, source: repo, revision: revision, materialization: materialization)
+        add_declaration(name, :cmake, spec, requirement: asked, coordinate: repo.nil? ? nil : GitRemote.new(url: repo), revision: revision,
+          materialization: materialization)
       end
 
       # Declare a Ruby gem scoped to this group (group name -> bundler group).
@@ -896,7 +897,7 @@ module Dev
               "a sha: pin materializes from source (build:)"
         end
 
-        # Sorted into fields: the slug is the source coordinate, the tag is
+        # Sorted into fields: the slug is the coordinate (RepoSlug), the tag is
         # the requirement (or the sha the revision — Declaration refuses
         # both), and how to materialize (which assets to fetch, in which
         # spelling per host, or how to build) is install instruction — the
@@ -906,7 +907,7 @@ module Dev
         materialization = T.let({}, T::Hash[String, T.untyped])
         materialization.merge!(AssetPattern.new(glob: assets, os: os || {}, arch: arch || {}).to_lock) if assets
         materialization["build"] = build.to_s if build
-        add_declaration(name, :gh, spec, requirement: asked, source: slug, revision: sha, materialization: materialization)
+        add_declaration(name, :gh, spec, requirement: asked, coordinate: RepoSlug.new(slug:), revision: sha, materialization: materialization)
       end
 
       # Declare a Steam application dependency (e.g. the Satisfactory Dedicated
@@ -938,7 +939,7 @@ module Dev
       end
       def steam(name, requirement = nil, app:, branch: SteamBranch::DEFAULT_BRANCH, buildid: nil, **spec)
         reject_install_dir!("steam", name.to_s, spec, place: "steam/#{app}")
-        # Sorted into fields: the app id and branch are the source coordinate
+        # Sorted into fields: the app id and branch are the coordinate
         # (which branch's universe — SteamBranch), the buildid is the
         # requirement, and the group's platform (which depot build SteamCMD
         # provisions — an install instruction, not a version fact) is
@@ -946,7 +947,7 @@ module Dev
         asked = one_requirement("steam", name.to_s, requirement, "buildid:", buildid && Requirement::Exact.new(version: buildid.to_s))
         materialization = {}
         materialization["platform"] = @platform if @platform
-        add_declaration(name, :steam, spec, requirement: asked, source: SteamBranch.new(app: app.to_s, branch: branch).to_s,
+        add_declaration(name, :steam, spec, requirement: asked, coordinate: SteamBranch.new(app: app.to_s, branch: branch),
           materialization: materialization)
       end
 
@@ -966,7 +967,7 @@ module Dev
       sig { params(name: T.any(String, Symbol), url: String, spec: T.untyped).void }
       def egs(name = BuildPatchTool::NAME, url: BuildPatchTool::DOWNLOAD_URL, **spec)
         reject_install_dir!("egs", name.to_s, spec, place: "egs/#{name}")
-        add_declaration(name, :egs, spec, source: url)
+        add_declaration(name, :egs, spec, coordinate: Url.new(url:))
       end
 
       # Declare a dependency using any registered integration by name.
@@ -1082,7 +1083,7 @@ module Dev
       # command from the lock). BrewIntegration skips already-installed
       # formulae, so the install is idempotent.
       #
-      # The arguments are read by BrewAsk: `tap:` is the source coordinate,
+      # The arguments are read by BrewAsk: `tap:` is the coordinate,
       # `cask:` routes to the :cask integration (a separate universe —
       # Homebrew publishes no versions or bottle digests for casks), and
       # the requirement over the family's real versions is the positional
@@ -1248,7 +1249,7 @@ module Dev
       # @param integration [Symbol] integration type
       # @param spec [Hash] the verb's remaining options (symbol keys → stringified)
       # @param requirement [Requirement] what is asked of the package's versions
-      # @param source [String, nil] source coordinate for the Declaration
+      # @param coordinate [Coordinate, nil] where the universe lives, for the Declaration
       # @param revision [String, nil] addressable revision for the Declaration
       # @param materialization [Hash{String => Object}] install instructions
       # @return [void]
@@ -1258,12 +1259,12 @@ module Dev
           integration: Symbol,
           spec: T::Hash[Symbol, T.untyped],
           requirement: Requirement,
-          source: T.nilable(String),
+          coordinate: T.nilable(Coordinate),
           revision: T.nilable(String),
           materialization: T::Hash[String, T.untyped],
         ).void
       end
-      def add_declaration(name, integration, spec, requirement: Requirement::Any.new, source: nil, revision: nil,
+      def add_declaration(name, integration, spec, requirement: Requirement::Any.new, coordinate: nil, revision: nil,
         materialization: {})
         name_str = name.to_s
         raise EmptyNameError, "dependency name cannot be empty" if name_str.empty?
@@ -1274,7 +1275,7 @@ module Dev
         options = stringify_keys(spec)
 
         @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: name_str, integration:, requirement:, options:, source:, revision:),
+          declaration: Declaration.new(name: name_str, integration:, requirement:, options:, coordinate:, revision:),
           scope: Scope.new(group: @group, host:),
           platform: @platform,
           post_install:,

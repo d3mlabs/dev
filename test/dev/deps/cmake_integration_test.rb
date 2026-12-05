@@ -616,7 +616,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
         declaration: Dev::Deps::Declaration.new(
           name: "googletest", integration: :cmake,
           requirement: Dev::Deps::Requirement::Exact.new(version: "main"),
-          source: "https://github.com/google/googletest",
+          coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/google/googletest"),
         ),
         scope: Dev::Deps::Scope.new(group: :test),
         post_install: hook,

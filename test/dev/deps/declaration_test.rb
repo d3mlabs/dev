@@ -78,30 +78,30 @@ class Dev::Deps::DeclarationTest < Minitest::Test
     decl.options.frozen?
   end
 
-  test "carries a source coordinate as an identity field, not a requirement" do
-    Given "a source-based declaration"
+  test "carries a coordinate as an identity field, not a requirement" do
+    Given "a git-backed declaration"
     decl = Dev::Deps::Declaration.new(
       name: "fmt", integration: :cmake,
-      requirement: Requirement::Exact.new(version: "11.0.2"), source: "https://github.com/fmtlib/fmt",
+      requirement: Requirement::Exact.new(version: "11.0.2"), coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/fmtlib/fmt"),
     )
 
-    Expect "source is a field and the requirement is the version ask alone"
-    decl.source == "https://github.com/fmtlib/fmt"
+    Expect "the coordinate is a field and the requirement is the version ask alone"
+    decl.coordinate == Dev::Deps::GitRemote.new(url: "https://github.com/fmtlib/fmt")
     decl.requirement == Requirement::Exact.new(version: "11.0.2")
   end
 
-  test "source defaults to nil for registry-backed packages" do
+  test "coordinate defaults to nil for registry-backed packages" do
     Given "a registry-backed declaration"
     decl = Dev::Deps::Declaration.new(name: "ffi", integration: :bundler)
 
     Expect
-    decl.source.nil?
+    decl.coordinate.nil?
   end
 
-  test "source participates in equality — same name, different universe, different declaration" do
-    Given "one name declared against two source coordinates"
-    a = Dev::Deps::Declaration.new(name: "fmt", integration: :cmake, source: "https://github.com/fmtlib/fmt")
-    b = Dev::Deps::Declaration.new(name: "fmt", integration: :cmake, source: "https://github.com/fork/fmt")
+  test "coordinate participates in equality — same name, different universe, different declaration" do
+    Given "one name declared against two coordinates"
+    a = Dev::Deps::Declaration.new(name: "fmt", integration: :cmake, coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/fmtlib/fmt"))
+    b = Dev::Deps::Declaration.new(name: "fmt", integration: :cmake, coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/fork/fmt"))
 
     Expect
     a != b
@@ -112,7 +112,7 @@ class Dev::Deps::DeclarationTest < Minitest::Test
     Given "a declaration pinning an addressable revision"
     decl = Dev::Deps::Declaration.new(
       name: "opencell", integration: :cmake,
-      source: "https://github.com/d3mlabs/opencell",
+      coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/d3mlabs/opencell"),
       revision: "ee3042f8b0279856061f91069a487e4ed6f69475",
     )
 

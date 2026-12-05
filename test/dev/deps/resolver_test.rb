@@ -99,11 +99,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
   # Shorthand: assemble the Declaration + Scope composition from flat kwargs;
   # the requirement is an expression in dev's language.
-  def declaration(name:, integration:, requirement: nil, options: {}, source: nil, revision: nil, group: :app,
+  def declaration(name:, integration:, requirement: nil, options: {}, coordinate: nil, revision: nil, group: :app,
                   platform: nil, host: nil, env: nil, post_install: nil, materialization: {})
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
-        name:, integration:, requirement: Requirement.parse(requirement), options:, source:, revision:,
+        name:, integration:, requirement: Requirement.parse(requirement), options:, coordinate:, revision:,
       ),
       scope: Dev::Deps::Scope.new(group:, host:, env:),
       platform:, post_install:, materialization:,
@@ -192,7 +192,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
   end
 
   def gh_ask(requirement)
-    [declaration(name: "ai-flow", integration: :gh, requirement:, source: "d3mlabs/ai-flow")]
+    [declaration(name: "ai-flow", integration: :gh, requirement:, coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow"))]
   end
 
   test "a range resolves among the deployed releases: #{requirement.inspect} → #{expected}" do
@@ -271,7 +271,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     When "resolving the address"
     pin = resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new)
-      .resolve([declaration(name: "json", integration: :gh, source: "nlohmann/json", revision: "9cca280a")]).fetch(0)
+      .resolve([declaration(name: "json", integration: :gh, coordinate: Dev::Deps::RepoSlug.new(slug: "nlohmann/json"), revision: "9cca280a")]).fetch(0)
 
     Then
     pin.version == "9cca280a"
@@ -313,7 +313,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Given "a Steam universe whose public tip has moved past the pinned buildid"
     repo = StubRepository.new(universes: { "SatisfactoryServer" => [version("26000000", metadata: { "branch" => "public" })] })
     declarations = [
-      declaration(name: "SatisfactoryServer", integration: :steam, group: :integration, source: "1690800/public",
+      declaration(name: "SatisfactoryServer", integration: :steam, group: :integration, coordinate: Dev::Deps::SteamBranch.new(app: "1690800"),
         requirement: "= 25782485"),
     ]
 
@@ -431,14 +431,14 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo = StubRepository.new(universes: { "engine" => [version("5.8.0")] })
     declarations = [
       declaration(name: "engine", integration: :gh, group: :editor,
-        requirement: "= 5.8.0", source: "d3mlabs/unreal-engine"),
+        requirement: "= 5.8.0", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/unreal-engine")),
     ]
 
     When "resolving with the gh tag scheme"
     resolver_for(:gh, repo, scheme: Dev::Deps::TagScheme.new).resolve(declarations)
 
     Then "the declaration's source rides the id; the tag stays scheme-side"
-    repo.finds == [{ id: Dev::Deps::PackageAddress.new(integration: :gh, name: "engine", source: "d3mlabs/unreal-engine") }]
+    repo.finds == [{ id: Dev::Deps::PackageAddress.new(integration: :gh, name: "engine", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/unreal-engine")) }]
   end
 
   test "attaches host and env from the declaration onto minted metadata" do
@@ -626,7 +626,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     resolver = Dev::Deps::Resolver.new(repositories: { url: repo }, schemes: {})
     declarations = [
       declaration(name: "boost", integration: :url, group: :app,
-        source: "https://example.com/b.tar.gz",
+        coordinate: Dev::Deps::Url.new(url: "https://example.com/b.tar.gz"),
         materialization: { "version_label" => "boost-1.90.0" }),
     ]
 
@@ -691,7 +691,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Given "a steam dep asking a range"
     repo = StubRepository.new(universes: { "SatisfactoryServer" => [version("26000000", metadata: { "branch" => "public" })] })
     declarations = [
-      declaration(name: "SatisfactoryServer", integration: :steam, group: :app, source: "1690800/public",
+      declaration(name: "SatisfactoryServer", integration: :steam, group: :app, coordinate: Dev::Deps::SteamBranch.new(app: "1690800"),
         requirement: ">= 26000000"),
     ]
 
@@ -756,8 +756,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
     declarations = [
       declaration(name: "cmake", integration: :brew),
       declaration(name: "python", integration: :python, requirement: "~3.12"),
-      declaration(name: "ruby", integration: :ruby, requirement: "= 4.0.6", source: "d3mlabs/d3mlabs"),
-      declaration(name: "UnrealEngine", integration: :gh, requirement: "= 5.6.1-css-83", source: "satisfactorymodding/UnrealEngine"),
+      declaration(name: "ruby", integration: :ruby, requirement: "= 4.0.6", coordinate: Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")),
+      declaration(name: "UnrealEngine", integration: :gh, requirement: "= 5.6.1-css-83", coordinate: Dev::Deps::RepoSlug.new(slug: "satisfactorymodding/UnrealEngine")),
       declaration(name: "rake", integration: :bundler, requirement: "^13.0"),
     ]
 
@@ -782,7 +782,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     })
     declarations = [
       declaration(name: "opencell", integration: :cmake, group: :build,
-        source: "https://github.com/d3mlabs/opencell", revision: sha,
+        coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/d3mlabs/opencell"), revision: sha,
         materialization: { "cmake_targets" => ["opencell"] }),
     ]
 
@@ -792,7 +792,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Then "the pin is minted straight from the lifted address, materialization merged as usual"
     repo.finds.empty?
     repo.ats == [{ id: Dev::Deps::PackageAddress.new(integration: :cmake, name: "opencell",
-      source: "https://github.com/d3mlabs/opencell"),
+      coordinate: Dev::Deps::GitRemote.new(url: "https://github.com/d3mlabs/opencell")),
                    revision: sha }]
     result.size == 1
     result[0].version == sha
@@ -960,7 +960,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo = StubRepository.new(universes: { "clang-format" => [version("18.1.8")] })
     repo.define_singleton_method(:find) { |id| id.name == "floor" ? raise(denied) : super(id) }
     declarations = [
-      declaration(name: "floor", integration: :cmake, group: :app, source: "ghcr.io/x/y:tag"),
+      declaration(name: "floor", integration: :cmake, group: :app, coordinate: Dev::Deps::GitRemote.new(url: "https://example.com/floor.git")),
       declaration(name: "clang-format", integration: :cmake, group: :app),
     ]
 

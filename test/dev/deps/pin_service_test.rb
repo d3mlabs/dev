@@ -21,14 +21,21 @@ require "dev/deps/url_repository"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::PinServiceTest < Minitest::Test
+  CORE = Dev::Deps::TapName.new(name: "homebrew/core")
+  OTHER_TAP = Dev::Deps::TapName.new(name: "d3mlabs/tap")
+  FLOOR = Dev::Deps::ImageRef.new(host: "ghcr.io", repository: "x/ue", tag: "5.8-3")
+  NEXT_FLOOR = Dev::Deps::ImageRef.new(host: "ghcr.io", repository: "x/ue", tag: "5.8-4")
+  PUBLIC = Dev::Deps::SteamBranch.new(app: "1690800")
+  EXPERIMENTAL = Dev::Deps::SteamBranch.new(app: "1690800", branch: "experimental")
+
   def pin(name, integration: :brew, group: :build, version: "4.4.4", source: "homebrew/core@abc", metadata: {})
     Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, source:, metadata:)
   end
 
-  def declared(name, integration: :brew, requirement: nil, source: nil, group: :build, host: nil, env: nil, revision: nil)
+  def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, host: nil, env: nil, revision: nil)
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
-        name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:, revision:,
+        name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), coordinate:, revision:,
       ),
       scope: Dev::Deps::Scope.new(group:, host:, env:),
     )
@@ -65,17 +72,17 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     locked = pin("thing", integration:, group: :app, version:, source: nil, metadata:)
 
     Expect "the repository reads the address back from the pin (Repository#address_of); the declaration names it or another"
-    match.satisfies?(locked, declared("thing", integration:, group: :app, source: same, requirement:))
-    match.satisfies?(locked, declared("thing", integration:, group: :app, source: other, requirement:)) == false
+    match.satisfies?(locked, declared("thing", integration:, group: :app, coordinate: same, requirement:))
+    match.satisfies?(locked, declared("thing", integration:, group: :app, coordinate: other, requirement:)) == false
 
     Where
-    channel          | integration | version    | metadata                                      | same                 | other                  | requirement
-    "a brew tap"     | :brew       | "4.4.4"    | { "tap" => "homebrew/core" }                  | "homebrew/core"      | "d3mlabs/tap"          | nil
-    "an image floor" | :image      | "5.8-3"    | { "from" => "ghcr.io/x/ue" }                  | "ghcr.io/x/ue:5.8-3" | "ghcr.io/x/ue:5.8-4"   | nil
-    "a steam branch" | :steam      | "27064768" | { "app" => "1690800", "branch" => "public" }  | "1690800/public"     | "1690800/experimental" | "27064768"
+    channel          | integration | version    | metadata                                     | same   | other        | requirement
+    "a brew tap"     | :brew       | "4.4.4"    | { "tap" => "homebrew/core" }                 | CORE   | OTHER_TAP    | nil
+    "an image floor" | :image      | "5.8-3"    | { "from" => "ghcr.io/x/ue" }                 | FLOOR  | NEXT_FLOOR   | nil
+    "a steam branch" | :steam      | "27064768" | { "app" => "1690800", "branch" => "public" } | PUBLIC | EXPERIMENTAL | "27064768"
   end
 
-  test "a channel with no source coordinate compares the name alone" do
+  test "a channel with no coordinate compares the name alone" do
     Expect
     match.satisfies?(pin("numpy", integration: :pip, group: :app, version: "2.1.0"), declared("numpy", integration: :pip, group: :app))
     match.satisfies?(pin("numpy", integration: :pip, group: :app, version: "2.1.0"), declared("scipy", integration: :pip, group: :app)) == false
@@ -100,13 +107,17 @@ class Dev::Deps::PinServiceTest < Minitest::Test
 
   test "a declaration addressing a revision is answered by that revision only" do
     Expect
-    match.satisfies?(pin("gh", integration: :gh, version: "b" * 40), declared("gh", integration: :gh, revision: "b" * 40))
-    match.satisfies?(pin("gh", integration: :gh, version: "a" * 40), declared("gh", integration: :gh, revision: "b" * 40)) == false
+    slug = Dev::Deps::RepoSlug.new(slug: "d3mlabs/gh")
+    pinned = pin("gh", integration: :gh, version: "b" * 40, metadata: { "repo" => "d3mlabs/gh" })
+    match.satisfies?(pinned, declared("gh", integration: :gh, coordinate: slug, revision: "b" * 40))
+    match.satisfies?(pinned, declared("gh", integration: :gh, coordinate: slug, revision: "a" * 40)) == false
   end
 
   test "an integration with no scheme answers an unconstrained declaration and no other" do
     Expect
-    match.satisfies?(pin("tool", integration: :url, version: "1"), declared("tool", integration: :url))
-    match.satisfies?(pin("tool", integration: :url, version: "1"), declared("tool", integration: :url, requirement: ">= 2")) == false
+    url = Dev::Deps::Url.new(url: "https://example.com/tool.zip")
+    pinned = pin("tool", integration: :url, version: "1", metadata: { "url" => url.url })
+    match.satisfies?(pinned, declared("tool", integration: :url, coordinate: url))
+    match.satisfies?(pinned, declared("tool", integration: :url, coordinate: url, requirement: ">= 2")) == false
   end
 end

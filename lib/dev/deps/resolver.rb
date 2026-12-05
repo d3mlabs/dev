@@ -499,7 +499,7 @@ module Dev
       end
 
       # Reject sets where one package is declared with disagreeing asks —
-      # requirement, options, source, revision, or materialization. A dep declared in several
+      # requirement, options, coordinate, revision, or materialization. A dep declared in several
       # groups resolves once, so agreement is the precondition for that single
       # resolution being right for everyone; disagreeing asset globs would
       # otherwise let one row's materialization win silently. Grouping is per
@@ -557,7 +557,7 @@ module Dev
         {
           requirement: decl.requirement,
           options: decl.options,
-          source: decl.source,
+          coordinate: decl.coordinate,
           revision: decl.revision,
           materialization: decl.materialization,
         }

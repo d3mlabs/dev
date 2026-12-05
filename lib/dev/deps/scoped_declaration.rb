@@ -32,7 +32,7 @@ module Dev
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      # @return [Declaration] the ask: name + integration + requirement + source
+      # @return [Declaration] the ask: name + integration + requirement + coordinate
       sig { returns(Declaration) }
       attr_reader :declaration
 
@@ -125,20 +125,20 @@ module Dev
         PackageId.new(integration:, name:)
       end
 
-      # Where the package is read from: its identity at the source
-      # coordinate the declaration names — what the Resolver asks the
+      # Where the package is read from: its identity at the coordinate the
+      # declaration names — what the Resolver asks the
       # repository for.
       #
       # @return [PackageAddress]
       sig { returns(PackageAddress) }
       def address
-        PackageAddress.new(integration:, name:, source:)
+        PackageAddress.new(integration:, name:, coordinate:)
       end
 
-      # @return [String, nil] the ask's source coordinate (delegated)
-      sig { returns(T.nilable(String)) }
-      def source
-        declaration.source
+      # @return [Coordinate, nil] where the ask's universe lives (delegated)
+      sig { returns(T.nilable(Coordinate)) }
+      def coordinate
+        declaration.coordinate
       end
 
       # @return [String, nil] the ask's addressable revision (delegated)

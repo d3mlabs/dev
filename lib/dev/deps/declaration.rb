@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require_relative "../value_equality"
 require_relative "requirement"
+require_relative "coordinate"
 
 module Dev
   module Deps
@@ -20,7 +21,8 @@ module Dev
     # predicate over the published universe the integration's VersionScheme
     # evaluates or translates; `Requirement::Any` means unconstrained.
     # Repositories normalize upstream syntax into it at construction.
-    # Source coordinates are the `source` field; install instructions are
+    # Where the universe lives within the channel is the `coordinate`
+    # (Coordinate); install instructions are
     # ScopedDeclaration's materialization; what remains of a row — options
     # in the integration's own vocabulary that select nothing (a gem's
     # `require:`, `git:`) — rides `options` for the integration to forward.
@@ -59,12 +61,12 @@ module Dev
       sig { returns(T::Hash[String, T.untyped]) }
       attr_reader :options
 
-      # @return [String, nil] source coordinate locating the package's
-      #   universe (a git remote URL, an "owner/repo" slug, a brew tap, a
-      #   Steam app and branch); nil for registry-backed integrations, where
-      #   the name alone identifies the package
-      sig { returns(T.nilable(String)) }
-      attr_reader :source
+      # @return [Coordinate, nil] where the package's universe lives within
+      #   its channel (a GitRemote, a RepoSlug, a TapName, a SteamBranch…);
+      #   nil for registry-backed integrations, where the name alone
+      #   identifies the package
+      sig { returns(T.nilable(Coordinate)) }
+      attr_reader :coordinate
 
       # @return [String, nil] address into the integration's continuous space
       #   (a full git commit SHA, an exact Xcode version); nil for
@@ -76,7 +78,7 @@ module Dev
       # @param integration [Symbol] :bundler, :ficsit, :cmake, …
       # @param requirement [Requirement] defaults to Any (unconstrained)
       # @param options [Hash{String => Object}] integration options; defaults to {}
-      # @param source [String, nil] source coordinate; defaults to nil
+      # @param coordinate [Coordinate, nil] the universe's coordinate; defaults to nil
       # @param revision [String, nil] addressable revision; defaults to nil
       # @raise [RevisionWithRequirementError] if both a revision and a
       #   requirement (or options) are stated
@@ -86,11 +88,11 @@ module Dev
           integration: Symbol,
           requirement: Requirement,
           options: T::Hash[String, T.untyped],
-          source: T.nilable(String),
+          coordinate: T.nilable(Coordinate),
           revision: T.nilable(String),
         ).void
       end
-      def initialize(name:, integration:, requirement: Requirement::Any.new, options: {}, source: nil, revision: nil)
+      def initialize(name:, integration:, requirement: Requirement::Any.new, options: {}, coordinate: nil, revision: nil)
         if revision && (!requirement.any? || !options.empty?)
           asked = requirement.any? ? options.inspect : requirement.to_s.inspect
           raise RevisionWithRequirementError,
@@ -102,7 +104,7 @@ module Dev
         @integration = integration
         @requirement = requirement
         @options = T.let(options.dup.freeze, T::Hash[String, T.untyped])
-        @source = source
+        @coordinate = coordinate
         @revision = revision
         freeze
       end
@@ -110,7 +112,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [name, integration, requirement, options, source, revision]
+        [name, integration, requirement, options, coordinate, revision]
       end
     end
   end

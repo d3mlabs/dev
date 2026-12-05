@@ -10,6 +10,7 @@ require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
+require_relative "url"
 
 module Dev
   module Deps
@@ -31,12 +32,12 @@ module Dev
 
       # Report a URL dependency's universe: the one artifact behind the URL.
       #
-      # @param id [PackageAddress] source is the download URL
+      # @param id [PackageAddress] coordinate is the Url
       # @return [Package] a singleton universe
       # @raise [DownloadError] if the download fails
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        url = T.must(id.source)
+        url = T.cast(id.coordinate, Url).url
         path = download_to_tempfile(url, id.name)
         digest = "SHA256=#{Digest::SHA256.file(path).hexdigest}"
 
@@ -63,7 +64,7 @@ module Dev
       # @return [PackageAddress] the URL it was downloaded from
       sig { override.params(pin: Dependency).returns(PackageAddress) }
       def address_of(pin)
-        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["url"])
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate: Url.new(url: pin.metadata.fetch("url").to_s))
       end
 
       private

@@ -29,7 +29,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   end
 
   def id(branch: "public")
-    Dev::Deps::PackageAddress.new(integration: :steam, name: "SatisfactoryServer", source: "1690800/#{branch}")
+    Dev::Deps::PackageAddress.new(integration: :steam, name: "SatisfactoryServer", coordinate: Dev::Deps::SteamBranch.new(app: "1690800", branch:))
   end
 
   # A real zip of a one-file install, wrapped as the shipment deploy hands a publisher.

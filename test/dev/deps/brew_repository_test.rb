@@ -160,7 +160,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", coordinate: Dev::Deps::TapName.new(name: "someorg/sometap")),
     )
 
     Then
@@ -177,7 +177,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding the bare name with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :ruby, name: "ruby", source: "d3mlabs/d3mlabs"),
+      Dev::Deps::PackageAddress.new(integration: :ruby, name: "ruby", coordinate: Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")),
     )
 
     Then "brew info reports an empty family for a tap formula, so the tap's list is the universe: every ruby@ file, nothing else"
@@ -202,7 +202,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "tool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "tool", coordinate: Dev::Deps::TapName.new(name: "someorg/sometap")),
     )
 
     Then
@@ -222,7 +222,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding with the tap on the id"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
     )
 
     Then "the tap was registered and resolution succeeded on retry"
@@ -240,7 +240,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding"
-    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", coordinate: Dev::Deps::TapName.new(name: "someorg/sometap")))
 
     Then "the error names the tap and the family it looked for"
     _ * Open3.capture3(*tap_info_argv("someorg/sometap")) >> tap_info("someorg/sometap", ["othertool"])
@@ -257,7 +257,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "wwise-cli", source: "d3mlabs/d3mlabs"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "wwise-cli", coordinate: Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")),
     )
 
     Then "the commit rides the version as a fact the image build pins the tap to"
@@ -343,7 +343,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
 
     When "finding"
     package = repository.find(
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", source: "someorg/sometap"),
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "mytool", coordinate: Dev::Deps::TapName.new(name: "someorg/sometap")),
     )
 
     Then "every bottle is a platform, in a stable order; format is bottle only when the image platform has one"
@@ -429,7 +429,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
     repository = Dev::Deps::BrewRepository.new
 
     When "finding with the tap on the id"
-    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made"))
+    repository.find(Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")))
 
     Then "tap and info carry the env (tap-info above answers only under it): brew's implicit auto-update takes a lock under the prefix owner's var/homebrew/locks"
     1 * Open3.capture3(*tap_info_argv("xcodesorg/made")) >> tap_info("xcodesorg/made", ["xcodes"])
@@ -443,7 +443,7 @@ class Dev::Deps::BrewRepositoryTest < Minitest::Test
   test "address_of reads the tap find stamped back into the address: a formula of a tap, and one of core" do
     Expect
     Dev::Deps::BrewRepository.new.address_of(Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :app, version: "1.6.2", hash: nil, metadata: { "tap" => "xcodesorg/made", "format" => "source" })) ==
-      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", source: "xcodesorg/made")
+      Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made"))
     Dev::Deps::BrewRepository.new.address_of(Dev::Deps::Dependency.new(name: "ruby@4.0", integration: :ruby, group: :app, version: "4.0.9", hash: nil, metadata: { "version_suffix" => "4.0" })) ==
       Dev::Deps::PackageAddress.new(integration: :ruby, name: "ruby@4.0")
   end

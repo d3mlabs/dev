@@ -63,10 +63,10 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     dep(name, :pip, version:)
   end
 
-  def declared(name, integration: :brew, requirement: nil, source: "homebrew/core", group: :build)
-    source = nil unless integration == :brew
+  def declared(name, integration: :brew, requirement: nil, tap: "homebrew/core", group: :build)
+    coordinate = integration == :brew ? Dev::Deps::TapName.new(name: tap) : nil
     Dev::Deps::ScopedDeclaration.new(
-      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:),
+      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), coordinate:),
       scope: Dev::Deps::Scope.new(group:),
     )
   end

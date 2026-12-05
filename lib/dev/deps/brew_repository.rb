@@ -12,6 +12,7 @@ require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
+require_relative "tap_name"
 
 module Dev
   module Deps
@@ -140,17 +141,17 @@ module Dev
       # versions, one per member (the Resolver takes the greatest satisfying
       # one under BrewScheme's ordering).
       #
-      # The tap scoping the name is the package's source coordinate
-      # (PackageAddress#source). Suffix and tap ride metadata as facts:
+      # The tap scoping the name is the package's coordinate (TapName).
+      # Suffix and tap ride metadata as facts:
       # BrewIntegration rebuilds the install spec from both. Head-only
       # siblings without a stable version are not versions and are skipped.
       #
-      # @param id [PackageAddress] name is the formula name; source is the tap
+      # @param id [PackageAddress] name is the formula name; coordinate is the tap
       # @return [Package] one version per family spec
       # @raise [BrewInfoError] if `brew info` fails for the formula
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        tap = id.source
+        tap = T.cast(id.coordinate, T.nilable(TapName))&.name
         infos = tap ? tap_family_infos(id.name, tap) : core_family_infos(id.name)
 
         versions = infos
@@ -163,7 +164,8 @@ module Dev
       # @return [PackageAddress] the formula in its tap, where the pin records one
       sig { override.params(pin: Dependency).returns(PackageAddress) }
       def address_of(pin)
-        PackageAddress.new(integration: pin.integration, name: pin.name, source: pin.metadata["tap"])
+        tap = pin.metadata["tap"]
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate: tap.nil? ? nil : TapName.new(name: tap.to_s))
       end
 
       private
