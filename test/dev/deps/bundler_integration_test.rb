@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/deps/bundler_integration"
 require "dev/deps/bundler_repository"
+require "dev/deps/compiler_shims"
 require "dev/deps/local_store"
 require "dev/deps/dependency"
 require "dev/deps/shadowenv_exec"
@@ -14,14 +15,21 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::BundlerIntegrationTest < Minitest::Test
   # Every bundler subprocess goes through the ShadowenvExec seam — the
   # project's provisioned Ruby, dev's own gem env scrubbed — so these tests
-  # assert the messages sent to it rather than the raw process spawn.
-  def build_integration(dir, shadowenv_exec)
+  # assert the messages sent to it rather than the raw process spawn. The
+  # compiler shims are a machine without brew's (nothing to shim) unless a
+  # test injects its own, so the env asserted is the integration's alone.
+  def build_integration(dir, shadowenv_exec, compiler_shims: no_shims(dir))
     Dev::Deps::BundlerIntegration.new(
       repository: Dev::Deps::BundlerRepository.new(project_root: dir),
       store: Dev::Deps::LocalStore.new(data_root: dir),
       project_root: dir,
       shadowenv_exec: shadowenv_exec,
+      compiler_shims: compiler_shims,
     )
+  end
+
+  def no_shims(dir)
+    Dev::Deps::CompilerShims.new(brew_prefix: nil, store: Dev::Deps::LocalStore.new(data_root: dir), os: "linux")
   end
 
   def gem_dep(name)
@@ -58,6 +66,38 @@ class Dev::Deps::BundlerIntegrationTest < Minitest::Test
       },
     ) >> succeeded
     (Pathname(dir) / "tool-caches" / "bundler").directory?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "install_all runs bundle install under the compiler shims' env: a Linuxbrew Ruby's native gems compile with brew's GCC" do
+    Given "a bundler integration on a Linuxbrew machine with a GCC keg"
+    dir = Dir.mktmpdir("dev-bundler-int-test-")
+    prefix = Pathname(dir) / "linuxbrew"
+    gcc = prefix / "Cellar" / "gcc" / "16.2.0" / "bin" / "gcc-16"
+    FileUtils.mkdir_p(gcc.dirname)
+    gcc.write("#!/bin/sh\nexit 0\n")
+    gcc.chmod(0o755)
+    shims = Dev::Deps::CompilerShims.new(brew_prefix: prefix, store: Dev::Deps::LocalStore.new(data_root: dir), os: "linux")
+    shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
+    integration = build_integration(dir, shadowenv_exec, compiler_shims: shims)
+
+    When "installing all dependencies"
+    integration.install_all([gem_dep("prism")])
+
+    Then "bundle install sees the shims directory first on PATH, beside bundler's own env"
+    _ * shadowenv_exec.capture3("bundle", "--version") >> succeeded
+    1 * shadowenv_exec.capture3(
+      "bundle", "install",
+      env: {
+        "PATH" => "#{dir}/shims/gcc/16.2.0#{File::PATH_SEPARATOR}#{ENV.fetch("PATH")}",
+        "BUNDLE_GEMFILE" => "#{dir}/Gemfile",
+        "BUNDLE_FROZEN" => "true",
+        "BUNDLE_GLOBAL_GEM_CACHE" => "true",
+        "BUNDLE_USER_CACHE" => "#{dir}/tool-caches/bundler",
+      },
+    ) >> succeeded
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/settings"
+require_relative "compiler_shims"
 require_relative "integration"
 require_relative "dependency"
 require_relative "shadowenv_exec"
@@ -23,7 +25,9 @@ module Dev
     # the install; dev only names where bundler caches what it fetches — the
     # store's bundler tool cache, under the data root, so the host's bundle and
     # the container's share one download cache (pure-Ruby gems fetch once;
-    # platform gems have distinct filenames and never collide).
+    # platform gems have distinct filenames and never collide) — and, for a
+    # gem with a native extension, the compiler it builds with: on a
+    # Linuxbrew Ruby, brew's GCC through the compiler shims (CompilerShims).
     class BundlerIntegration < Integration
       extend T::Sig
 
@@ -37,6 +41,7 @@ module Dev
       # @param store          [ArtifactStore, nil] the store whose bundler tool cache bundler downloads into
       # @param project_root   [String, Pathname] root the generated Gemfile lives in
       # @param shadowenv_exec [ShadowenvExec]    spawn seam for the project's Ruby toolchain
+      # @param compiler_shims [CompilerShims]    where `gcc` resolves while a native gem builds (the machine's brew by default)
       # @param ui [Ui] what the install says its work through
       sig do
         params(
@@ -44,13 +49,16 @@ module Dev
           store: T.nilable(ArtifactStore),
           project_root: T.any(String, Pathname),
           shadowenv_exec: ShadowenvExec,
+          compiler_shims: CompilerShims,
           ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root:, shadowenv_exec: ShadowenvExec.new(project_root: project_root), ui: NoUi.new)
+      def initialize(repository:, store:, project_root:, shadowenv_exec: ShadowenvExec.new(project_root: project_root),
+        compiler_shims: CompilerShims.new(brew_prefix: Settings.brew_prefix, store: T.must(store)), ui: NoUi.new)
         super(repository:, store:, ui:)
         @project_root = T.let(Pathname(project_root), Pathname)
         @shadowenv_exec = shadowenv_exec
+        @compiler_shims = compiler_shims
       end
 
       # Install all gems via `bundle install` against the generated Gemfile.
@@ -88,7 +96,8 @@ module Dev
       end
 
       # Run a frozen `bundle install` so the committed Gemfile.lock is
-      # authoritative, with bundler's global gem cache in the store.
+      # authoritative, with bundler's global gem cache in the store and the
+      # compiler shims on PATH for any extension it compiles.
       #
       # @raise [InstallError] if bundle install fails
       # @return [void]
@@ -96,12 +105,12 @@ module Dev
       def run_bundle_install
         _out, err, status = @shadowenv_exec.capture3(
           "bundle", "install",
-          env: {
+          env: @compiler_shims.env.merge(
             "BUNDLE_GEMFILE" => gemfile_path.to_s,
             "BUNDLE_FROZEN" => "true",
             "BUNDLE_GLOBAL_GEM_CACHE" => "true",
             "BUNDLE_USER_CACHE" => store!.tool_cache(TOOL).to_s,
-          },
+          ),
         )
         raise InstallError, "bundle install failed: #{err}" unless status.success?
       end
