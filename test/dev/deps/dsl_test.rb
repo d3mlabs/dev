@@ -1060,22 +1060,31 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.exports.map { |decl| decl.scope.group }.uniq == [Dev::Deps::Scope::ROOT_GROUP]
   end
 
-  test "a group block named for the root group declares into it: `group :#{name}` is the root group spelled out" do
+  test "a group block named for the root group declares into it: `group :project` is the root group spelled out" do
     When "a manifest declares the same formula ungrouped and inside the block"
     config = Dev::Deps.define do
       brew "xcodes"
-      group name do
+      group :project do
         brew "jq"
       end
     end
 
     Then "both land in the root group, so the lock holds them alike"
     config.declarations.map { |decl| decl.scope.group }.uniq == [Dev::Deps::Scope::ROOT_GROUP]
+  end
 
-    Where
-    name     | _
-    :project | "the root group's name"
-    :app     | "its former name, read as the root group until every adopter has re-locked"
+  test "`group :app` is an ordinary group of its own, not the root under its former name" do
+    When "a manifest declares a formula ungrouped and another in `app`"
+    config = Dev::Deps.define do
+      brew "xcodes"
+      group :app do
+        brew "jq"
+      end
+    end
+
+    Then "jq is in `app`, private like any grouped line; xcodes alone is the root's"
+    config.declarations.map { |decl| [decl.name, decl.scope.group] } == [["xcodes", :project], ["jq", :app]]
+    config.exports.map(&:name) == ["xcodes"]
   end
 
   test "a per-declaration host survives an ungrouped line — the only scoping an export carries" do

@@ -163,8 +163,9 @@ module Dev
       end
 
       # Declare a dependency group, optionally pinned to a platform and/or
-      # host OS. A block named for the root group (`group :project`, or its
-      # former name) declares into it, as ungrouped lines do.
+      # host OS. A block named for the root group (`group :project`)
+      # declares into it, as ungrouped lines do; any other name is a group
+      # of its own.
       #
       # @param name [String, Symbol] group name (e.g. :test, :integration)
       # @param platform [String, nil] platform the group's deps target (e.g. "LinuxServer").
@@ -184,7 +185,7 @@ module Dev
         ).void
       end
       def group(name, platform: nil, host: nil, &block)
-        group_dsl = GroupDSL.new(group: Scope.group_named(name.to_sym), platform:, host:, registered_methods: @registered_methods)
+        group_dsl = GroupDSL.new(group: name.to_sym, platform:, host:, registered_methods: @registered_methods)
         group_dsl.instance_eval(&block) if block
         @declarations.concat(group_dsl.declarations)
       end

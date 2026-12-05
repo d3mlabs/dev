@@ -17,18 +17,6 @@ class Dev::Deps::ScopeTest < Minitest::Test
     scope.env.nil?
   end
 
-  test "group_named reads #{name.inspect} as #{meant.inspect}: the root group under its former name, any other name itself" do
-    Expect
-    Dev::Deps::Scope.group_named(name) == meant
-
-    Where
-    name     | meant
-    :app     | :project
-    :project | :project
-    :build   | :build
-    :test    | :test
-  end
-
   test "coerces host to a symbol and env to a string at construction" do
     Given "a scope built from DSL-flavored inputs"
     scope = Dev::Deps::Scope.new(group: :build, host: "darwin", env: :ci)

@@ -69,7 +69,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "--group narrows the install to the named groups" do
+  test "--group #{group} narrows the install to the named group, every name read as given — `app` is a group of its own, not the root" do
     Given "a project locking a build-group brew dep and a root-group gem"
     root = Pathname.new(Dir.mktmpdir("install-deps-group-"))
     lock(root, gem_dep, brew_build_dep)
@@ -78,19 +78,24 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     trust = typed_mock(Dev::ShadowenvTrust)
     command = build_command(installer:, host_service:, trust:)
 
-    When "running dev deps install --group build"
-    command.call(args: parsed_args(command, ["--group", "build"]), context: build_context(root))
+    When "running dev deps install --group #{group}"
+    command.call(args: parsed_args(command, ["--group", group]), context: build_context(root))
 
     Then "the installer received the narrowed selection"
     _ * trust.ensure! >> true
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:build])
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [group.to_sym])
     )
 
     Cleanup
     FileUtils.rm_rf(root)
+
+    Where
+    group   | _
+    "build" | "the toolchain group"
+    "app"   | "an ordinary group, by its own name"
   end
 
   test "--group=value is read like --group value" do

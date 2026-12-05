@@ -9,7 +9,6 @@ require "dev/deps/local_store"
 require "dev/deps/integration"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
-require "dev/deps/scope"
 require "dev/deps/selection"
 require "dev/host_service"
 require "dev/shadowenv_trust"
@@ -180,8 +179,8 @@ module Dev
           sig { params(args: Cli::ParsedArgs).returns(Dev::Deps::Selection) }
           def selection_of(args)
             Dev::Deps::Selection.new(
-              groups: group_flags(args, GROUP_FLAG),
-              except: group_flags(args, EXCEPT_FLAG) || [],
+              groups: symbol_flags(args, GROUP_FLAG),
+              except: symbol_flags(args, EXCEPT_FLAG) || [],
               integration_types: symbol_flags(args, INTEGRATION_FLAG),
               pinned_taps: args.flag?(PINNED_TAPS_FLAG),
             )
@@ -189,20 +188,9 @@ module Dev
 
           private
 
-          # The groups named by a repeatable flag, each as the group it
-          # means (the root group under its former name included), or nil
-          # when the flag never appears.
-          #
-          # @param args [Cli::ParsedArgs] the command's parsed argv
-          # @param flag [String] GROUP_FLAG or EXCEPT_FLAG
-          # @return [Array<Symbol>, nil]
-          sig { params(args: Cli::ParsedArgs, flag: String).returns(T.nilable(T::Array[Symbol])) }
-          def group_flags(args, flag)
-            symbol_flags(args, flag)&.map { |name| Dev::Deps::Scope.group_named(name) }
-          end
-
-          # The symbols named by a repeatable flag, or nil when the flag never
-          # appears (nil is the Selection's "no narrowing on this axis").
+          # The symbols named by a repeatable flag, as given, or nil when the
+          # flag never appears (nil is the Selection's "no narrowing on this
+          # axis").
           #
           # @param args [Cli::ParsedArgs] the command's parsed argv
           # @param flag [String] GROUP_FLAG, EXCEPT_FLAG or INTEGRATION_FLAG

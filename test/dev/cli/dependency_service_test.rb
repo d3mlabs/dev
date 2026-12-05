@@ -175,6 +175,19 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     service.messages == ["deps.lock no longer answers dependencies.rb (not locked: ninja; no longer declared: jq) — run dev deps update"]
   end
 
+  test "a lock written before the root group was `project` no longer answers its manifest: every root pin reads `app` against a declaration saying `project`, and the fix named is dev deps update" do
+    Given "a manifest with an ungrouped formula, and the lock a dev before the rename wrote for it"
+    declare("Dev::Deps.define { brew \"jq\" }\n")
+    (@project / "deps.lock").write(<<~YAML)
+      brew:
+        jq: { group: app, version: "1.7", source: homebrew/core@0f1 }
+    YAML
+    install_stamp.record!
+
+    Expect "the root pin is not locked — `app` is an ordinary group now, not the root's former name"
+    service.messages == ["deps.lock no longer answers dependencies.rb (not locked: jq) — run dev deps update"]
+  end
+
   test "a manifest that cannot be read is reported, not raised: the guard runs before every command" do
     Given "a manifest in a grammar dev no longer reads"
     declare(MANIFEST.sub('brew "cmake"', 'brew "cmake", "~> 4.4"'))
