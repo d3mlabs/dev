@@ -7,6 +7,7 @@ require_relative "declarations"
 require_relative "dependency"
 require_relative "package"
 require_relative "scoped_declaration"
+require_relative "package_address"
 require_relative "package_id"
 require_relative "package_version"
 require_relative "repository"
@@ -52,8 +53,36 @@ module Dev
       # the channel's reason and what it does take.
       class UnsupportedRequirementError < StandardError; end
 
-      # The same dependency is declared twice with disagreeing asks.
-      class ConflictingDeclarationError < StandardError; end
+      # The same package is declared twice with disagreeing asks. Carries
+      # the package and the asks; the message names the package the way its
+      # manifest line does (name, then channel), and the integration whose
+      # need disagreed when the second ask came from one.
+      class ConflictingDeclarationError < StandardError
+        extend T::Sig
+
+        sig { returns(PackageId) }
+        attr_reader :id
+
+        sig { returns(T::Array[Ask]) }
+        attr_reader :asks
+
+        sig { returns(T.nilable(Symbol)) }
+        attr_reader :needed_by
+
+        # @param id [PackageId] the package declared twice
+        # @param asks [Array<Ask>] the disagreeing asks, in declaration order
+        # @param needed_by [Symbol, nil] the integration whose need disagreed, if any
+        sig { params(id: PackageId, asks: T::Array[Ask], needed_by: T.nilable(Symbol)).void }
+        def initialize(id:, asks:, needed_by: nil)
+          @id = id
+          @asks = asks
+          @needed_by = needed_by
+          message = "#{id.name} (#{id.integration}) is declared with disagreeing asks: " \
+            "#{asks.map(&:inspect).join(" vs ")}"
+          message += " (needed by #{needed_by})" if needed_by
+          super(message)
+        end
+      end
 
       # No version in the package's universe satisfies the declaration —
       # requirement mismatch, missing requested platform, or empty universe.
@@ -128,10 +157,10 @@ module Dev
         queue = declarations.dup
 
         while (decl = queue.shift)
-          id = package_id(decl)
+          id = decl.id
           next if pins.key?(id)
 
-          declared = platforms[[decl.integration, decl.name]] || []
+          declared = platforms[id] || []
           picked = decl.revision ? Pick.new(version: address(decl)) : choose(decl, declared)
           pins[id] = mint(picked, decl, declared)
           queue.concat(universe_edges(picked.version, decl))
@@ -187,14 +216,14 @@ module Dev
       # complete whichever path reached it first.
       #
       # @param decl [ScopedDeclaration] the using declaration (the parent)
-      # @param asks [Hash{Array(Symbol, String) => Ask}] every ask seen so far, by package; grown here
+      # @param asks [Hash{PackageId => Ask}] every ask seen so far, by package; grown here
       # @param needed_by [Hash{PackageId => Array<Symbol>}] provenance under construction; grown here
       # @return [Array<ScopedDeclaration>] the needs to queue
       # @raise [ConflictingDeclarationError] if a need disagrees with an earlier ask
       sig do
         params(
           decl: ScopedDeclaration,
-          asks: T::Hash[[Symbol, String], Ask],
+          asks: T::Hash[PackageId, Ask],
           needed_by: T::Hash[PackageId, T::Array[Symbol]],
         ).returns(T::Array[ScopedDeclaration])
       end
@@ -205,7 +234,7 @@ module Dev
 
           reject_disagreement(need, asks, needed_by_integration: decl.integration)
           scoped = need.with_scope(scope)
-          (needed_by[package_id(scoped)] ||= []) << decl.integration
+          (needed_by[scoped.id] ||= []) << decl.integration
           scoped
         end
       end
@@ -248,7 +277,7 @@ module Dev
         repository = @repositories[decl.integration]
         raise UnknownIntegrationError, "no repository registered for #{decl.integration.inspect}" unless repository
 
-        repository.at(package_id(decl), T.must(decl.revision))
+        repository.at(decl.address, T.must(decl.revision))
       end
 
       # Ask the declaration's repository for the package universe, keep the
@@ -290,7 +319,7 @@ module Dev
         scheme = @schemes[decl.integration]
         reject_unsupported(decl, scheme)
 
-        package = repository.find(package_id(decl))
+        package = repository.find(decl.address)
         if scheme && (reason = scheme.refusal(name: decl.name, requirement: decl.requirement, versions: package.versions))
           raise UnsupportedRequirementError, reason
         end
@@ -469,23 +498,8 @@ module Dev
         end
       end
 
-      # The package's identity, from the declaration: the atom's source field
-      # is the source coordinate (which universe to ask), riding on the
-      # PackageId.
-      #
-      # @param decl [ScopedDeclaration]
-      # @return [PackageId]
-      sig { params(decl: ScopedDeclaration).returns(PackageId) }
-      def package_id(decl)
-        PackageId.new(
-          integration: decl.integration,
-          name: decl.name,
-          source: decl.source,
-        )
-      end
-
       # Reject sets where one package is declared with disagreeing asks —
-      # requirement, options, source, revision, or materialization. A dep declared in several
+      # requirement, options, coordinate, revision, or materialization. A dep declared in several
       # groups resolves once, so agreement is the precondition for that single
       # resolution being right for everyone; disagreeing asset globs would
       # otherwise let one row's materialization win silently. Grouping is per
@@ -494,20 +508,16 @@ module Dev
       # env may differ — they are axes, not asks.)
       #
       # @param declarations [Array<ScopedDeclaration>]
-      # @return [Hash{Array(Symbol, String) => Ask}] the one ask per package,
+      # @return [Hash{PackageId => Ask}] the one ask per package,
       #   for the walk to hold later asks (an integration's needs) to
       # @raise [ConflictingDeclarationError]
-      sig { params(declarations: T::Array[ScopedDeclaration]).returns(T::Hash[[Symbol, String], Ask]) }
+      sig { params(declarations: T::Array[ScopedDeclaration]).returns(T::Hash[PackageId, Ask]) }
       def reject_conflicts(declarations)
-        declarations.group_by { |d| [d.integration, d.name] }.to_h do |(integration, name), decls|
+        declarations.group_by(&:id).to_h do |id, decls|
           asks = decls.map { |d| ask(d) }.uniq
-          if asks.size > 1
-            raise ConflictingDeclarationError,
-              "#{integration}/#{name} is declared with disagreeing asks: " \
-                "#{asks.map(&:inspect).join(" vs ")}"
-          end
+          raise ConflictingDeclarationError.new(id:, asks:) if asks.size > 1
 
-          [[integration, name], T.must(asks.first)]
+          [id, T.must(asks.first)]
         end
       end
 
@@ -517,27 +527,24 @@ module Dev
       # package nobody asked for yet becomes the ask later needs are held to.
       #
       # @param need [ScopedDeclaration] the need an integration's manifest exports
-      # @param asks [Hash{Array(Symbol, String) => Ask}] every ask seen so far; grown here
+      # @param asks [Hash{PackageId => Ask}] every ask seen so far; grown here
       # @param needed_by_integration [Symbol] the integration whose manifest exports the need
       # @return [void]
       # @raise [ConflictingDeclarationError] if the need disagrees with the earlier ask
       sig do
         params(
           need: ScopedDeclaration,
-          asks: T::Hash[[Symbol, String], Ask],
+          asks: T::Hash[PackageId, Ask],
           needed_by_integration: Symbol,
         ).void
       end
       def reject_disagreement(need, asks, needed_by_integration:)
-        key = [need.integration, need.name]
-        earlier = asks[key]
+        earlier = asks[need.id]
         if earlier && earlier != ask(need)
-          raise ConflictingDeclarationError,
-            "#{need.integration}/#{need.name} is declared with disagreeing asks: #{earlier.inspect} " \
-              "vs #{ask(need).inspect} (needed by #{needed_by_integration})"
+          raise ConflictingDeclarationError.new(id: need.id, asks: [earlier, ask(need)], needed_by: needed_by_integration)
         end
 
-        asks[key] = ask(need)
+        asks[need.id] = ask(need)
       end
 
       # What a declaration asks for — everything two declarations of one
@@ -550,7 +557,7 @@ module Dev
         {
           requirement: decl.requirement,
           options: decl.options,
-          source: decl.source,
+          coordinate: decl.coordinate,
           revision: decl.revision,
           materialization: decl.materialization,
         }
@@ -585,11 +592,11 @@ module Dev
       sig do
         params(
           declarations: T::Array[ScopedDeclaration],
-        ).returns(T::Hash[[Symbol, String], T::Array[T.nilable(String)]])
+        ).returns(T::Hash[PackageId, T::Array[T.nilable(String)]])
       end
       def declared_platforms(declarations)
         result = Hash.new { |h, k| h[k] = [] }
-        declarations.each { |decl| result[[decl.integration, decl.name]] << decl.platform }
+        declarations.each { |decl| result[decl.id] << decl.platform }
         result.transform_values(&:uniq)
       end
 

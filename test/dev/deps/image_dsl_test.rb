@@ -18,13 +18,13 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
       end
     end
 
-    Then "one declaration: the floor is the source, the block's lines the materialization, sorted and unique"
+    Then "one declaration: the floor is the coordinate, the block's lines the materialization, sorted and unique"
     decls = config.declarations
     decls.size == 1
     decl = decls[0]
     decl.name == "snappy-linux"
     decl.integration == :image
-    decl.source == FLOOR
+    decl.coordinate == Dev::Deps::ImageRef.parse(FLOOR)
     decl.requirement.any?
     decl.options == {}
     decl.scope.group == Dev::Deps::Scope::ROOT_GROUP
@@ -219,6 +219,20 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     Then
     error = raises(Dev::Deps::DSL::ReservedImageNameError)
     error.message.include?("environment: host")
+  end
+
+  test "a from: that is not <registry>/<repository>:<tag> is refused at the row: #{why}" do
+    When
+    Dev::Deps.define { image "x", from: written }
+
+    Then
+    raises Dev::Deps::ImageRef::FormatError
+
+    Where
+    why                                                        | written
+    "no registry host: the floor is never a floating Hub name" | "ubuntu:22.04"
+    "no tag: nothing to resolve"                               | "ghcr.io/d3mlabs/unreal-engine-build-base"
+    "a digest is already resolved; declare the tag"            | "ghcr.io/d3mlabs/unreal-engine-build-base@sha256:abc"
   end
 
   test "image without from: is an ArgumentError: the floor is not optional" do

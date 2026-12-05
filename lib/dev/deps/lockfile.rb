@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require_relative "../value_equality"
 require_relative "dependency"
+require_relative "package_id"
 require_relative "selection"
 
 module Dev
@@ -59,14 +60,13 @@ module Dev
         of(IMAGE_INTEGRATION)
       end
 
-      # One pin by its identity — integration and name, the lock's key.
+      # One pin by its identity — the lock's key.
       #
-      # @param integration [Symbol]
-      # @param name [String]
+      # @param id [PackageId]
       # @return [Dependency, nil] nil when the lock has no such pin
-      sig { params(integration: Symbol, name: String).returns(T.nilable(Dependency)) }
-      def pin(integration, name)
-        @pins.find { |candidate| candidate.integration == integration && candidate.name == name }
+      sig { params(id: PackageId).returns(T.nilable(Dependency)) }
+      def pin(id)
+        @pins.find { |candidate| candidate.id == id }
       end
 
       # The pins no re-lock can keep (Dependency#unkeepable?): a version with

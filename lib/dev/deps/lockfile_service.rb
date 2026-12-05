@@ -9,6 +9,7 @@ require_relative "integration"
 require_relative "locker"
 require_relative "lockfile"
 require_relative "lockfile_store"
+require_relative "package_id"
 require_relative "pin_service"
 require_relative "resolver"
 require_relative "scoped_declaration"
@@ -56,8 +57,7 @@ module Dev
       # rule that chose the version it moved to, where one did (an
       # addressed pin has none: the author chose).
       class Move < T::Struct
-        const :integration, Symbol
-        const :name, String
+        const :id, PackageId
         const :from, T.nilable(String)
         const :to, T.nilable(String)
         const :rule, T.nilable(SelectionRule), default: nil
@@ -84,17 +84,17 @@ module Dev
         # @return [Array<Move>]
         sig { returns(T::Array[Move]) }
         def moves
-          before = previous.pins.to_h { |pin| [[pin.integration, pin.name], pin] }
+          before = previous.pins.to_h { |pin| [pin.id, pin] }
           changed = lockfile.pins.filter_map do |pin|
-            prior = before[[pin.integration, pin.name]]
+            prior = before[pin.id]
             next if prior && prior.version == pin.version
 
-            Move.new(integration: pin.integration, name: pin.name, from: prior&.version, to: pin.version, rule: pin.rule)
+            Move.new(id: pin.id, from: prior&.version, to: pin.version, rule: pin.rule)
           end
           dropped = previous.pins.filter_map do |pin|
-            next if lockfile.pin(pin.integration, pin.name)
+            next if lockfile.pin(pin.id)
 
-            Move.new(integration: pin.integration, name: pin.name, from: pin.version, to: nil)
+            Move.new(id: pin.id, from: pin.version, to: nil)
           end
           changed + dropped
         end
@@ -203,12 +203,12 @@ module Dev
       sig { params(declarations: T::Array[ScopedDeclaration]).returns(Drift) }
       def drift(declarations)
         lockfile = @store.read
-        asks = declarations.each_with_object({}) { |decl, acc| acc[[decl.integration, decl.name]] ||= decl }
+        asks = declarations.each_with_object({}) { |decl, acc| acc[decl.id] ||= decl }
 
         Drift.new(
           locked: @store.exists?,
           unanswered: asks.values.reject do |decl|
-            pin = lockfile.pin(decl.integration, decl.name)
+            pin = lockfile.pin(decl.id)
             pin && @pin_service.satisfies?(pin, decl)
           end,
           orphans: lockfile.pins.reject { |pin| asked?(pin, declarations) },
@@ -267,9 +267,9 @@ module Dev
       # @return [Array<Dependency>]
       sig { params(previous: Lockfile, resolved: T::Array[Dependency]).returns(T::Array[Dependency]) }
       def merge(previous, resolved)
-        today = resolved.to_h { |pin| [identity(pin), pin] }
+        today = resolved.to_h { |pin| [pin.id, pin] }
         kept = previous.pins.map do |prior|
-          pin = today.delete(identity(prior))
+          pin = today.delete(prior.id)
           next prior if pin.nil?
 
           facts(pin) == facts(prior) ? with_provenance(pin, prior) : pin
@@ -311,13 +311,6 @@ module Dev
       sig { params(pin: Dependency).returns(T::Array[T.untyped]) }
       def facts(pin)
         [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY)]
-      end
-
-      # @param pin [Dependency]
-      # @return [Array(Symbol, String)] the lock's identity for the pin
-      sig { params(pin: Dependency).returns([Symbol, String]) }
-      def identity(pin)
-        [pin.integration, pin.name]
       end
     end
   end

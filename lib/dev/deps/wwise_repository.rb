@@ -3,7 +3,7 @@
 
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -25,10 +25,10 @@ module Dev
       # over. Declarations arrive as revisions instead.
       class NoEnumerableUniverseError < PackageNotFoundError; end
 
-      # @param id [PackageId]
+      # @param id [PackageAddress]
       # @return [Package] never returns
       # @raise [NoEnumerableUniverseError] always
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         raise NoEnumerableUniverseError,
           "Wwise versions are not enumerable without an Audiokinetic login — " \
@@ -37,10 +37,10 @@ module Dev
 
       # Lift the declared SDK version — resolution is the identity.
       #
-      # @param id [PackageId] name is the declaration name
+      # @param id [PackageAddress] name is the declaration name
       # @param revision [String] exact SDK version (e.g. "2023.1.14.8770")
       # @return [PackageVersion]
-      sig { override.params(id: PackageId, revision: String).returns(PackageVersion) }
+      sig { override.params(id: PackageAddress, revision: String).returns(PackageVersion) }
       def at(id, revision)
         # An SDK package is self-contained: Audiokinetic ships the whole tree,
         # and the exact SDK version is what wwise-cli downloads by.

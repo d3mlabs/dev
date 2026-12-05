@@ -108,16 +108,16 @@ module Dev
           moves = outcome.moves
           moves.each do |move|
             if move.from.nil?
-              puts "dev: added #{move.name} #{move.to}#{explained(move.rule)}"
+              puts "dev: added #{move.id.name} #{move.to}#{explained(move.rule)}"
             elsif move.to.nil?
-              puts "dev: dropped #{move.name} #{move.from}"
+              puts "dev: dropped #{move.id.name} #{move.from}"
             else
-              puts "dev: moved #{move.name} #{move.from} → #{move.to}#{explained(move.rule)}"
+              puts "dev: moved #{move.id.name} #{move.from} → #{move.to}#{explained(move.rule)}"
             end
           end
-          moved = moves.map { |move| [move.integration, move.name] }
+          moved = moves.map(&:id)
           outcome.lockfile.pins.each do |pin|
-            next unless named.include?(pin.name) && !moved.include?([pin.integration, pin.name])
+            next unless named.include?(pin.name) && !moved.include?(pin.id)
 
             puts "dev: #{pin.name} #{pin.version} unchanged#{explained(pin.rule)}"
           end

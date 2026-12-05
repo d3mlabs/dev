@@ -18,7 +18,7 @@ require_relative "ficsit_stability"
 require_relative "multi_target_plugin"
 require_relative "multi_target_plugin_merger"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 require_relative "requirement"
@@ -188,11 +188,11 @@ module Dev
       # describes is not this universe's business: the Resolver projects the
       # declared platforms against the chosen version's artifacts at mint.
       #
-      # @param id [PackageId] name is the mod_reference
+      # @param id [PackageAddress] name is the mod_reference
       # @return [Package]
       # @raise [ModNotFoundError] if the mod_reference doesn't exist on ficsit.app
       # @raise [FicsitClient::ApiError] if the GraphQL request fails
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         mod_data = query_mod(VERSIONS_QUERY, id.name)
         versions = (mod_data["versions"] || []).map do |version_data|

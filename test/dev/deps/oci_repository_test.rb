@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/oci_repository"
 require "json"
 
@@ -9,7 +10,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::OciRepositoryTest < Minitest::Test
   include SorbetHelper
 
-  FLOOR = "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3"
+  FLOOR = Dev::Deps::ImageRef.new(host: "ghcr.io", repository: "d3mlabs/unreal-engine-build-base", tag: "ue5.8-3")
   MANIFEST_URL = "https://ghcr.io/v2/d3mlabs/unreal-engine-build-base/manifests/ue5.8-3"
   TOKEN_URL = "https://ghcr.io/token?scope=repository%3Ad3mlabs%2Funreal-engine-build-base%3Apull&service=ghcr.io"
   CHALLENGE = 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:d3mlabs/unreal-engine-build-base:pull"'
@@ -23,7 +24,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: auth, http: http)
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "snappy-linux", coordinate: FLOOR))
 
     Then "the tag is the version, the manifest digest the integrity hash, the platform read off the config"
     _ * auth.token >> "gho_secret"
@@ -57,7 +58,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     }.to_json
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", coordinate: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(200, { "docker-content-digest" => "sha256:#{"b" * 64}" }, index)
@@ -72,7 +73,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     body = single_manifest
 
     When
-    package = repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", coordinate: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(200, {}, body)
@@ -86,7 +87,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", coordinate: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(404, {}, '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
@@ -99,7 +100,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", coordinate: FLOOR))
 
     Then
     1 * http.get(MANIFEST_URL, headers: anything) >> response(503, {}, "upstream unavailable\n")
@@ -116,7 +117,7 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     repo = Dev::Deps::OciRepository.new(auth: auth, http: http)
 
     When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: FLOOR))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :image, name: "x", coordinate: FLOOR))
 
     Then
     _ * auth.token >> "t"
@@ -126,24 +127,6 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
     1 * http.get(MANIFEST_URL, headers: has_entry("Authorization", "Bearer weak")) >> response(403, {}, "denied")
     error = raises(Dev::Deps::OciRepository::AccessDeniedError)
     error.message.include?("read:packages")
-  end
-
-  test "a source that is not <registry>/<repository>:<tag> is a ReferenceError: #{source.inspect}" do
-    Given
-    repo = Dev::Deps::OciRepository.new(auth: gh_auth, http: http_client)
-
-    When
-    repo.find(Dev::Deps::PackageId.new(integration: :image, name: "x", source: source))
-
-    Then
-    raises Dev::Deps::OciRepository::ReferenceError
-
-    Where
-    why | source
-    "no registry host: the floor is never a floating Hub name" | "ubuntu:22.04"
-    "no tag: nothing to resolve"                             | "ghcr.io/d3mlabs/unreal-engine-build-base"
-    "a digest is already resolved; declare the tag"          | "ghcr.io/d3mlabs/unreal-engine-build-base@sha256:abc"
-    "no source at all"                                       | nil
   end
 
   private
@@ -166,5 +149,12 @@ class Dev::Deps::OciRepositoryTest < Minitest::Test
       config: { digest: CONFIG_DIGEST },
       layers: [],
     }.to_json
+  end
+
+  test "address_of reads the floor find stamped back into the address, at the tag the pin resolved" do
+    Expect
+    Dev::Deps::OciRepository.new.address_of(Dev::Deps::Dependency.new(name: "ue", integration: :image, group: :app, version: "5.8-3", hash: nil, metadata: { "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platforms" => ["linux/amd64"] })) ==
+      Dev::Deps::PackageAddress.new(integration: :image, name: "ue",
+        coordinate: Dev::Deps::ImageRef.new(host: "ghcr.io", repository: "d3mlabs/unreal-engine-build-base", tag: "5.8-3"))
   end
 end

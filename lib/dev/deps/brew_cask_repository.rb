@@ -3,7 +3,7 @@
 
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -32,9 +32,9 @@ module Dev
       # version to select over, and a requirement on a cask is refused at
       # declaration (CaskScheme supports Any alone, loudly).
       #
-      # @param id [PackageId] name is the cask name
+      # @param id [PackageAddress] name is the cask name
       # @return [Package] a singleton universe
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         metadata = { "cask" => true }
 

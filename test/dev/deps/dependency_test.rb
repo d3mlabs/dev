@@ -3,6 +3,8 @@
 
 require "test_helper"
 require "dev/deps/dependency"
+require "dev/deps/package_id"
+require "dev/deps/scope"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::DependencyTest < Minitest::Test
@@ -202,5 +204,24 @@ class Dev::Deps::DependencyTest < Minitest::Test
 
     Then
     h[:post_install] == hook
+  end
+
+  test "scope reads back the scope the pin was minted under: its group, and the host/env it carries" do
+    Given
+    scoped = Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :build, version: "1.6.2", hash: nil,
+      metadata: { "tap" => "xcodesorg/made", "host" => "darwin", "env" => "ci" })
+    bare = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
+
+    Expect
+    scoped.scope == Dev::Deps::Scope.new(group: :build, host: :darwin, env: "ci")
+    bare.scope == Dev::Deps::Scope.new(group: :build)
+  end
+
+  test "id is the pin's identity in the lock: its integration and name" do
+    Given
+    dep = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
+
+    Expect
+    dep.id == Dev::Deps::PackageId.new(integration: :brew, name: "cmake")
   end
 end

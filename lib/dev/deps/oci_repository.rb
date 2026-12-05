@@ -7,8 +7,9 @@ require "uri"
 
 require_relative "../gh_auth"
 require_relative "../http_client"
+require_relative "image_ref"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 
@@ -17,8 +18,8 @@ module Dev
     # The floor of an `image` block: a tagged image in a container
     # registry, resolved to the digest the registry serves for the tag.
     #
-    # The url model, because a tag names one artifact: the source is the
-    # whole address (`ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3`),
+    # The url model, because a tag names one artifact: the coordinate is
+    # the whole reference (ImageRef — `ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3`),
     # find returns the tag as the single version, and its digest — the
     # registry's `Docker-Content-Digest` for the manifest — is what the pull
     # by digest verifies. Platforms are facts beside it: the index's entries,
@@ -33,9 +34,6 @@ module Dev
     # speaks.
     class OciRepository < Repository
       extend T::Sig
-
-      # The source is not `<registry>/<repository>:<tag>`.
-      class ReferenceError < StandardError; end
 
       # The registry refused the token after the challenge was answered.
       class AccessDeniedError < StandardError; end
@@ -62,46 +60,11 @@ module Dev
         T::Array[String],
       )
 
-      # `<host>/<repository>:<tag>` — the host has a dot or a port (so a bare
-      # Hub name is refused: the floor is never a floating `ubuntu:22.04`),
-      # the tag is a tag, never a digest.
-      REFERENCE = %r{\A(?<host>[a-z0-9.-]+(?::\d+)?)/(?<repository>[a-z0-9._/-]+):(?<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})\z}
-
       # Attestation manifests ride an index under this pseudo-platform.
       UNKNOWN_PLATFORM = "unknown/unknown"
 
       # One registry response: what the HTTP client answers a GET with.
       Response = Dev::HttpClient::Response
-
-      # A parsed floor reference.
-      class Reference < T::Struct
-        extend T::Sig
-
-        const :host, String
-        const :repository, String
-        const :tag, String
-
-        sig { returns(String) }
-        def name
-          "#{host}/#{repository}"
-        end
-
-        # The reference as it was written: `<host>/<repository>:<tag>`.
-        sig { returns(String) }
-        def to_s
-          "#{name}:#{tag}"
-        end
-
-        sig { returns(String) }
-        def manifest_url
-          "https://#{host}/v2/#{repository}/manifests/#{tag}"
-        end
-
-        sig { params(digest: String).returns(String) }
-        def blob_url(digest)
-          "https://#{host}/v2/#{repository}/blobs/#{digest}"
-        end
-      end
 
       # @param auth [Dev::GhAuth] the token the challenge is answered with
       # @param http [Dev::HttpClient] the GETs to the registry and, redirected, to its storage
@@ -112,12 +75,12 @@ module Dev
         @http = http
       end
 
-      # @param id [PackageId] its source is the floor reference
+      # @param id [PackageAddress] its coordinate is the ImageRef
       # @return [Package] the tag as one version: digest, `from`, `platforms`
-      # @raise [ReferenceError, PackageNotFoundError, AccessDeniedError, RegistryError]
-      sig { override.params(id: PackageId).returns(Package) }
+      # @raise [PackageNotFoundError, AccessDeniedError, RegistryError]
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        ref = parse(id.source)
+        ref = T.cast(id.coordinate, ImageRef)
         manifest, bearer = fetch_manifest(ref)
         digest = manifest.headers["docker-content-digest"] || "sha256:#{Digest::SHA256.hexdigest(manifest.body)}"
 
@@ -130,41 +93,50 @@ module Dev
               # The digest is the registry's own exact reference: a pull
               # by it returns this manifest whatever the tag points at later.
               source: digest,
-              metadata: { "from" => ref.name, "platforms" => platforms(ref, manifest, bearer) },
+              metadata: { "from" => ref.path, "platforms" => platforms(ref, manifest, bearer) },
             ),
           ],
         )
       end
 
+      # @param pin [Dependency] an image pin: its floor's path in `from`, the tag as its version
+      # @return [PackageAddress] the ImageRef the declaration named
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        host, repository = pin.metadata.fetch("from").to_s.split("/", 2)
+        ref = ImageRef.new(host: host.to_s, repository: repository.to_s, tag: pin.version.to_s)
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate: ref)
+      end
+
       private
 
-      # @param source [String, nil]
-      # @return [Reference]
-      # @raise [ReferenceError]
-      sig { params(source: T.nilable(String)).returns(Reference) }
-      def parse(source)
-        match = source && REFERENCE.match(source)
-        unless match
-          raise ReferenceError,
-            "#{source.inspect} is not a floor reference — declare `from: \"<registry>/<repository>:<tag>\"` " \
-              "(a registry host, a repository, a tag to resolve; dev locks the digest)"
-        end
+      # @param ref [ImageRef]
+      # @return [String] the distribution-spec URL of the tag's manifest
+      sig { params(ref: ImageRef).returns(String) }
+      def manifest_url(ref)
+        "https://#{ref.host}/v2/#{ref.repository}/manifests/#{ref.tag}"
+      end
 
-        Reference.new(host: T.must(match[:host]), repository: T.must(match[:repository]), tag: T.must(match[:tag]))
+      # @param ref [ImageRef]
+      # @param digest [String]
+      # @return [String] the distribution-spec URL of a blob of the repository
+      sig { params(ref: ImageRef, digest: String).returns(String) }
+      def blob_url(ref, digest)
+        "https://#{ref.host}/v2/#{ref.repository}/blobs/#{digest}"
       end
 
       # The manifest, answering one Bearer challenge on the way.
       #
-      # @param ref [Reference]
+      # @param ref [ImageRef]
       # @return [Array(Response, String | nil)] the manifest and the bearer token used, if any
-      sig { params(ref: Reference).returns([Response, T.nilable(String)]) }
+      sig { params(ref: ImageRef).returns([Response, T.nilable(String)]) }
       def fetch_manifest(ref)
         accept = { "Accept" => MANIFEST_MEDIA_TYPES.join(", ") }
-        response = @http.get(ref.manifest_url, headers: accept)
+        response = @http.get(manifest_url(ref), headers: accept)
         bearer = T.let(nil, T.nilable(String))
         if response.code == 401 && (challenge = response.headers["www-authenticate"])
           bearer = token_for(challenge)
-          response = @http.get(ref.manifest_url, headers: accept.merge("Authorization" => "Bearer #{bearer}"))
+          response = @http.get(manifest_url(ref), headers: accept.merge("Authorization" => "Bearer #{bearer}"))
         end
         check!(response, ref)
         [response, bearer]
@@ -193,11 +165,11 @@ module Dev
       # The platforms the floor publishes: an index lists them; a lone
       # manifest's config names its one.
       #
-      # @param ref [Reference]
+      # @param ref [ImageRef]
       # @param manifest [Response]
       # @param bearer [String, nil] the session's token, reused for the config blob
       # @return [Array<String>] docker platform strings, `os/arch[/variant]`
-      sig { params(ref: Reference, manifest: Response, bearer: T.nilable(String)).returns(T::Array[String]) }
+      sig { params(ref: ImageRef, manifest: Response, bearer: T.nilable(String)).returns(T::Array[String]) }
       def platforms(ref, manifest, bearer)
         document = JSON.parse(manifest.body)
         if INDEX_MEDIA_TYPES.include?(document["mediaType"]) || document.key?("manifests")
@@ -205,9 +177,9 @@ module Dev
             .reject { |platform| platform.start_with?(UNKNOWN_PLATFORM) }
         end
 
-        config_digest = document.dig("config", "digest") or raise RegistryError, "manifest names no config: #{ref.manifest_url}"
+        config_digest = document.dig("config", "digest") or raise RegistryError, "manifest names no config: #{manifest_url(ref)}"
         headers = bearer ? { "Authorization" => "Bearer #{bearer}" } : {}
-        config = @http.get(ref.blob_url(config_digest), headers: headers)
+        config = @http.get(blob_url(ref, config_digest), headers: headers)
         check!(config, ref)
         [T.must(platform_string(JSON.parse(config.body)))]
       end
@@ -222,15 +194,15 @@ module Dev
       end
 
       # @param response [Response]
-      # @param ref [Reference]
+      # @param ref [ImageRef]
       # @raise [PackageNotFoundError, AccessDeniedError, RegistryError]
-      sig { params(response: Response, ref: Reference).void }
+      sig { params(response: Response, ref: ImageRef).void }
       def check!(response, ref)
         case response.code
         when 200 then nil
-        when 404 then raise PackageNotFoundError, "#{ref.name}:#{ref.tag} — the registry has no such tag"
+        when 404 then raise PackageNotFoundError, "#{ref.path}:#{ref.tag} — the registry has no such tag"
         when 401, 403 then raise AccessDeniedError, denied_message
-        else raise RegistryError, "#{ref.manifest_url} answered HTTP #{response.code}: #{response.body.strip}"
+        else raise RegistryError, "#{manifest_url(ref)} answered HTTP #{response.code}: #{response.body.strip}"
         end
       end
 

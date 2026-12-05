@@ -3,7 +3,7 @@
 
 require "test_helper"
 require "dev/deps/package"
-require "dev/deps/package_id"
+require "dev/deps/package_address"
 require "dev/deps/package_version"
 require "dev/deps/series_head"
 require "dev/lifecycle/series"
@@ -11,7 +11,7 @@ require "dev/lifecycle/series"
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::PackageTest < Minitest::Test
   def id
-    Dev::Deps::PackageId.new(integration: :bundler, name: "ffi")
+    Dev::Deps::PackageAddress.new(integration: :bundler, name: "ffi")
   end
 
   test "encapsulates its identity and its available versions" do

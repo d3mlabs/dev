@@ -54,7 +54,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     table.keys == [:tool]
     table[:tool].map(&:name) == ["tool-cli"]
     table[:tool][0].integration == :brew
-    table[:tool][0].source == "acme/tools"
+    table[:tool][0].coordinate == Dev::Deps::TapName.new(name: "acme/tools")
 
     Cleanup
     Object.send(:remove_const, :NeedsTestToolIntegration)
@@ -115,7 +115,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     needs = table.fetch(symbol)
     needs.map(&:name) == [formula]
     needs[0].integration == :brew
-    needs[0].source == tap
+    needs[0].coordinate == (tap && Dev::Deps::TapName.new(name: tap))
     needs[0].scope.host == host
 
     Where

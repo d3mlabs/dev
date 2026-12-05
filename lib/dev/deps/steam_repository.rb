@@ -14,7 +14,7 @@ require "dev/lifecycle/track"
 require "dev/lifecycle/unpacker"
 require_relative "declarations"
 require_relative "package"
-require_relative "package_id"
+require_relative "package_address"
 require_relative "package_version"
 require_relative "repository"
 require_relative "steam_app_build"
@@ -26,7 +26,7 @@ module Dev
   module Deps
     # Reports a Steam application's universe (e.g. the Satisfactory Dedicated
     # Server): one branch's current buildid, the branch being part of the
-    # source coordinate (SteamBranch).
+    # coordinate (SteamBranch).
     #
     # The "version" is the Steam buildid, resolved via SteamCMD's
     # +app_info_print. There is no content hash — Steam exposes no stable
@@ -118,14 +118,14 @@ module Dev
       # buildid is an observation of the tip, not a reference SteamCMD
       # installs by.
       #
-      # @param id [PackageId] source is the SteamBranch coordinate, `<app>/<branch>`
+      # @param id [PackageAddress] coordinate is the SteamBranch
       # @return [Package] the branch tip
       # @raise [BranchNotFoundError] if the app publishes no such branch,
       #   naming the branches it does
       # @raise [SteamCmd::SteamCmdError] if querying the app fails
-      sig { override.params(id: PackageId).returns(Package) }
+      sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
-        coordinate = SteamBranch.parse(T.must(id.source))
+        coordinate = T.cast(id.coordinate, SteamBranch)
         tips = @steam_cmd.resolve_branches(app: coordinate.app)
         build_id = tips[coordinate.branch]
         if build_id.nil?
@@ -143,6 +143,14 @@ module Dev
           declarations: Declarations::Resolved.new([]),
         )
         Package.new(id: id, versions: [version])
+      end
+
+      # @param pin [Dependency] a steam pin: its app and branch in metadata
+      # @return [PackageAddress] the SteamBranch coordinate the declaration named
+      sig { override.params(pin: Dependency).returns(PackageAddress) }
+      def address_of(pin)
+        coordinate = SteamBranch.new(app: pin.metadata.fetch("app").to_s, branch: pin.metadata.fetch("branch").to_s)
+        PackageAddress.new(integration: pin.integration, name: pin.name, coordinate:)
       end
 
       # Upload the shipments as one Steam build: one depot per archive, the

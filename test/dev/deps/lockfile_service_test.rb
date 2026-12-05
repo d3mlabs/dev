@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/package_id"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/declaration"
@@ -42,7 +43,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   def service(lockers: {}, integrations: {})
     Dev::Deps::LockfileService.new(
       store: @store,
-      pin_service: Dev::Deps::PinService.new(schemes: { brew: Dev::Deps::BrewScheme.new }),
+      pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new, xcode: Dev::Deps::Repository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
       resolver: @resolver,
       lockers:,
       integrations:,
@@ -62,10 +63,10 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     dep(name, :pip, version:)
   end
 
-  def declared(name, integration: :brew, requirement: nil, source: "homebrew/core", group: :build)
-    source = nil unless integration == :brew
+  def declared(name, integration: :brew, requirement: nil, tap: "homebrew/core", group: :build)
+    coordinate = integration == :brew ? Dev::Deps::TapName.new(name: tap) : nil
     Dev::Deps::ScopedDeclaration.new(
-      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), source:),
+      declaration: Dev::Deps::Declaration.new(name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), coordinate:),
       scope: Dev::Deps::Scope.new(group:),
     )
   end
@@ -93,7 +94,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
 
     Then "the lock written is today's, and the moves are the diff"
     versions == { "cmake" => "4.4.5", "black" => "24.2" }
-    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["cmake", "4.4.4", "4.4.5"], ["black", "24.1", "24.2"]]
+    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["cmake", "4.4.4", "4.4.5"], ["black", "24.1", "24.2"]]
     !outcome.current?
   end
 
@@ -122,8 +123,8 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
 
     Then "jq moves; cmake and black are the lock's, byte for byte; nothing else was resolved"
     versions == { "cmake" => "4.4.4", "jq" => "1.8", "black" => "24.1" }
-    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["jq", "1.7", "1.8"]]
-    @store.read.pin(:brew, "cmake") == brew("cmake", "4.4.4")
+    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["jq", "1.7", "1.8"]]
+    @store.read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "cmake")) == brew("cmake", "4.4.4")
   end
 
   test "lock <name> leaves a changed-but-unnamed declaration's pin alone: the author did not name it" do
@@ -151,7 +152,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
 
     Then "ninja is added, gone is dropped, cmake stays"
     versions == { "cmake" => "4.4.4", "ninja" => "1.12" }
-    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["ninja", nil, "1.12"], ["gone", "0.1", nil]]
+    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["ninja", nil, "1.12"], ["gone", "0.1", nil]]
   end
 
   test "a pin an integration needs is asked for by any declaration of that integration, and moves with a named one" do
@@ -199,7 +200,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     service.lock_all([declared("cmake")])
 
     Then "the pin is today's, source and commit included"
-    @store.read.pin(:brew, "cmake") == today
+    @store.read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "cmake")) == today
 
     Where
     description      | version | extra
@@ -219,7 +220,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     Then "no move, but the lock changed: it gained the source"
     outcome.moves == []
     !outcome.current?
-    @store.read.pin(:brew, "cmake").source == "homebrew/core@0f1ba9ea"
+    @store.read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "cmake")).source == "homebrew/core@0f1ba9ea"
   end
 
   test "a move carries the rule that chose its version" do
@@ -261,7 +262,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
 
     Then "the lock started from deps.lock's pins alone; cmake is added from today's resolution; the retired file is gone"
     outcome.previous.pins.map(&:name) == ["boost"]
-    outcome.moves.map { |move| [move.name, move.from, move.to] } == [["cmake", nil, "4.4.4"]]
+    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["cmake", nil, "4.4.4"]]
     !File.exist?(File.join(@dir, "build-deps.lock"))
   end
 
@@ -372,7 +373,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
     never_locked = Dev::Deps::LockfileService.new(
       store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-")),
-      pin_service: Dev::Deps::PinService.new(schemes: {}), resolver: @resolver, lockers: {}, integrations: {},
+      pin_service: Dev::Deps::PinService.new(repositories: {}, schemes: {}), resolver: @resolver, lockers: {}, integrations: {},
     )
 
     Expect

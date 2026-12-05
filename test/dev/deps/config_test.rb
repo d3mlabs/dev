@@ -88,15 +88,15 @@ class Dev::Deps::ConfigTest < Minitest::Test
       end
     end
 
-    Then "each formula is a :brew declaration in the build group; tap is the source, version: the line asked"
+    Then "each formula is a :brew declaration in the build group; tap is the coordinate, version: the line asked"
     decls = config.declarations
     decls.size == 3
     decls.map(&:name) == %w[ccache cmake powershell]
     decls.all? { |d| d.integration == :brew && d.scope.group == :build }
     decls[0].requirement.any?
-    decls[0].source.nil?
+    decls[0].coordinate.nil?
     decls[2].requirement == Requirement.parse("~7.4.0")
-    decls[2].source == "d3mlabs/d3mlabs"
+    decls[2].coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
   end
 
   test "define build group with env-specific brew" do
@@ -145,7 +145,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
 
     decls[0].name == "boost"
     decls[0].integration == :url
-    decls[0].source == "https://example.com/boost.tar.gz"
+    decls[0].coordinate == Dev::Deps::Url.new(url: "https://example.com/boost.tar.gz")
     decls[0].requirement.any?
     decls[0].materialization["version_label"] == "boost-1.90.0"
     decls[0].materialization["cmake_targets"] == ["stacktrace"]
@@ -153,7 +153,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
 
     decls[1].name == "cereal"
     decls[1].integration == :cmake
-    decls[1].source == "https://github.com/USCiLab/cereal"
+    decls[1].coordinate == Dev::Deps::GitRemote.new(url: "https://github.com/USCiLab/cereal")
     decls[1].requirement == Requirement::Exact.new(version: "v1.3.2")
   end
 
@@ -230,7 +230,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
     brew_decls = config.declarations.select { |d| d.integration == :brew }
     brew_decls.map(&:name).sort == %w[cmake powershell ruby]
     brew_decls.all? { |d| d.scope.group == :build }
-    brew_decls.find { |d| d.name == "powershell" }.source == "d3mlabs/d3mlabs"
+    brew_decls.find { |d| d.name == "powershell" }.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     # env is a first-class declaration field, never smuggled into the options.
     brew_decls.find { |d| d.name == "ruby" }.scope.env == "ci"
     brew_decls.find { |d| d.name == "ruby" }.options["env"].nil?

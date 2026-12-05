@@ -3,6 +3,8 @@
 
 require "sorbet-runtime"
 require_relative "declaration"
+require_relative "package_address"
+require_relative "package_id"
 require_relative "requirement"
 require_relative "scope"
 require_relative "../value_equality"
@@ -30,7 +32,7 @@ module Dev
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      # @return [Declaration] the ask: name + integration + requirement + source
+      # @return [Declaration] the ask: name + integration + requirement + coordinate
       sig { returns(Declaration) }
       attr_reader :declaration
 
@@ -115,10 +117,28 @@ module Dev
         declaration.options
       end
 
-      # @return [String, nil] the ask's source coordinate (delegated)
-      sig { returns(T.nilable(String)) }
-      def source
-        declaration.source
+      # The package declared: its identity in its integration's universe.
+      #
+      # @return [PackageId]
+      sig { returns(PackageId) }
+      def id
+        PackageId.new(integration:, name:)
+      end
+
+      # Where the package is read from: its identity at the coordinate the
+      # declaration names — what the Resolver asks the
+      # repository for.
+      #
+      # @return [PackageAddress]
+      sig { returns(PackageAddress) }
+      def address
+        PackageAddress.new(integration:, name:, coordinate:)
+      end
+
+      # @return [Coordinate, nil] where the ask's universe lives (delegated)
+      sig { returns(T.nilable(Coordinate)) }
+      def coordinate
+        declaration.coordinate
       end
 
       # @return [String, nil] the ask's addressable revision (delegated)

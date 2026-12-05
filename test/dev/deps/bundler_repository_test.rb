@@ -36,7 +36,7 @@ class Dev::Deps::BundlerRepositoryTest < Minitest::Test
     repo = Dev::Deps::BundlerRepository.new(project_root: dir)
 
     When "finding a declared gem"
-    package = repo.find(Dev::Deps::PackageId.new(integration: :bundler, name: "ffi"))
+    package = repo.find(Dev::Deps::PackageAddress.new(integration: :bundler, name: "ffi"))
 
     Then "one version — the joint solve's choice — with the CHECKSUMS digest"
     package.versions.map(&:version) == ["1.17.0"]
@@ -55,7 +55,7 @@ class Dev::Deps::BundlerRepositoryTest < Minitest::Test
     repo = Dev::Deps::BundlerRepository.new(project_root: dir)
 
     When "finding an unlocked gem"
-    repo.find(Dev::Deps::PackageId.new(integration: :bundler, name: "absent"))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :bundler, name: "absent"))
 
     Then
     raises Dev::Deps::Repository::PackageNotFoundError

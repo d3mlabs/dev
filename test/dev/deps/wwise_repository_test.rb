@@ -11,7 +11,7 @@ class Dev::Deps::WwiseRepositoryTest < Minitest::Test
     repo = Dev::Deps::WwiseRepository.new
 
     When "lifting"
-    version = repo.at(Dev::Deps::PackageId.new(integration: :wwise, name: "Wwise"), "2023.1.14.8770")
+    version = repo.at(Dev::Deps::PackageAddress.new(integration: :wwise, name: "Wwise"), "2023.1.14.8770")
 
     Then "the version is the address; the SDK package is self-contained"
     version.version == "2023.1.14.8770"
@@ -25,7 +25,7 @@ class Dev::Deps::WwiseRepositoryTest < Minitest::Test
     repo = Dev::Deps::WwiseRepository.new
 
     When "finding"
-    repo.find(Dev::Deps::PackageId.new(integration: :wwise, name: "Wwise"))
+    repo.find(Dev::Deps::PackageAddress.new(integration: :wwise, name: "Wwise"))
 
     Then
     raises Dev::Deps::WwiseRepository::NoEnumerableUniverseError

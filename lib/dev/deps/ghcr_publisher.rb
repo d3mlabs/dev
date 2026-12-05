@@ -11,7 +11,7 @@ require "dev/lifecycle/receipt"
 require "dev/lifecycle/shipment"
 require "dev/lifecycle/track"
 require "dev/registry_login"
-require_relative "oci_repository"
+require_relative "image_ref"
 
 module Dev
   module Deps
@@ -71,7 +71,7 @@ module Dev
 
       REGISTRY = "ghcr.io"
       TESTING_TAG_PREFIX = "testing-"
-      # Docker's tag grammar, as OciRepository::REFERENCE spells it for a floor.
+      # Docker's tag grammar, as ImageRef::WRITTEN spells it for a floor.
       TAG = /\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z/
       # What `docker load` prints for each tagged image it loaded.
       LOADED_IMAGE = /^Loaded image: (?<ref>\S+)$/
@@ -165,16 +165,16 @@ module Dev
       def upload_for(shipment, channel:, track:)
         references = load(shipment, channel)
         repository = the_one_repository(references, shipment, channel)
-        Upload.new(loaded: T.must(references.first).to_s, target: "#{repository}:#{tag_for(shipment, track)}")
+        Upload.new(loaded: docker_reference(T.must(references.first)), target: "#{repository}:#{tag_for(shipment, track)}")
       end
 
       # `docker load` the archive and parse what it reports loaded.
       #
       # @param shipment [Lifecycle::Shipment]
       # @param channel [Lifecycle::Channel]
-      # @return [Array<OciRepository::Reference>] the tagged images, in the engine's order
+      # @return [Array<ImageRef>] the tagged images, in the engine's order
       # @raise [LoadFailedError, UntaggedImageError, ForeignRegistryError]
-      sig { params(shipment: Lifecycle::Shipment, channel: Lifecycle::Channel).returns(T::Array[OciRepository::Reference]) }
+      sig { params(shipment: Lifecycle::Shipment, channel: Lifecycle::Channel).returns(T::Array[ImageRef]) }
       def load(shipment, channel)
         output = engine.capture(["load", "--input", shipment.archive.to_s])
         if output.empty?
@@ -196,31 +196,42 @@ module Dev
       # @param ref [String] a `Loaded image:` reference
       # @param shipment [Lifecycle::Shipment]
       # @param channel [Lifecycle::Channel]
-      # @return [OciRepository::Reference]
+      # @return [ImageRef]
       # @raise [ForeignRegistryError]
-      sig { params(ref: String, shipment: Lifecycle::Shipment, channel: Lifecycle::Channel).returns(OciRepository::Reference) }
+      sig { params(ref: String, shipment: Lifecycle::Shipment, channel: Lifecycle::Channel).returns(ImageRef) }
       def reference(ref, shipment, channel)
-        match = OciRepository::REFERENCE.match(ref)
-        if match.nil? || match[:host] != REGISTRY
+        parsed = begin
+          ImageRef.parse(ref)
+        rescue ImageRef::FormatError
+          nil
+        end
+        if parsed.nil? || parsed.host != REGISTRY
           raise ForeignRegistryError,
             "channel '#{channel}': #{shipment.archive.basename} (#{shipment}) is tagged #{ref}, not under #{REGISTRY} — " \
               "`docker save` the image under its #{REGISTRY}/<org>/<name> tag"
         end
 
-        OciRepository::Reference.new(host: T.must(match[:host]), repository: T.must(match[:repository]), tag: T.must(match[:tag]))
+        parsed
       end
 
-      # @param references [Array<OciRepository::Reference>] non-empty
+      # @param ref [ImageRef]
+      # @return [String] the reference as the engine's CLI takes it, `<host>/<repository>:<tag>`
+      sig { params(ref: ImageRef).returns(String) }
+      def docker_reference(ref)
+        "#{ref.path}:#{ref.tag}"
+      end
+
+      # @param references [Array<ImageRef>] non-empty
       # @param shipment [Lifecycle::Shipment]
       # @param channel [Lifecycle::Channel]
       # @return [String] `ghcr.io/<org>/<name>`
       # @raise [AmbiguousImageError]
       sig do
-        params(references: T::Array[OciRepository::Reference], shipment: Lifecycle::Shipment, channel: Lifecycle::Channel)
+        params(references: T::Array[ImageRef], shipment: Lifecycle::Shipment, channel: Lifecycle::Channel)
           .returns(String)
       end
       def the_one_repository(references, shipment, channel)
-        names = references.map(&:name).uniq
+        names = references.map(&:path).uniq
         return names.fetch(0) if names.size == 1
 
         raise AmbiguousImageError,

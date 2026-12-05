@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/package_id"
 require "support/value_semantics_assertions"
 require "dev/deps/lockfile"
 require "dev/deps/dependency"
@@ -55,9 +56,9 @@ class Dev::Deps::LockfileTest < Minitest::Test
     lockfile = Dev::Deps::Lockfile.new([pin("zlib", :cmake, version: "1.3.1"), pin("zlib", :brew, version: "1.3")])
 
     Expect
-    lockfile.pin(:brew, "zlib").version == "1.3"
-    lockfile.pin(:cmake, "zlib").version == "1.3.1"
-    lockfile.pin(:pip, "zlib").nil?
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "zlib")).version == "1.3"
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :cmake, name: "zlib")).version == "1.3.1"
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :pip, name: "zlib")).nil?
   end
 
   test "unkeepable names the pins with a version and no source" do

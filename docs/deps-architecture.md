@@ -12,13 +12,15 @@ two roles.
 
 | Concept | Class | What it is |
 | --- | --- | --- |
-| Identity | `PackageId` | Which package: `integration` + `name`, plus `source` for source-addressed deps (a git URL, an `owner/repo` slug, a tap, a Steam app id). Value object, works as a Hash key. Version is deliberately not identity: two versions of one package are related candidates in one universe, never two packages — keeping selection (semver, ranges) possible over them. If a legitimate same-package-twice case ever appears, the fix is per-context resolution in the solver, not versioned identity. |
+| Identity | `PackageId` | Which package: `integration` + `name`, and nothing else. A value, the key everything pairs on — the lock nests pins under it, a merge replaces by it, drift pairs a declaration with its pin by it, the Resolver resolves each identity once and refuses disagreeing asks for one. Both sides answer it: `ScopedDeclaration#id`, `Dependency#id`. Version is deliberately not identity: two versions of one package are related candidates in one universe, never two packages — keeping selection (semver, ranges) possible over them. |
+| Address | `PackageAddress` | Where a package is read from: its `PackageId` at the `coordinate` the declaration names, where the channel has one; registry-backed channels have none. What crosses the repository seam — `find(address)`, and `address_of(pin)` reading it back from a pin `find` minted. The coordinate is not identity: one package declared at two coordinates is a conflict the Resolver refuses, never two packages. |
+| Coordinate | `Coordinate` — one of `TapName`, `RepoSlug`, `GitRemote`, `Url`, `ImageRef`, `SteamBranch` | Where a declaration's universe lives within its channel, as a value of the channel's kind with the fields the channel reads: a brew tap, a GitHub `owner/repo`, a git remote, a download URL, an image floor at its tag, a Steam app on its branch. The DSL constructs it from a row's arguments (`ImageRef.parse` is the one parse, of `from:`); the channel's repository casts it to its kind in `find` and rebuilds it from a pin's metadata in `address_of`. Nothing generic reads one, and none has a spelling: the manifest's is DSL input, the lock's is the pin's decomposed metadata. |
 | Universe | `Package` → `PackageVersion` | What exists: every version a repository reports, each carrying facts — `platforms`, `digest`, `artifacts` (the published bytes per platform — fetched by dev, or by the tool with dev recording them), `declarations` (its declared-deps claim), and `metadata` (ecosystem facts) — and the package's `heads` (`SeriesHead`: per series, the version the store's pointer names) where the store keeps pointers. Facts are unconditional: nothing in a universe depends on who asked. |
-| Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `source` coordinate + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
+| Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `coordinate` + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
 | Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`platform`, `post_install`, `materialization` — install instructions like asset globs, build recipes, artifact targets). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. |
-| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration. `DependencyManifestStore` is the manifest file, read into its declarations. |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group, host and env it was minted under). |
+| Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
 published digest), `Scope` (the walk-inherited context, projected onto
@@ -34,7 +36,7 @@ flowchart LR
     Scoped["ScopedDeclaration"] --> ScopeObj["Scope<br/>group, host, env"]
   end
   subgraph universe [Universe]
-    PackageId --> Package --> PackageVersion
+    PackageId --> PackageAddress --> Package --> PackageVersion
     PackageVersion --> Artifact
     PackageVersion -->|"#declarations"| DeclADT["Declarations<br/>Resolved | ToolOwned"]
   end
@@ -51,7 +53,7 @@ flowchart LR
 
 | Layer | Class(es) | The one question it answers | Never does |
 | --- | --- | --- | --- |
-| Repository | `Repository#find(id) -> Package`, `Repository#at(id, revision) -> PackageVersion` | "What published versions of this package exist, and what are their facts?" (`find`) / "Lift this address into a version" (`at`) | Evaluate requirements; choose among candidates; see install instructions |
+| Repository | `Repository#find(address) -> Package`, `Repository#at(address, revision) -> PackageVersion`, `Repository#address_of(pin) -> PackageAddress` | "What published versions of this package exist, and what are their facts?" (`find`) / "Lift this address into a version" (`at`) / "Where was this pin read from?" (`address_of`, the inverse of `find`, read back from what `find` stamped, as the channel's `Coordinate` kind — a tap, a repo, a floor at its tag, an app on its branch) | Evaluate requirements; choose among candidates; see install instructions |
 | Scheme | `VersionScheme#supports?/#satisfies?/#sort/#refusal` | "Which forms of the requirement language can this channel evaluate, does this version satisfy this requirement, and how do versions order?" | Talk to the network; know about declarations |
 | Locker | `Locker#lock(declarations, floating:, lockfile:)` | "Given this whole declaration set, make the ecosystem tool solve it, moving the floating names and reading the interpreter from the lock" | Read the result (that's the repository's find) |
 | Resolver | `Resolver#resolve(declarations) -> [Dependency]` | "Which version do we pin, and what transitives follow?" | Fetch bytes; know how an ecosystem orders versions |
@@ -135,7 +137,7 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
    universes are materialized on disk.
 2. **Resolve** — the `Resolver`, per declaration:
    - rejects declaration sets where one package (integration + name)
-     carries disagreeing requirements, options, sources, revisions, or
+     carries disagreeing requirements, options, coordinates, revisions, or
      materializations (axes — group/platform/host/env — may differ; the
      same name under two integrations is two packages, free to differ);
    - if the declaration carries a `revision`, dispatches to
@@ -143,8 +145,8 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      directly — no universe query, no scheme, no selection (the author
      foreran resolution); integrations without a continuous space refuse
      loudly (`NoAddressableSpaceError`);
-   - otherwise builds the `PackageId` (the declaration's `source` rides
-     the id) and calls `find(id)` — identity in, universe out; nothing
+   - otherwise asks `find(address)` with the declaration's `PackageAddress`
+     (its `PackageId` at the declared `coordinate`) — address in, universe out; nothing
      version-shaped crosses this seam. This is the walk's one I/O; the
      repository's failure (a registry refusing the host's token, a
      network down, no such package) propagates, and the lock on disk is
@@ -268,13 +270,13 @@ sequenceDiagram
     Note over res: reject disagreeing requirements per (integration, name) - ConflictingDeclarationError
     loop until queue empty (declared + transitive + needs)
         alt declaration carries a revision (continuous space)
-            res->>rep: at(PackageId, revision)
+            res->>rep: at(PackageAddress, revision)
             Note over rep: pure lift, no I/O — the address is trusted now, verified at install
             rep-->>res: PackageVersion
             Note over res: no scheme, no selection — mint the pin directly
         else requirement over the published universe (discrete space)
             res->>sch: supports?(requirement) — refuse an unsupported form before any I/O
-            res->>rep: find(PackageId)
+            res->>rep: find(PackageAddress)
             rep->>backing: query universe (registry API / Gemfile.lock / ls-remote / GraphQL)
             backing-->>rep: raw versions, platforms, declared deps, digests
             Note over rep: translate upstream requirements into dev's language, stamp its integration, state its Declarations claim (Resolved | ToolOwned)
@@ -409,7 +411,7 @@ does with the requirement is one of three things.
 | cask | `CaskScheme` | Refused: `Any` alone. Homebrew publishes no versions for casks and a versioned cask is its own name (`brew "temurin@21", cask: true`). |
 | gh | `TagScheme` | Evaluated over the repo's releases and tags: `tag:` is an `Exact` matched by name as spelled (`"5.6.1-css-83"`, `"toolchain-2"`); the positional ranges over the tags that are versions, a leading `v` read past, with rubygems' tolerant ordering. A gh declaration never floats to the latest release: it names a requirement, a `tag:` or a `sha:`. `sha:` is a revision (continuous space, `at`), a full 40-hex commit SHA; a commit publishes no release, so a `sha:` pin materializes with `build:` alone. |
 | cmake | `GitScheme` | `TagScheme` over the version's `ref` fact (the enumerated `ls-remote` refs): `tag:`/`branch:` are an `Exact` ref by name, the positional a range over version tags. `commit:` is a revision (continuous space, `at`). |
-| steam | `SteamScheme` | Refused beyond `Any` and `Exact`: the universe is one branch's current buildid (`branch:` rides the source coordinate as `<app>/<branch>`, read by `SteamBranch`), so there is no range to pick over until a build history exists. `buildid:` is an exact assertion that fails loudly when it is no longer the branch tip — the failure names the current tip and the two ways out (bump `buildid:`, or drop it to follow the branch). A branch the app does not publish is the repository's `BranchNotFoundError`, naming the branches it does. |
+| steam | `SteamScheme` | Refused beyond `Any` and `Exact`: the universe is one branch's current buildid (`app:` and `branch:` are the declaration's `SteamBranch` coordinate), so there is no range to pick over until a build history exists. `buildid:` is an exact assertion that fails loudly when it is no longer the branch tip — the failure names the current tip and the two ways out (bump `buildid:`, or drop it to follow the branch). A branch the app does not publish is the repository's `BranchNotFoundError`, naming the branches it does. |
 | url, egs, xcode, wwise, image | — (no scheme) | Refused beyond `Any`, with no options: the address is the whole ask. url's universe is an observable-now singleton (egs, Epic's BuildPatchTool zip, is a url universe under its own symbol so pinning it contributes the `deploy egs` channel); xcode and wwise are revision-addressed (Apple publishes no registry; Audiokinetic's sits behind a login resolution never holds). A url `tag:` is a display label riding materialization; a wwise `integration:` is the companion package's version, an install instruction riding materialization alongside `ue:`. |
 
 The language is dev's; the meaning of a version string is each

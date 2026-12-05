@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/deps/git_repository"
 require "tmpdir"
 
@@ -10,8 +11,8 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
   REMOTE = "https://github.com/google/googletest"
   LS_REMOTE = ["git", "ls-remote", "--tags", "--heads", REMOTE].freeze
 
-  def id(name: "googletest", source: REMOTE)
-    Dev::Deps::PackageId.new(integration: :cmake, name: name, source: source)
+  def id(name: "googletest", remote: REMOTE)
+    Dev::Deps::PackageAddress.new(integration: :cmake, name: name, coordinate: Dev::Deps::GitRemote.new(url: remote))
   end
 
   test "find enumerates every tag and branch head as SHA-versioned facts" do
@@ -82,7 +83,7 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
     sha = "ee3042f8b0279856061f91069a487e4ed6f69475"
 
     When "lifting"
-    version = repo.at(id(name: "opencell", source: "https://github.com/d3mlabs/opencell"), sha)
+    version = repo.at(id(name: "opencell", remote: "https://github.com/d3mlabs/opencell"), sha)
 
     Then "the address is trusted at resolve; existence surfaces at fetch"
     0 * Open3.capture3
@@ -91,5 +92,10 @@ class Dev::Deps::GitRepositoryTest < Minitest::Test
     version.digest.nil?
     version.metadata == { "repo" => "https://github.com/d3mlabs/opencell" }
     version.declarations == Dev::Deps::Declarations::Resolved.new([])
+  end
+
+  test "address_of reads the repo find stamped back into the address" do
+    Expect
+    Dev::Deps::GitRepository.new.address_of(Dev::Deps::Dependency.new(name: "googletest", integration: :cmake, group: :app, version: "3" * 40, hash: nil, metadata: { "repo" => REMOTE, "ref" => "v1.17.0" })) == id
   end
 end

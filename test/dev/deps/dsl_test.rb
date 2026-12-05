@@ -24,7 +24,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decls[0].name == "boost"
     decls[0].integration == :url
     decls[0].scope.group == :project
-    decls[0].source == "https://example.com/boost.tar.gz"
+    decls[0].coordinate == Dev::Deps::Url.new(url: "https://example.com/boost.tar.gz")
     decls[0].requirement.any?
     decls[0].options == {}
     decls[0].materialization["version_label"] == "boost-1.90.0"
@@ -40,7 +40,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then "the expanded URL lands as the source, not an option; the tag is the requirement"
     decl = config.declarations[0]
-    decl.source == "https://github.com/USCiLab/cereal"
+    decl.coordinate == Dev::Deps::GitRemote.new(url: "https://github.com/USCiLab/cereal")
     decl.options == {}
     decl.requirement == Requirement::Exact.new(version: "v1.3.2")
   end
@@ -54,7 +54,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     end
 
     Then
-    config.declarations[0].source == "https://github.com/axmolengine/axmol"
+    config.declarations[0].coordinate == Dev::Deps::GitRemote.new(url: "https://github.com/axmolengine/axmol")
   end
 
   test "luarocks() produces ScopedDeclaration with luarocks integration" do
@@ -398,7 +398,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.name == "UnrealEngine"
     decl.integration == :gh
     decl.scope.group == :build
-    decl.source == "satisfactorymodding/UnrealEngine"
+    decl.coordinate == Dev::Deps::RepoSlug.new(slug: "satisfactorymodding/UnrealEngine")
     decl.requirement == Requirement::Exact.new(version: "5.6.1-css-83")
     decl.options == {}
     decl.materialization["asset_pattern"] == "UnrealEngine-CSS-Editor-Linux.tar.zst.*"
@@ -421,7 +421,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.name == "UnrealEngine"
     decl.integration == :gh
     decl.scope.group == :game
-    decl.source == "EpicGames/UnrealEngine"
+    decl.coordinate == Dev::Deps::RepoSlug.new(slug: "EpicGames/UnrealEngine")
     decl.requirement == Requirement::Exact.new(version: "5.6.1-release")
     decl.materialization["build"] == "bin/build-ue.sh"
     !decl.materialization.key?("install_dir")
@@ -477,7 +477,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then "the slug is the source, the sha the revision, the build the materialization"
     decl = config.declarations[0]
     decl.integration == :gh
-    decl.source == "nlohmann/json"
+    decl.coordinate == Dev::Deps::RepoSlug.new(slug: "nlohmann/json")
     decl.revision == "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
     decl.requirement.any?
     decl.materialization == { "build" => "none" }
@@ -519,7 +519,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then "the materialization is the pattern's lock shape; the declaration's options carry none of it"
     decl = config.declarations.first
-    decl.source == "SteamRE/DepotDownloader"
+    decl.coordinate == Dev::Deps::RepoSlug.new(slug: "SteamRE/DepotDownloader")
     decl.requirement == Requirement::Exact.new(version: "DepotDownloader_3.4.0")
     decl.options == {}
     decl.materialization == {
@@ -642,7 +642,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.integration == :steam
     decl.scope.group == :integration
     decl.platform == "LinuxServer"
-    decl.source == "1690800/public"
+    decl.coordinate == Dev::Deps::SteamBranch.new(app: "1690800", branch: "public")
     decl.requirement.any?
     decl.options == {}
     !decl.materialization.key?("install_dir")
@@ -670,7 +670,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     end
 
     Then
-    config.declarations[0].source == "1690800/experimental"
+    config.declarations[0].coordinate == Dev::Deps::SteamBranch.new(app: "1690800", branch: "experimental")
   end
 
   test "steam() refuses the requirement said twice" do
@@ -709,11 +709,12 @@ class Dev::Deps::DSLTest < Minitest::Test
       egs "BuildPatchToolMirror", url: "https://mirror.example.com/BuildPatchTool.zip", host: :darwin
     end
 
-    Then "the url is the source, nothing is asked, and host: scopes the pin as for any verb"
+    Then "the url is the coordinate, nothing is asked, and host: scopes the pin as for any verb"
     bare, mirrored = config.declarations
-    [bare.name, bare.integration, bare.source, bare.requirement, bare.options, bare.materialization] ==
-      ["BuildPatchTool", :egs, Dev::Deps::BuildPatchTool::DOWNLOAD_URL, Requirement::Any.new, {}, {}]
-    [mirrored.name, mirrored.source, mirrored.scope.host] == ["BuildPatchToolMirror", "https://mirror.example.com/BuildPatchTool.zip", :darwin]
+    [bare.name, bare.integration, bare.coordinate, bare.requirement, bare.options, bare.materialization] ==
+      ["BuildPatchTool", :egs, Dev::Deps::Url.new(url: Dev::Deps::BuildPatchTool::DOWNLOAD_URL), Requirement::Any.new, {}, {}]
+    [mirrored.name, mirrored.coordinate, mirrored.scope.host] ==
+      ["BuildPatchToolMirror", Dev::Deps::Url.new(url: "https://mirror.example.com/BuildPatchTool.zip"), :darwin]
   end
 
   test "install_dir: is refused on egs, naming its place" do
@@ -763,7 +764,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl = config.declarations[0]
     decl.name == "wwise-cli"
     decl.integration == :brew
-    decl.source == "d3mlabs/d3mlabs"
+    decl.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     decl.post_install == hook
     decl.options == {}
   end
@@ -921,7 +922,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl = config.declarations[0]
     decl.name == "llvm"
     decl.requirement == Requirement.parse("~18")
-    decl.source == "d3mlabs/d3mlabs"
+    decl.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     decl.scope.env == "ci"
   end
 
@@ -1119,7 +1120,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then "one declaration named ruby, resolved over the tap's ruby@X.Y.Z formulae with a rubygems requirement"
     declaration.name == "ruby"
     declaration.integration == :ruby
-    declaration.source == "d3mlabs/d3mlabs"
+    declaration.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     declaration.requirement == Requirement.parse(requirement)
     declaration.scope.group == Dev::Deps::Scope::ROOT_GROUP
     # The tap is registered for the install, so no tap line is needed.
@@ -1152,7 +1153,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then "one declaration named python, the minor as the formula suffix, no tap (homebrew/core is the channel)"
     declaration.name == "python"
     declaration.integration == :python
-    declaration.source.nil?
+    declaration.coordinate.nil?
     declaration.requirement == Requirement.parse("~3.12")
     config.taps.empty?
   end
