@@ -112,11 +112,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  stage is fresh) is the port's one rule, not each script's.
  → .cursor/skills/learnings/port-identity-form/
 - [architecture/one-release-alias] Renaming anything a project reads
- from dev (a `DEV_*` key a script reads, a dev.yml key, a flag) keeps the
- old name one release as a warning alias reported through the port that
- owns it; a path dev wrote in the store is not aliased — the docs name it
- for `rm -rf`, gc reclaims only what it placed.
- → .cursor/skills/learnings/one-release-alias/
+ from dev (a `DEV_*` key a script reads, a dev.yml key, a flag, a group
+ name) keeps the old name one release as a warning alias reported through
+ the port that owns it; the drop refuses the old spelling at load only
+ when nothing legitimate can spell it afterwards, else the un-migrated
+ case surfaces where the value is compared; a path dev wrote in the store
+ is not aliased — the docs name it for `rm -rf`, gc reclaims only what it
+ placed. → .cursor/skills/learnings/one-release-alias/
 - [architecture/tree-key-segment-walks-the-store] When a tree's placement
  gains a segment between base and version (a `TreeKey#platform` for a pin
  kind that left it nil), every walker that lists versions (gc, path) must
