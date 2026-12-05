@@ -45,5 +45,5 @@ commands:
     desc: A project command composing dev build
     run: sh ./bin/check.sh
   test:
-    desc: A project command composing dev build and dev run, as a test loop does
+    desc: A project command composing dev run, as a test loop does
     run: sh ./bin/test.sh

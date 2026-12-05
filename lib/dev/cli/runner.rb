@@ -251,7 +251,7 @@ module Dev
           Kernel.exit(2)
         when Lifecycle::ScriptLauncher::LaunchFailedError
           # `dev run` is the process it ran: its status is the verdict a
-          # caller (`test: run: dev build X && dev run X`) reads.
+          # caller (`test: run: dev run X -- <arg>…`) reads.
           $stderr.puts "dev: #{error}"
           Kernel.exit(error.exit_status)
         when ArgumentError, RuntimeError, RunnerRegistry::QueryError, RunnerRegistry::AmendError, RunnerSetup::Error

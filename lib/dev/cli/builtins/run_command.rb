@@ -15,18 +15,20 @@ require "dev/lifecycle"
 module Dev
   module Cli
     module Builtins
-      # `dev run [<target>] [-- <arg>…]`: execute one target's stage
-      # through its declaration's `run:`, where the target is placed. The
-      # verb exists iff the project declares `targets:`, and acts on one
+      # `dev run [<target>] [--no-build] [-- <arg>…]`: build one target's
+      # stage through its declaration's builder, then execute it through
+      # the declaration's `run:`, where the target is placed. The verb
+      # exists iff the project declares `targets:`, and acts on one
       # target, named as `build` names it (the selector spells the
       # positional); a declaration with no `run:` has nothing to execute
       # and is refused by name. The words after `--` go to the command
-      # untouched.
+      # untouched, and the verb exits with the process's status.
       #
-      # `run` does not imply `build`: it executes the stage `dev build`
-      # left, and refuses a target with none — a project command spells
-      # the loop (`test: run: dev build app && dev run app`), and the verb
-      # exits with the process's status.
+      # `run` implies `build`, as `package` does: the builder runs first —
+      # it owns its incrementality, so a no-change rerun is its no-op —
+      # unless `--no-build` says to run the stage as it is, which then
+      # must exist. The builder and the launcher run in one placement, so
+      # a run that leaves the machine crosses once.
       #
       # The stage: `before` consumes the argv into the target
       # (TargetSelector, over the words before `--`), refuses a declaration
@@ -35,20 +37,22 @@ module Dev
       # a placement that cannot execute the target's platform (an image
       # that cross-produces win64 runs no win64 binary), naming the channel
       # that ships it to one that can; the dispatch gets the verb's
-      # invocation (`run <target> -- <arg>…`, fully qualified, for a remote
-      # host) and the env for a seam that runs here; the seam is the
-      # launcher, running the command at the project root with the
-      # target's env contract and the locked deps activated; `after`
-      # reports.
+      # invocation (`run <target> [--no-build] -- <arg>…`, fully qualified,
+      # for a remote host) and the env for a seam that runs here; the seam
+      # is the builder when it runs, then the launcher, running the
+      # command at the project root with the target's env contract and
+      # the locked deps activated; `after` reports the run, and any
+      # deprecation the builder has to tell.
       class RunCommand < LifecycleCommand
         extend T::Sig
 
         NAME = "run"
+        NO_BUILD_FLAG = "--no-build"
 
         # `run` reached a target whose declaration has no `run:`.
         class NotRunnableError < ArgumentError; end
 
-        # `run` reached a target whose stage `dev build` has not left.
+        # `--no-build` was given for a target with no stage to run.
         class NotBuiltError < ArgumentError; end
 
         # The target's placement does not execute its platform, and no host
@@ -59,8 +63,11 @@ module Dev
         class RunEnv < T::Struct
           const :target, Lifecycle::Target
           const :stage, Pathname
+          const :builder, Lifecycle::Builder
           const :launcher, Lifecycle::Launcher
           const :args, T::Array[String]
+          # Whether `--no-build` left the stage as it is.
+          const :build_skipped, T::Boolean
         end
 
         Env = type_member { { fixed: RunEnv } }
@@ -68,8 +75,8 @@ module Dev
         # @param selector [TargetSelector] argv → the target
         # @param dispatcher [TargetDispatcher] the target → where it runs
         # @param listing [TargetListing] what the usage and completion list
-        # @param ports [Lifecycle::Ports] the declarations' launchers
-        # @param store [Lifecycle::Store] where the stage is
+        # @param ports [Lifecycle::Ports] the declarations' builders and launchers
+        # @param store [Lifecycle::Store] where the stage goes
         # @param channels [Array<Lifecycle::Channel>] the project's channels
         #   with a protocol; the ones accepting a target are what the refusal
         #   of an unexecutable placement names
@@ -100,8 +107,8 @@ module Dev
         sig { override.returns(String) }
         def desc
           "Run a target's stage through its `run:`, where the target is placed\n" \
-            "Executes the stage `dev build` left, with the target's env contract and the locked deps activated; " \
-            "the words after `--` go to the command; exits with its status."
+            "Builds first (#{NO_BUILD_FLAG} runs the stage as it is), then executes it with the target's env contract " \
+            "and the locked deps activated; the words after `--` go to the command; exits with its status."
         end
 
         sig { override.returns(T.nilable(String)) }
@@ -122,7 +129,8 @@ module Dev
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          TargetSelector::FLAGS + DispatchResolver::FLAGS
+          TargetSelector::FLAGS + [Cli::Flag.new(NO_BUILD_FLAG, desc: "run the stage as it is, without building first")] +
+            DispatchResolver::FLAGS
         end
 
         # Nothing to list when no declaration has a `run:`: the section is
@@ -146,6 +154,7 @@ module Dev
           _ = context
           runner = args.value(DispatchResolver::RUNNER_FLAG)
           container = args.flag?(DispatchResolver::CONTAINER_FLAG)
+          no_build = args.flag?(NO_BUILD_FLAG)
           target = @selector.select(args.before_terminator) do |candidates|
             executable_among(runnable!(candidates), forced: !runner.nil? || container)
           end
@@ -153,35 +162,49 @@ module Dev
           # placement's own environment is what is checked otherwise.
           assert_executable!(target) unless runner || container
           dispatch = @dispatcher.dispatch_for(target, runner:, container:)
-          dispatch.dispatch(invocation(target, args.trailing)) do
-            RunEnv.new(target:, stage: stage!(target), launcher: @ports.launcher_for(target.declaration), args: args.trailing)
+          dispatch.dispatch(invocation(target, args.trailing, no_build:)) do
+            RunEnv.new(
+              target:,
+              stage: no_build ? stage!(target) : @store.stage_dir(target),
+              builder: @ports.builder_for(target.declaration),
+              launcher: @ports.launcher_for(target.declaration),
+              args: args.trailing,
+              build_skipped: no_build,
+            )
           end
         end
 
         sig { override.params(env: RunEnv, context: ExecutionContext).void }
         def seam(env, context:)
           _ = context
+          env.builder.build(env.target, env.stage) unless env.build_skipped
           env.launcher.launch(env.target, env.stage, env.args)
         end
 
+        # The builder's deprecations only when it ran: a skipped builder
+        # read nothing.
         sig { override.params(env: RunEnv, context: ExecutionContext).void }
         def after(env, context:)
           _ = context
           @out.puts "ran #{env.target} (#{env.launcher})"
+          env.builder.deprecations.each { |line| @out.puts line } unless env.build_skipped
         end
 
         private
 
-        # The verb as a remote host runs it: the target fully qualified and
-        # the trailing words behind the terminator again, so the host's
-        # `run` reads them as this one did.
+        # The verb as a remote host runs it: the target fully qualified,
+        # the one flag the seam reads kept, and the trailing words behind
+        # the terminator again, so the host's `run` reads them as this one
+        # did.
         #
         # @param target [Lifecycle::Target]
         # @param trailing [Array<String>] the words after `--`
+        # @param no_build [Boolean]
         # @return [Lifecycle::VerbInvocation]
-        sig { params(target: Lifecycle::Target, trailing: T::Array[String]).returns(Lifecycle::VerbInvocation) }
-        def invocation(target, trailing)
+        sig { params(target: Lifecycle::Target, trailing: T::Array[String], no_build: T::Boolean).returns(Lifecycle::VerbInvocation) }
+        def invocation(target, trailing, no_build:)
           words = [NAME, target.name]
+          words << NO_BUILD_FLAG if no_build
           words.concat([FlagVocabulary::TERMINATOR, *trailing]) unless trailing.empty?
           Lifecycle::VerbInvocation.new(words:)
         end
@@ -229,8 +252,8 @@ module Dev
           here.empty? ? runnable : here
         end
 
-        # The stage `dev build` left, refused when there is none: `run`
-        # never builds.
+        # The stage as it is, for `--no-build`: refused when there is none,
+        # since nothing here is going to make it.
         #
         # @param target [Lifecycle::Target]
         # @return [Pathname]
@@ -240,7 +263,9 @@ module Dev
           stage = @store.stage_dir(target)
           return stage if stage.directory?
 
-          raise NotBuiltError, "`#{target}` has no stage at #{stage}: `run` does not build — `dev build #{target}` first"
+          raise NotBuiltError,
+            "`#{target}` has no stage at #{stage}: `#{NO_BUILD_FLAG}` given and nothing built it — " \
+              "`dev run #{target}` without the flag builds first, or `dev build #{target}`"
         end
 
         # Refuse a target whose placement cannot execute its platform,
