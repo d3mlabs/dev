@@ -99,6 +99,11 @@ image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" d
 end
 ```
 
+To the project, an image is a dependency: a pin in the lock that a target
+or a command names as the place its body runs, through `environment:`
+([the model](dev-yml.md#the-model)). This page is the image's lifecycle —
+how it is resolved, published, run and kept.
+
 `from:` is a base image the org publishes, resolved to its digest at `dev
 deps update` through the registry's HTTP API with your `gh` token. dev
 generates the Dockerfile: the floor by digest, one apt layer, Linuxbrew on

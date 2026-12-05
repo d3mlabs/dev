@@ -162,6 +162,15 @@ lines land where ungrouped ones do. **`build`** is the toolchain group:
 what builds the project rather than what it is made of. Every other
 group is the project's own name for a purpose.
 
+A group's name says what the declarations are for; which targets consume
+them is said in `dev.yml`, where a target names groups under `deps:` and
+`exports:`. A group is **private** to a target that names it in `deps:`
+alone, **public** when named in both, and **interface** when named in
+`exports:` alone: never installed for that target, installed for a target
+that depends on it. A group no target names installs only when the whole
+lock does (`dev up` with no narrowing). The rule and the closure it
+derives: [Edges between targets](dev-yml.md#edges-between-targets).
+
 ### image
 
 ```ruby
