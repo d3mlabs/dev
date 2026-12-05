@@ -7,6 +7,7 @@ require "dev/engine_resources"
 require "dev/environment_ref"
 require "dev/lifecycle"
 require_relative "channel_parser"
+require_relative "check_parser"
 require_relative "command_parser"
 require_relative "lifecycle_fault"
 require_relative "project_manifest"
@@ -31,13 +32,17 @@ module Dev
     # out of the command tree into the manifest's `channels` (ChannelParser),
     # since `deploy` is derived from them; and `commands: release:` is what a
     # release contains — lifted the same way into the manifest's `release`
-    # (ReleaseParser), since `release <version>` is derived from it. All are
+    # (ReleaseParser), since `release <version>` is derived from it; and a
+    # `commands: test:` or `commands: style:` carrying `target:` is a check
+    # that runs a target — lifted the same way into the manifest's `checks`
+    # (CheckParser), while either without `target:` stays a command. All are
     # vacuous without targets — the derived verbs do not exist then, and a
     # project's own `build:`, `deploy:` or `release:` is a plain command —
-    # except that a `deploy` child shaped like a channel (`targets:`), or a
-    # `release` shaped like a declaration (`targets:`), without any target
-    # to name is refused with the fix named, rather than silently kept as a
-    # command.
+    # except that a `deploy` child shaped like a channel (`targets:`), a
+    # `release` shaped like a declaration (`targets:`), or a `test`/`style`
+    # shaped like a check (`target:`), without any target to name is refused
+    # with the fix named, rather than silently kept as a command. `target:`
+    # on any other command is refused: only the two checks carry it.
     #
     # The lifecycle half — `targets:` with the channels and release derived
     # from it — is the half of dev.yml that grows a grammar, and a dev.yml
@@ -67,6 +72,7 @@ module Dev
         const :targets, T::Hash[String, Lifecycle::TargetDeclaration]
         const :channels, T::Hash[String, Lifecycle::Channel]
         const :release, T.nilable(Lifecycle::ReleaseTargets)
+        const :checks, T::Hash[String, Lifecycle::TargetPattern]
         const :fault, T.nilable(LifecycleFault)
 
         # Whether `targets:` is declared at all, readable or not — what
@@ -114,6 +120,15 @@ module Dev
       # level: there is no build for a release to contain.
       class ReleaseWithoutTargetsError < RuntimeError; end
 
+      # Raised when `test` or `style` declares `target:` (the shape of a
+      # check) in a project that declares no `targets:` at the top level:
+      # there is no target for the check to run.
+      class CheckWithoutTargetsError < RuntimeError; end
+
+      # Raised when a command other than `test` or `style` declares
+      # `target:`: only the two checks run a target in a verb's place.
+      class TargetOnCommandError < RuntimeError; end
+
       # A channel ships a target the release does not carry: its live track
       # (`deploy <channel> --release V`) would find nothing to ship.
       class ChannelOutsideReleaseError < RuntimeError; end
@@ -155,15 +170,17 @@ module Dev
           target_parser: TargetDeclarationParser,
           channel_parser: ChannelParser,
           release_parser: ReleaseParser,
+          check_parser: CheckParser,
           runner_role_parser: RunnerRoleParser,
         ).void
       end
       def initialize(command_parser: CommandParser.new, target_parser: TargetDeclarationParser.new, channel_parser: ChannelParser.new,
-                     release_parser: ReleaseParser.new, runner_role_parser: RunnerRoleParser.new)
+                     release_parser: ReleaseParser.new, check_parser: CheckParser.new, runner_role_parser: RunnerRoleParser.new)
         @command_parser = command_parser
         @target_parser = target_parser
         @channel_parser = channel_parser
         @release_parser = release_parser
+        @check_parser = check_parser
         @runner_role_parser = runner_role_parser
       end
 
@@ -183,6 +200,10 @@ module Dev
       #   `targets:` and the project declares none
       # @raise [ReleaseWithoutTargetsError] when `release` declares
       #   `targets:` and the project declares none
+      # @raise [CheckWithoutTargetsError] when `test` or `style` declares
+      #   `target:` and the project declares none
+      # @raise [TargetOnCommandError] when a command other than `test` or
+      #   `style` declares `target:`
       sig { params(dev_yml_path: Pathname).returns(ProjectManifest) }
       def load(dev_yml_path)
         yaml = YAML.load_file(dev_yml_path)
@@ -190,11 +211,12 @@ module Dev
         reject_retired_keys(yaml)
         warn_retired_runner_key(yaml)
         raw_commands = yaml["commands"] || {}
+        reject_target_on_commands(raw_commands)
         lifecycle = parse_lifecycle(yaml["targets"], raw_commands)
-        # Once targets are declared, `deploy` is the channels' and `release`
-        # the declaration's — neither a command, whether or not this dev
-        # could read them.
-        raw_commands = raw_commands.except(ChannelParser::DEPLOY, ReleaseParser::RELEASE) if lifecycle.declared?
+        # Once targets are declared, `deploy` is the channels', `release`
+        # the declaration's and a `test`/`style` with `target:` a check —
+        # none a command, whether or not this dev could read them.
+        raw_commands = raw_commands.except(*lifted_commands(raw_commands)) if lifecycle.declared?
         commands = T.let(
           raw_commands.to_h { |name, h| [name.to_s, @command_parser.parse([name.to_s], h)] },
           T::Hash[String, ProjectNode],
@@ -207,57 +229,139 @@ module Dev
           targets: lifecycle.targets,
           channels: lifecycle.channels,
           release: lifecycle.release,
+          checks: lifecycle.checks,
           lifecycle_fault: lifecycle.fault,
           engine: parse_resources(yaml["engine"]),
           runner_roles: @runner_role_parser.parse_all(yaml["runner_roles"]),
         )
       end
 
-      # The lifecycle half: `targets:`, then the channels and the release
-      # parsed against them. A refusal anywhere in it is kept, not raised —
-      # the verbs it implies carry it (LifecycleFault) — so a dev.yml one
-      # grammar ahead of this dev still loads for every other command.
+      # The lifecycle half: `targets:`, then the channels, the release and
+      # the checks parsed against them. A refusal anywhere in it is kept,
+      # not raised — the verbs it implies carry it (LifecycleFault) — so a
+      # dev.yml one grammar ahead of this dev still loads for every other
+      # command.
       #
-      # Every lifecycle parser (TargetDeclarationParser, ChannelParser, ReleaseParser)
-      # and the vocabulary they build (Target, TargetPattern, ReleaseTargets,
-      # Channel) refuses a declaration as an ArgumentError, as CommandParser
-      # refuses a command; that one class is what makes the deferral one
-      # rescue. The loader's own cross-rules are RuntimeErrors and pass
-      # through: a channel or release shaped for targets the project does
-      # not declare is a fact about this dev.yml, not about this dev.
+      # Every lifecycle parser (TargetDeclarationParser, ChannelParser,
+      # ReleaseParser, CheckParser) and the vocabulary they build (Target,
+      # TargetPattern, ReleaseTargets, Channel) refuses a declaration as an
+      # ArgumentError, as CommandParser refuses a command; that one class is
+      # what makes the deferral one rescue. The loader's own cross-rules are
+      # RuntimeErrors and pass through: a channel, release or check shaped
+      # for targets the project does not declare is a fact about this
+      # dev.yml, not about this dev.
       #
       # @param raw_targets [Object, nil] the `targets` value as YAML delivered it
       # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
       # @return [LifecycleSection]
       # @raise [ChannelWithoutTargetsError]
       # @raise [ReleaseWithoutTargetsError]
+      # @raise [CheckWithoutTargetsError]
       # @raise [ChannelOutsideReleaseError]
       sig { params(raw_targets: T.untyped, raw_commands: T::Hash[T.untyped, T.untyped]).returns(LifecycleSection) }
       def parse_lifecycle(raw_targets, raw_commands)
         targets = @target_parser.parse_all(raw_targets)
         channels = parse_channels(raw_commands, targets)
         release = parse_release(raw_commands, targets)
+        checks = parse_checks(raw_commands, targets)
         assert_channels_within_release!(channels, release)
-        LifecycleSection.new(targets:, channels:, release:, fault: nil)
+        LifecycleSection.new(targets:, channels:, release:, checks:, fault: nil)
       rescue ArgumentError => e
         LifecycleSection.new(
           targets: {},
           channels: {},
           release: nil,
+          checks: {},
           fault: LifecycleFault.new(refusal: e, verbs: derived_verbs(raw_commands)),
         )
       end
 
       # The verbs a declared `targets:` implies, readable or not: `build`,
-      # `run` and `package` from the key itself, `deploy` and `release` from the
-      # `commands:` entries that would have been lifted out as channels and
-      # the release declaration.
+      # `run` and `package` from the key itself, `deploy` and `release` from
+      # the `commands:` entries that would have been lifted out as channels
+      # and the release declaration, `test` and `style` from the entries
+      # that would have been lifted out as checks.
       #
       # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
       # @return [Array<String>]
       sig { params(raw_commands: T::Hash[T.untyped, T.untyped]).returns(T::Array[String]) }
       def derived_verbs(raw_commands)
-        DERIVED_COMMANDS + [ChannelParser::DEPLOY, ReleaseParser::RELEASE].select { |verb| raw_commands.key?(verb) }
+        DERIVED_COMMANDS + lifted_commands(raw_commands)
+      end
+
+      # The `commands:` keys that leave the command tree once targets are
+      # declared: `deploy` and `release` by name, `test` and `style` when
+      # they carry `target:`.
+      #
+      # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
+      # @return [Array<String>] those present
+      sig { params(raw_commands: T::Hash[T.untyped, T.untyped]).returns(T::Array[String]) }
+      def lifted_commands(raw_commands)
+        [ChannelParser::DEPLOY, ReleaseParser::RELEASE].select { |verb| raw_commands.key?(verb) } +
+          @check_parser.declared_checks(raw_commands)
+      end
+
+      # With targets declared, a `commands: test:` or `commands: style:`
+      # carrying `target:` is a check and leaves the command tree (the
+      # caller drops the key); either without `target:` is a plain command.
+      # Without targets, `target:` on them is the one shape that cannot
+      # mean anything there.
+      #
+      # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
+      # @param targets [Hash{String => Lifecycle::TargetDeclaration}]
+      # @return [Hash{String => Lifecycle::TargetPattern}] empty without targets
+      # @raise [CheckWithoutTargetsError]
+      sig do
+        params(raw_commands: T::Hash[T.untyped, T.untyped], targets: T::Hash[String, Lifecycle::TargetDeclaration])
+          .returns(T::Hash[String, Lifecycle::TargetPattern])
+      end
+      def parse_checks(raw_commands, targets)
+        return @check_parser.parse_all(raw_commands, targets.values) if targets.any?
+
+        declared = @check_parser.declared_checks(raw_commands)
+        return {} if declared.empty?
+
+        raise CheckWithoutTargetsError,
+          "dev.yml declares `#{CheckParser::TARGET_KEY}:` on #{prose_list(declared.map { |verb| "`#{verb}`" })} but no " \
+            "`targets:` — a check runs a target, so declare the target it names"
+      end
+
+      # `target:` is a check's key and only `test` and `style` are checks:
+      # on any other command, at any depth, it is refused — a `run:` is how
+      # a command says what it does. Scanned on the raw entries, before the
+      # lifecycle half, so the refusal holds with or without `targets:`.
+      #
+      # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
+      # @return [void]
+      # @raise [TargetOnCommandError]
+      sig { params(raw_commands: T::Hash[T.untyped, T.untyped]).void }
+      def reject_target_on_commands(raw_commands)
+        offending = raw_command_paths(raw_commands).reject { |path| path.one? && CheckParser::CHECK_VERBS.include?(T.must(path.first)) }
+        return if offending.empty?
+
+        raise TargetOnCommandError,
+          "dev.yml declares `#{CheckParser::TARGET_KEY}:` on #{offending.map { |path| "'#{path.join(" ")}'" }.join(", ")}, " \
+            "but only #{prose_list(CheckParser::CHECK_VERBS.map { |verb| "`#{verb}`" })} run a target in a verb's place — " \
+            "a command declares what it does under `run:`"
+      end
+
+      # Every command path whose raw entry carries `target:`, parents before
+      # children, in declaration order.
+      #
+      # @param raw [Object] one level of the raw `commands:` mapping
+      # @param prefix [Array<String>] the path to this level
+      # @return [Array<Array<String>>]
+      sig { params(raw: T.untyped, prefix: T::Array[String]).returns(T::Array[T::Array[String]]) }
+      def raw_command_paths(raw, prefix = [])
+        return [] unless raw.is_a?(Hash)
+
+        raw.flat_map do |name, entry|
+          next [] unless entry.is_a?(Hash)
+
+          path = prefix + [name.to_s]
+          own = entry.key?(CheckParser::TARGET_KEY) ? [path] : []
+          own + raw_command_paths(entry["commands"], path)
+        end
       end
 
       # With targets declared, `commands: deploy:` is the project's channels

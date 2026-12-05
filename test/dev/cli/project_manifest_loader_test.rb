@@ -710,6 +710,114 @@ class ProjectManifestLoaderTest < Minitest::Test
     tmp.close!
   end
 
+  test "#load lifts a test: or style: carrying target: out of the command tree as a check when targets are declared; one without stays a command (dev#795)" do
+    Given
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      targets:
+        snappy-editor: { platforms: [linux64, macos], builder: ./bin/build.sh, run: ./bin/editor.sh, packager: none }
+        snappy-tests: { run: ./bin/test.sh, depends_on: [snappy-editor-linux64], deps: [test], packager: none }
+      commands:
+        test:
+          desc: Run the tests
+          target: snappy-tests
+        style: { run: ./bin/style.sh }
+    YAML
+
+    When
+    manifest = build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    manifest.commands.keys == ["style"]
+    manifest.checks.keys == ["test"]
+    manifest.checks["test"] == Dev::Lifecycle::TargetPattern.parse("snappy-tests", manifest.targets.values)
+    manifest.targets["snappy-tests"].depends_on == ["snappy-editor-linux64"]
+    manifest.targets["snappy-tests"].deps == [:test]
+    manifest.lifecycle_fault.nil?
+
+    Cleanup
+    tmp.close!
+  end
+
+  test "#load carries a check's faults as the lifecycle fault, for the check's verb to refuse with: #{fault}" do
+    Given
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      targets:
+        snappy-editor: { platforms: [linux64, macos], run: ./bin/editor.sh, packager: none }
+        snappy-lib: {}
+      commands:
+        up: { run: ./bin/setup }
+        test: #{test_yaml}
+    YAML
+
+    When
+    manifest = build_loader.load(Pathname.new(tmp.path))
+
+    Then "`test` left the command tree as it would have; the others stay"
+    manifest.lifecycle_fault.refusal.is_a?(error_class)
+    manifest.lifecycle_fault.verbs == ["build", "run", "package", "test"]
+    manifest.checks == {}
+    manifest.commands.keys == ["up"]
+
+    Cleanup
+    tmp.close!
+
+    Where
+    fault                          | test_yaml                                     | error_class
+    "target: and run: together"    | "{ target: snappy-editor, run: ./bin/test }"  | Dev::Cli::CheckParser::CheckBodyError
+    "a target without run:"        | "{ target: snappy-lib }"                      | Dev::Cli::CheckParser::CheckNotRunnableError
+    "a target no declaration spells" | "{ target: snappy }"                        | Dev::Lifecycle::TargetPattern::UnknownTargetError
+  end
+
+  test "#load refuses target: on test or style in a project without targets: nothing for the check to run" do
+    Given
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      commands:
+        test: { target: snappy-tests }
+        style: { target: snappy-format }
+    YAML
+
+    When
+    build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    error = raises(Dev::Cli::ProjectManifestLoader::CheckWithoutTargetsError)
+    error.message.include?("dev.yml declares `target:` on `test` and `style` but no `targets:`")
+
+    Cleanup
+    tmp.close!
+  end
+
+  test "#load refuses target: on any command but test and style, at any depth, with or without targets: #{where}" do
+    Given
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      #{targets_yaml}
+      commands:
+        lint: { target: snappy-format }
+        test:
+          commands:
+            unit: { target: snappy-tests }
+    YAML
+
+    When
+    build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    error = raises(Dev::Cli::ProjectManifestLoader::TargetOnCommandError)
+    error.message.include?("dev.yml declares `target:` on 'lint', 'test unit', but only `test` and `style` run a target in a verb's place")
+
+    Cleanup
+    tmp.close!
+
+    Where
+    where             | targets_yaml
+    "with targets"    | "targets: { snappy-tests: { run: ./bin/test.sh, packager: none }, snappy-format: { run: ./bin/f, packager: none } }"
+    "without targets" | ""
+  end
+
   test "#load refuses a channel shipping a target the release does not carry: `deploy --release` would find nothing (dev#754)" do
     Given "a release of the client's release config; a channel shipping its dev config"
     tmp = write_dev_yml(<<~YAML)

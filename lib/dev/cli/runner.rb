@@ -90,12 +90,16 @@ module Dev
       # placements, the target placements the lifecycle verbs dispatch by,
       # the project's channels — the declared ones merged with the ones the
       # lock contributes (ChannelBinder) — each with the placement `deploy`
-      # dispatches by, and the publishers the lock contributes, for Ports.
+      # dispatches by, the publishers the lock contributes, for Ports, and
+      # the targets' dependency closure resolved against the lock's groups
+      # (Lifecycle::Closure) — what a verb will install and build before a
+      # target; nil when the lock could not be read.
       class Bindings < T::Struct
         const :commands, T::Hash[String, ProjectNode]
         const :targets, T::Hash[String, TargetPlacement]
         const :channels, T::Hash[String, BoundChannel]
         const :publishers, T::Hash[String, Lifecycle::Publisher]
+        const :closure, T.nilable(Lifecycle::Closure)
       end
 
       # Builds the deployment ledger over a checkout; injected for tests,
@@ -343,13 +347,16 @@ module Dev
 
       # Bind every lock-referencing name in dev.yml before the tree is
       # assembled: each project command's `environment:`, each target's per
-      # platform with the image capability check, each channel's publisher
-      # against the publishers the lock contributes, and each channel's
-      # protocol placement. An unknown or ambiguous name, a build pointed at
-      # an image that does not produce its platform, a channel with neither
-      # `run:` nor a contributed publisher, fails here, at load. The target
-      # placements are what `build` and `package` dispatch by, the channel
-      # placements what `deploy` does.
+      # platform with the image capability check, each target's `deps:` and
+      # `exports:` against the groups the lock pins with its `depends_on:`
+      # against the declared targets (Lifecycle::Closure), each channel's
+      # publisher against the publishers the lock contributes, and each
+      # channel's protocol placement. An unknown or ambiguous name, a build
+      # pointed at an image that does not produce its platform, a group the
+      # lock does not declare, an edge admitting several targets or closing
+      # a cycle, a channel with neither `run:` nor a contributed publisher,
+      # fails here, at load. The target placements are what `build` and
+      # `package` dispatch by, the channel placements what `deploy` does.
       #
       # A lock out of step with the manifest (a pin locked by another dev's
       # template, a build-deps.lock, an image pinned before its block
@@ -365,10 +372,16 @@ module Dev
       # @param project [ProjectContext]
       # @return [Bindings]
       # @raise [ProjectImages::UnknownImageError, ProjectImages::AmbiguousEnvironmentImageError]
+      # @raise [Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::InvalidDependencyError,
+      #   Lifecycle::Closure::AmbiguousDependencyError, Lifecycle::Closure::DependencyCycleError]
       sig { params(manifest: ProjectManifest, project: ProjectContext).returns(Bindings) }
       def bind_placements(manifest, project)
         binder = PlacementBinder.new(images: project.project_images, host_os: @host_os)
         targets = binder.bind_targets(manifest.targets)
+        closure = Lifecycle::Closure.new(
+          declarations: manifest.targets.values,
+          lock_groups: Deps::LockfileStore.new(dir: project.root).read.groups,
+        )
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed
         channel_binder = ChannelBinder.new(publishers:, reach: project_publishers.reach, targets: manifest.targets.values)
@@ -379,12 +392,12 @@ module Dev
           fault = faults[name]
           [name, BoundChannel.new(channel:, placement: fault ? nil : placements.fetch(name), fault:)]
         end
-        Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:)
+        Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:, closure:)
       rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
              PlacementBinder::ImageDoesNotProduceError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }
-        Bindings.new(commands: manifest.commands, targets: {}, channels: unbound, publishers: {})
+        Bindings.new(commands: manifest.commands, targets: {}, channels: unbound, publishers: {}, closure: nil)
       end
 
       # The projectless tree: `up` (its host half is the fresh-box bootstrap

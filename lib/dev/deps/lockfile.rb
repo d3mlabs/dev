@@ -60,6 +60,16 @@ module Dev
         of(IMAGE_INTEGRATION)
       end
 
+      # The groups the lock pins anything in, in first-pinned order — what a
+      # `deps:` or `exports:` name in dev.yml may name (Lifecycle::Closure).
+      # A group declared empty, or never declared, is not here.
+      #
+      # @return [Array<Symbol>]
+      sig { returns(T::Array[Symbol]) }
+      def groups
+        @pins.map(&:group).uniq
+      end
+
       # One pin by its identity — the lock's key.
       #
       # @param id [PackageId]

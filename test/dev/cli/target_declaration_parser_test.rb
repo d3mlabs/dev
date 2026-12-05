@@ -350,6 +350,84 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     "opencell"           | { "platforms" => ["win64"], "environment" => { "linux64" => "cellbound-3d-linux" } } | Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError
   end
 
+  test "deps:, exports: and depends_on: are read as declared — group names as symbols, target names as spelled (dev#795)" do
+    Given "snappy's declarations, as the plan spells them"
+    raw = YAML.safe_load(<<~YAML)
+      snappy-editor:
+        platforms: [linux64, macos]
+        builder: ./bin/build.sh
+        exports: [project, runtime]
+      snappy-tests:
+        run: ./bin/test.sh
+        deps: [test]
+        depends_on: [snappy-editor-linux64]
+      snappy-format:
+        run: ./bin/format.sh
+        deps: []
+    YAML
+
+    When
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
+
+    Then "an absent deps: leaves the declaration its shape's default; a declared one, empty included, is the list"
+    targets["snappy-editor"].deps == [:build, :project]
+    targets["snappy-editor"].exports == [:project, :runtime]
+    targets["snappy-editor"].depends_on == []
+    targets["snappy-tests"].deps == [:test]
+    targets["snappy-tests"].exports == [:project]
+    targets["snappy-tests"].depends_on == ["snappy-editor-linux64"]
+    targets["snappy-format"].deps == []
+  end
+
+  test "deps: and exports: must be a list of group names: #{key}: #{raw.inspect}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => raw })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidGroupsError)
+    error.message.include?("target 'opencell': `#{key}:` is a list of group names from dependencies.rb (`[build, project]`), got #{raw.inspect}")
+
+    Where
+    key       | raw
+    "deps"    | nil
+    "deps"    | "build"
+    "deps"    | [1]
+    "deps"    | [""]
+    "exports" | { "project" => true }
+    "exports" | ["project", nil]
+  end
+
+  test "depends_on: must be a list of target names: #{raw.inspect}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "depends_on" => raw })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidDependsOnError)
+    error.message.include?("target 'opencell': `depends_on:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}")
+
+    Where
+    raw
+    nil
+    "snappy-editor"
+    [1]
+    [""]
+    { "snappy-editor" => "linux64" }
+  end
+
+  test "an edge list naming a value twice surfaces from the declaration's constructor: #{key}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => [value, value] })
+
+    Then
+    raises Dev::Lifecycle::TargetDeclaration::DuplicateEdgeError
+
+    Where
+    key          | value
+    "deps"       | "shell"
+    "exports"    | "project"
+    "depends_on" | "snappy-editor"
+  end
+
   test "environment: as one name is a single reference for every build — an image's, or host" do
     Given
     raw = YAML.safe_load(<<~YAML)

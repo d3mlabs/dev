@@ -107,7 +107,52 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     error.message.include?("configs lists release more than once")
   end
 
-  test "targets are values: equal by name, desc, axes, builder, launcher, packager and environment" do
+  test "a declaration with a builder consumes the toolchain and the project by default; one without consumes nothing (dev#795)" do
+    Given
+    builder = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
+
+    Expect
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:).deps == [:build, :project]
+    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests").deps == []
+    Dev::Lifecycle::TargetDeclaration.default_deps(builder) == [:build, :project]
+    Dev::Lifecycle::TargetDeclaration.default_deps(nil) == []
+  end
+
+  test "deps: replaces the default rather than adding to it, so a builder declaration opts out with an empty list" do
+    Given
+    builder = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
+
+    Expect
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: []).deps == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: [:project, :extra]).deps == [:project, :extra]
+    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests", deps: [:shell]).deps == [:shell]
+  end
+
+  test "a declaration exports the root group unless it says otherwise, and depends on nothing" do
+    Expect
+    Dev::Lifecycle::TargetDeclaration.new(name: "rspock").exports == [:project]
+    Dev::Lifecycle::TargetDeclaration.new(name: "rspock").depends_on == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: [:runtime, :skills]).exports == [:runtime, :skills]
+    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: []).exports == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "snappy-tests", depends_on: ["snappy-editor-linux64"]).depends_on == ["snappy-editor-linux64"]
+  end
+
+  test "an edge list may not name a value twice: #{key}" do
+    When
+    Dev::Lifecycle::TargetDeclaration.new(name: "foo", **{ key => [value, value] })
+
+    Then
+    error = raises(Dev::Lifecycle::TargetDeclaration::DuplicateEdgeError)
+    error.message == "target 'foo': #{key} lists #{value} more than once"
+
+    Where
+    key         | value
+    :deps       | :shell
+    :exports    | :runtime
+    :depends_on | "snappy-editor-linux64"
+  end
+
+  test "targets are values: equal by name, desc, axes, builder, launcher, packager, environment and edges" do
     Expect
     client_declaration == client_declaration
     client_declaration.hash == client_declaration.hash
@@ -126,6 +171,16 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
       packager: Dev::Lifecycle::PackagerSpec::None.new,
     )
     client_declaration != with_environment(client_declaration, single(LINUX))
+    client_declaration != Dev::Lifecycle::TargetDeclaration.new(
+      name: "cellbound-3d", desc: "Client", platforms: client_declaration.platforms, configs: client_declaration.configs, deps: [:project],
+    )
+    client_declaration != Dev::Lifecycle::TargetDeclaration.new(
+      name: "cellbound-3d", desc: "Client", platforms: client_declaration.platforms, configs: client_declaration.configs, exports: [],
+    )
+    client_declaration != Dev::Lifecycle::TargetDeclaration.new(
+      name: "cellbound-3d", desc: "Client", platforms: client_declaration.platforms, configs: client_declaration.configs,
+      depends_on: ["cellbound-3d-server-linux64-dev"],
+    )
     { client_declaration => 1 }.key?(client_declaration)
   end
 

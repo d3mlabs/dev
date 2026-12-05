@@ -51,6 +51,20 @@ class Dev::Deps::LockfileTest < Minitest::Test
     lockfile.of(:ruby) == []
   end
 
+  test "groups names every group the lock pins in, once each, in first-pinned order" do
+    Given "pins over three groups, the root twice"
+    lockfile = Dev::Deps::Lockfile.new([
+      pin("zlib", :brew, group: :project),
+      pin("cmake", :brew, group: :build),
+      pin("shellcheck", :brew, group: :shell),
+      pin("boost", :cmake, group: :project),
+    ])
+
+    Expect
+    lockfile.groups == [:project, :build, :shell]
+    Dev::Deps::Lockfile::EMPTY.groups == []
+  end
+
   test "pin finds by identity — integration and name — so the same name under two integrations is two pins" do
     Given "zlib under cmake and brew"
     lockfile = Dev::Deps::Lockfile.new([pin("zlib", :cmake, version: "1.3.1"), pin("zlib", :brew, version: "1.3")])
