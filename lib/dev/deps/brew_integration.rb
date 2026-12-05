@@ -293,6 +293,7 @@ module Dev
         @batch_formulae = T.let([], T::Array[String])
         @batch_casks = T.let([], T::Array[String])
         @cellar = T.let(nil, T.nilable(T::Hash[String, T::Array[String]]))
+        @brew_updated = T.let(false, T::Boolean)
       end
 
       # @return [Boolean] whether installs pin taps at the lock's commits
@@ -627,13 +628,19 @@ module Dev
       end
 
       # Install the formula from its tap at the lock's commit, with brew
-      # reading the tap and not its API. brew links a newer keg over the
-      # linked one (an upgrade) but refuses an older keg under it, so when
-      # the plain install leaves no locked keg the second one skips brew's
-      # link and keg-only checks — the project activates the keg by path,
-      # and brew's link stays the user's. The pin is scoped to this
-      # install: the tap is restored whatever brew did, so a developer's
-      # brew reads its usual sources again.
+      # reading the tap and not its API. A formula at that commit is
+      # written for the brew of its day — a bottle block's
+      # `manifest_sha256` is read by brew 7.0.14 and refused by the one
+      # before — and a brew that nothing updates (a container's, every
+      # brew dev runs with HOMEBREW_NO_AUTO_UPDATE) falls behind the taps
+      # the lock moves to, so brew itself is brought current first, once
+      # per batch. brew links a newer keg over the linked one (an upgrade)
+      # but refuses an older keg under it, so when the plain install leaves
+      # no locked keg the second one skips brew's link and keg-only checks
+      # — the project activates the keg by path, and brew's link stays the
+      # user's. The pin is scoped to this install: the tap is restored
+      # whatever brew did, so a developer's brew reads its usual sources
+      # again.
       #
       # @param dep [Dependency]
       # @param spec [String] the install spec
@@ -649,6 +656,7 @@ module Dev
       end
       def install_pinned!(dep, spec, formula, locked, installed, commit)
         tap = T.let(dep.metadata["tap"] || BrewRepository::CORE_TAP, String)
+        update_brew!
         announce("Installing #{spec} #{locked} from #{tap} at #{commit[0, 12]}") do
           tap_pinner.pin!(tap, commit)
           begin
@@ -678,28 +686,51 @@ module Dev
         raise VersionMismatchError.new(formula:, installed:, locked:, reason: err) unless success
       end
 
+      # Bring brew itself current before the batch's first pinned install
+      # (install_pinned!), once: `brew update` moves brew to its latest
+      # release and every tap to its head, and the pin then checks the tap
+      # out at the lock's commit. Offline, a warning: the install decides.
+      #
+      # @return [void]
+      sig { void }
+      def update_brew!
+        return if @brew_updated
+
+        @brew_updated = true
+        brew_update!(announcing: "Updating brew", or_else: "installing with the brew this machine has")
+      end
+
       # No tap commit to pin (a lock written before they were recorded):
       # refresh brew's index (a checkpoint's is as old as the checkpoint)
       # and let brew upgrade the formula. This converges a machine behind
       # the lock; a lock behind brew stays mismatched, and the verification
       # says so. An offline `brew update` is a warning — the upgrade and
-      # the verification decide — raised inside its announcement so it
-      # closes as the failure it was, then said as a note right after.
+      # the verification decide.
       #
       # @param spec [String] the install spec
       # @return [void]
       # @raise [InstallError] if brew upgrade fails
       sig { params(spec: String).void }
       def upgrade!(spec)
-        begin
-          announce("Refreshing brew's index") do
-            err, success = brew_write(["update"])
-            raise IndexUpdateError.new(stderr: err) unless success
-          end
-        rescue IndexUpdateError => e
-          @ui.note("{{x}} #{e.message} — upgrading from the index brew has")
-        end
+        brew_update!(announcing: "Refreshing brew's index", or_else: "upgrading from the index brew has")
         announce("Upgrading #{spec}") { brew_write!(["upgrade", spec]) }
+      end
+
+      # One `brew update`, announced, its failure a warning: raised inside
+      # the announcement so it closes as the failure it was, then said as
+      # a note right after, with what the caller does instead.
+      #
+      # @param announcing [String] the announcement
+      # @param or_else [String] what happens without the update
+      # @return [void]
+      sig { params(announcing: String, or_else: String).void }
+      def brew_update!(announcing:, or_else:)
+        announce(announcing) do
+          err, success = brew_write(["update"])
+          raise IndexUpdateError.new(stderr: err) unless success
+        end
+      rescue IndexUpdateError => e
+        @ui.note("{{x}} #{e.message} — #{or_else}")
       end
 
       # The spec brew installs the dep by: the formula, tap-qualified for a
@@ -733,6 +764,7 @@ module Dev
         @batch_formulae = formulae
         @batch_casks = casks
         @cellar = nil
+        @brew_updated = false
       end
 
       # What brew has installed of the batch, by name: read on first need

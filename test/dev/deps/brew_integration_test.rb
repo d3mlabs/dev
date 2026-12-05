@@ -502,17 +502,18 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     When "installing"
     integration.install_all([cmake_pin("4.4.5", tap:)])
 
-    Then "the tap is pinned, brew installs the spec from it and not from the API, the tap is restored; nothing is downloaded by dev; the converge is a fact and the install a spin (brew is ours)"
+    Then "brew is brought current, the tap is pinned, brew installs the spec from it and not from the API, the tap is restored; nothing is downloaded by dev; the converge is a fact and the update and install are spins (brew is ours)"
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4 4.4.5")
     # Mocha serves the latest declared match first, so earlier reads are declared after later ones.
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4")
+    1 * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_ok
     1 * pinner.pin!(pinned_tap, COMMIT)
     1 * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", spec) >> brew_ok
     1 * pinner.restore!(pinned_tap)
-    0 * Open3.capture3(*cache_env(dir), "brew", "update")
     0 * Open3.capture3("curl", any_parameters)
     ui.rows == [
       [:note, "cmake is 4.4.4 here — converging to the locked 4.4.5", 0],
+      [:spin, "Updating brew", 0],
       [:spin, "Installing #{spec} 4.4.5 from #{pinned_tap} at #{COMMIT[0, 12]}", 0],
     ]
 
@@ -523,6 +524,62 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     description      | tap                | pinned_tap         | spec
     "a core formula" | nil                | "homebrew/core"    | "cmake"
     "a tap formula"  | "d3mlabs/d3mlabs"  | "d3mlabs/d3mlabs"  | "d3mlabs/d3mlabs/cmake"
+  end
+
+  test "brew is updated once for a batch, before its first pinned install: a formula at the lock's commit is read by the brew of its day" do
+    Given "two formulae behind the lock, each pinned to a tap commit"
+    dir = Dir.mktmpdir("dev-brew-int-test-")
+    pinner = typed_mock(Dev::Deps::TapPinner)
+    integration = converging_integration(dir, pinner)
+    ninja = Dev::Deps::Dependency.new(name: "ninja", integration: :brew, group: :build, version: "1.13.2", hash: nil,
+      metadata: { "format" => "bottle", "tap_commit" => COMMIT })
+
+    When "installing"
+    capture_io { integration.install_all([cmake_pin("4.5.1"), ninja]) }
+
+    Then "one brew update precedes the two pinned installs"
+    1 * Open3.capture3(*list_argv("cmake", "ninja")) >> listing("cmake 4.5.1", "ninja 1.13.2")
+    1 * Open3.capture3(*list_argv("cmake", "ninja")) >> listing("cmake 4.5.1", "ninja 1.13.1")
+    # Mocha serves the latest declared match first, so earlier reads are declared after later ones.
+    1 * Open3.capture3(*list_argv("cmake", "ninja")) >> listing("cmake 4.4.4", "ninja 1.13.1")
+    1 * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_ok
+    _ * pinner.pin!
+    _ * pinner.restore!
+    1 * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "cmake") >> brew_ok
+    1 * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "ninja") >> brew_ok
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an offline brew update before a pinned install is a warning; the install runs with the brew this machine has" do
+    Given "an offline brew update and a formula behind the lock"
+    dir = Dir.mktmpdir("dev-brew-int-test-")
+    pinner = typed_mock(Dev::Deps::TapPinner)
+    ui = RecordingUi.new
+    integration = converging_integration(dir, pinner, ui: ui)
+
+    When "installing"
+    integration.install_all([cmake_pin("4.4.5")])
+
+    Then "the update closed as the failure it was, the warning follows with brew's words, and the pinned install is its own spin"
+    1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4 4.4.5")
+    # Mocha serves the latest declared match first, so earlier reads are declared after later ones.
+    1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4")
+    _ * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_failed("fatal: unable to access\n")
+    _ * pinner.pin!
+    _ * pinner.restore!
+    1 * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "cmake") >> brew_ok
+    ui.rows == [
+      [:note, "cmake is 4.4.4 here — converging to the locked 4.4.5", 0],
+      [:spin, "Updating brew", 0],
+      [:note, "{{x}} brew update failed (fatal: unable to access) — installing with the brew this machine has", 0],
+      [:spin, "Installing cmake 4.4.5 from homebrew/core at #{COMMIT[0, 12]}", 0],
+    ]
+    ui.out_text.lines.map(&:chomp).include?("✗ Updating brew")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a locked version older than the linked keg: brew's refusal is answered with --force --skip-link" do
@@ -541,6 +598,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.5 4.4.6")
     # Mocha serves the latest declared match first, so earlier reads are declared after later ones.
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.6")
+    _ * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_ok
     _ * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "cmake") >> brew_failed(refusal)
     1 * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "--force", "--skip-link", "cmake") >> brew_ok
 
@@ -562,6 +620,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     _ * pinner.pin!
     1 * pinner.restore!("homebrew/core")
     _ * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.6")
+    _ * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_ok
     _ * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "cmake") >> brew_failed(dsl)
     _ * Open3.capture3(*cache_env(dir), *PINNED_ENV, "brew", "install", "--force", "--skip-link", "cmake") >> brew_failed(dsl)
     error = raises Dev::Deps::Integration::PartialInstallError
@@ -589,6 +648,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Then
     _ * pinner.pin! >> raises(pin_error)
     _ * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4")
+    _ * Open3.capture3(*cache_env(dir), "brew", "update") >> brew_ok
     error = raises Dev::Deps::Integration::PartialInstallError
     failure = error.failures.fetch(0).fetch(1)
     failure.is_a?(Dev::Deps::TapPinner::PinError)
@@ -711,12 +771,13 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     When "installing"
     capture_io { integration.install_all([cmake_pin("4.4.5")]) }
 
-    Then
+    Then "the update and the install both run as the prefix owner"
     _ * pinner.pin!
     _ * pinner.restore!
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.5")
     # Mocha serves the latest declared match first, so earlier reads are declared after later ones.
     1 * Open3.capture3(*list_argv("cmake")) >> listing("cmake 4.4.4")
+    1 * Open3.capture3("sudo", "-n", "-u", owner, cache_assignment(dir), owner_brew(prefix), "update") >> brew_ok
     1 * Open3.capture3("sudo", "-n", "-u", owner, cache_assignment(dir), *PINNED_ENV, owner_brew(prefix), "install", "cmake") >> brew_ok
 
     Cleanup
