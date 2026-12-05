@@ -80,6 +80,21 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     closure.groups(target("app-linux64", declarations)) == [:build, :project, :runtime]
   end
 
+  test "edges are the direct depends_on only, in declaration order — what a build makes first, each by its own edges" do
+    Given
+    declarations = [
+      DECLARATION.new(name: "lib", builder: BUILDER),
+      DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
+      DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], launcher: RUN, packager: NONE),
+    ]
+    closure = CLOSURE.new(declarations:, lock_groups: [])
+
+    Expect
+    closure.edges(target("tests", declarations)) == [target("app-linux64", declarations), target("lib", declarations)]
+    closure.edges(target("app-linux64", declarations)) == [target("lib", declarations)]
+    closure.edges(target("lib", declarations)) == []
+  end
+
   test "the root and toolchain groups are admitted whether or not the lock pins anything in them: a builder's default always binds" do
     Given
     declarations = [DECLARATION.new(name: "app", builder: BUILDER)]

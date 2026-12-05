@@ -8,6 +8,10 @@ require "dev/cli/target_selector"
 require "dev/cli/builtins/build_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
+require "dev/cli/lock_installer"
+require "dev/cli/target_demand"
+require "dev/deps/demand"
+require "dev/deps/selection"
 require "dev/enrolled_runner_lookup"
 require "dev/host_environment"
 require "dev/cli/host_rule"
@@ -27,13 +31,17 @@ require "tmpdir"
 # root with a real build script and a real store in a temp data root.
 # Every target is placed on the host and the machine is declared linux64,
 # so the dispatch is native wherever the suite runs; the remote cases
-# force it with `--runner` over a scripted forge (ScriptedRemote).
+# force it with `--runner` over a scripted forge (ScriptedRemote). The
+# lock's install is the one collaborator faked: it records each ask.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   include SorbetHelper
 
   PLATFORM = Dev::Lifecycle::Platform
   CONFIG = Dev::Lifecycle::Config
+  SELECTION = Dev::Deps::Selection
+  DEMAND = Dev::Deps::Demand
+  BUILD_SCRIPT = Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh")
 
   # The repo has no enrolled runner online.
   class NoneEnrolled < Dev::EnrolledRunnerLookup
@@ -55,6 +63,10 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @out = StringIO.new
     @ui = typed_mock(Dev::Ui)
     @remote = ScriptedRemote.new(root: @project, ui: @ui)
+    @installs = []
+    installs = @installs
+    @lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    @lock_installer.define_singleton_method(:install) { |project:, selection:, ui:| installs << [project, selection, ui] }
   end
 
   def teardown
@@ -110,7 +122,15 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     end
   end
 
-  def command(dispatcher: self.dispatcher)
+  def demand(placements: host_placements)
+    Dev::Cli::TargetDemand.new(
+      declarations: targets,
+      closure: Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: [:project, :build, :test, :runtime]),
+      placements:,
+    )
+  end
+
+  def command(dispatcher: self.dispatcher, demand: self.demand)
     selector = Dev::Cli::TargetSelector.new(declarations: targets)
     Dev::Cli::Builtins::BuildCommand.new(
       selector: selector,
@@ -118,8 +138,14 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
       listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
+      demand:,
+      lock_installer: @lock_installer,
       out: @out,
     )
+  end
+
+  def stage_of(name)
+    store.stage_dir(Dev::Lifecycle::Target.parse(name, targets))
   end
 
   def context
@@ -331,5 +357,134 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
       ["opencell", nil, nil],
       ["rspock", nil, nil],
     ]
+  end
+
+  test "`dev build <target>` installs what the target demands of the lock before its builder runs, as `--target <target>` would (dev#796)" do
+    Given "an install that notes whether the stage exists yet"
+    stage = stage_of("cellbound-3d-linux64-dev")
+    built_at_install = []
+    @lock_installer.define_singleton_method(:install) { |selection:, **| built_at_install << [selection, (stage / "built.txt").exist?] }
+
+    When
+    execute(command, "cellbound-3d-linux64-dev")
+
+    Then "one install, of the target's closure — a builder's default deps — restated by the target's name, before the build"
+    built_at_install == [
+      [SELECTION.new(targets: ["cellbound-3d-linux64-dev"], demand: DEMAND.new(groups: [:build, :project])), false],
+    ]
+    (stage / "built.txt").file?
+  end
+
+  test "the install carries the project and the run's Ui" do
+    When
+    execute(command, "cellbound-3d-linux64-dev")
+
+    Then
+    @installs.length == 1
+    project, _selection, ui = @installs.fetch(0)
+    project.root == @project
+    project.name == "cellbound-3d"
+    ui.equal?(@ui)
+  end
+
+  test "a declaration without edges and without deps installs nothing in particular: the ask is empty, and builds as before" do
+    Given
+    commit_project
+
+    When
+    execute(command, "rspock")
+
+    Then "the gem's closure is its exports' root group only when it is asked for; its own deps are none"
+    @installs.map { |_, selection, _| selection } == [SELECTION.new(targets: ["rspock"], demand: DEMAND::NONE)]
+    @out.string == "built rspock → #{stage_of("rspock")}\n"
+  end
+
+  test "`dev build <target>` builds what the target depends_on first, in order, transitively — each as `build <dependency>`, reported (dev#796)" do
+    Given "tests → app → lib, tests naming app first; every target building here"
+    @targets = [
+      Dev::Lifecycle::TargetDeclaration.new(name: "lib", desc: "Lib", builder: BUILD_SCRIPT, exports: [:runtime]),
+      Dev::Lifecycle::TargetDeclaration.new(name: "app", desc: "App", builder: BUILD_SCRIPT, depends_on: ["lib"]),
+      Dev::Lifecycle::TargetDeclaration.new(name: "tests", desc: "Tests", builder: BUILD_SCRIPT, depends_on: ["app", "lib"], deps: [:test]),
+    ]
+
+    When
+    execute(command, "tests")
+
+    Then "lib, then app (its own edge first), then lib again under tests' second edge, then tests — the builder is the make-like rule"
+    @out.string == <<~OUT
+      built lib → #{stage_of("lib")}
+      built app → #{stage_of("app")}
+      built lib → #{stage_of("lib")}
+      built tests → #{stage_of("tests")}
+    OUT
+    (stage_of("lib") / "built.txt").file?
+    (stage_of("app") / "built.txt").file?
+    (stage_of("tests") / "built.txt").file?
+    # each build installed its own closure where it ran, before its builder
+    @installs.map { |_, selection, _| selection } == [
+      SELECTION.new(targets: ["tests"], demand: DEMAND.new(groups: [:test, :build, :project, :runtime])),
+      SELECTION.new(targets: ["app"], demand: DEMAND.new(groups: [:build, :project, :runtime])),
+      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: [:build, :project])),
+      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: [:build, :project])),
+    ]
+  end
+
+  test "a dependency placed elsewhere builds there, as `build <dependency>` by its full name; the dependent still builds here (dev#796)" do
+    Given "app depends on lib; lib's placement dispatches elsewhere, app's is native"
+    @targets = [
+      Dev::Lifecycle::TargetDeclaration.new(name: "lib", desc: "Lib", builder: BUILD_SCRIPT),
+      Dev::Lifecycle::TargetDeclaration.new(name: "app", desc: "App", builder: BUILD_SCRIPT, depends_on: ["lib"]),
+    ]
+    crossed = []
+    transport = typed_mock(Dev::Cli::Transport::ActionsRunner)
+    transport.stubs(:assert_ready!)
+    transport.stubs(:destination).returns("on linux-pool")
+    transport.stubs(:with_workspace).yields(Dev::Lifecycle::Workspace::Mounted.new(@project))
+    transport.define_singleton_method(:run) { |invocation, workspace:| crossed << invocation.words }
+    elsewhere = Dev::Cli::Dispatch::Remote.new(transport:, root: @project, ui: @ui)
+    dispatcher = typed_mock(Dev::Cli::TargetDispatcher)
+    dispatcher.stubs(:dispatch_for).with { |target, **| target.name == "lib" }.returns(elsewhere)
+    dispatcher.stubs(:dispatch_for).with { |target, **| target.name == "app" }.returns(Dev::Cli::Dispatch::Native.new)
+
+    When
+    execute(command(dispatcher:), "app")
+
+    Then "lib crossed as the verb it is and left no stage here; app installed and built here"
+    _ * @ui.print_remote_crossing
+    crossed == [["build", "lib"]]
+    !stage_of("lib").exist?
+    (stage_of("app") / "built.txt").file?
+    @installs.map { |_, selection, _| selection.targets } == [["app"]]
+    @out.string == "built app → #{stage_of("app")}\n"
+  end
+
+  test "a dependency whose builder fails ends the build before the dependent's install or builder" do
+    Given
+    @targets = [
+      Dev::Lifecycle::TargetDeclaration.new(name: "broken", desc: "Broken", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "exit 2")),
+      Dev::Lifecycle::TargetDeclaration.new(name: "app", desc: "App", builder: BUILD_SCRIPT, depends_on: ["broken"]),
+    ]
+
+    When
+    execute(command, "app")
+
+    Then
+    raises Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError
+    !stage_of("app").join("built.txt").exist?
+    @installs.map { |_, selection, _| selection.targets } == [["app"], ["broken"]]
+    @out.string == ""
+  end
+
+  test "a target named while the graph is unbound (the lock was unreadable) is refused before anything installs or builds" do
+    Given
+    unbound = Dev::Cli::TargetDemand.new(declarations: targets, closure: nil, placements: {})
+
+    When
+    execute(command(demand: unbound), "cellbound-3d-linux64-dev")
+
+    Then
+    raises Dev::Cli::TargetDemand::UnresolvedGraphError
+    @installs.empty?
+    !stage_of("cellbound-3d-linux64-dev").join("built.txt").exist?
   end
 end

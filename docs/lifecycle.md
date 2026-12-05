@@ -103,9 +103,24 @@ dispatches to where the target is placed.
 dev build [TARGET] [--runner L | --container]
 ```
 
-Runs the declaration's `builder:` script at the repo root with the target in its
+Makes the target where it is placed, in three steps. First the lock:
+what the target demands installs — the groups its closure names
+([Edges between targets](dev-yml.md#edges-between-targets): its own
+`deps:`, and along every `depends_on:` edge the dependency's `deps:` and
+`exports:`), the same install as `dev deps install --target <target>`,
+so a `dev build` on a fresh box pulls the toolchain it is about to use
+and nothing else. Then the edges: each target the declaration
+`depends_on:` is built first, in the order declared, as `dev build
+<dependency>` — so each dispatches where its own placement says, makes
+its own edges in turn, installs its own closure there, and is reported
+as a build of its own (`built lib → …` before `built app → …`); a
+dependency reached along two edges builds twice, the builder's
+incrementality being the make-like rule. Then the builder: the
+declaration's `builder:` script runs at the repo root with the target in its
 environment ([the build script's environment](dev-yml.md#the-build-scripts-environment))
-and `DEV_STAGE` naming `<store>/<target>/stage/`. A target with no
+and `DEV_STAGE` naming `<store>/<target>/stage/`. A declaration with no
+edges and no `deps:` builds as it always did: the install asks for
+nothing. A target with no
 `builder:` has the checkout as its stage: `dev build rspock` copies the
 checkout's tracked files (`git ls-files`, so nothing ignored or
 untracked — `coverage/`, `vendor/`, a nested checkout — ever reaches the
@@ -164,16 +179,23 @@ Snappy"` hands the harness three words. `dev run` exits with the
 process's status and reports nothing else of its own, so a project
 command reads the run as its verdict.
 
-`run` implies `build`, as `package` does: the builder runs first, every
-time, exactly as `dev build` runs it — the stage emptied, the
+`run` implies `build`, as `package` does: the target is made first,
+every time, exactly as `dev build` makes it — the install of what it
+demands of the lock, its `depends_on:` built, the stage emptied, the
 `builder:` script or the checkout copy — then the launcher. The builder
 owns its incrementality, so a rerun with nothing changed costs what the
-toolchain's no-op costs. `--no-build` runs the stage as it is: a
+toolchain's no-op costs. `--no-build` runs the stage as it is and
+nothing of `build` runs — no install, no dependency, no builder: a
 `dev run X --no-build -- a` after a `dev run X -- b` skips that no-op,
 and a stage built from a tree that no longer builds still runs. Under
 `--no-build` a target with no stage is refused, naming the flag and the
 `dev build` that makes one. The build and the run happen in one
 placement, so a run that leaves the machine crosses once with both.
+
+`dev test` and `dev style` are this verb when dev.yml names a target
+under them ([Checks that run a target](dev-yml.md#checks-that-run-a-target)):
+`dev test -- <arg>…` is `dev run <target> -- <arg>…`, flags included,
+listed in the Lifecycle section under the check's name.
 
 A target with no `run:` is refused by name: nothing executes its stage.
 `dev help run` lists only the targets with one, each with where it would
@@ -202,11 +224,13 @@ dev package [TARGET] [--no-build] [--runner L | --container] [--fetch]
 
 1. A target whose declaration has `packager: none` is refused by name:
    it is built, never packaged.
-2. The builder runs — the `builder:` script, or the checkout copy for a
-   target without one — unless `--no-build` was given or the store's
-   artifact is **current**: packaged from a clean tree at the commit the
-   tree is at now. A dirty tree is never current, so an uncommitted
-   change rebuilds every time.
+2. The target is made as `dev build` makes it — what it demands of the
+   lock installed, its `depends_on:` built, then the `builder:` script,
+   or the checkout copy for a target without one — unless `--no-build`
+   was given or the store's artifact is **current**: packaged from a
+   clean tree at the commit the tree is at now, in which case nothing of
+   `build` runs. A dirty tree is never current, so an uncommitted change
+   rebuilds every time.
 3. The packager writes `<target>.<ext>` beside the stage: `archive`
    zips the stage (or writes `.tar.zst`, split into parts with a
    `MANIFEST` when asked); `as-is` adopts the one file the stage holds;
@@ -1009,14 +1033,21 @@ What a target needs of the lock and of other targets is declared on it —
 `deps:`, `exports:` and `depends_on:` ([Edges between
 targets](dev-yml.md#edges-between-targets)) — and checked when `dev.yml`
 loads: a group the lock pins nothing in, an edge admitting several
-targets, a cycle, each fails at `dev help`. No verb installs or builds by
-those edges yet; the table below is what each verb needs today.
+targets, a cycle, each fails at `dev help`. The working verbs act on it:
+`build` installs the target's closure and builds its edges first, each
+where its own placement says; `run` and `package` make their target
+through `build`; `dev up --target` and `dev deps install --target`
+install the closure alone ([Installing for a
+target](dependencies.md#installing-for-a-target)). A `--no-build`, or a
+current artifact, skips the whole make. The image a target is placed in
+is part of what it demands — `dev up --target X` pulls it — but the
+build's placement, not the closure, decides where the verb runs.
 
 | Verb | Needs | When missing |
 | --- | --- | --- |
-| `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; for a target with no `builder:`, a git checkout to take the tracked files from | an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:` |
-| `run` | a target with a `run:`; the build's stage; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; makes the stage: the builder runs first, every time, unless `--no-build` trusts the stage — which then must exist, or the refusal names the flag and the `dev build` to make it; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
-| `package` | a current build; a tree every channel accepting the build takes | makes it: the builder runs when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
+| `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; the lock readable against dev.yml; for a target with no `builder:`, a git checkout to take the tracked files from | makes the rest: installs what the target's closure demands of the lock, builds each `depends_on:` first where it is placed; an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a lock unreadable at load leaves the graph unbound and the build refuses naming `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:`; a dependency's failure ends the build before the dependent's builder |
+| `run` | a target with a `run:`; the build's stage; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; makes the stage as `build` does — install, dependencies, builder — every time, unless `--no-build` trusts the stage — which then must exist, or the refusal names the flag and the `dev build` to make it; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
+| `package` | a current build; a tree every channel accepting the build takes | makes it as `build` does — install, dependencies, builder — when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
 | `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <target>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
 | `deploy <channel> --release V` | release `V` cut, carrying an archive of each accepted build; `contents: read` for the download | "`dev release V` cuts it" for a tag with no release; a build the release has no archive of is refused; a download whose digest is not `release.json`'s is removed and refused |
 | `deploy gh --release V` | the above; release `V` immutable; `contents: write` for the series tag and the latest designation | a store artifact is refused naming `dev release`; a mutable release is refused naming the repository setting; a refused ref write is the heads' error |

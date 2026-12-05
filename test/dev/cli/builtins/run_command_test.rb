@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
+require "dev/cli/builtins/build_command"
 require "dev/cli/builtins/run_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -66,6 +67,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
       echo run >> "#{@root}/seam.log"
     SH
     @out = StringIO.new
+    @makes = []
     @ui = typed_mock(Dev::Ui)
     @remote = ScriptedRemote.new(root: @project, ui: @ui)
   end
@@ -169,7 +171,20 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     )
   end
 
-  def command(dispatcher: self.dispatcher, channels: [])
+  # `build` as the role `run` makes its stage through: here the builder
+  # alone — what making installs and builds first is BuildCommand's own
+  # test's; the composition is asserted by the makes it records.
+  def build_role
+    makes = @makes
+    build = typed_mock(Dev::Cli::Builtins::BuildCommand)
+    build.define_singleton_method(:make) do |target, stage, builder, context:|
+      makes << [target, stage, builder, context]
+      builder.build(target, stage)
+    end
+    build
+  end
+
+  def command(dispatcher: self.dispatcher, channels: [], build: build_role)
     selector = Dev::Cli::TargetSelector.new(declarations: targets)
     Dev::Cli::Builtins::RunCommand.new(
       selector: selector,
@@ -177,6 +192,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
       listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
+      build:,
       channels: channels,
       out: @out,
     )
@@ -219,7 +235,25 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     (stage / "ran.txt").file?
   end
 
-  test "`--no-build` runs the stage as it is: the builder never runs, and what the stage held stays" do
+  test "`run` makes the stage through `build`: the target, its stage and its builder, in the run's context (dev#796)" do
+    Given
+    ctx = context
+
+    When
+    Dev::Cli::LifecycleExecutor.new.execute(command, args: parsed_args(command, ["cellbound-3d-linux64-dev"]), context: ctx)
+
+    Then "one make, of what `before` resolved, before the launch"
+    target = Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets)
+    @makes.length == 1
+    made_target, made_stage, made_builder, made_context = @makes.fetch(0)
+    made_target == target
+    made_stage == store.stage_dir(target)
+    made_builder.is_a?(Dev::Lifecycle::ScriptBuilder)
+    made_context.equal?(ctx)
+    seam_log == %w[build run]
+  end
+
+  test "`--no-build` runs the stage as it is: nothing of `build` runs — no make, so no install, no dependency, no builder — and what the stage held stays" do
     Given "a stage left by hand"
     stage = stage_for("cellbound-3d-linux64-dev")
     (stage / "stale.txt").write("kept")
@@ -228,6 +262,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     execute(command, "cellbound-3d-linux64-dev", "--no-build")
 
     Then
+    @makes.empty?
     seam_log == %w[run]
     (stage / "stale.txt").read == "kept"
     (stage / "ran.txt").file?
@@ -443,7 +478,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     none = Dev::Cli::Builtins::RunCommand.new(
       selector: Dev::Cli::TargetSelector.new(declarations: [gem_declaration]), dispatcher: dispatcher,
       listing: Dev::Cli::TargetListing.new(targets: [gem_declaration], dispatcher: dispatcher),
-      ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, out: @out,
+      ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, build: build_role, out: @out,
     )
 
     Expect

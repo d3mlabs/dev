@@ -16,7 +16,7 @@ One class per noun, none playing two roles.
 | Target declaration | `Lifecycle::TargetDeclaration` | One entry of `dev.yml` `targets:`: the axes it varies over (`platforms`, `configs`), a builder spec, a launcher spec, a packager spec, an environment and its edges — the lock groups it consumes (`deps`, defaulted by shape: `[build, project]` with a builder) and exports (`exports`, `[project]`), and the target names it `depends_on` — shared by the targets it declares. |
 | Target | `Lifecycle::Target` | One point of declaration × platform × config, fully qualified, with one name: what `build`, `run` and `package` act on. |
 | Target pattern | `Lifecycle::TargetPattern` | A target name with an axis left out; names the set of targets it leaves open. What a verb's positional, a `targets:` entry and a check's `target:` parse to. |
-| Closure | `Lifecycle::Closure` | The project's dependency graph resolved at load against the lock's groups and the declared targets: for a target, the groups that install before it (its declaration's `deps`, then along every `depends_on` edge the dependency's `deps` and `exports`, transitively) and the targets built before it, in dependency order. Refuses a group the lock pins nothing in (listing the lock's groups), an edge that spells no target or admits several, and a cycle. Built by the composition root beside the placements; no verb reads it yet. |
+| Closure | `Lifecycle::Closure` | The project's dependency graph resolved at load against the lock's groups and the declared targets: for a target, the groups that install before it (its declaration's `deps`, then along every `depends_on` edge the dependency's `deps` and `exports`, transitively) and the targets built before it, in dependency order. Refuses a group the lock pins nothing in (listing the lock's groups), an edge that spells no target or admits several, and a cycle. Built by the composition root beside the placements; `TargetDemand` reads it for the verbs and for `--target`. |
 | Artifact | `Lifecycle::Artifact` | What `package` makes of one build: the archive beside its `build-id.json`, in the store. A directory without the manifest is not one. |
 | Manifest | `Lifecycle::Manifest` | `build-id.json`: the stamp, the build, the sha and dirtiness, the build id, the archive's name and digest. |
 | Build id | `Lifecycle::BuildId` | `<semver>+<sha>`, with `.dirty.<instant>` or `unknown.<instant>` when the tree or git cannot vouch for it. |
@@ -194,12 +194,32 @@ mount of its own. The fan-out `deploy --release V`
 (`DeployAllCommand`) takes the same dispatch flags and runs each
 channel's deploy as a child invocation.
 
+`build` (`BuildCommand`) owns what "make a target" means, in one method
+the other verbs call: `BuildCommand#make(target, stage, builder,
+context:)` installs what the target demands of the lock, builds each
+target it `depends_on:` by running itself through the
+`LifecycleExecutor` (`build <dependency>`, so each dependency dispatches
+by its own placement and makes its own edges), then runs the builder.
+What a target demands is `Dev::Cli::TargetDemand`'s answer — the
+closure's groups and, when the target's bound placement is an image,
+that image's pin by identity — as a `Deps::Demand`, which a
+`Deps::Selection` carries beside `--group`/`--except` (`--target` is
+the operator's spelling of the same ask; the selection restates a
+target by its word, and the container's inside install resolves it
+again). The install itself is `Dev::Cli::LockInstaller`, the one step
+`dev deps install` also runs before its hygiene hooks. `run` and
+`package` hold the `build` instance and call `make` in their seams
+unless `--no-build` (or a current artifact) skips the build whole. A
+check (`CheckVerbCommand`, registered per `ProjectManifest#checks`)
+spells `run <target> [<run flags>] [-- <arg>…]` from its argv and runs
+the one `run` through the executor.
+
 `run` (`RunCommand`) dispatches by the build's placement as `build`
 does, with one more question asked of the same `TargetPlacement`:
 `executes?(build)` — the host when it is the build's platform, an image
 when `EnvironmentImage#executes?` says its OS is (never a platform the
-image merely cross-produces). Its seam is `package`'s shape: the
-builder unless `--no-build`, then the launcher, both where the dispatch
+image merely cross-produces). Its seam is `package`'s shape: the make
+unless `--no-build`, then the launcher, both where the dispatch
 landed. The verb reads its build from
 `ParsedArgs#before_terminator` and forwards `ParsedArgs#trailing` (the
 words after `--`) both to the launcher and, behind the terminator again,

@@ -282,6 +282,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     installs = []
     install_deps = install_deps_mock
     install_deps.define_singleton_method(:call) { |args:, context:| installs << [args, ENV.fetch("DEV_DATA_ROOT"), context.project] }
+    install_deps.stubs(:selection_of).returns(Dev::Deps::Selection.new(groups: [:project]))
     cold_ups = []
     service = typed_mock(Dev::Cli::Builtins::ContainerUpCommand)
     service.define_singleton_method(:cold_up) { |project:, selection:| cold_ups << [ENV.fetch("DEV_DATA_ROOT"), project, selection] }
@@ -393,6 +394,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     _ * host_service.install_rc_hook
     _ * host_service.sync_skills
     1 * install_deps.call(args: parsed_args(command, words), context: context)
+    1 * install_deps.selection_of(parsed_args(command, words)) >> selection
     1 * service.up(project: context.project, selection: selection)
 
     Where
@@ -405,8 +407,13 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
 
   private
 
+  # The install body as a role: the flags it contributes and the ask it
+  # reads off the args (the whole lock unless a test says otherwise) are
+  # what `up` consults; its own tests own the parsing.
   def install_deps_mock
-    typed_mock(Dev::Cli::Builtins::InstallDepsCommand)
+    install_deps = typed_mock(Dev::Cli::Builtins::InstallDepsCommand)
+    install_deps.stubs(:selection_of).returns(Dev::Deps::Selection::ALL)
+    install_deps
   end
 
   def capture_stdout

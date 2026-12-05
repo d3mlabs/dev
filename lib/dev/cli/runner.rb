@@ -3,6 +3,7 @@
 
 require "pathname"
 require "stringio"
+require "dev/cli/target_demand"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
@@ -39,6 +40,7 @@ require "dev/platform"
 require "dev/wsl_host"
 require "dev/wsl_runner_host"
 require "dev/cli/lifecycle_executor"
+require "dev/cli/lock_installer"
 require "dev/cli/overridden_executor"
 require "dev/cli/placement"
 require "dev/cli/placement_binder"
@@ -496,7 +498,13 @@ module Dev
         ).returns(T::Hash[String, Command])
       end
       def build_builtins(manifest, project, dependency_service, help:, complete:, bindings:, ui:, hosts:)
-        install_deps = Builtins::InstallDepsCommand.new
+        # One install of the lock for `deps install`, `up` and the working
+        # verbs, and one reading of what a target demands of it (its
+        # closure's groups, the image its build is placed in) for `--target`
+        # and the verbs alike.
+        lock_installer = LockInstaller.new
+        demand = TargetDemand.new(declarations: manifest.targets.values, closure: bindings.closure, placements: bindings.targets)
+        install_deps = Builtins::InstallDepsCommand.new(lock_installer:, demand:)
         # One store under the data root for the lifecycle verbs and `cache
         # gc` alike, so they agree on every name; a project declaring no
         # targets has none.
@@ -570,7 +578,7 @@ module Dev
         # written for a newer dev (dev#689).
         fault = manifest.lifecycle_fault
         if store
-          builtins.merge!(lifecycle_builtins(manifest, project, bindings, store:, ui:, hosts:))
+          builtins.merge!(lifecycle_builtins(manifest, project, bindings, store:, demand:, lock_installer:, ui:, hosts:))
         elsif fault
           builtins.merge!(fault.verbs.to_h { |verb| [verb, Builtins::FaultedVerbCommand.new(verb:, fault:)] })
         end
@@ -603,11 +611,15 @@ module Dev
         )
       end
 
-      # `build` and `package` over the project's targets: one selector (argv
-      # → build), one dispatcher (build → where it runs, natively or on a
-      # remote host), one store under the data root, shared by both verbs so
-      # they agree on every name. The project's `VERSION` file, when any,
-      # leads the build id. `deploy`, when the project has channels: the
+      # `build`, `run` and `package` over the project's targets: one
+      # selector (argv → build), one dispatcher (build → where it runs,
+      # natively or on a remote host), one store under the data root,
+      # shared by the verbs so they agree on every name; `run` and
+      # `package` make their stage through the one `build`, which installs
+      # the target's closure and builds its dependencies first. A check
+      # (`test:`/`style:` with `target:`) is `run <target>` under the
+      # check's name. The project's `VERSION` file, when any, leads the
+      # build id. `deploy`, when the project has channels: the
       # fan-out heading one command per channel, each selecting from the
       # same store or, under `--release`, from the same download of the
       # release's archives, dispatching by the channel's bound placement and
@@ -622,14 +634,18 @@ module Dev
       # @param project [ProjectContext]
       # @param bindings [Bindings]
       # @param store [Lifecycle::Store] the project's store, shared with `cache gc`
+      # @param demand [TargetDemand] what a target asks of the lock, and its edges
+      # @param lock_installer [LockInstaller] the install, shared with `deps install`
       # @param ui [Ui]
       # @param hosts [RemoteHosts] the project's container and the sync step to it
       # @return [Hash{String => Command}]
       sig do
-        params(manifest: ProjectManifest, project: ProjectContext, bindings: Bindings, store: Lifecycle::Store, ui: Ui, hosts: RemoteHosts)
-          .returns(T::Hash[String, Command])
+        params(
+          manifest: ProjectManifest, project: ProjectContext, bindings: Bindings, store: Lifecycle::Store,
+          demand: TargetDemand, lock_installer: LockInstaller, ui: Ui, hosts: RemoteHosts,
+        ).returns(T::Hash[String, Command])
       end
-      def lifecycle_builtins(manifest, project, bindings, store:, ui:, hosts:)
+      def lifecycle_builtins(manifest, project, bindings, store:, demand:, lock_installer:, ui:, hosts:)
         targets = manifest.targets.values
         selector = TargetSelector.new(declarations: targets)
         remotes = RemoteDispatches.new(root: project.root, ui:, out: @out, sync_for: hosts.sync_for, containers: hosts.containers)
@@ -640,12 +656,11 @@ module Dev
         # A channel bound with a fault has no publisher to show a tree to;
         # `deploy <channel>` is what refuses it.
         with_protocol = bindings.channels.values.select { |bound| bound.fault.nil? }.map(&:channel)
-        package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out)
-        verbs = T.let({
-          "build" => Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, out: @out),
-          "run" => Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out),
-          "package" => package,
-        }, T::Hash[String, Command])
+        build = Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, demand:, lock_installer:, out: @out)
+        run = Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
+        package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
+        verbs = T.let({ "build" => build, "run" => run, "package" => package }, T::Hash[String, Command])
+        manifest.checks.each { |verb, pattern| verbs[verb] = Builtins::CheckVerbCommand.new(verb:, pattern:, run:) }
         # The forge's release archive is built lazily: a project with neither
         # `release:` nor channels never asks for a Gh.
         releases = T.let(nil, T.nilable(Lifecycle::GithubReleases))

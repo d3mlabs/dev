@@ -1,0 +1,152 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/cli/execution_context"
+require "dev/cli/lock_installer"
+require "dev/deps"
+require "dev/deps/dependency"
+require "dev/deps/installer"
+require "dev/deps/local_store"
+require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
+require "dev/deps/registry"
+require "dev/deps/selection"
+require "dev/shadowenv_trust"
+require "fileutils"
+require "pathname"
+require "tmpdir"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Cli::LockInstallerTest < Minitest::Test
+  include SorbetHelper
+
+  test "install trusts the project's shadowenv for this user before any integration runs — trust is the user's, not the files'" do
+    Given "a trust collaborator and an installer both expecting, in order"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-trust-"))
+    lock(root, gem_dep)
+    order = sequence("trust before install")
+    trust = typed_mock(Dev::ShadowenvTrust)
+    installer = typed_mock(Dev::Deps::Installer)
+    # call order: the integrations spawn under the project's shadowenv, which refuses a directory this user has not yet trusted
+    trust.expects(:ensure!).with(project_root: root).once.in_sequence(order)
+    installer.expects(:install).once.in_sequence(order)
+    lock_installer = build_lock_installer(installer:, trust:)
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: Dev::NoUi.new)
+
+    Then "the sequence held"
+    true
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "install runs the installer for the detected env/host inside the selection it was handed" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
+    lock(root, gem_dep, brew_build_dep)
+    installer = typed_mock(Dev::Deps::Installer)
+    trust = typed_mock(Dev::ShadowenvTrust)
+    lock_installer = build_lock_installer(installer:, trust:)
+    selection = Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew])
+
+    When
+    lock_installer.install(project: project(root), selection:, ui: Dev::NoUi.new)
+
+    Then
+    _ * trust.ensure! >> true
+    1 * installer.install(env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection:)
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "install builds the installer over the project's lockfile, the host integration set and the Ui handed in (dev#573)" do
+    Given "a factory that records its inputs"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-wiring-"))
+    lock(root, gem_dep)
+    installer = typed_mock(Dev::Deps::Installer)
+    factory_inputs = []
+    trust = typed_mock(Dev::ShadowenvTrust)
+    lock_installer = Dev::Cli::LockInstaller.new(
+      installer_factory: ->(lockfile, integrations, ui) {
+        factory_inputs << [lockfile, integrations, ui]
+        installer
+      },
+      shadowenv_trust: trust,
+    )
+    ui = Dev::NoUi.new
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui:)
+
+    Then "the installer got the project-rooted lockfile, every installing type and the Ui the run speaks through"
+    _ * trust.ensure! >> true
+    _ * installer.install
+    lockfile, integrations, given_ui = factory_inputs.fetch(0)
+    lockfile.is_a?(Dev::Deps::Lockfile)
+    lockfile.pins.map(&:name) == ["rake"]
+    integrations.keys.sort == Dev::Deps::Registry.host_integrations(
+      project_root: root, project_name: "TestProject", store: Dev::Deps::LocalStore.new(data_root: root.to_s), ui:, pin_taps: false,
+    ).keys.sort
+    integrations.key?(:bundler)
+    integrations.key?(:brew)
+    given_ui.equal?(ui)
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a pinned-taps selection puts the brew integration in pinned mode" do
+    Given "a factory that records its integrations"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-pinned-"))
+    installer = typed_mock(Dev::Deps::Installer)
+    factory_inputs = []
+    trust = typed_mock(Dev::ShadowenvTrust)
+    lock_installer = Dev::Cli::LockInstaller.new(
+      installer_factory: ->(lockfile, integrations, ui) {
+        factory_inputs << [lockfile, integrations, ui]
+        installer
+      },
+      shadowenv_trust: trust,
+    )
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection.new(pinned_taps: true), ui: Dev::NoUi.new)
+
+    Then
+    _ * trust.ensure! >> true
+    _ * installer.install
+    _, integrations, _ = factory_inputs.fetch(0)
+    integrations.fetch(:brew).pin_taps?
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  private
+
+  def build_lock_installer(installer:, trust:)
+    Dev::Cli::LockInstaller.new(installer_factory: ->(_lockfile, _integrations, _ui) { installer }, shadowenv_trust: trust)
+  end
+
+  # Writes a real deps.lock under the project root — the lockfile is a
+  # file contract, not a boundary to fake.
+  def lock(root, *deps)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(deps))
+  end
+
+  def gem_dep
+    Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project, version: "13.0.0", hash: nil, metadata: {})
+  end
+
+  def brew_build_dep
+    Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.3", hash: nil, metadata: {})
+  end
+
+  def project(root)
+    Dev::Cli::ProjectContext.new(name: "TestProject", root:)
+  end
+end

@@ -8,6 +8,7 @@ require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/cli/runner"
+require "dev/footprint"
 require "support/fake_gh"
 require "support/recording_publisher"
 require "digest"
@@ -443,6 +444,99 @@ class RunnerTest < Minitest::Test
     e = raises SystemExit
     e.status == 3
     $stderr.string.include?("dev: run script") && $stderr.string.include?("exited 3")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "dev test with `target:` is `dev run <target>` under the check's name: listed in Lifecycle, run through the target's `run:` with the words after `--`, exiting with its status (dev#754, dev#796)" do
+    Given "a project whose tests target's run: records its args and exits as its first arg says; `test:` names it"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    data_root = root / "data"
+    ENV["DEV_DATA_ROOT"] = data_root.to_s
+    out = StringIO.new
+    old_stderr = $stderr
+    $stderr = StringIO.new
+    (root / "bin").mkpath
+    (root / "bin" / "test.sh").write(<<~SH)
+      #!/bin/sh
+      printf '%s|%s\\n' "$DEV_TARGET" "$*" > "$DEV_STAGE/ran"
+      exit "$1"
+    SH
+    (root / "bin" / "test.sh").chmod(0o755)
+    runner = build_runner(out: out, root: root, targets: {
+      "snappy-tests" => { "desc" => "The tests", "builder" => "true", "run" => "./bin/test.sh", "packager" => "none" },
+    }, commands: { "test" => { "target" => "snappy-tests" } })
+    stage = data_root / "artifacts" / "testproject" / "snappy-tests" / "stage"
+    root_usage = nil
+    ran = nil
+
+    When "usage prints; `dev test -- 0 -v` runs; `dev test -- 3` exits"
+    runner.run([])
+    root_usage = out.string.dup
+    out.truncate(0)
+    out.rewind
+    runner.run(["test", "--", "0", "-v"])
+    ran = (stage / "ran").read
+    runner.run(["test", "--", "3"])
+
+    Then "the check sits in Lifecycle naming its target; the run saw the words; the second's status is dev's"
+    root_usage.lines.any? { |line| line.strip.start_with?("test ") && line.include?("dev run snappy-tests") }
+    root_usage.index("Lifecycle:") < root_usage.index("dev run snappy-tests")
+    ran == "snappy-tests|0 -v\n"
+    out.string.include?("ran snappy-tests (./bin/test.sh)")
+    e = raises SystemExit
+    e.status == 3
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "dev build <target> builds what it depends_on first, each reported, then the target (dev#796)" do
+    Given "app depends on lib; both record their build"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    data_root = root / "data"
+    ENV["DEV_DATA_ROOT"] = data_root.to_s
+    out = StringIO.new
+    runner = build_runner(out: out, root: root, targets: {
+      "lib" => { "desc" => "The lib", "builder" => "echo lib > \"$DEV_STAGE/built\"" },
+      "app" => { "desc" => "The app", "builder" => "echo app > \"$DEV_STAGE/built\"", "depends_on" => ["lib"] },
+    })
+    artifacts = data_root / "artifacts" / "testproject"
+
+    When
+    runner.run(["build", "app"])
+
+    Then
+    (artifacts / "lib" / "stage" / "built").read == "lib\n"
+    (artifacts / "app" / "stage" / "built").read == "app\n"
+    out.string == "built lib → #{artifacts / "lib" / "stage"}\nbuilt app → #{artifacts / "app" / "stage"}\n"
+  end
+
+  test "dev deps install --target and dev up --target: listed in usage, and a word naming no target is refused by the grammar before anything installs" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    ENV["DEV_DATA_ROOT"] = (root / "data").to_s
+    out = StringIO.new
+    runner = build_runner(out: out, root: root, targets: { "snappy-tests" => { "desc" => "The tests", "run" => "true", "packager" => "none" } })
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When
+    runner.run(["help", "deps", "install"])
+    runner.run(["help", "up"])
+    runner.run(["deps", "install", "--target", "snappy-tsts"])
+
+    Then
+    e = raises SystemExit
+    e.status == 1
+    out.string.scan("--target <value>").length == 2
+    out.string.include?("install only what this target's dependency closure demands (repeatable)")
+    $stderr.string.include?("dev: ") && $stderr.string.include?("snappy-tsts")
+    !(root / ".shadowenv.d").exist?
 
     Cleanup
     $stderr = old_stderr
@@ -1587,8 +1681,12 @@ class RunnerTest < Minitest::Test
 
   # Make the root a checkout with everything in it — the dev.yml included —
   # committed: a package verb reads the tree's git state, and ships only
-  # what a clean tree produced.
+  # what a clean tree produced. The checkout ignores what dev materializes
+  # into it (Footprint, as `dev up` leaves every adopting repo): a verb's
+  # install trusts the project's shadowenv, which writes under
+  # `.shadowenv.d/`, and that must not dirty the tree.
   def commit_tree(root)
+    Dev::Footprint::Gitignore.new.apply(root)
     Open3.capture2e("git", "-C", root.to_s, "init", "-q")
     Open3.capture2e("git", "-C", root.to_s, "add", ".")
     Open3.capture2e("git", "-C", root.to_s, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
