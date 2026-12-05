@@ -138,6 +138,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  bytes (Info-ZIP writes atime into the UT extra field), and dev never
  replaces an asset in place — a wrong release is the next version.
  → .cursor/skills/learnings/release-identity-is-the-build-id/
+- [architecture/working-verb-makes-its-input] A verb acting on a stage or
+ artifact implies the verb that makes it (`run`/`package` build,
+ `release <v> <t>` packages), skipped only by `--no-build` or a stamp the
+ data answers; a verb refusing "`dev build X` first" is the exception
+ and needs its reason (`deploy`: the input may be another host's) in
+ DECISIONS. → .cursor/skills/learnings/working-verb-makes-its-input/
 
 ## toolchain
 
