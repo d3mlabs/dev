@@ -28,6 +28,10 @@ kept in the **store** at `<data root>/artifacts/<project>/<target>/`. The
 store is keyed by the project's `name:`, so one host serves every
 checkout of the project.
 
+A **check** is a target `dev test` or `dev style` is bound to through
+`target:` in `dev.yml`: a declaration with a `run:` and, as a rule, no
+`builder:` and `packager: none`. The verb is `dev run` over it.
+
 A **channel** is a destination artifacts ship to, declared under
 `commands: deploy:` or contributed by the lock. `dev deploy <channel>`
 ships artifacts from the store on the channel's **testing** track, or
@@ -1062,6 +1066,20 @@ A verb's seam — the builder, the launcher, the packager, the channel's
 protocol — runs where the target's or channel's `environment:` places
 it, under [the host rule](containers.md#the-host-rule): natively when
 this machine is the environment, otherwise on a host that is.
+
+### Where a check runs
+
+`dev test` and `dev style` have no placement of their own: a check is a
+target, and runs where that target's `environment:` places it, by
+`run`'s rules. A check declaration names no `platforms:`; the platform
+of what it exercises is named by its `depends_on:` edge
+(`depends_on: [cellbound-3d-editor-linux64]`), built first where that
+target is placed, and the check's own image is the one it names. What
+the check installs is its closure
+([Edges between targets](dev-yml.md#edges-between-targets)): a lint
+target over shell scripts pulls shellcheck and not the engine. A `test`
+or `style` with `run:` instead of `target:` is a plain command and runs
+where commands do ([Where commands run](dev-yml.md#where-commands-run)).
 
 ### Dispatch resolution
 

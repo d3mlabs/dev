@@ -35,9 +35,34 @@ commands:
         run: ./bin/db_reset.sh
 ```
 
-Every key table below carries the key's type, whether it is required, its
-default when omitted, and what it conflicts with or requires. A one-of
-value is spelled `a | b`; a nested map has its own section and table.
+## The model
+
+A project is a `dev.yml` beside a `dependencies.rb`. The manifest
+declares the dependencies and sorts them into **groups**; `dev.yml`
+declares the **targets**; a target is what relates the two. A target
+names:
+
+- `deps:` — the groups installed before it is built or run;
+- `exports:` — the groups a target that depends on it gets along with it;
+- `depends_on:` — the targets built before it, whose `exports:` it inherits;
+- `environment:` — the image, or the host, its build and run are placed in.
+
+An image is a dependency like any other: an `image` block in the
+manifest, a pin in the lock, named here by a target or a command as the
+place its body runs. How an image is built, pulled and kept is in
+[Containers](containers.md).
+
+A **command** is shell: a `commands:` entry runs a script in an
+environment and knows nothing of groups or targets. Two commands may
+instead bind to a target: `test` and `style` with `target:` are
+**checks**, and `dev test` is `dev run <target>` — the target's closure
+installed, its edges built, its `run:` executed where the target is
+placed ([Checks that run a target](#checks-that-run-a-target)).
+
+The rest of this page is the reference. Every key table carries the key's
+type, whether it is required, its default when omitted, and what it
+conflicts with or requires. A one-of value is spelled `a | b`; a nested
+map has its own section and table.
 
 ## Top-level keys
 
@@ -214,6 +239,40 @@ on it — the root group by default. The groups a target installs are its
 `deps` and `exports`: `snappy-tests` above installs `test`, `build`,
 `project` and `runtime`, and builds `snappy-editor-linux64` first. A group
 named only under `exports` installs only when reached along an edge.
+
+Where a target names a group decides what the group is to it. The three
+cases are CMake's three visibilities:
+
+| group named in | CMake | installed for this target | inherited by a target that `depends_on:` it |
+|---|---|---|---|
+| `deps:` and `exports:` | PUBLIC | yes | yes |
+| `deps:` only | PRIVATE | yes | no |
+| `exports:` only | INTERFACE | no | yes |
+
+A group needed by the targets that build on this one goes in `exports:`;
+a group only this target's own build or run needs goes in `deps:` alone.
+A library whose targets have no builder and whose ungrouped pins exist
+for what depends on them needs neither key: no builder, so `deps` is
+empty; an artifact, so `exports` is `[project]`. There is no finer
+visibility than these three: an edge carries the dependency's whole
+closure.
+
+The closure is derived, never declared. For a target `T`:
+
+```
+deps(T)    = T.deps      if declared
+           | [build, project]  if T has a builder:
+           | []
+exports(T) = T.exports   if declared | [project]
+closure(T) = deps(T) ∪ ⋃ over D in depends_on(T): closure(D) ∪ exports(D)
+```
+
+A verb acting on `T` installs the pins of `closure(T)` and the image
+`T` is placed in. `deps:` replaces the default rather than adding to it:
+a builder target wanting the project's pins plus a private group writes
+`deps: [project, extra]`; one wanting neither writes `deps: []`. A target
+without a `builder:` has no default and names what it needs, so a lint
+target inherits nothing it did not ask for.
 
 The checks at load: a group the lock pins nothing in is refused listing
 the lock's groups (`project` and `build` are admitted whether or not the
