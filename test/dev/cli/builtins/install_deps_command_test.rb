@@ -3,6 +3,10 @@
 
 require "test_helper"
 require "dev/cli/builtins/install_deps_command"
+require "dev/cli/lock_installer"
+require "dev/cli/target_demand"
+require "dev/deps/demand"
+require "dev/lifecycle"
 require "fileutils"
 require "pathname"
 require "tmpdir"
@@ -10,6 +14,9 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   include SorbetHelper
+
+  SELECTION = Dev::Deps::Selection
+  DEMAND = Dev::Deps::Demand
 
   test "traits: staleness-exempt (it IS the remediation) and stamps on success" do
     Given "the builtin"
@@ -21,47 +28,19 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     !command.hidden?
   end
 
-  test "call trusts the project's shadowenv for this user before any integration runs — trust is the user's, not the files'" do
-    Given "a command whose trust collaborator and installer are both expecting, in order"
-    root = Pathname.new(Dir.mktmpdir("install-deps-trust-"))
-    lock(root, gem_dep)
-    order = sequence("trust before install")
-    trust = typed_mock(Dev::ShadowenvTrust)
-    installer = typed_mock(Dev::Deps::Installer)
-    host_service = typed_mock(Dev::HostService)
-    # call order: the integrations spawn under the project's shadowenv, which refuses a directory this user has not yet trusted
-    trust.expects(:ensure!).with(project_root: root).once.in_sequence(order)
-    installer.expects(:install).once.in_sequence(order)
-    command = build_command(installer:, host_service:, trust:)
-
-    When "running dev deps install"
-    command.call(args: no_args, context: build_context(root))
-
-    Then "the sequence held"
-    _ * host_service.sync_skills
-    _ * host_service.sync_learnings
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "call installs for the detected env/host, then runs both hygiene hooks scoped to the project" do
-    Given "a command with every collaborator faked, over a project that locks gems"
+  test "call installs the whole lock for the project through the lock installer, then runs both hygiene hooks scoped to the project" do
+    Given "a command with every collaborator faked"
     root = Pathname.new(Dir.mktmpdir("install-deps-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
     host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service:, trust:)
+    command = build_command(lock_installer:, host_service:)
+    context = build_context(root)
 
     When "running dev deps install"
-    command.call(args: no_args, context: build_context(root))
+    command.call(args: no_args, context:)
 
-    Then "the hooks received the project in hand"
-    _ * trust.ensure! >> true
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection::ALL
-    )
+    Then "the install ran as the whole lock, and the hooks received the project in hand"
+    1 * lock_installer.install(project: context.project, selection: SELECTION::ALL, ui: context.ui)
     1 * host_service.sync_skills(project_root: root)
     1 * host_service.sync_learnings(project_root: root)
 
@@ -69,124 +48,116 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "--group #{group} narrows the install to the named group, every name read as given — `app` is a group of its own, not the root" do
-    Given "a project locking a build-group brew dep and a root-group gem"
-    root = Pathname.new(Dir.mktmpdir("install-deps-group-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
+  test "the hygiene hooks run after the install, never before it" do
+    Given "collaborators expecting in order"
+    root = Pathname.new(Dir.mktmpdir("install-deps-order-"))
+    order = sequence("install before hygiene")
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
     host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service:, trust:)
+    # call order: the skills a dependency ships exist only once it is installed
+    lock_installer.expects(:install).once.in_sequence(order)
+    host_service.expects(:sync_skills).once.in_sequence(order)
+    host_service.expects(:sync_learnings).once.in_sequence(order)
+    command = build_command(lock_installer:, host_service:)
 
-    When "running dev deps install --group #{group}"
-    command.call(args: parsed_args(command, ["--group", group]), context: build_context(root))
+    When "running dev deps install"
+    command.call(args: no_args, context: build_context(root))
 
-    Then "the installer received the narrowed selection"
-    _ * trust.ensure! >> true
+    Then "the sequence held"
+    true
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "#{words.join(" ")} is read as #{what}" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("install-deps-flags-"))
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    host_service = typed_mock(Dev::HostService)
+    command = build_command(lock_installer:, host_service:)
+    context = build_context(root)
+
+    When "running dev deps install #{words.join(" ")}"
+    command.call(args: parsed_args(command, words), context:)
+
+    Then "the installer received the selection the words parse to"
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [group.to_sym])
-    )
+    1 * lock_installer.install(project: context.project, selection:, ui: context.ui)
 
     Cleanup
     FileUtils.rm_rf(root)
 
     Where
-    group   | _
-    "build" | "the toolchain group"
-    "app"   | "an ordinary group, by its own name"
+    what                                                | words                                                  | selection
+    "the toolchain group alone"                         | ["--group", "build"]                                   | SELECTION.new(groups: [:build])
+    "an ordinary group by its own name, not the root"   | ["--group", "app"]                                     | SELECTION.new(groups: [:app])
+    "--group=value like --group value"                  | ["--group=project"]                                    | SELECTION.new(groups: [:project])
+    "both narrowings — the image bootstrap's install"   | ["--group", "build", "--integration", "brew"]          | SELECTION.new(groups: [:build], integration_types: [:brew])
+    "an exclusion"                                      | ["--except", "project"]                                | SELECTION.new(except: [:project])
+    "pinned taps, not mistaken for a group"             | ["--group", "build", "--integration", "brew", "--pinned-taps"] | SELECTION.new(groups: [:build], integration_types: [:brew], pinned_taps: true)
   end
 
-  test "--group=value is read like --group value" do
-    Given "a project locking a root-group gem"
-    root = Pathname.new(Dir.mktmpdir("install-deps-group-gems-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
+  test "--target narrows the install to what the named targets demand, each word kept for the restatement (dev#796)" do
+    Given "a project whose tests target demands the test group and the editor's image"
+    root = Pathname.new(Dir.mktmpdir("install-deps-target-"))
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
     host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service:, trust:)
+    demand = typed_mock(Dev::Cli::TargetDemand)
+    resolved = DEMAND.new(groups: [:test, :build, :project], pins: [Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")])
+    command = build_command(lock_installer:, host_service:, demand:)
+    context = build_context(root)
 
-    When "running dev deps install --group=project"
-    command.call(args: parsed_args(command, ["--group=project"]), context: build_context(root))
+    When "running dev deps install --target snappy-tests --target snappy-format"
+    command.call(args: parsed_args(command, ["--target", "snappy-tests", "--target", "snappy-format"]), context:)
 
-    Then "the root group installed"
-    _ * trust.ensure! >> true
+    Then "the demand was resolved over both words at once and the selection carries words and demand"
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(groups: [:project])
+    1 * demand.demand_for(["snappy-tests", "snappy-format"]) >> resolved
+    1 * lock_installer.install(
+      project: context.project,
+      selection: SELECTION.new(targets: ["snappy-tests", "snappy-format"], demand: resolved),
+      ui: context.ui,
     )
 
     Cleanup
     FileUtils.rm_rf(root)
   end
 
-  test "--integration keeps only the named integrations — the image bootstrap's brew-only build install" do
-    Given "a build group mixing a brew toolchain with a host-installed gh artifact"
-    root = Pathname.new(Dir.mktmpdir("install-deps-integration-"))
-    lock(root, gem_dep, brew_build_dep, gh_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
-    host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service:, trust:)
+  test "--target on a project with no targets is refused before anything installs" do
+    Given "the default demand: no declarations"
+    root = Pathname.new(Dir.mktmpdir("install-deps-target-none-"))
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    command = build_command(lock_installer:)
 
-    When "running dev deps install --group build --integration brew"
-    command.call(args: parsed_args(command, ["--group", "build", "--integration", "brew"]), context: build_context(root))
+    When
+    command.call(args: parsed_args(command, ["--target", "snappy-tests"]), context: build_context(root))
 
-    Then "the installer received both narrowings"
-    _ * trust.ensure! >> true
-    _ * host_service.sync_skills
-    _ * host_service.sync_learnings
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host,
-      selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew])
-    )
+    Then
+    raises(Dev::Cli::TargetDemand::NoTargetsError)
+    0 * lock_installer.install
 
     Cleanup
     FileUtils.rm_rf(root)
   end
 
-  test "--except drops the named groups from the install" do
-    Given "a project locking a build-group brew dep and a root-group gem"
-    root = Pathname.new(Dir.mktmpdir("install-deps-except-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
-    host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service:, trust:)
-
-    When "running dev deps install --except project"
-    command.call(args: parsed_args(command, ["--except", "project"]), context: build_context(root))
-
-    Then "the installer received the exclusion"
-    _ * trust.ensure! >> true
-    _ * host_service.sync_skills
-    _ * host_service.sync_learnings
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:project])
-    )
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "inside the container, the install excludes nothing by default (the container owns its data root, ADR-0008)" do
-    Given "an inside command over a project locking a build-group brew dep and a root-group gem"
+  test "inside the container, the install excludes nothing by default (the container owns its data root, ADR-0008) and the host hooks stay off" do
+    Given "an inside command"
     root = Pathname.new(Dir.mktmpdir("install-deps-inside-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service: typed_mock(Dev::HostService), trust:, inside_container: true)
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    host_service = typed_mock(Dev::HostService)
+    command = build_command(lock_installer:, host_service:, inside_container: true)
+    context = build_context(root)
 
     When "running dev deps install with no flags"
-    command.call(args: no_args, context: build_context(root))
+    command.call(args: no_args, context:)
 
     Then "the whole lock is installed, same as on a host — the locked Ruby included, as a brew pin from Linuxbrew"
-    _ * trust.ensure! >> true
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection::ALL
-    )
+    1 * lock_installer.install(project: context.project, selection: SELECTION::ALL, ui: context.ui)
+    0 * host_service.sync_skills
+    0 * host_service.sync_learnings
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -195,130 +166,22 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   test "inside the container, an explicit --except is honoured as given" do
     Given "an inside command"
     root = Pathname.new(Dir.mktmpdir("install-deps-inside-except-"))
-    lock(root, gem_dep, brew_build_dep)
-    installer = typed_mock(Dev::Deps::Installer)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = build_command(installer:, host_service: typed_mock(Dev::HostService), trust:, inside_container: true)
-
-    When "running dev deps install --except project"
-    command.call(args: parsed_args(command, ["--except", "project"]), context: build_context(root))
-
-    Then "the user's exclusion is the whole exclusion, and with no gems selected no Ruby is provisioned"
-    _ * trust.ensure! >> true
-    1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection: Dev::Deps::Selection.new(except: [:project])
-    )
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "inside the container, the installer gets the same integration set as a host and only the host hygiene hooks stay off" do
-    Given "an inside command whose factory records its inputs"
-    root = Pathname.new(Dir.mktmpdir("install-deps-inside-wiring-"))
-    installer = typed_mock(Dev::Deps::Installer)
-    factory_inputs = []
-    host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = Dev::Cli::Builtins::InstallDepsCommand.new(
-      installer_factory: ->(lockfile, integrations, ui) {
-        factory_inputs << [lockfile, integrations, ui]
-        installer
-      },
-      host_service: host_service,
-      shadowenv_trust: trust,
-      inside_container: true,
-    )
-
-    When "running dev deps install"
-    command.call(args: no_args, context: build_context(root))
-
-    Then "every installing type is wired inside — the container is a host with its own data root — and the host-side hooks do not run"
-    _ * trust.ensure! >> true
-    _ * installer.install
-    _, integrations, _ = factory_inputs.fetch(0)
-    integrations.keys.sort == Dev::Deps::Registry.host_integrations(
-      project_root: root, project_name: "TestProject", store: Dev::Deps::LocalStore.new(data_root: root.to_s), ui: Dev::NoUi.new,
-    ).keys.sort
-    integrations.key?(:bundler)
-    integrations.key?(:brew)
-    integrations.key?(:cmake)
-    integrations.key?(:gh)
-    0 * host_service.sync_skills
-    0 * host_service.sync_learnings
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "--pinned-taps puts the brew integration in pinned mode and is not mistaken for a group or integration" do
-    Given "a factory that records its integrations and an installer that records its narrowing"
-    root = Pathname.new(Dir.mktmpdir("install-deps-pinned-"))
-    installer = typed_mock(Dev::Deps::Installer)
-    factory_inputs = []
-    host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = Dev::Cli::Builtins::InstallDepsCommand.new(
-      installer_factory: ->(lockfile, integrations, ui) {
-        factory_inputs << [lockfile, integrations, ui]
-        installer
-      },
-      host_service: host_service,
-      shadowenv_trust: trust,
-    )
-
-    When "running dev deps install --group build --integration brew --pinned-taps"
-    command.call(args: parsed_args(command, %w[--group build --integration brew --pinned-taps]), context: build_context(root))
-
-    Then "brew pins taps; the group and integration narrowing are what was named"
-    _ * trust.ensure! >> true
-    _ * host_service.sync_skills
-    _ * host_service.sync_learnings
-    _, integrations, _ = factory_inputs.fetch(0)
-    integrations.fetch(:brew).pin_taps?
-    1 * installer.install(env: anything, host: anything, selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew], pinned_taps: true))
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "call builds the installer over the project's lockfile, the host integrations and the context's Ui (dev#573)" do
-    Given "a factory that records its inputs"
-    root = Pathname.new(Dir.mktmpdir("install-deps-wiring-"))
-    installer = typed_mock(Dev::Deps::Installer)
-    factory_inputs = []
-    host_service = typed_mock(Dev::HostService)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    command = Dev::Cli::Builtins::InstallDepsCommand.new(
-      installer_factory: ->(lockfile, integrations, ui) {
-        factory_inputs << [lockfile, integrations, ui]
-        installer
-      },
-      host_service: host_service,
-      shadowenv_trust: trust,
-    )
+    lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    command = build_command(lock_installer:, inside_container: true)
     context = build_context(root)
 
-    When "running dev deps install"
-    command.call(args: no_args, context: context)
+    When "running dev deps install --except project"
+    command.call(args: parsed_args(command, ["--except", "project"]), context:)
 
-    Then "the installer got the project-rooted lockfile, the host integration set and the Ui the run speaks through"
-    _ * trust.ensure! >> true
-    _ * installer.install
-    _ * host_service.sync_skills
-    _ * host_service.sync_learnings
-    lockfile, integrations, ui = factory_inputs.fetch(0)
-    lockfile.is_a?(Dev::Deps::Lockfile)
-    integrations.key?(:bundler)
-    integrations.key?(:brew)
-    ui.equal?(context.ui)
+    Then "the user's exclusion is the whole exclusion"
+    1 * lock_installer.install(project: context.project, selection: SELECTION.new(except: [:project]), ui: context.ui)
 
     Cleanup
     FileUtils.rm_rf(root)
   end
 
-  test "the default factory builds the real installer" do
-    Given "a command with the default factory over an empty project"
+  test "the default lock installer runs the real install over an empty project" do
+    Given "a command with the default installer over an empty project"
     # The empty project keeps the real collaborators inert: the lockfile
     # pins nothing (install dispatches nothing). Only the machine-global
     # boundary — the host service — is faked.
@@ -341,39 +204,14 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
 
   private
 
-  # The trust and host service are collaborators the command calls; their
-  # own tests own the real behaviour, so each test states their answers.
+  # The lock installer and host service are collaborators the command
+  # calls; their own tests own the real behaviour, so each test states
+  # their answers.
   def build_command(
-    installer: typed_mock(Dev::Deps::Installer), host_service: typed_mock(Dev::HostService),
-    trust: typed_mock(Dev::ShadowenvTrust), inside_container: false
+    lock_installer: typed_mock(Dev::Cli::LockInstaller), host_service: typed_mock(Dev::HostService),
+    demand: Dev::Cli::TargetDemand::NONE, inside_container: false
   )
-    Dev::Cli::Builtins::InstallDepsCommand.new(
-      installer_factory: ->(_lockfile, _integrations, _ui) { installer },
-      host_service: host_service,
-      shadowenv_trust: trust,
-      inside_container:,
-    )
-  end
-
-  # Writes a real deps.lock under the project root —
-  # the lockfile is a file contract, not a boundary to fake.
-  def lock(root, *deps)
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(deps))
-  end
-
-  def gem_dep
-    Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project,
-      version: "13.0.0", hash: nil, metadata: {})
-  end
-
-  def brew_build_dep
-    Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
-      version: "4.4.3", hash: nil, metadata: {})
-  end
-
-  def gh_build_dep
-    Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build,
-      version: "5.6.1-css-83", hash: nil, metadata: { "repo" => "satisfactorymodding/UnrealEngine" })
+    Dev::Cli::Builtins::InstallDepsCommand.new(lock_installer:, demand:, host_service:, inside_container:)
   end
 
   def build_context(project_root)

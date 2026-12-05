@@ -1,0 +1,128 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/deps/demand"
+require "dev/deps/dependency"
+require "dev/deps/package_id"
+require "dev/environment_image"
+require "dev/lifecycle"
+require "dev/cli/placement"
+require "dev/cli/target_demand"
+require "dev/cli/target_placement"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Cli::TargetDemandTest < Minitest::Test
+  DEMAND = Dev::Deps::Demand
+  ID = Dev::Deps::PackageId
+  DECLARATION = Dev::Lifecycle::TargetDeclaration
+  PLATFORM = Dev::Lifecycle::Platform
+  BUILDER = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
+  RUN = Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/test.sh")
+  NONE = Dev::Lifecycle::PackagerSpec::None.new
+  IMAGE_PIN = ID.new(integration: :image, name: "snappy-linux")
+
+  # snappy: the editor builds on linux64 in the image and on macos on the
+  # host; the tests build on the linux64 editor; format names its own group.
+  def declarations
+    [
+      DECLARATION.new(name: "snappy-editor", platforms: [PLATFORM::Linux64, PLATFORM::Macos], builder: BUILDER, launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor-linux64"], deps: [:test], launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "snappy-format", deps: [:style], launcher: RUN, packager: NONE),
+    ]
+  end
+
+  def closure(declarations)
+    Dev::Lifecycle::Closure.new(declarations:, lock_groups: [:project, :build, :test, :style])
+  end
+
+  def placements(declarations)
+    editor, tests, format = declarations
+    {
+      "snappy-editor" => Dev::Cli::TargetPlacement.new(
+        declaration: editor,
+        placements: { PLATFORM::Linux64 => image_placement, PLATFORM::Macos => Dev::Cli::Placement::Host.new },
+        host_platform: PLATFORM::Macos,
+      ),
+      "snappy-tests" => Dev::Cli::TargetPlacement.new(declaration: tests, placements: { nil => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos),
+      "snappy-format" => Dev::Cli::TargetPlacement.new(declaration: format, placements: { nil => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos),
+    }
+  end
+
+  def demand(declarations = self.declarations)
+    Dev::Cli::TargetDemand.new(declarations:, closure: closure(declarations), placements: placements(declarations))
+  end
+
+  def target(name, declarations = self.declarations)
+    Dev::Lifecycle::Target.parse(name, declarations)
+  end
+
+  test "demand_of: the closure's groups, plus the image pin when the build is placed in one — never for a host build" do
+    Expect
+    demand.demand_of(target("snappy-editor-linux64")) == DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN])
+    demand.demand_of(target("snappy-editor-macos")) == DEMAND.new(groups: [:build, :project])
+    demand.demand_of(target("snappy-tests")) == DEMAND.new(groups: [:test, :build, :project])
+    demand.demand_of(target("snappy-format")) == DEMAND.new(groups: [:style])
+  end
+
+  test "demand_for: the union over every target each word admits — a declaration's name admits all its builds" do
+    Expect
+    demand.demand_for(["snappy-editor"]) == DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN])
+    demand.demand_for(["snappy-tests", "snappy-format"]) == DEMAND.new(groups: [:test, :build, :project, :style])
+    demand.demand_for([]) == DEMAND::NONE
+  end
+
+  test "edges: the targets built first, directly" do
+    Expect
+    demand.edges(target("snappy-tests")) == [target("snappy-editor-linux64")]
+    demand.edges(target("snappy-format")) == []
+  end
+
+  test "a word naming no target is refused by the pattern grammar" do
+    When
+    demand.demand_for(["snappy-edtor"])
+
+    Then
+    raises(Dev::Lifecycle::TargetPattern::UnknownTargetError)
+  end
+
+  test "--target on a project declaring no targets is refused naming the word" do
+    Given
+    demand = Dev::Cli::TargetDemand.new(declarations: [], closure: nil, placements: {})
+
+    When
+    demand.demand_for(["snappy-tests"])
+
+    Then
+    error = raises(Dev::Cli::TargetDemand::NoTargetsError)
+    error.message.include?("--target snappy-tests: this project declares no `targets:`")
+  end
+
+  test "a target named while the graph is unbound (the lock was unreadable) is refused naming `dev deps update`" do
+    Given
+    demand = Dev::Cli::TargetDemand.new(declarations:, closure: nil, placements: {})
+
+    When
+    demand.demand_for(["snappy-tests"])
+
+    Then
+    error = raises(Dev::Cli::TargetDemand::UnresolvedGraphError)
+    error.message.include?("`dev deps update`")
+  end
+
+  private
+
+  def image_placement
+    Dev::Cli::Placement::Image.new(image: Dev::EnvironmentImage.from_pin(image_pin))
+  end
+
+  def image_pin
+    Dev::Deps::Dependency.new(
+      name: "snappy-linux", integration: :image, group: :project, version: "1", hash: "SHA256=#{"a" * 64}",
+      metadata: {
+        "from" => "ghcr.io/d3mlabs/build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
+        "registry" => "ghcr.io/d3mlabs", "apt" => [], "target_platforms" => ["linux64"],
+      },
+    )
+  end
+end

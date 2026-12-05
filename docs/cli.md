@@ -169,11 +169,12 @@ Each builtin runs in one of three scopes:
 | `dev up [--no-cache]` | Converge host tooling, install the lock, bring the build container up, run the project's `up:`. `--no-cache` provisions from an empty data root to prove the cold path works. |
 | `dev down` | Stop this checkout's containers; stop the engine if nothing else uses it. |
 | `dev deps update [<declaration>…]` | Resolve `dependencies.rb` and write `deps.lock`: every pin moves to the newest its declaration admits; with names, only those and what they need. |
-| `dev deps install [--group <name>] [--except <name>] [--integration <name>] [--pinned-taps]` | Install the lock on this machine. |
+| `dev deps install [--group <name>] [--except <name>] [--integration <name>] [--target <name>] [--pinned-taps]` | Install the lock on this machine; `--target` narrows it to what the named targets' dependency closures demand. |
 | `dev deps check` | Exit non-zero when the manifest, lock, or installed state disagree. |
 | `dev deps path ficsit <mod> <platform> \| xcode \| gh <name> \| steam <name> \| egs <name> \| wwise <name>` | Print a locked artifact's path. |
-| `dev build [<target>] [--runner <label> \| --container]` | Build one target's stage; the name may be partial or omitted when it leaves one target. |
-| `dev run [<target>] [--no-build] [--runner <label> \| --container] [-- <arg>…]` | Build, then run the target's stage through its `run:`, where the target is placed; the words after `--` go to the command; exits with its status. `--no-build` runs the stage as it is. |
+| `dev build [<target>] [--runner <label> \| --container]` | Make one target's stage: install what its dependency closure demands, build what it `depends_on:` first (each where its own placement says), then its builder; the name may be partial or omitted when it leaves one target. |
+| `dev run [<target>] [--no-build] [--runner <label> \| --container] [-- <arg>…]` | Build (as `dev build` does), then run the target's stage through its `run:`, where the target is placed; the words after `--` go to the command; exits with its status. `--no-build` runs the stage as it is. |
+| `dev test [-- <arg>…]`, `dev style [-- <arg>…]` | When dev.yml names a `target:` under the check: `dev run <target>` under the check's name, with `run`'s flags. |
 | `dev package [<target>] [--no-build] [--runner <label> \| --container] [--fetch]` | Build, then archive and stamp the artifact. `--fetch` brings a remote host's artifact into this machine's store. |
 | `dev deploy <channel> [--release <version>] [--allow-stale] [--dry-run] [--runner <label>]` | Ship the channel: one archive per target its `targets:` declares. |
 | `dev deploy --release <version> [--dry-run]` | Ship a release to every channel. |

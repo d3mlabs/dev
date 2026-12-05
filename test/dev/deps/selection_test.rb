@@ -3,7 +3,9 @@
 
 require "test_helper"
 require "dev/deps/selection"
+require "dev/deps/demand"
 require "dev/deps/dependency"
+require "dev/deps/package_id"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::SelectionTest < Minitest::Test
@@ -36,10 +38,34 @@ class Dev::Deps::SelectionTest < Minitest::Test
     "groups and integration" | [:test]  | []     | [:brew]           | [[:test, :brew]]                   | [[:test, :gh], [:app, :brew]]
   end
 
-  test "argv restates the selection as the install's flags, in the flags' order" do
+  test "targets narrow the ask to what they demand: a demanded group, an image pin by identity; a named group joins; except still wins" do
+    Given
+    image = Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")
+    demand = Dev::Deps::Demand.new(groups: [:test, :build], pins: [image])
+
+    When
+    alone = Dev::Deps::Selection.new(targets: ["snappy-tests"], demand:)
+    with_group = Dev::Deps::Selection.new(targets: ["snappy-tests"], demand:, groups: [:style])
+    excepted = Dev::Deps::Selection.new(targets: ["snappy-tests"], demand:, except: [:build])
+
+    Then
+    alone.covers?(dep("rake", group: :test))
+    alone.covers?(dep("snappy-linux", group: :project, integration: :image))
+    !alone.covers?(dep("rake", group: :project))
+    !alone.covers?(dep("rubocop", group: :style))
+    with_group.covers?(dep("rubocop", group: :style))
+    with_group.covers?(dep("rake", group: :test))
+    !excepted.covers?(dep("cmake", group: :build))
+    excepted.covers?(dep("rake", group: :test))
+    alone.narrowed?
+  end
+
+  test "argv restates the selection as the install's flags, in the flags' order; a target by its word, never its demand" do
     Expect
     Dev::Deps::Selection.new(groups: [:build, :test], except: [:app], integration_types: [:brew], pinned_taps: true).argv ==
       ["--group", "build", "--group", "test", "--except", "app", "--integration", "brew", "--pinned-taps"]
     Dev::Deps::Selection.new(except: [:app]).argv == ["--except", "app"]
+    Dev::Deps::Selection.new(targets: ["snappy-tests", "snappy-format"], demand: Dev::Deps::Demand.new(groups: [:test])).argv ==
+      ["--target", "snappy-tests", "--target", "snappy-format"]
   end
 end

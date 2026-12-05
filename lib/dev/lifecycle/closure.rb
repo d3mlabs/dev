@@ -96,6 +96,18 @@ module Dev
         ordered
       end
 
+      # The targets +target+'s declaration builds on directly: its
+      # `depends_on`, resolved, in declaration order. What a verb building
+      # +target+ builds first, each by its own edges in turn.
+      #
+      # @param target [Target] a target of one of the declarations
+      # @return [Array<Target>]
+      # @raise [ForeignTargetError]
+      sig { params(target: Target).returns(T::Array[Target]) }
+      def edges(target)
+        edges_of(target.declaration)
+      end
+
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members

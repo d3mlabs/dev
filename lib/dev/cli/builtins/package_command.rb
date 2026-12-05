@@ -5,6 +5,7 @@ require "digest"
 require "pathname"
 require "stringio"
 require "time"
+require "dev/cli/builtins/build_command"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
@@ -19,12 +20,14 @@ module Dev
       # `dev package [<target>] [--no-build]`: turn one target into its
       # artifact in the store — the archive its declaration's packager
       # makes of the stage, stamped with `build-id.json`. `package` implies
-      # `build`, make-like: the builder runs first unless the store's
-      # artifact for the target is current — packaged from a clean tree at
-      # the commit the tree is at now (Manifest::Artifact#current?) — or
-      # `--no-build` says to trust the stage as it is; a declaration with
-      # no `builder:` stages the checkout's tracked files (the identity
-      # builder). A declaration with `packager: none` is built, never
+      # `build`, make-like: the target is made first (BuildCommand#make —
+      # the install of what its closure demands, its dependencies, then
+      # its builder) unless the store's artifact for the target is current
+      # — packaged from a clean tree at the commit the tree is at now
+      # (Manifest::Artifact#current?) — or `--no-build` says to trust the
+      # stage as it is, in which case nothing of `build` runs; a
+      # declaration with no `builder:` stages the checkout's tracked files
+      # (the identity builder). A declaration with `packager: none` is built, never
       # packaged, and is refused here by name.
       #
       # The stage: `before` consumes the argv into the target, resolves the
@@ -33,7 +36,7 @@ module Dev
       # would run (`package <target> [--no-build]`, with the artifact to
       # bring back under `--fetch`) and, for a seam that runs here, the env
       # — reading the tree's state once (the same reading decides staleness
-      # and is what the stamp records); the seam is the builder when needed,
+      # and is what the stamp records); the seam is the make when needed,
       # then the packager, writing `<target>.<ext>` beside the stage;
       # `after` hashes the archive, derives the build id and stamps the
       # manifest — last, so a directory without one reads as unpackaged —
@@ -138,6 +141,7 @@ module Dev
         # @param listing [TargetListing] what the usage and completion list
         # @param ports [Lifecycle::Ports] the declarations' builders and packagers, the channels' publishers
         # @param store [Lifecycle::Store] where the artifact goes
+        # @param build [BuildCommand] what makes the stage before the packager
         # @param channels [Array<Lifecycle::Channel>] the project's channels
         #   with a protocol; the ones accepting a target are shown its tree
         # @param clock [Proc] the packaging instant (injectable for tests)
@@ -150,6 +154,7 @@ module Dev
             listing: TargetListing,
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
+            build: BuildCommand,
             channels: T::Array[Lifecycle::Channel],
             clock: T.proc.returns(Time),
             step_outputs: Lifecycle::StepOutputs,
@@ -157,7 +162,7 @@ module Dev
           ).void
         end
         def initialize(
-          selector:, dispatcher:, listing:, ports:, store:, channels: [],
+          selector:, dispatcher:, listing:, ports:, store:, build:, channels: [],
           clock: -> { Time.now }, step_outputs: Lifecycle::StepOutputs.from_env, out: $stdout
         )
           super()
@@ -166,6 +171,7 @@ module Dev
           @listing = listing
           @ports = ports
           @store = store
+          @build = build
           @channels = channels
           @clock = clock
           @step_outputs = step_outputs
@@ -226,8 +232,7 @@ module Dev
 
         sig { override.params(env: PackageEnv, context: ExecutionContext).void }
         def seam(env, context:)
-          _ = context
-          env.builder.build(env.target, env.stage) if env.build_skipped.nil?
+          @build.make(env.target, env.stage, env.builder, context:) if env.build_skipped.nil?
           env.packed = env.packager.package(env.target, env.stage, env.archive_stem, acceptance: env.acceptance)
         end
 

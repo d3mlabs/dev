@@ -83,11 +83,16 @@ commands:
 ```
 
 With `targets:` declared, the entry is a **check** and leaves the command
-tree: `dev test` is `dev run snappy-tests` — the target's `run:` is the
-body, after its builder and what it `depends_on:` have run. The name is
-read as `dev run` reads a positional, under the one-value rule: it must
-spell a declared target with a `run:`, and may leave a platform open only
-when what is left runs on this host as one target. `run:` or `commands:`
+tree: `dev test` is `dev run snappy-tests` under the check's name — the
+target's `run:` is the body, after what the target demands of the lock is
+installed, what it `depends_on:` is built and its builder has run
+([`dev run`](lifecycle.md#dev-run)). The check takes `run`'s flags
+(`--no-build`, `--runner`, `--container`) and the words after `--`, which
+reach the `run:` command as given: `dev test -- --seed 7` is `dev run
+snappy-tests -- --seed 7`, and exits with its status. The name is read as
+`dev run` reads a positional, under the one-value rule: it must spell a
+declared target with a `run:`, and may leave a platform open only when
+what is left runs on this host as one target. `run:` or `commands:`
 beside `target:` is refused: the target's `run:` is the body, and a check
 has no children. `target:` on any other command is refused, as is a
 `test` or `style` with `target:` in a project without `targets:`. A
@@ -214,9 +219,18 @@ The checks at load: a group the lock pins nothing in is refused listing
 the lock's groups (`project` and `build` are admitted whether or not the
 lock pins in them, since a builder's default names them); a `depends_on`
 name that spells no target, or that leaves an axis open, is refused the
-way `dev run` would refuse it; a cycle is refused naming its path. No
-verb installs or builds by the graph yet: declaring it is a statement
-the next verbs read, and a wrong one fails now, at `dev help`.
+way `dev run` would refuse it; a cycle is refused naming its path.
+
+What reads the graph: `dev build <target>` installs the groups the
+target's closure names (and the image its build is placed in) before
+anything else, then builds each target it `depends_on:` first, in order,
+each as `dev build <dependency>` where that dependency's own placement
+says, then runs the builder; `dev run` and `dev package`, which build
+first, go through the same make; `dev up --target <t>` and `dev deps
+install --target <t>` install the closure alone ([Installing for a
+target](dependencies.md#installing-for-a-target)). A declaration with
+neither `deps:` nor edges installs nothing in particular and builds as a
+lone target does. See [The dependency graph](lifecycle.md#the-dependency-graph).
 
 ### Target names
 

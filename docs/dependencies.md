@@ -316,17 +316,41 @@ exactly, as it always did. It is read as a pointer only when a release
 of its major sits at its commit; a `v<major>` tag at any other commit is
 a version like any tag and names no head.
 
-### `dev deps install [--group G]… [--except G]… [--integration I]… [--pinned-taps]`
+### `dev deps install [--group G]… [--except G]… [--integration I]… [--target T]… [--pinned-taps]`
 
 Installs the lock on this machine, filtered to the detected env and host.
 `--group` keeps only the named groups; `--except` drops them and wins;
 `--integration` keeps only the named lock keys (`brew`, `gh`, `bundler`,
-…). Interpreters are pins like any other, so an image bootstrap's
-`--group build --integration brew` never installs the project Ruby.
-`--pinned-taps` installs brew formulae from taps checked out at the lock's
-commits; image builds use it by default.
+…); `--target` keeps what the named targets demand ([Installing for a
+target](#installing-for-a-target)). Interpreters are pins like any
+other, so an image bootstrap's `--group build --integration brew` never
+installs the project Ruby. `--pinned-taps` installs brew formulae from
+taps checked out at the lock's commits; image builds use it by default.
 
 Finishes by refreshing agent skill links ([Agents](agents.md)).
+
+### Installing for a target
+
+`--target <t>` narrows an install to what a declared target asks of the
+lock: the groups its dependency closure names — its own `deps:`, and
+along every `depends_on:` edge the dependency's `deps:` and `exports:`
+([Edges between targets](dev-yml.md#edges-between-targets)) — and the
+image its build is placed in, whatever group that image's block put it
+in. Repeat the flag and the asks join: `dev up --target snappy-tests
+--target snappy-format` installs the union. A name is read as the verbs
+read one — `snappy-editor` admits every build of the declaration, so its
+ask is all of theirs; a name that spells no target is refused as `dev
+build` would refuse it. Named alone, `--target` installs only what the
+targets demand; with `--group` beside it, both; `--except` still wins.
+
+The same install runs inside the working verbs: `dev build X`, and `dev
+run X` and `dev package X` through it, install closure(X) where the
+build is placed before anything else runs
+([`dev build`](lifecycle.md#dev-build)), so a fresh box's first `dev
+build` pulls the toolchain it is about to use and nothing else. A
+project without `targets:` refuses the flag; a lock unreadable against
+dev.yml leaves the graph unbound and refuses it naming `dev deps
+update`.
 
 ### `dev up`
 
@@ -344,7 +368,12 @@ pins — pulls no image and starts no container; the line `dev: <image>
 left down — outside this up's selection (--except project)` says so. A
 selection that keeps the image is what the container's own `dev deps
 install` is run with: `dev up --except integration` on a Mac leaves the
-Steam depot out inside as well as outside.
+Steam depot out inside as well as outside. `dev up --target X` keeps the
+image X's build is placed in by identity, whatever its group, and is
+restated to the container as `--target X`: the container resolves the
+target against the same dev.yml and lock ([Installing for a
+target](#installing-for-a-target)). In a workflow, `d3mlabs/dev/up`
+takes the same words through `args:` (`args: --target snappy-tests`).
 
 ### `dev deps check`
 

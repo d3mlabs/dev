@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
+require "dev/cli/builtins/build_command"
 require "dev/cli/builtins/package_command"
 require "dev/cli/builtins/release_build_command"
 require "dev/cli/builtins/release_command"
@@ -191,9 +192,18 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     Dev::Cli::TargetSelector.new(declarations: targets)
   end
 
+  # `build` as the role `package` makes its stage through: the builder
+  # alone, as the release's packaging reads it.
+  def build_role
+    build = typed_mock(Dev::Cli::Builtins::BuildCommand)
+    build.define_singleton_method(:make) { |target, stage, builder, context:| builder.build(target, stage) }
+    build
+  end
+
   def package
     Dev::Cli::Builtins::PackageCommand.new(
-      selector:, dispatcher:, listing:, ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, clock: -> { NOW }, out: @out,
+      selector:, dispatcher:, listing:, ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, build: build_role,
+      clock: -> { NOW }, out: @out,
     )
   end
 

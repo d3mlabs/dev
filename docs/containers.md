@@ -159,7 +159,7 @@ pins an image.
 
 | Verb | What it does |
 |---|---|
-| `dev up` | Installs the lock on the host, then brings the containers up (below), then runs the project's `up:`. Its `--group` / `--except` / `--integration` select the containers too: an image is a pin, and one outside the selection is left down; one inside has its `dev deps install` run with the same flags ([Dependencies](dependencies.md#dev-up)). |
+| `dev up` | Installs the lock on the host, then brings the containers up (below), then runs the project's `up:`. Its `--group` / `--except` / `--integration` / `--target` select the containers too: an image is a pin, and one outside the selection is left down (`--target X` keeps the image X's build is placed in); one inside has its `dev deps install` run with the same flags ([Dependencies](dependencies.md#dev-up)). |
 | `dev down` | `container down`, then stops the engine if it is dev's and nothing else runs in it. |
 | `dev container up` | Engine up and sized. Then per image: resolve the image; if it `persist`s, create or restart its container; align the container's user with the data root's owner; install dev inside at the host's version; run `dev deps install` inside. |
 | `dev container down` | Stop this checkout's containers (`stop -t 0`) and keep them. The engine stays up. |

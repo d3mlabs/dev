@@ -145,7 +145,7 @@ module Dev
           # finds it running instead of paying for it lazily. The service
           # sees the same ask the install did: a narrowing that leaves its
           # pin out leaves it down, one that keeps it is what it installs.
-          selection = InstallDepsCommand.selection_of(args)
+          selection = @install_deps_command.selection_of(args)
           @service_dependencies.each { |service| service.up(project:, selection:) }
         end
 
@@ -195,7 +195,7 @@ module Dev
           Dev::ColdRoot.with do |root|
             puts "dev: cold run — data root #{root} (removed afterwards)"
             @install_deps_command.call(args:, context:)
-            selection = InstallDepsCommand.selection_of(args)
+            selection = @install_deps_command.selection_of(args)
             @service_dependencies.each { |service| service.cold_up(project:, selection:) }
           end
         end

@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev"
 require "dev/cli/runner"
+require "dev/footprint"
 require "dev/shared_umask"
 require "support/release_forge_gh"
 require "digest"
@@ -671,9 +672,14 @@ class LifecycleSeamsTest < Minitest::Test
 
   # Make the copied fixture a checkout with one commit and a bare origin it
   # tracks: release pushes to it, deploy records the checkout's commit.
+  # The checkout ignores what dev materializes into it (Footprint, as
+  # `dev up` leaves every adopting repo): a verb's install trusts the
+  # project's shadowenv, which writes under `.shadowenv.d/`, and a tree
+  # that dirties is one `package` and `release` read as unclean.
   #
   # @return [void]
   def init_checkout
+    Dev::Footprint::Gitignore.new.apply(@project)
     origin = @root / "origin.git"
     system("git", "init", "-q", "--bare", origin.to_s, exception: true)
     git("init", "-q", "-b", "main")

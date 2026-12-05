@@ -6,9 +6,11 @@
 #     - uses: d3mlabs/dev/up@main
 #
 # `with: args:` forwards flags to `dev up` — the install's narrowing flags
-# (`--group`, `--except`, `--integration`), for a job that must install
-# less than the lock: a library whose ungrouped declarations are its
-# consumers' runs `args: --except project` on a hosted runner. Empty by
+# (`--group`, `--except`, `--integration`, `--target`), for a job that
+# must install less than the lock: a library whose ungrouped declarations
+# are its consumers' runs `args: --except project` on a hosted runner; a
+# job about to run one target runs `args: --target snappy-tests` and
+# installs what that target's dependency closure demands. Empty by
 # default: the bare verb.
 #
 # A stock GitHub-hosted image gets Homebrew (when the image carries none)
@@ -40,7 +42,9 @@ inputs:
   args:
     description: >-
       Arguments appended to `dev up`, split on whitespace — e.g.
-      `--except project` to leave a library's exported pins uninstalled.
+      `--except project` to leave a library's exported pins uninstalled,
+      or `--target snappy-tests` (repeatable) to install what the named
+      targets' dependency closures demand.
     required: false
     default: ""
 

@@ -3,6 +3,7 @@
 
 require "pathname"
 require "stringio"
+require "dev/cli/builtins/build_command"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
@@ -24,11 +25,13 @@ module Dev
       # and is refused by name. The words after `--` go to the command
       # untouched, and the verb exits with the process's status.
       #
-      # `run` implies `build`, as `package` does: the builder runs first —
-      # it owns its incrementality, so a no-change rerun is its no-op —
-      # unless `--no-build` says to run the stage as it is, which then
-      # must exist. The builder and the launcher run in one placement, so
-      # a run that leaves the machine crosses once.
+      # `run` implies `build`, as `package` does: the target is made first
+      # (BuildCommand#make — the install of what its closure demands, its
+      # dependencies, then its builder, which owns its incrementality, so
+      # a no-change rerun is its no-op) unless `--no-build` says to run
+      # the stage as it is, which then must exist: nothing of `build`
+      # runs then, the install included. The make and the launcher run in
+      # one placement, so a run that leaves the machine crosses once.
       #
       # The stage: `before` consumes the argv into the target
       # (TargetSelector, over the words before `--`), refuses a declaration
@@ -39,7 +42,7 @@ module Dev
       # that ships it to one that can; the dispatch gets the verb's
       # invocation (`run <target> [--no-build] -- <arg>…`, fully qualified,
       # for a remote host) and the env for a seam that runs here; the seam
-      # is the builder when it runs, then the launcher, running the
+      # is the make when it runs, then the launcher, running the
       # command at the project root with the target's env contract and
       # the locked deps activated; `after` reports the run, and any
       # deprecation the builder has to tell.
@@ -77,6 +80,7 @@ module Dev
         # @param listing [TargetListing] what the usage and completion list
         # @param ports [Lifecycle::Ports] the declarations' builders and launchers
         # @param store [Lifecycle::Store] where the stage goes
+        # @param build [BuildCommand] what makes the stage before the launch
         # @param channels [Array<Lifecycle::Channel>] the project's channels
         #   with a protocol; the ones accepting a target are what the refusal
         #   of an unexecutable placement names
@@ -88,17 +92,19 @@ module Dev
             listing: TargetListing,
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
+            build: BuildCommand,
             channels: T::Array[Lifecycle::Channel],
             out: T.any(IO, StringIO),
           ).void
         end
-        def initialize(selector:, dispatcher:, listing:, ports:, store:, channels: [], out: $stdout)
+        def initialize(selector:, dispatcher:, listing:, ports:, store:, build:, channels: [], out: $stdout)
           super()
           @selector = selector
           @dispatcher = dispatcher
           @listing = listing
           @ports = ports
           @store = store
+          @build = build
           @channels = channels
           @out = out
           @note = T.let(->(target) { executability_note(target) }, TargetListing::Note)
@@ -176,8 +182,7 @@ module Dev
 
         sig { override.params(env: RunEnv, context: ExecutionContext).void }
         def seam(env, context:)
-          _ = context
-          env.builder.build(env.target, env.stage) unless env.build_skipped
+          @build.make(env.target, env.stage, env.builder, context:) unless env.build_skipped
           env.launcher.launch(env.target, env.stage, env.args)
         end
 

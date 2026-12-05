@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
+require "dev/cli/builtins/build_command"
 require "dev/cli/builtins/package_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -76,6 +77,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     commit("one")
     @tool = tool_target
     @out = StringIO.new
+    @makes = []
     @ui = typed_mock(Dev::Ui)
     @remote = ScriptedRemote.new(root: @project, ui: @ui, downloads: true)
   end
@@ -161,6 +163,20 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   # @param channels [Hash{Dev::Lifecycle::Channel => Dev::Lifecycle::Publisher}]
   #   the project's channels with the publisher each names
+  # `build` as the role `package` makes its stage through: here the
+  # builder alone — what making installs and builds first is
+  # BuildCommand's own test's; the composition is asserted by the makes
+  # it records.
+  def build_role
+    makes = @makes
+    build = typed_mock(Dev::Cli::Builtins::BuildCommand)
+    build.define_singleton_method(:make) do |target, stage, builder, context:|
+      makes << [target, stage, builder, context]
+      builder.build(target, stage)
+    end
+    build
+  end
+
   def command(now: NOW, step_outputs: Dev::Lifecycle::StepOutputs.new(path: nil), channels: {})
     dispatcher = self.dispatcher
     publishers = channels.to_h { |channel, publisher| [channel.publisher.name, publisher] }
@@ -170,6 +186,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
       listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project, publishers:),
       store: store,
+      build: build_role,
       channels: channels.keys,
       clock: -> { now },
       step_outputs: step_outputs,
@@ -302,17 +319,36 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.3+#{head}.dirty.20261104T123000Z")
   end
 
-  test "--no-build packages the stage as it is" do
+  test "`package` makes the stage through `build`: the target, its stage and its builder, in the run's context (dev#796)" do
+    Given
+    ctx = context
+
+    When
+    Dev::Cli::LifecycleExecutor.new.execute(command, args: parsed_args(command, ["cellbound-3d-linux64-dev"]), context: ctx)
+
+    Then "one make, of what `before` resolved, before the packager"
+    @makes.length == 1
+    made_target, made_stage, made_builder, made_context = @makes.fetch(0)
+    made_target == target("cellbound-3d-linux64-dev")
+    made_stage == store.stage_dir(target("cellbound-3d-linux64-dev"))
+    made_builder.is_a?(Dev::Lifecycle::ScriptBuilder)
+    made_context.equal?(ctx)
+    build_runs == 1
+  end
+
+  test "--no-build packages the stage as it is: nothing of `build` runs — no make, so no install, no dependency, no builder" do
     Given "a stage the builder left"
     execute(command, "cellbound-3d-release")
     commit("two")
     @out.truncate(0)
     @out.rewind
+    @makes.clear
 
     When
     execute(command, "cellbound-3d-release", "--no-build")
 
     Then
+    @makes.empty?
     build_runs == 1
     @out.string.lines.first == "build skipped: --no-build given\n"
     store.artifact(target("cellbound-3d-linux64-release")).manifest.state.sha == head
