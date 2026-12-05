@@ -138,6 +138,16 @@ module Dev
     # Build a venv at the given path on the keg's interpreter, pin it to the
     # keg and make pip importable in it.
     #
+    # The venv is created without pip. The venv module seeds pip by running
+    # the venv's own interpreter, which at that point is the symlink to
+    # `sys._base_executable` — on a brew Python, the opt link's binary (see
+    # pin_venv_to_keg!). The keg the lock installed need not be the linked
+    # one (brew installs a keg under the linked one with `--skip-link`, and
+    # a linked keg removed later takes the link with it), so a venv seeded
+    # that way fails on a keg brew has but does not link. Pinning the venv
+    # to the keg first and bootstrapping pip through the pinned interpreter
+    # keeps the whole build on the keg's path, link or no link.
+    #
     # @param venv [Pathname] the venv's path, an empty directory
     # @param keg [Pathname] the installed Python's prefix (brew's keg)
     # @param version [String] the version the lock pins
@@ -146,7 +156,8 @@ module Dev
     sig { params(venv: Pathname, keg: Pathname, version: String).void }
     def build_venv!(venv, keg, version)
       python = keg_python(keg, version)
-      raise VenvError, "#{python} -m venv #{venv} failed" unless Kernel.system(python.to_s, "-m", "venv", venv.to_s)
+      created = Kernel.system(python.to_s, "-m", "venv", "--without-pip", venv.to_s)
+      raise VenvError, "#{python} -m venv --without-pip #{venv} failed" unless created
 
       pin_venv_to_keg!(venv, python)
       ensure_pip!((venv / "bin" / "python").to_s)
@@ -232,9 +243,11 @@ module Dev
       Pathname(home).cleanpath == (keg / "bin").cleanpath
     end
 
-    # Guarantee pip is importable inside the venv. `python -m venv` normally seeds
-    # pip via ensurepip, but some Homebrew interpreters produce a venv without it;
-    # bootstrap it so package installs (PipIntegration) don't fail on a bare venv.
+    # Guarantee pip is importable inside the venv. A venv dev builds is
+    # created without pip (build_venv!), so this is where pip arrives: by
+    # ensurepip through the venv's interpreter once it is pinned to the keg.
+    # A venv from before dev built them (a plain directory at the project's
+    # link) may carry pip already, and is left as it is.
     #
     # @param venv_python [String] path to the venv's python
     # @raise [VenvError] if pip cannot be made available
