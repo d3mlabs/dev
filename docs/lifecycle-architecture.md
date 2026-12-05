@@ -197,10 +197,13 @@ channel's deploy as a child invocation.
 does, with one more question asked of the same `TargetPlacement`:
 `executes?(build)` — the host when it is the build's platform, an image
 when `EnvironmentImage#executes?` says its OS is (never a platform the
-image merely cross-produces). The verb reads its build from
+image merely cross-produces). Its seam is `package`'s shape: the
+builder unless `--no-build`, then the launcher, both where the dispatch
+landed. The verb reads its build from
 `ParsedArgs#before_terminator` and forwards `ParsedArgs#trailing` (the
 words after `--`) both to the launcher and, behind the terminator again,
-in the `VerbInvocation` a remote host runs.
+in the `VerbInvocation` a remote host runs, with `--no-build` kept
+before it.
 
 `release` is split on the same seam. `ReleaseCommand` is the cut — the
 git half, the draft, the publish — always native, in the checkout the

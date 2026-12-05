@@ -25,11 +25,13 @@ require "support/scripted_remote"
 require "tmpdir"
 
 # The verb end to end through the LifecycleExecutor, over a real project
-# root with a real run script and a real store in a temp data root. Every
-# target is placed on the host and the machine is declared linux64, so
-# the dispatch is native wherever the suite runs; the remote cases force
-# it with `--runner` over a scripted forge (ScriptedRemote), and the
-# executability cases place a build in an image.
+# root with a real build script and a real run script — each appending
+# one line to a seam log, which is how a test reads their order — and a
+# real store in a temp data root. Every target is placed on the host and
+# the machine is declared linux64, so the dispatch is native wherever the
+# suite runs; the remote cases force it with `--runner` over a scripted
+# forge (ScriptedRemote), and the executability cases place a build in
+# an image.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   include SorbetHelper
@@ -48,6 +50,12 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @root = Pathname(Dir.mktmpdir("run-command-"))
     @project = @root / "project"
     @project.mkpath
+    (@project / "build.sh").write(<<~SH)
+      #!/bin/sh
+      set -eu
+      echo "$DEV_TARGET ${DEV_PLATFORM:-} ${DEV_CONFIG:-}" > "$DEV_STAGE/built.txt"
+      echo build >> "#{@root}/seam.log"
+    SH
     (@project / "run.sh").write(<<~SH)
       #!/bin/sh
       set -eu
@@ -55,6 +63,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
       echo "$DEV_STAGE" >> "$DEV_STAGE/ran.txt"
       pwd >> "$DEV_STAGE/ran.txt"
       for arg; do echo "[$arg]" >> "$DEV_STAGE/ran.txt"; done
+      echo run >> "#{@root}/seam.log"
     SH
     @out = StringIO.new
     @ui = typed_mock(Dev::Ui)
@@ -69,15 +78,23 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   def client
     Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64, PLATFORM::Win64], configs: [CONFIG::Development, CONFIG::Release],
-      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "true"),
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
       launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "sh ./run.sh"),
     )
   end
 
   def failing
     Dev::Lifecycle::TargetDeclaration.new(
-      name: "opencell", desc: "Sim", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "true"),
+      name: "opencell", desc: "Sim", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
       launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "exit 7"),
+    )
+  end
+
+  # A declaration whose builder still reads the stage's old key.
+  def legacy
+    Dev::Lifecycle::TargetDeclaration.new(
+      name: "legacy", desc: "Reads DEV_INSTALL", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "test -d \"$DEV_INSTALL\""),
+      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "sh ./run.sh"),
     )
   end
 
@@ -93,7 +110,13 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: targets, data_root: (@root / "data").to_s)
   end
 
-  # The stage `dev build` would leave, made directly: `run` never builds.
+  # The seam log's lines: `build` and `run`, in the order the scripts ran.
+  def seam_log
+    (@root / "seam.log").file? ? (@root / "seam.log").readlines(chomp: true) : []
+  end
+
+  # A stage as `dev build` leaves it, made directly: what `--no-build`
+  # runs over, and what a build empties.
   def stage_for(name)
     store.stage_dir(Dev::Lifecycle::Target.parse(name, targets)).tap(&:mkpath)
   end
@@ -167,23 +190,93 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, words), context: context)
   end
 
-  test "`dev run <target>` runs the named target from its stage, at the project root, env from the target" do
-    Given "the target staged"
+  test "`dev run <target>` builds the named target into its stage, then runs it from there, at the project root, env from the target" do
+    Given "a stage a previous build left, holding a file of its own"
     stage = stage_for("cellbound-3d-linux64-dev")
+    (stage / "stale.txt").write("from a previous build")
+
+    When
+    execute(command, "cellbound-3d-linux64-dev")
+
+    Then "the builder ran first over an emptied stage, the launcher over what it left; the verb reports the run alone"
+    seam_log == %w[build run]
+    !(stage / "stale.txt").exist?
+    (stage / "built.txt").read == "cellbound-3d linux64 dev\n"
+    (stage / "ran.txt").read == "cellbound-3d linux64 dev\n#{stage}\n#{@project.realpath}\n"
+    @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+  end
+
+  test "a target never built before runs: the build makes the stage the launcher reads" do
+    Given "no stage for the target"
+    stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
+
+    When
+    execute(command, "cellbound-3d-dev")
+
+    Then
+    stage.directory?
+    seam_log == %w[build run]
+    (stage / "ran.txt").file?
+  end
+
+  test "`--no-build` runs the stage as it is: the builder never runs, and what the stage held stays" do
+    Given "a stage left by hand"
+    stage = stage_for("cellbound-3d-linux64-dev")
+    (stage / "stale.txt").write("kept")
+
+    When
+    execute(command, "cellbound-3d-linux64-dev", "--no-build")
+
+    Then
+    seam_log == %w[run]
+    (stage / "stale.txt").read == "kept"
+    (stage / "ran.txt").file?
+    @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+  end
+
+  test "`--no-build` over a target with no stage is refused naming the flag and the build to make; nothing runs" do
+    When
+    execute(command, "cellbound-3d-dev", "--no-build")
+
+    Then
+    error = raises(Dev::Cli::Builtins::RunCommand::NotBuiltError)
+    error.message == "`cellbound-3d-linux64-dev` has no stage at #{store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))}: " \
+      "`--no-build` given and nothing built it — `dev run cellbound-3d-linux64-dev` without the flag builds first, or `dev build cellbound-3d-linux64-dev`"
+    seam_log == []
+    @out.string == ""
+  end
+
+  test "a builder that fails ends the run before the launcher, with the builder's error" do
+    Given
+    (@project / "build.sh").write("exit 3\n")
 
     When
     execute(command, "cellbound-3d-linux64-dev")
 
     Then
-    (stage / "ran.txt").read == "cellbound-3d linux64 dev\n#{stage}\n#{@project.realpath}\n"
-    @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+    raises(Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError)
+    seam_log == []
+    @out.string == ""
   end
 
-  test "a name spanning both platforms resolves to the one this host executes: the linux64 target on a linux64 host" do
-    Given "the client's dev targets staged on both platforms; the host is linux64 and produces no win64"
-    stage_for("cellbound-3d-win64-dev")
-    stage_for("cellbound-3d-linux64-dev")
+  test "what the builder has to tell is reported after the run, when it ran: #{extra.inspect}" do
+    Given "the legacy target, staged already so the flag has something to run"
+    @targets = [legacy, gem_declaration]
+    stage_for("legacy")
 
+    When
+    execute(command, "legacy", *extra)
+
+    Then
+    @out.string == "ran legacy (sh ./run.sh)\n#{deprecation}"
+
+    Where
+    extra          | deprecation
+    []             | "deprecated: the builder: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — read $DEV_STAGE; the next dev release drops $DEV_INSTALL\n"
+    ["--no-build"] | ""
+  end
+
+  test "a name spanning both platforms resolves to the one this host executes: the linux64 target on a linux64 host, which produces no win64" do
     When
     execute(command, "cellbound-3d-dev")
 
@@ -213,24 +306,22 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   test "bare `dev run` in a project declaring one runnable target runs it: nothing was chosen" do
     Given
     @targets = [failing, gem_declaration]
-    stage_for("opencell")
 
     When
     execute(command)
 
-    Then "the sim ran (and exited as it does)"
+    Then "the sim was built and ran (and exited as it does)"
     error = raises(Dev::Lifecycle::ScriptLauncher::LaunchFailedError)
     error.exit_status == 7
+    seam_log == %w[build]
   end
 
   test "the words after `--` reach the command whole, in order, and the build is read from the words before it: #{words.inspect}" do
-    Given
-    stage = stage_for(expected)
-
     When
     execute(command, *words)
 
     Then
+    stage = store.stage_dir(Dev::Lifecycle::Target.parse(expected, targets))
     (stage / "ran.txt").read.lines.map(&:chomp).drop(3) == args.map { |arg| "[#{arg}]" }
     @out.string == "ran #{expected} (sh ./run.sh)\n"
 
@@ -252,21 +343,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @out.string == ""
   end
 
-  test "`run` does not build: a runnable target with no stage is refused, naming the build to make first" do
-    When
-    execute(command, "cellbound-3d-dev")
-
-    Then
-    error = raises(Dev::Cli::Builtins::RunCommand::NotBuiltError)
-    error.message == "`cellbound-3d-linux64-dev` has no stage at #{store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))}: " \
-      "`run` does not build — `dev build cellbound-3d-linux64-dev` first"
-    @out.string == ""
-  end
-
   test "the command's exit status is the verb's: a nonzero exit short-circuits the report and bubbles with the status" do
-    Given
-    stage_for("opencell")
-
     When
     execute(command, "opencell")
 
@@ -277,10 +354,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   end
 
   test "a build placed in an image that cannot execute its platform is refused, naming the placement and the channel that ships it" do
-    Given "the client's win64 build placed in the Linux image, staged, with a channel accepting it"
-    stage_for("cellbound-3d-win64-dev")
-
-    When
+    When "the client's win64 build, placed in the Linux image, with a channel accepting it"
     execute(command(dispatcher: dispatcher(placements: image_placements), channels: [staging]), "cellbound-3d-win64-dev")
 
     Then
@@ -309,19 +383,25 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     raises Dev::Cli::Builtins::RunCommand::NoExecutingHostError
   end
 
-  test "`--runner` sends the verb to the label as `run <target> -- <arg>…` over the snapshot, runs nothing here, and skips the executability question" do
+  test "`--runner` sends the verb to the label as `run <target>#{suffix} -- <arg>…` over the snapshot, builds and runs nothing here, and skips the executability question" do
     Given "the win64 build in the Linux image, a runner named"
     @remote.install_workflow
 
     When
-    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64-dev", "--runner", "win64-pool", "--", "-NullRHI")
+    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64-dev", *extra, "--runner", "win64-pool", "--", "-NullRHI")
 
-    Then "the host runs the build by its full name with the words behind the terminator; nothing ran or was reported here"
+    Then "the host runs the build by its full name, the seam's flag kept, the words behind the terminator; nothing ran or was reported here"
     1 * @ui.print_remote_crossing(destination: "on win64-pool", workspace: ScriptedRemote::WORKSPACE)
-    @remote.dispatched_verbs == "run cellbound-3d-win64-dev -- -NullRHI"
-    @remote.dispatched_inputs == { "verbs" => "run cellbound-3d-win64-dev -- -NullRHI", "runner" => "win64-pool", "fetch" => "false" }
+    @remote.dispatched_verbs == "run cellbound-3d-win64-dev#{suffix} -- -NullRHI"
+    @remote.dispatched_inputs == { "verbs" => "run cellbound-3d-win64-dev#{suffix} -- -NullRHI", "runner" => "win64-pool", "fetch" => "false" }
     @remote.sync.synced == ["win64-pool"]
+    seam_log == []
     @out.string == ""
+
+    Where
+    extra          | suffix
+    []             | ""
+    ["--no-build"] | " --no-build"
   end
 
   test "`--runner` refuses, before anything crosses, a word the workflow's text input cannot carry whole" do
@@ -337,14 +417,15 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @remote.sync.synced == []
   end
 
-  test "the verb's traits: Lifecycle section, the dispatch's flags only, the synopsis with the terminator, the runnable targets listed, completions over the fully-qualified names" do
+  test "the verb's traits: Lifecycle section, --no-build and the dispatch's flags, the synopsis with the terminator, the runnable targets listed, completions over the fully-qualified names" do
     Given
     verb = command
 
     Expect
     verb.category == Dev::Cli::Command::Category::Lifecycle
-    verb.flags == Dev::Cli::TargetSelector::FLAGS + Dev::Cli::DispatchResolver::FLAGS
+    verb.flags.map(&:name) == ["--no-build", "--runner", "--container"]
     verb.desc.lines.first.chomp == "Run a target's stage through its `run:`, where the target is placed"
+    verb.desc.lines.fetch(1).start_with?("Builds first")
     verb.synopsis == "[<target>] [-- <arg>…]"
     verb.positionals.map(&:usage) == ["[<target>]", "[<arg>…]"]
     verb.listing.heading == "Targets"

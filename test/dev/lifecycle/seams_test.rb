@@ -119,16 +119,15 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- stage → launcher ---------------------------------------------------
 
-  test "the launcher is handed the build's axes and the stage `dev build` left, runs from the repo root under the project's activation, and gets the words after `--` whole: #{words.inspect}" do
-    Given "a built app"
-    dev("build", "app-dev")
-
+  test "run builds first: the builder is handed the build's axes and an empty stage, then the launcher the same axes and the stage it filled, from the repo root under the project's activation, with the words after `--` whole: #{words.inspect}" do
     When
     dev("run", "app-dev", *words)
 
-    Then "one launcher run, the stage the builder filled, each word one word"
+    Then "one builder run then one launcher run, the stage the builder filled, each word one word; the verb reports the run alone"
+    builder_runs == ["build target=app platform=unset config=dev cwd=#{@project} stage_entries=0 outer=unset"]
     launcher_runs == ["run target=app platform=unset config=dev stage=#{stage("app-dev")} cwd=#{@project} outer=unset args=#{args}"]
     @out.string.include?("ran app-dev (sh ./bin/run.sh)\n")
+    !@out.string.include?("built app-dev")
 
     Where
     words                                      | args
@@ -137,13 +136,42 @@ class LifecycleSeamsTest < Minitest::Test
     ["--", "--fast", "two words", "a,b", ""]   | "[--fast][two words][a,b][]"
   end
 
-  test "run does not build: a target with no stage is refused naming the build to make, and the launcher never runs" do
+  test "run --no-build: the launcher runs over the stage as it is, and the builder never runs" do
+    Given "a built app, and a stray file in its stage"
+    dev("build", "app-dev")
+    (stage("app-dev") / "stray.txt").write("kept")
+
     When
-    status, stderr = refusal("run", "app-release")
+    dev("run", "app-dev", "--no-build")
+
+    Then
+    builder_runs.size == 1
+    launcher_runs.size == 1
+    (stage("app-dev") / "stray.txt").read == "kept"
+  end
+
+  test "run --no-build over a target with no stage is refused naming the flag and the build to make, and the launcher never runs" do
+    When
+    status, stderr = refusal("run", "app-release", "--no-build")
 
     Then
     status == 1
-    stderr == "dev: `app-release` has no stage at #{stage("app-release")}: `run` does not build — `dev build app-release` first\n"
+    stderr == "dev: `app-release` has no stage at #{stage("app-release")}: `--no-build` given and nothing built it — " \
+      "`dev run app-release` without the flag builds first, or `dev build app-release`\n"
+    builder_runs.empty?
+    launcher_runs.empty?
+  end
+
+  test "a builder that fails ends the run before the launcher, with the builder's status" do
+    Given "a builder told to fail the app target"
+    ENV["LIFECYCLE_SEAM_FAIL"] = "app"
+
+    When
+    status, stderr = refusal("run", "app-dev")
+
+    Then
+    status == 1
+    stderr == "dev: build script `sh ./bin/build.sh` for app-dev exited 7\n"
     launcher_runs.empty?
   end
 
@@ -157,12 +185,12 @@ class LifecycleSeamsTest < Minitest::Test
   end
 
   test "the launched process's status is the verb's: a run that exits 9 exits dev 9, the script and the status named" do
-    Given "a built app whose launcher is told to fail"
+    Given "a built app whose launcher is told to fail, run over that stage"
     dev("build", "app-dev")
     ENV["LIFECYCLE_SEAM_FAIL"] = "app"
 
     When
-    status, stderr = refusal("run", "app-dev")
+    status, stderr = refusal("run", "app-dev", "--no-build")
 
     Then
     status == 9
@@ -571,7 +599,7 @@ class LifecycleSeamsTest < Minitest::Test
     out.lines.none? { |line| line.start_with?(Dev::Ui::CROSSING_PREFIX) }
   end
 
-  test "a project command's script calling `dev build` then `dev run` composes: one placement decision each, no second dispatch, the env contract intact, the words after `--` whole, the run's status the command's" do
+  test "a project command's script calling `dev run` composes: one placement decision for the build and the run, no second dispatch, the env contract intact, the words after `--` whole, the run's status the command's" do
     Given "the real entrypoint on PATH, the test harness's guards lifted for the child"
     env = {
       "PATH" => "#{File.join(DEV_ROOT, "bin")}:#{File.dirname(RbConfig.ruby)}:#{ENV.fetch("PATH")}",
@@ -593,7 +621,6 @@ class LifecycleSeamsTest < Minitest::Test
     err.empty?
     builder_runs == ["build target=app platform=unset config=dev cwd=#{@project} stage_entries=0 outer=test"]
     launcher_runs == ["run target=app platform=unset config=dev stage=#{stage} cwd=#{@project} outer=test args=[--fast][two words]"]
-    out.include?("built app-dev → #{stage}\n")
     out.include?("app dev\n")
     out.include?("ran app-dev (sh ./bin/run.sh)\n")
 

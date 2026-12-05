@@ -409,7 +409,7 @@ class RunnerTest < Minitest::Test
     out.string.lines.none? { |line| line.strip.start_with?("rspock ") }
   end
 
-  test "dev run executes a built stage's `run:` at the project root with the env contract and the words after `--`, and exits with its status" do
+  test "dev run builds the target, then executes its `run:` at the project root with the env contract and the words after `--`, and exits with its status" do
     Given "a project whose runnable target's run: records its env and args, then exits as its first arg says"
     root = Pathname.new(Dir.mktmpdir("runner-test-"))
     (@tmp_roots ||= []).push(root)
@@ -431,15 +431,15 @@ class RunnerTest < Minitest::Test
     stage = data_root / "artifacts" / "testproject" / "site-dev" / "stage"
     ran = nil
 
-    When "the build is made, then run with words the shell would split"
-    runner.run(["build", "site-dev"])
+    When "run with words the shell would split, never built before; then run again"
     runner.run(["run", "site-dev", "--", "0", "two words", "-ExecCmds=Automation RunTests"])
     ran = (stage / "ran").read
     runner.run(["run", "site-dev", "--", "3"])
 
-    Then "the first run saw the contract and the words whole; the second's status is dev's"
+    Then "the first run built the stage and saw the contract and the words whole; the second's status is dev's"
     ran == "site|dev|#{stage}|#{root.realpath}|0 two words -ExecCmds=Automation RunTests\n"
     out.string.include?("ran site-dev (./bin/serve.sh)")
+    !out.string.include?("built site-dev")
     e = raises SystemExit
     e.status == 3
     $stderr.string.include?("dev: run script") && $stderr.string.include?("exited 3")
@@ -448,7 +448,7 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
-  test "dev run refuses a target without `run:` by name, and a runnable build `dev build` has not staged: #{target}" do
+  test "dev run refuses a target without `run:` by name, and under --no-build a runnable target nothing has staged: #{argv.inspect}" do
     Given
     root = Pathname.new(Dir.mktmpdir("runner-test-"))
     (@tmp_roots ||= []).push(root)
@@ -462,7 +462,7 @@ class RunnerTest < Minitest::Test
     })
 
     When
-    runner.run(["run", target])
+    runner.run(["run", *argv])
 
     Then
     e = raises SystemExit
@@ -473,10 +473,10 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
 
     Where
-    target   | refusal
-    "rspock" | "dev: target 'rspock' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one"
-    "site"   | "dev: `site` has no stage at"
-    "site"   | "`run` does not build — `dev build site` first"
+    argv                   | refusal
+    ["rspock"]             | "dev: target 'rspock' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one"
+    ["site", "--no-build"] | "dev: `site` has no stage at"
+    ["site", "--no-build"] | "`--no-build` given and nothing built it — `dev run site` without the flag builds first, or `dev build site`"
   end
 
   test "release is registered in Lifecycle iff the project declares one; its usage lists the release targets (dev#424)" do

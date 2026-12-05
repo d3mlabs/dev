@@ -20,8 +20,9 @@ produces.
 
 `dev build` produces a target's **stage**: the runnable, laid-out output,
 whatever the toolchain calls done — Unreal's cook → stage → package uses
-the word for the same thing. `dev run` executes the stage through the
-declaration's `run:`, where the target is placed. `dev package` turns the
+the word for the same thing. `dev run` builds, then executes the stage
+through the declaration's `run:`, where the target is placed. `dev
+package` builds, then turns the
 stage into an **artifact**: the archive plus a `build-id.json` manifest,
 kept in the **store** at `<data root>/artifacts/<project>/<target>/`. The
 store is keyed by the project's `name:`, so one host serves every
@@ -145,14 +146,15 @@ Where the script runs is decided by the target's `environment:`; see
 ## `dev run`
 
 ```
-dev run [TARGET] [--runner L | --container] [-- ARG…]
+dev run [TARGET] [--no-build] [--runner L | --container] [-- ARG…]
 ```
 
-Executes a target's stage through its declaration's `run:` command,
-where the target is placed: the editor for the fast loop, a test
-harness, a server. The command runs at the repo root with the target in
-its environment — `DEV_TARGET` (the declaration's name), `DEV_PLATFORM`,
-`DEV_CONFIG` as the target carries them, `DEV_STAGE` naming the stage `dev build` left
+Builds a target, then executes its stage through its declaration's
+`run:` command, where the target is placed: the editor for the fast
+loop, a test harness, a server. The command runs at the repo root with
+the target in its environment — `DEV_TARGET` (the declaration's name),
+`DEV_PLATFORM`, `DEV_CONFIG` as the target carries them, `DEV_STAGE`
+naming the stage the build left
 ([the build script's environment](dev-yml.md#the-build-scripts-environment))
 — under the project's activation, so the locked dependencies' binaries
 are on `PATH` whether the run is native, in the container or on a
@@ -162,12 +164,16 @@ Snappy"` hands the harness three words. `dev run` exits with the
 process's status and reports nothing else of its own, so a project
 command reads the run as its verdict.
 
-`run` does not imply `build`: it executes the stage as it stands and
-refuses a build with none, naming the `dev build` to make it. A project
-spells the loop as a command — `test: run: dev build snappy-steam && dev
-run snappy-steam -- -ExecCmds="Automation RunTests Snappy"` — and that
-command composes: each verb decides its placement once, under the
-command's environment and activation, and nothing crosses twice.
+`run` implies `build`, as `package` does: the builder runs first, every
+time, exactly as `dev build` runs it — the stage emptied, the
+`builder:` script or the checkout copy — then the launcher. The builder
+owns its incrementality, so a rerun with nothing changed costs what the
+toolchain's no-op costs. `--no-build` runs the stage as it is: a
+`dev run X --no-build -- a` after a `dev run X -- b` skips that no-op,
+and a stage built from a tree that no longer builds still runs. Under
+`--no-build` a target with no stage is refused, naming the flag and the
+`dev build` that makes one. The build and the run happen in one
+placement, so a run that leaves the machine crosses once with both.
 
 A target with no `run:` is refused by name: nothing executes its stage.
 `dev help run` lists only the targets with one, each with where it would
@@ -990,8 +996,10 @@ the last line of defence.
 
 ## The dependency graph
 
-Each verb needs what the one before it leaves, and names the missing step
-rather than performing it. Every verb first needs a `targets:` this dev
+Each verb needs what the one before it leaves. The working verbs make
+it: `run` and `package` build first, `release` packages at the tag.
+`deploy` ships what a store or a release holds, possibly another host's,
+and names the missing step rather than performing it. Every verb first needs a `targets:` this dev
 can read: one it cannot (a key from a newer release) leaves the verbs
 registered and refusing with the key named — upgrade dev (`dev up`), or
 fix the declaration — so that `dev up` itself still runs ([dev.yml is
@@ -1000,7 +1008,7 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | Verb | Needs | When missing |
 | --- | --- | --- |
 | `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; for a target with no `builder:`, a git checkout to take the tracked files from | an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:` |
-| `run` | a target with a `run:`; the build's stage, as `dev build` left it; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; a build with no stage is refused naming the `dev build` to make it — `run` never builds; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
+| `run` | a target with a `run:`; the build's stage; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; makes the stage: the builder runs first, every time, unless `--no-build` trusts the stage — which then must exist, or the refusal names the flag and the `dev build` to make it; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
 | `package` | a current build; a tree every channel accepting the build takes | makes it: the builder runs when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
 | `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <target>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
 | `deploy <channel> --release V` | release `V` cut, carrying an archive of each accepted build; `contents: read` for the download | "`dev release V` cuts it" for a tag with no release; a build the release has no archive of is refused; a download whose digest is not `release.json`'s is removed and refused |
