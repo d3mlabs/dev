@@ -335,6 +335,16 @@ lockfiles, and each Integration drives its backing tool. The Locker never
 appears inside the resolution loop: it runs once, before, sequenced by the
 lock service.
 
+A gem with a native extension is compiled by the compiler the project
+Ruby's RbConfig names, resolved on PATH — `gcc` on Linux, which Linuxbrew
+installs only as `gcc-<major>`. `BundlerIntegration` runs `bundle install`
+with `CompilerShims` on PATH: on a Linux machine with a brew prefix, a
+directory in the store (`~/.dev/shims/gcc/<keg version>`) where `gcc`,
+`g++`, `cc`, `c++` and `cpp` link to the prefix's newest GCC keg, so the
+extension links against brew's glibc as the Ruby was. Elsewhere — macOS,
+a Linux without brew, a Linuxbrew without a GCC keg — the shims add
+nothing.
+
 ### Activation
 
 Installing puts bytes on the host; *activation* puts the locked ones on
@@ -355,8 +365,9 @@ the keg's own gem dir behind it on `GEM_PATH`; `.ruby-version`) and the
 `:python` keg to `ShadowenvPython.activate!`
 (this side's venv in the store, keyed by project, side and keg —
 `ShadowenvPython.venv_key` being the one place that is decided, presence
-its proof — built on the keg and pinned to it: its interpreter links and
-pyvenv.cfg `home` name the keg, not brew's opt link; the project reaches
+its proof — built on the keg and pinned to it: created without pip, its
+interpreter links and pyvenv.cfg `home` then pointed at the keg, pip
+bootstrapped through them, so brew's opt link is read at no step; the project reaches
 it through the link `ShadowenvPython.venv_path` names, `.venv` on the host
 and `.venv-container` inside the build container — and `540_python.lisp`,
 which activates the store path). `ShadowenvPath`

@@ -84,7 +84,7 @@ class ShadowenvPythonTest < Minitest::Test
     activate!(tmpdir, keg)
 
     Then "the venv was built by the keg's interpreter at its store path with pip and the marker; .venv links at it; the lisp activates the store path"
-    File.read(log).lines.first.start_with?("-m venv #{stored}")
+    File.read(log).lines.first.start_with?("-m venv --without-pip #{stored}")
     File.read(log).lines.any? { |line| line.start_with?("-m pip --version") }
     File.executable?(File.join(stored, "bin", "python")) == true
     File.read(File.join(stored, Dev::ShadowenvPython::MARKER_FILE)) == "3.12.8"
@@ -92,6 +92,27 @@ class ShadowenvPythonTest < Minitest::Test
     lisp = File.read(File.join(tmpdir, ".shadowenv.d", "540_python.lisp"))
     lisp.include?('(provide "python" "3.12.8")')
     lisp.include?(%((env/set "VIRTUAL_ENV" "#{stored}")))
+
+    Cleanup
+    FileUtils.rm_rf(tmpdir)
+  end
+
+  test "activate! builds the venv with brew's opt link absent: the keg is reached by path from the venv's creation on" do
+    Given "a keg brew installed without linking it (`--skip-link`, or the linked keg since removed), so `<prefix>/opt/python@3.12` does not exist"
+    tmpdir = Dir.mktmpdir("shadowenv-python-test-")
+    keg = Pathname(tmpdir) / "Cellar" / "python@3.12" / "3.12.8"
+    log = write_keg_python(keg, linked: false)
+    stored = stored_venv(tmpdir, "host", "3.12.8")
+
+    When "activating"
+    activate!(tmpdir, keg)
+
+    Then "the venv was created without pip — the interpreter the venv module would have seeded it through is the dangling link — then pinned to the keg and pip bootstrapped"
+    File.read(log).lines.first == "-m venv --without-pip #{stored}\n"
+    File.readlink(File.join(stored, "bin", "python3.12")) == (keg / "bin" / "python3.12").to_s
+    File.read(File.join(stored, "pyvenv.cfg")).include?("home = #{keg / "bin"}")
+    File.read(log).lines.any? { |line| line.start_with?("-m pip --version") }
+    File.file?(stored / Dev::ShadowenvPython::MARKER_FILE)
 
     Cleanup
     FileUtils.rm_rf(tmpdir)
@@ -176,7 +197,7 @@ class ShadowenvPythonTest < Minitest::Test
     activate!(tmpdir, keg)
 
     Then "one venv was built, on the container side of the store; .venv-container links at it; the host's cfg is untouched; the lisp, in the container's own .shadowenv.d nested under .shadowenv.d-container, activates the store venv"
-    File.read(log).lines.select { |line| line.start_with?("-m venv") } == ["-m venv #{stored}\n"]
+    File.read(log).lines.select { |line| line.start_with?("-m venv") } == ["-m venv --without-pip #{stored}\n"]
     File.readlink(File.join(tmpdir, ".venv-container")) == stored.to_s
     File.read(File.join(host_venv, "pyvenv.cfg")) == "home = /opt/homebrew/opt/python@3.12/bin\nversion = 3.12.8\n"
     lisp = File.read(File.join(tmpdir, ".shadowenv.d-container", ".shadowenv.d", "540_python.lisp"))
@@ -224,7 +245,7 @@ class ShadowenvPythonTest < Minitest::Test
     activate!(tmpdir, revised_keg)
 
     Then "a venv was built under the revised keg's version and the link moved to it"
-    File.read(log).lines.first.start_with?("-m venv #{stored_venv(tmpdir, "host", "3.12.8_1")}")
+    File.read(log).lines.first.start_with?("-m venv --without-pip #{stored_venv(tmpdir, "host", "3.12.8_1")}")
     File.readlink(File.join(tmpdir, ".venv")) == stored_venv(tmpdir, "host", "3.12.8_1").to_s
     File.directory?(stored_venv(tmpdir, "host", "3.12.8"))
 
@@ -395,27 +416,32 @@ class ShadowenvPythonTest < Minitest::Test
 
   # A brew keg's bin/python3.12 stand-in under a prefix laid out like
   # brew's (`<prefix>/Cellar/<formula>/<version>`, with `<prefix>/opt/<formula>`
-  # linked to the keg unless the test linked it elsewhere first): logs every
-  # invocation; `-m venv <dir>` materializes a minimal venv laid out as
-  # Python's venv module lays one out on a brew Python — `bin/python3.12`
-  # a symlink to the opt link's interpreter, `python` and `python3` relative
-  # symlinks to it, and a pyvenv.cfg whose `home` is the opt link's bin, not
-  # the keg's. Returns the log path.
-  def write_keg_python(keg)
+  # linked to the keg when `linked`, unless the test linked it elsewhere
+  # first): logs every invocation; `-m venv [--without-pip] <dir>`
+  # materializes a minimal venv laid out as Python's venv module lays one
+  # out on a brew Python — `bin/python3.12` a symlink to the opt link's
+  # interpreter, `python` and `python3` relative symlinks to it, and a
+  # pyvenv.cfg whose `home` is the opt link's bin, not the keg's — and,
+  # unless told `--without-pip`, seeds pip by running the venv's own
+  # interpreter, which is that symlink. Returns the log path.
+  def write_keg_python(keg, linked: true)
     log = File.join(keg, "invocations.log")
     FileUtils.mkdir_p(File.join(keg, "bin"))
     opt = keg.parent.parent.parent / "opt" / keg.parent.basename
     FileUtils.mkdir_p(opt.dirname)
-    FileUtils.ln_s(keg, opt) unless opt.symlink?
+    FileUtils.ln_s(keg, opt) if linked && !opt.symlink?
     script = [
       "#!/bin/sh",
       "echo \"$@\" >> \"#{log}\"",
       "if [ \"$1\" = \"-m\" ] && [ \"$2\" = \"venv\" ]; then",
-      "  mkdir -p \"$3/bin\"",
-      "  ln -s \"#{opt / "bin" / "python3.12"}\" \"$3/bin/python3.12\"",
-      "  ln -s python3.12 \"$3/bin/python\"",
-      "  ln -s python3.12 \"$3/bin/python3\"",
-      "  printf 'home = %s\\nversion = 3.12.8\\n' \"#{opt / "bin"}\" > \"$3/pyvenv.cfg\"",
+      "  for dir in \"$@\"; do :; done",
+      "  mkdir -p \"$dir/bin\"",
+      "  ln -s \"#{opt / "bin" / "python3.12"}\" \"$dir/bin/python3.12\"",
+      "  ln -s python3.12 \"$dir/bin/python\"",
+      "  ln -s python3.12 \"$dir/bin/python3\"",
+      "  printf 'home = %s\\nversion = 3.12.8\\n' \"#{opt / "bin"}\" > \"$dir/pyvenv.cfg\"",
+      "  case \" $* \" in *' --without-pip '*) exit 0 ;; esac",
+      "  exec \"$dir/bin/python3.12\" -m ensurepip",
       "fi",
       "exit 0",
     ].join("\n")
