@@ -92,6 +92,18 @@ class Dev::EnvironmentImageTest < Minitest::Test
     !capable.produces?(Dev::Lifecycle::Platform::Macos)
   end
 
+  test "executes? is the image's own OS and nothing it cross-produces: a Linux image runs linux64 binaries only (dev#754)" do
+    Given
+    cross = Dev::EnvironmentImage.from_pin(pin(target_platforms: ["win64", "linux64"]))
+
+    Expect
+    cross.produces?(Dev::Lifecycle::Platform::Win64)
+    !cross.executes?(Dev::Lifecycle::Platform::Win64)
+    cross.executes?(Dev::Lifecycle::Platform::Linux64)
+    !cross.executes?(Dev::Lifecycle::Platform::Macos)
+    Dev::EnvironmentImage.from_pin(pin).executes?(Dev::Lifecycle::Platform::Linux64)
+  end
+
   test "the digest ignores target_platforms: a capability is not image content" do
     Expect
     Dev::EnvironmentImage.from_pin(pin(target_platforms: ["win64"])).digest == Dev::EnvironmentImage.from_pin(pin).digest

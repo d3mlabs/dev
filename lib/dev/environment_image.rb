@@ -222,6 +222,18 @@ module Dev
       @target_platforms.include?(platform)
     end
 
+    # Whether a container of this image executes a +platform+ build: only
+    # its own OS's — a Linux image cross-producing win64 runs no win64
+    # binary. What `dev run` asks of an image placement, where `produces?`
+    # is what `dev build` asks.
+    #
+    # @param platform [Lifecycle::Platform]
+    # @return [Boolean]
+    sig { params(platform: Lifecycle::Platform).returns(T::Boolean) }
+    def executes?(platform)
+      Lifecycle::Platform.for_host_os(T.must(@platform.split("/").first)) == platform
+    end
+
     # @return [String] the floor pinned by digest — what the FROM line pulls
     sig { returns(String) }
     def floor_ref

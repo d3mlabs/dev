@@ -23,6 +23,11 @@ module Dev
     # must load on both: that half is answered here, per build, when a verb
     # asks (#buildable_here?, #assert_buildable_here!) and never at load.
     #
+    # Executing a build (`dev run`) is a third question of the same
+    # placement: producing a platform and running its binaries differ for
+    # an image that cross-compiles, so #executes? asks the placement's
+    # environment what it runs rather than what it emits.
+    #
     # The value the lifecycle verbs dispatch by and `dev help build` prints
     # the environment column from, so neither re-reads the lock.
     class TargetPlacement
@@ -97,6 +102,31 @@ module Dev
         case placement
         when Placement::Host then @host_platform == platform
         when Placement::Image then true
+        else
+          # simplecov:disable — the sealed placement has no third shape;
+          # T.absurd keeps the static proof.
+          T.absurd(placement)
+          # simplecov:enable
+        end
+      end
+
+      # Whether the environment +build+ is placed in executes its binaries:
+      # always for a platform-less build; on the host, when the host is the
+      # build's platform; in an image, when the image's OS is
+      # (EnvironmentImage#executes?).
+      #
+      # @param build [Lifecycle::Build] a build of #target
+      # @return [Boolean]
+      # @raise [ForeignBuildError]
+      sig { params(build: Lifecycle::Build).returns(T::Boolean) }
+      def executes?(build)
+        platform = build.platform
+        return true if platform.nil?
+
+        placement = placement_for(build)
+        case placement
+        when Placement::Host then @host_platform == platform
+        when Placement::Image then placement.image.executes?(platform)
         else
           # simplecov:disable — the sealed placement has no third shape;
           # T.absurd keeps the static proof.

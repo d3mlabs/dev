@@ -72,6 +72,17 @@ module Dev
         target_placement(build).buildable_here?(build)
       end
 
+      # Whether the build's placement executes its binaries
+      # (TargetPlacement#executes?).
+      #
+      # @param build [Lifecycle::Build]
+      # @return [Boolean]
+      # @raise [UnboundTargetError]
+      sig { params(build: Lifecycle::Build).returns(T::Boolean) }
+      def executes?(build)
+        target_placement(build).executes?(build)
+      end
+
       # The dispatch a verb over +build+ hands its env to.
       #
       # @param build [Lifecycle::Build]

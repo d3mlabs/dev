@@ -15,6 +15,8 @@ require_relative "lifecycle/file_selection"
 require_relative "lifecycle/archive"
 require_relative "lifecycle/unpacker"
 require_relative "lifecycle/builder_spec"
+require_relative "lifecycle/launcher"
+require_relative "lifecycle/launcher_spec"
 require_relative "lifecycle/packager_spec"
 require_relative "lifecycle/target_environment"
 require_relative "lifecycle/target"
@@ -32,6 +34,7 @@ require_relative "lifecycle/script_env"
 require_relative "lifecycle/script_source"
 require_relative "lifecycle/script_builder"
 require_relative "lifecycle/checkout_builder"
+require_relative "lifecycle/script_launcher"
 require_relative "lifecycle/script_packager"
 require_relative "lifecycle/as_is_packager"
 require_relative "lifecycle/none_packager"
@@ -82,10 +85,11 @@ module Dev
   # an artifact in the Store, `deploy` ships artifacts to a channel, and
   # `release` tags and attaches archives to a GitHub release.
   #
-  # Three ports separate dev from the toolchain and the destination: a
-  # Builder makes a build's install, a Packager makes its archive, a
-  # Publisher ships the archives a deploy selected. Ports resolves a
-  # target's and a channel's declarations into them.
+  # Four ports separate dev from the toolchain, the executable and the
+  # destination: a Builder makes a build's stage, a Launcher executes it
+  # (`run`), a Packager makes its archive, a Publisher ships the archives
+  # a deploy selected. Ports resolves a target's and a channel's
+  # declarations into them.
   #
   # Deploys are recorded as GitHub Deployments (GithubDeployments); a
   # release lives on the forge (GithubReleases) and is read back for

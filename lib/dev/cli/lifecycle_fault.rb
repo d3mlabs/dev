@@ -24,8 +24,9 @@ module Dev
       # the key or value this dev could not read.
       const :refusal, ArgumentError
       # The derived verbs the declaration implies, which the Runner
-      # registers as refusing: `build` and `package` always — `targets:` is
-      # declared — and `deploy` and `release` when `commands:` declares them.
+      # registers as refusing: `build`, `run` and `package` always —
+      # `targets:` is declared — and `deploy` and `release` when `commands:`
+      # declares them.
       const :verbs, T::Array[String]
 
       # @return [String] the refusal's message

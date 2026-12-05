@@ -66,6 +66,39 @@ class Dev::Cli::TargetPlacementTest < Minitest::Test
     PLATFORM::Macos  | false
   end
 
+  test "executes?: a platform-less build always; on the host when the host is the build's platform; in an image when the image's OS is — host #{host} (dev#754)" do
+    Given "the client: win64 on the host, linux64 in the Linux image (which also cross-produces win64)"
+    placement = Dev::Cli::TargetPlacement.new(
+      target: client_target,
+      placements: { PLATFORM::Win64 => Dev::Cli::Placement::Host.new, PLATFORM::Linux64 => image_placement },
+      host_platform: host,
+    )
+    gem = Dev::Cli::TargetPlacement.new(target: gem_target, placements: { nil => Dev::Cli::Placement::Host.new }, host_platform: host)
+
+    Expect
+    placement.executes?(build("cellbound-3d-win64-dev")) == win64_on_host
+    placement.executes?(build("cellbound-3d-linux64-dev"))
+    gem.executes?(build("rspock"))
+
+    Where
+    host             | win64_on_host
+    PLATFORM::Win64  | true
+    PLATFORM::Macos  | false
+  end
+
+  test "executes? in an image differs from buildable_here?: the Linux image produces win64 and cannot run it" do
+    Given "the client's win64 build placed in the Linux image"
+    placement = Dev::Cli::TargetPlacement.new(
+      target: client_target,
+      placements: { PLATFORM::Win64 => image_placement, PLATFORM::Linux64 => image_placement },
+      host_platform: PLATFORM::Linux64,
+    )
+
+    Expect
+    placement.buildable_here?(build("cellbound-3d-win64-dev"))
+    !placement.executes?(build("cellbound-3d-win64-dev"))
+  end
+
   test "assert_buildable_here! refuses a host-placed build of another platform, naming the fix" do
     Given "the editor's macos build, asked for on the Linux box"
     editor = Dev::Lifecycle::Target.new(name: "cellbound-3d-editor", platforms: [PLATFORM::Linux64, PLATFORM::Macos])

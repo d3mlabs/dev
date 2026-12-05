@@ -35,9 +35,13 @@ class Dev::Lifecycle::VerbInvocationTest < Minitest::Test
     invocation.frozen?
   end
 
-  test "a word that cannot cross whole is refused: #{word.inspect}" do
-    When
-    Dev::Lifecycle::VerbInvocation.new(words: ["build", word])
+  test "a word that cannot cross whole as text is held, and refused only when asked to be speakable: #{word.inspect}" do
+    Given "the invocation holds the word — an argv carries it whole, so the container and a native run take it"
+    invocation = Dev::Lifecycle::VerbInvocation.new(words: ["run", "x", "--", word])
+    invocation.words.last == word
+
+    When "a transport that spells the words as text asks"
+    invocation.assert_speakable!
 
     Then
     error = raises(Dev::Lifecycle::VerbInvocation::UnspeakableWordError)
@@ -50,6 +54,17 @@ class Dev::Lifecycle::VerbInvocationTest < Minitest::Test
     "a b"
     "a\tb"
     "a\nb"
+  end
+
+  test "an invocation of bare words is speakable" do
+    Given
+    invocation = Dev::Lifecycle::VerbInvocation.new(words: ["run", "cellbound-3d-win64-dev", "--", "-NullRHI", "-log=x.txt"])
+
+    When
+    invocation.assert_speakable!
+
+    Then "nothing is raised"
+    invocation.to_s == "run cellbound-3d-win64-dev -- -NullRHI -log=x.txt"
   end
 
   test "no words is no verb" do

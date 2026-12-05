@@ -498,7 +498,7 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Then "the refusal is the parser's own, kept for the verbs; nothing of the lifecycle half parsed"
     manifest.lifecycle_fault.refusal.is_a?(error_class)
-    manifest.lifecycle_fault.verbs == ["build", "package", "deploy"]
+    manifest.lifecycle_fault.verbs == ["build", "run", "package", "deploy"]
     manifest.targets == {}
     manifest.channels == {}
     manifest.commands == {}
@@ -650,7 +650,7 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Then
     manifest.lifecycle_fault.refusal.is_a?(error_class)
-    manifest.lifecycle_fault.verbs == ["build", "package", "release"]
+    manifest.lifecycle_fault.verbs == ["build", "run", "package", "release"]
     manifest.release.nil?
     manifest.commands == {}
 
@@ -737,12 +737,13 @@ class ProjectManifestLoaderTest < Minitest::Test
     "a platform left out"       | "{ win64: cellbound-3d-linux }"         | Dev::Lifecycle::Target::EnvironmentPlatformsError
   end
 
-  test "#load leaves targets empty when the key is absent, and a project build: command is then a plain command" do
+  test "#load leaves targets empty when the key is absent, and project build:, run: and package: commands are then plain commands" do
     Given
     tmp = write_dev_yml(<<~YAML)
       name: snappy
       commands:
         build: { run: ./bin/build.sh }
+        run: { run: ./bin/run.sh }
         package: { run: ./bin/package.sh }
     YAML
 
@@ -751,20 +752,21 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Then
     manifest.targets == {}
-    manifest.commands.keys == ["build", "package"]
+    manifest.commands.keys == ["build", "run", "package"]
 
     Cleanup
     tmp.close!
   end
 
-  test "#load refuses commands: build: or package: beside targets:, since the verbs are derived (dev#192)" do
-    Given "a dev.yml half-migrated: targets declared, the old build and package commands kept"
+  test "#load refuses commands: build:, run: or package: beside targets:, since the verbs are derived (dev#192, dev#754)" do
+    Given "a dev.yml half-migrated: targets declared, the old build, run and package commands kept"
     tmp = write_dev_yml(<<~YAML)
       name: cellbound-3d
       targets:
         cellbound-3d: { platforms: [win64], configs: [dev] }
       commands:
         build: { run: ./bin/build }
+        run: { run: ./bin/run }
         package: { run: ./bin/package }
         test: { run: ./bin/test }
     YAML
@@ -772,11 +774,11 @@ class ProjectManifestLoaderTest < Minitest::Test
     When
     build_loader.load(Pathname.new(tmp.path))
 
-    Then "one message naming both keys and what to declare instead"
+    Then "one message naming every key and what to declare instead"
     error = raises(Dev::Cli::ProjectManifestLoader::DerivedCommandDeclaredError)
-    error.message.include?("`commands: build:` and `commands: package:`")
-    error.message.include?("build and package are derived from `targets:`")
-    error.message.include?("a target's builder")
+    error.message.include?("`commands: build:`, `commands: run:` and `commands: package:`")
+    error.message.include?("build, run and package are derived from `targets:`")
+    error.message.include?("declare what it ran on the target (`builder:`, `run:`, `packager:`)")
 
     Cleanup
     tmp.close!
@@ -886,9 +888,9 @@ class ProjectManifestLoaderTest < Minitest::Test
     When
     manifest = build_loader.load(Pathname.new(tmp.path))
 
-    Then "the refusal is the parser's own; `build` and `package` are the verbs it implies"
+    Then "the refusal is the parser's own; `build`, `run` and `package` are the verbs it implies"
     manifest.lifecycle_fault.refusal.is_a?(error_class)
-    manifest.lifecycle_fault.verbs == ["build", "package"]
+    manifest.lifecycle_fault.verbs == ["build", "run", "package"]
     manifest.targets == {}
 
     Cleanup
@@ -938,7 +940,7 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Then "the fault names the key and the verbs the declaration implies; `deploy` and `release` left the command tree as they would have"
     manifest.lifecycle_fault.message == "target 'dev-core': archive takes format, split, vendor, files, not level"
-    manifest.lifecycle_fault.verbs == ["build", "package", "deploy", "release"]
+    manifest.lifecycle_fault.verbs == ["build", "run", "package", "deploy", "release"]
     manifest.targets == {}
     manifest.channels == {}
     manifest.release.nil?

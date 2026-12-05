@@ -249,6 +249,11 @@ module Dev
           # Exit 2: the getopt/cobra convention for a malformed command line.
           Cli::UsagePrinter.new.print_usage_error(error, out: $stderr)
           Kernel.exit(2)
+        when Lifecycle::ScriptLauncher::LaunchFailedError
+          # `dev run` is the process it ran: its status is the verdict a
+          # caller (`test: run: dev build X && dev run X`) reads.
+          $stderr.puts "dev: #{error}"
+          Kernel.exit(error.exit_status)
         when ArgumentError, RuntimeError, RunnerRegistry::QueryError, RunnerRegistry::AmendError, RunnerSetup::Error
           # The last three are GitHub's (or gh's) answer at the runner
           # boundary, reported in GitHub's words rather than as a dev bug.
@@ -625,6 +630,7 @@ module Dev
         package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out)
         verbs = T.let({
           "build" => Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, out: @out),
+          "run" => Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out),
           "package" => package,
         }, T::Hash[String, Command])
         # The forge's release archive is built lazily: a project with neither

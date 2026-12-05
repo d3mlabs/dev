@@ -145,6 +145,36 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     targets["rspock"].packager == Dev::Lifecycle::PackagerSpec::Archive.new
   end
 
+  test "run: takes a command line and no run: declares none: the target is runnable iff it has one (dev#754)" do
+    Given
+    raw = YAML.safe_load(<<~YAML)
+      snappy-steam:
+        platforms: [win64]
+        builder: ./bin/build.sh
+        run: ./bin/editor.sh -game
+      rspock: {}
+    YAML
+
+    When
+    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+
+    Then
+    targets["snappy-steam"].launcher == Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game")
+    targets["snappy-steam"].runnable?
+    targets["rspock"].launcher.nil?
+    !targets["rspock"].runnable?
+  end
+
+  test "run: as a mapping is refused: dev has no built-in launcher to name" do
+    When
+    Dev::Cli::TargetParser.new.parse("cellbound-3d", { "run" => { "unreal" => { "map" => "Lobby" } } })
+
+    Then
+    error = raises(Dev::Cli::TargetParser::InvalidRunError)
+    error.message.include?("target 'cellbound-3d': `run:` as a mapping names a built-in launcher, and dev has none")
+    error.message.include?("`run: ./bin/editor.sh`")
+  end
+
   test "a packager: string that is not a built-in's name is a script: #{raw.inspect}" do
     Expect
     Dev::Cli::TargetParser.new.parse("combatmode", { "packager" => raw }).packager ==
@@ -241,6 +271,11 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     "builder"  | true    | Dev::Cli::TargetParser::InvalidBuilderError
     "builder"  | ["sh"]  | Dev::Cli::TargetParser::InvalidBuilderError
     "builder"  | nil     | Dev::Cli::TargetParser::InvalidBuilderError
+    "run"      | ""      | Dev::Cli::TargetParser::InvalidRunError
+    "run"      | "  "    | Dev::Cli::TargetParser::InvalidRunError
+    "run"      | true    | Dev::Cli::TargetParser::InvalidRunError
+    "run"      | ["sh"]  | Dev::Cli::TargetParser::InvalidRunError
+    "run"      | nil     | Dev::Cli::TargetParser::InvalidRunError
     "packager" | "   "   | Dev::Cli::TargetParser::InvalidPackagerError
     "packager" | ""      | Dev::Cli::TargetParser::InvalidPackagerError
   end

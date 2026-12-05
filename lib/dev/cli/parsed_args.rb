@@ -9,8 +9,10 @@ module Dev
     # A command's argv after parsing against its flag vocabulary
     # (FlagVocabulary#parse): the switches present, each value flag's
     # values in argv order, the positionals with the `--` terminator
-    # consumed — and the words as typed, for the shapes that forward their
-    # argv to another process or command. Immutable; equal by value.
+    # consumed (the words after it kept apart as the trailing words too,
+    # for a verb that hands them on to a process) — and the words as
+    # typed, for the shapes that forward their argv to another process or
+    # command. Immutable; equal by value.
     class ParsedArgs
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -21,24 +23,49 @@ module Dev
       sig { returns(T::Array[String]) }
       attr_reader :positionals
 
+      sig { returns(T::Array[String]) }
+      attr_reader :trailing
+
       # @param words [Array<String>] the argv as typed, after the command path
-      # @param positionals [Array<String>] the non-flag tokens
+      # @param positionals [Array<String>] the non-flag tokens, the trailing words last
       # @param switches [Array<String>] the valueless flags present, by name
       # @param values [Hash{String => Array<String>}] each value flag's
       #   values, in argv order
+      # @param trailing [Array<String>] the words after the `--` terminator;
+      #   empty when there is none
       sig do
         params(
           words: T::Array[String],
           positionals: T::Array[String],
           switches: T::Array[String],
           values: T::Hash[String, T::Array[String]],
+          trailing: T::Array[String],
         ).void
       end
-      def initialize(words: [], positionals: [], switches: [], values: {})
+      def initialize(words: [], positionals: [], switches: [], values: {}, trailing: [])
         @words = T.let(words.freeze, T::Array[String])
         @positionals = T.let(positionals.freeze, T::Array[String])
         @switches = T.let(switches.freeze, T::Array[String])
         @values = T.let(values.freeze, T::Hash[String, T::Array[String]])
+        @trailing = T.let(trailing.freeze, T::Array[String])
+      end
+
+      # This argv without its trailing words: what a verb that forwards
+      # them (`dev run <build> -- <arg>…`) hands to the parts reading
+      # positionals, so `dev run -- -NullRHI` selects a build from nothing
+      # rather than from `-NullRHI`.
+      #
+      # @return [ParsedArgs]
+      sig { returns(ParsedArgs) }
+      def before_terminator
+        return self if @trailing.empty?
+
+        ParsedArgs.new(
+          words: @words,
+          positionals: T.must(@positionals[0...(@positionals.size - @trailing.size)]),
+          switches: @switches,
+          values: @values,
+        )
       end
 
       # Whether the flag was given, as a switch or with a value.
@@ -97,9 +124,11 @@ module Dev
       protected
 
       # @return [Array] the value this object is equal by
-      sig { returns([T::Array[String], T::Array[String], T::Array[String], T::Hash[String, T::Array[String]]]) }
+      sig do
+        returns([T::Array[String], T::Array[String], T::Array[String], T::Hash[String, T::Array[String]], T::Array[String]])
+      end
       def state
-        [@words, @positionals, @switches, @values]
+        [@words, @positionals, @switches, @values, @trailing]
       end
     end
   end

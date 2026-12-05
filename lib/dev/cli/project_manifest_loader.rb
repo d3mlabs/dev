@@ -115,7 +115,7 @@ module Dev
       class ReleaseWithoutTargetsError < RuntimeError; end
 
       # The verbs `targets:` derives; a project may not declare them.
-      DERIVED_COMMANDS = T.let(["build", "package"].freeze, T::Array[String])
+      DERIVED_COMMANDS = T.let(["build", "run", "package"].freeze, T::Array[String])
 
       # The key `runs_on:` became: the command parser's key, named here for
       # the migration messages.
@@ -172,7 +172,7 @@ module Dev
       # @raise [RetiredKeysError] when dev.yml carries `build.container`, a
       #   command's `container:` flag or a command's `runs_on:`
       # @raise [DerivedCommandDeclaredError] when `targets:` is declared
-      #   beside `commands: build:` or `commands: package:`
+      #   beside `commands: build:`, `commands: run:` or `commands: package:`
       # @raise [BuildNamedCommandError] when `targets:` is declared and a
       #   command is named like one of its builds
       # @raise [ChannelWithoutTargetsError] when a `deploy` child declares
@@ -245,8 +245,8 @@ module Dev
         )
       end
 
-      # The verbs a declared `targets:` implies, readable or not: `build`
-      # and `package` from the key itself, `deploy` and `release` from the
+      # The verbs a declared `targets:` implies, readable or not: `build`,
+      # `run` and `package` from the key itself, `deploy` and `release` from the
       # `commands:` entries that would have been lifted out as channels and
       # the release declaration.
       #
@@ -301,10 +301,10 @@ module Dev
             "a release packages builds, so declare the targets they come from"
       end
 
-      # With targets declared, `build` and `package` exist as derived verbs,
-      # so a project command of either name is refused with what to declare
-      # instead. The rule needs only the key: it holds for a `targets:` this
-      # dev could not read.
+      # With targets declared, `build`, `run` and `package` exist as derived
+      # verbs, so a project command of any of those names is refused with
+      # what to declare instead. The rule needs only the key: it holds for
+      # a `targets:` this dev could not read.
       #
       # @param commands [Hash{String => ProjectNode}] the top-level commands
       # @param targets_declared [Boolean] whether dev.yml declares `targets:`
@@ -317,10 +317,22 @@ module Dev
         declared = DERIVED_COMMANDS & commands.keys
         return if declared.empty?
 
-        keys = declared.map { |verb| "`commands: #{verb}:`" }.join(" and ")
+        keys = prose_list(declared.map { |verb| "`commands: #{verb}:`" })
         raise DerivedCommandDeclaredError,
-          "dev.yml declares #{keys} beside `targets:`, but #{declared.join(" and ")} #{declared.one? ? "is" : "are"} " \
-            "derived from `targets:` — declare what it ran as a target's builder and delete the command"
+          "dev.yml declares #{keys} beside `targets:`, but #{prose_list(declared)} #{declared.one? ? "is" : "are"} " \
+            "derived from `targets:` — declare what it ran on the target (`#{TargetParser::BUILDER_KEY}:`, " \
+            "`#{TargetParser::RUN_KEY}:`, `#{TargetParser::PACKAGER_KEY}:`) and delete the command"
+      end
+
+      # `a`, `a and b`, `a, b and c`.
+      #
+      # @param items [Array<String>]
+      # @return [String]
+      sig { params(items: T::Array[String]).returns(String) }
+      def prose_list(items)
+        return items.join(" and ") if items.size <= 2
+
+        "#{T.must(items[0...-1]).join(", ")} and #{items.last}"
       end
 
       # With targets declared, no command at any depth may be named like a

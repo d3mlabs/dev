@@ -6,9 +6,10 @@
 name: seams
 targets:
   app:
-    desc: A laid-out tree over two configs, zipped (archive)
+    desc: A laid-out tree over two configs, zipped (archive), run from its stage
     configs: [dev, release]
     builder: sh ./bin/build.sh
+    run: sh ./bin/run.sh
   big:
     desc: One platform, split into parts (archive, tar)
     platforms: [macos]
@@ -43,3 +44,6 @@ commands:
   check:
     desc: A project command composing dev build
     run: sh ./bin/check.sh
+  test:
+    desc: A project command composing dev build and dev run, as a test loop does
+    run: sh ./bin/test.sh

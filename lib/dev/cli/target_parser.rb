@@ -13,11 +13,11 @@ module Dev
     # enums' parse, so an id outside dev's closed sets fails at load with
     # the set listed, and `environment` becomes references the composition
     # root binds against the lock (the parser stays lock-free, as
-    # CommandParser does). One key per port, named for the port —
-    # `builder:` and `packager:` — and the value says how: a string is a
+    # CommandParser does). One key per port — `builder:`, `run:` and
+    # `packager:` — and the value says how: a string is a
     # script (a command line run at the project root), a built-in's name or
     # a one-key mapping of that name to its options is the built-in. dev has
-    # no built-in builder yet; its packagers are `archive` (the default,
+    # no built-in builder or launcher; its packagers are `archive` (the default,
     # `{ archive: { format: tar, split: 2GiB, files: [bin, lib], vendor:
     # true } }` with options), `as-is` and `none`. The rules a single target
     # owns (its name's shape and suffix, duplicate axis values, a
@@ -47,6 +47,10 @@ module Dev
       # mapping included, since dev has no built-in builder to name yet.
       class InvalidBuilderError < ArgumentError; end
 
+      # `run:` that is not a command's non-empty line — a mapping included,
+      # since dev has no built-in launcher to name.
+      class InvalidRunError < ArgumentError; end
+
       # `packager:` that is neither a script's non-empty command line nor a
       # built-in: a mapping naming no built-in, or carrying options that
       # are not the built-in's.
@@ -56,6 +60,7 @@ module Dev
       CONFIGS_KEY = "configs"
       ENVIRONMENT_KEY = "environment"
       BUILDER_KEY = "builder"
+      RUN_KEY = "run"
       PACKAGER_KEY = "packager"
       ARCHIVE_NAME = "archive"
       AS_IS_NAME = "as-is"
@@ -79,6 +84,7 @@ module Dev
       # @raise [InvalidTargetError]
       # @raise [InvalidAxisError]
       # @raise [InvalidBuilderError]
+      # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
       # @raise [Lifecycle::Target::InvalidTargetNameError]
@@ -93,7 +99,8 @@ module Dev
         raw.to_h do |name, entry|
           name = name.to_s
           unless entry.is_a?(Hash)
-            raise InvalidTargetError, "target '#{name}': expected a mapping (desc, platforms, configs, environment, builder, packager)"
+            raise InvalidTargetError,
+              "target '#{name}': expected a mapping (desc, platforms, configs, environment, builder, run, packager)"
           end
 
           [name, parse(name, entry)]
@@ -107,6 +114,7 @@ module Dev
       # @return [Lifecycle::Target]
       # @raise [InvalidAxisError]
       # @raise [InvalidBuilderError]
+      # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
       # @raise [Lifecycle::Target::InvalidTargetNameError]
@@ -123,6 +131,7 @@ module Dev
           platforms: axis_ids(name, PLATFORMS_KEY, target_hash[PLATFORMS_KEY]).map { |id| parse_platform(name, id) },
           configs: axis_ids(name, CONFIGS_KEY, target_hash[CONFIGS_KEY]).map { |id| parse_config(name, id) },
           builder: parse_builder(name, target_hash),
+          launcher: parse_launcher(name, target_hash),
           packager: parse_packager(name, target_hash),
           environment: parse_environment(name, target_hash),
         )
@@ -150,6 +159,28 @@ module Dev
         end
 
         Lifecycle::BuilderSpec::Script.new(command: command_line(name, key, raw, InvalidBuilderError))
+      end
+
+      # The launcher declaration: `run: <command>`, or none. A mapping would
+      # be the built-in form, and dev has no built-in launcher to name.
+      #
+      # @param name [String] the target, for messages
+      # @param target_hash [TargetHash]
+      # @return [Lifecycle::LauncherSpec, nil]
+      # @raise [InvalidRunError]
+      sig { params(name: String, target_hash: TargetHash).returns(T.nilable(Lifecycle::LauncherSpec)) }
+      def parse_launcher(name, target_hash)
+        key = RUN_KEY
+        return nil unless target_hash.key?(key)
+
+        raw = target_hash[key]
+        if raw.is_a?(Hash)
+          raise InvalidRunError,
+            "target '#{name}': `#{key}:` as a mapping names a built-in launcher, and dev has none — " \
+              "a run is a command (`#{key}: ./bin/editor.sh`)"
+        end
+
+        Lifecycle::LauncherSpec::Script.new(command: command_line(name, key, raw, InvalidRunError))
       end
 
       # The packager declaration: `packager: <command>`, `packager: <name>`
@@ -322,7 +353,7 @@ module Dev
       # @param name [String] the target, for messages
       # @param key [String] the key the port is declared under, for messages
       # @param raw [Object]
-      # @param error_class [Class] InvalidBuilderError or InvalidPackagerError
+      # @param error_class [Class] InvalidBuilderError, InvalidRunError or InvalidPackagerError
       # @return [String]
       sig { params(name: String, key: String, raw: T.untyped, error_class: T.class_of(ArgumentError)).returns(String) }
       def command_line(name, key, raw, error_class)

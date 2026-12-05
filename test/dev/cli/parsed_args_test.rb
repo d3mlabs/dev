@@ -47,10 +47,45 @@ class Dev::Cli::ParsedArgsTest < Minitest::Test
     args.spelling([]) == []
   end
 
+  test "before_terminator drops the trailing words from the positionals and keeps every other axis: #{positionals.inspect} after #{trailing.inspect}" do
+    Given "args as the parser builds them for `run [<build>] -- <arg>…`"
+    args = Dev::Cli::ParsedArgs.new(
+      words: ["--config", "release", *positionals.take(positionals.size - trailing.size), "--", *trailing],
+      positionals:, switches: ["--container"], values: { "--config" => ["release"] }, trailing:,
+    )
+
+    When
+    before = args.before_terminator
+
+    Then
+    before.positionals == positionals.take(positionals.size - trailing.size)
+    before.trailing == []
+    before.words == args.words
+    before.flag?("--container")
+    before.value("--config") == "release"
+    args.trailing == trailing
+
+    Where
+    positionals                              | trailing
+    ["-NullRHI"]                             | ["-NullRHI"]
+    ["snappy", "-NullRHI", "-log"]           | ["-NullRHI", "-log"]
+    ["snappy", "--target"]                   | ["--target"]
+    ["snappy"]                               | []
+  end
+
+  test "before_terminator with nothing trailing is the args themselves" do
+    Given
+    args = Dev::Cli::ParsedArgs.new(words: ["snappy"], positionals: ["snappy"])
+
+    Expect
+    args.before_terminator.equal?(args)
+  end
+
   test "the no-argument default is empty on every axis" do
     Expect
     Dev::Cli::ParsedArgs.new.positionals.empty?
     Dev::Cli::ParsedArgs.new.words.empty?
+    Dev::Cli::ParsedArgs.new.trailing.empty?
     !Dev::Cli::ParsedArgs.new.flag?("--org")
   end
 
@@ -62,6 +97,7 @@ class Dev::Cli::ParsedArgsTest < Minitest::Test
     Dev::Cli::ParsedArgs.new(switches: ["--x"]) != Dev::Cli::ParsedArgs.new
     Dev::Cli::ParsedArgs.new(values: { "--k" => ["1"] }) != Dev::Cli::ParsedArgs.new
     Dev::Cli::ParsedArgs.new(words: ["--"]) != Dev::Cli::ParsedArgs.new
+    Dev::Cli::ParsedArgs.new(positionals: ["a"], trailing: ["a"]) != Dev::Cli::ParsedArgs.new(positionals: ["a"])
     Dev::Cli::ParsedArgs.new(positionals: ["a"]).hash == Dev::Cli::ParsedArgs.new(positionals: ["a"]).hash
   end
 end
