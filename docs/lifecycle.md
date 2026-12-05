@@ -54,19 +54,30 @@ declaration gets by declaring nothing, which hands the input through unchanged.
 
 ## Naming a target
 
-Every verb acts on one target, named one way: the positional, or nothing.
+The working verbs — `dev build`, `dev run`, `dev package` — act on one
+target. The shipping verbs — `dev release`, `dev deploy` — act on a
+definition declared once in `dev.yml`: a release is its `release.targets`,
+a channel is its `targets:`. dev never picks between two values: where a
+name leaves more than one target, the verb refuses and lists them.
 
-- **A positional**: a full target name (`cellbound-3d-win64-release`) or
-  a pattern with an axis left out (`cellbound-3d-release`,
-  `cellbound-3d`). An omitted axis takes the declaration's first value.
-  A declaration with no axes is its one target: `rspock`. Two
-  positionals are refused.
-- **Nothing**: bare `dev build`, `dev run` and `dev package` mean the
-  first declaration's default target. `dev help build` says what that
-  is for this project. List the fast-loop declaration first.
+A working verb takes the target as its positional:
+
+- **A full name** (`cellbound-3d-win64-release`) is the target.
+- **A partial name** (`cellbound-3d-release`, `cellbound-3d`) or **no
+  name** is accepted exactly when, within the verb's scope, it leaves one
+  target. A declaration with no axes is its one target: `rspock`. A
+  project declaring one target keeps bare `dev build` working.
+- Several targets left → refused, listing them. There is no default
+  target and declaration order carries no meaning.
+
+The verb's scope is what it can act on: `run` the targets with a `run:`,
+narrowed to those whose placement executes on this host when that leaves
+any (so `dev run cellbound-3d-dev` on the Mac is the macos editor, on the
+box the linux one); `package` the targets of a declaration without
+`packager: none`; `build` every target.
 
 There is no flag form (`--target`, `--platform`, `--config`): the name
-is the one way to say which target.
+is the one way to say which target. Two positionals are refused.
 
 Parsing takes the longest declaration name that prefixes the input, then
 an optional platform, then an optional config. A platform or config the
@@ -76,14 +87,14 @@ unknown declaration.
 | Input | Declaration `cellbound-3d` (`win64 linux64` × `dev release`) |
 | --- | --- |
 | `cellbound-3d-win64-release` | the target |
-| `cellbound-3d-release` | default target `cellbound-3d-win64-release` |
-| `cellbound-3d-linux64` | default target `cellbound-3d-linux64-dev` |
-| `cellbound-3d` | default target `cellbound-3d-win64-dev` |
+| `cellbound-3d-release` | refused: admits `cellbound-3d-win64-release`, `cellbound-3d-linux64-release` — unless `run`'s host narrowing leaves one |
+| `cellbound-3d-linux64` | refused: admits the linux64 dev and release targets |
 | `cellbound-3d-macos` | refused: the declaration has no `macos` |
 
-Tab completion offers every target and every pattern; `run` offers only
-the declarations with a `run:`, `package` only the shippable ones (every
-declaration but `packager: none`).
+Tab completion offers full target names; `run` offers only the targets
+with a `run:`, `package` only the shippable ones (every declaration but
+`packager: none`). Remote targets are listed like local ones: the verb
+dispatches to where the target is placed.
 
 ## `dev build`
 
@@ -158,20 +169,22 @@ run snappy-steam -- -ExecCmds="Automation RunTests Snappy"` — and that
 command composes: each verb decides its placement once, under the
 command's environment and activation, and nothing crosses twice.
 
-A target with no `run:` is refused by name: nothing executes its builds.
+A target with no `run:` is refused by name: nothing executes its stage.
 `dev help run` lists only the targets with one, each with where it would
 run as `dev help build` does, and completion offers their names.
 
 Placement is `build`'s ([Where a verb runs](#where-a-verb-runs)), with
-one more question: can the environment the build is placed in *execute*
+one more question: can the environment the target is placed in *execute*
 its platform? An image produces what its `target_platforms` list, and a
 Linux image cross-producing `win64` builds the client it cannot run. A
-build whose placement does not execute its platform is refused naming
+target whose placement does not execute its platform is refused naming
 the placement and the channel that ships it to a host that can —
 `dev run snappy-steam-win64: no host here can execute win64;
 `dev deploy staging` ships it to one that can` — and the listing marks
-it `(no win64 host here; …)`. `--runner` and `--container` skip the
-question: the host named executes it or not.
+it `(no win64 host here; …)`. The same question narrows a partial name:
+`dev run cellbound-3d-editor` on the Mac is the macos editor when the
+linux one is placed where this host cannot execute it. `--runner` and
+`--container` skip the question: the host named executes it or not.
 
 ## `dev package`
 
@@ -244,34 +257,37 @@ release from the host that packaged it ([One build](#one-build)).
 ## `dev deploy <channel>`
 
 ```
-dev deploy <channel> [BUILD] [--config C] [--release V] [--allow-stale] [--force] [--dry-run] [--runner L]
+dev deploy <channel> [--release V] [--allow-stale] [--dry-run] [--runner L]
 ```
 
-`deploy` never builds. It ships what `package` left in the store, or,
-with `--release V`, what `release` attached to the GitHub release, and
-refuses with the fix named when that is not enough.
+A deploy is the channel, whole. The channel's `targets:` is the shape of
+one shipment, decided once in `dev.yml`; the verb takes no target and no
+flag narrows the set. A destination that should take fewer targets is a
+second channel. `deploy` never builds. It ships what `package` left in
+the store, or, with `--release V`, what `release` attached to the GitHub
+release, and refuses with the fix named when that is not enough.
 
 ### What ships
 
-1. **Candidates.** The channel's accept set (`targets:` in `dev.yml`),
-   spelled out per platform: `cellbound-3d` over two platforms is two
-   entries, each with its config open. A `BUILD` positional narrows the
-   set to the builds it spans that the channel accepts; one spanning no
-   accepted build is refused with the accept set named, unless `--force`,
-   which ships every build the positional spans. `--force` needs a
-   positional. One artifact ships per entry.
-2. **Config.** `--config C` keeps the builds of that config; otherwise
-   every accepted config is a candidate.
-3. **Source.** From the store: the artifacts that exist. None is refused
-   with "`dev package <target>` first"; several is refused with both
-   listed and `--config` as the fix. From a release: the builds the
-   release carries an archive of. None is refused — a release ships what
-   `release:` cut into it; the store never substitutes — and several is
-   refused with `--config` as the fix.
-4. **Staleness.** A store artifact whose `build-id.json` is not from a
+1. **Shipments.** One archive per target the channel accepts. A
+   `targets:` entry on a declaration with several configs names its
+   config (`cellbound-3d-win64-dev`, not `cellbound-3d-win64`); the
+   platform may stay open, and `cellbound-3d-release` over two
+   platforms is two shipments. A declaration with one config or none
+   needs no naming.
+2. **Source.** From the store: the artifact of each shipment. One
+   missing is refused with "`dev package <target>` first". From a
+   release: the archive of each shipment. One the release does not carry
+   is refused — a release ships what `release:` cut into it; the store
+   never substitutes.
+3. **Staleness.** A store artifact whose `build-id.json` is not from a
    clean tree at this commit is refused unless `--allow-stale`, which
    ships it and marks it in the report. A release is cut from a tag, so
    `--allow-stale` beside `--release` is refused.
+
+When the project declares a release, every declared channel's targets
+are among the release's — checked at load, so `--release V` always finds
+what the channel ships.
 
 ### Tracks
 
@@ -344,8 +360,8 @@ order, each run as `dev deploy <channel> --release V` and headed by that
 line, then `v1.2.0 shipped to 2 channels: steam, rubygems`. The first
 channel that refuses ends the fan-out there; the earlier channels are
 deployed and recorded, the error names the channel, and naming the
-channels ships the rest. `--config`, `--allow-stale` and `--force`
-qualify one channel's selection and are not accepted here. Bare `dev
+channels ships the rest. `--allow-stale` qualifies a store
+selection and is not accepted here. Bare `dev
 deploy` is refused: the store ships one channel at a time.
 
 ### The deploy record
@@ -1118,12 +1134,12 @@ container has its own, nested under `.shadowenv.d-container/` (ignored,
 written by `dev up` inside), which shadowenv inside is pointed at. The container's exit status is the verdict,
 and its output is the terminal's directly.
 
-**The invocation** the host runs is the one typed, with the build fully
-qualified (never a default the host would resolve differently), the
-seam's flags kept (`--no-build`; `deploy`'s `--config`,
-`--allow-stale`, `--force`, `--dry-run`) and the dispatch's consumed
-(`--runner`, `--container`, `--fetch`). `release <version> <target>`
-crosses as those two words, the build fully qualified.
+**The invocation** the host runs is the one typed, with the target fully
+qualified (never a partial name the host would resolve differently), the
+seam's flags kept (`--no-build`; `deploy`'s `--allow-stale`,
+`--dry-run`) and the dispatch's consumed (`--runner`, `--container`,
+`--fetch`). `release <version> <target>` crosses as those two words, the
+target fully qualified.
 
 **`--runner <label>`** forces the remote dispatch to that label whatever
 the placement: a pool the org enrolled, another repo's runner, the repo's

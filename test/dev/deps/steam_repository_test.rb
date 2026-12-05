@@ -56,7 +56,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   def channel(options)
     Dev::Lifecycle::Channel.new(
       name: "steam",
-      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks", all_declarations), Dev::Lifecycle::TargetPattern.parse("cellbound-3d-server", all_declarations)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks", all_declarations), Dev::Lifecycle::TargetPattern.parse("cellbound-3d-server-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
       options: { "app" => 480, "depots" => { "cellbound-3d-steamworks" => 481, "cellbound-3d-server" => 482 } }.merge(options),
     )

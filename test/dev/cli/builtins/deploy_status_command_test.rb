@@ -31,7 +31,7 @@ class Dev::Cli::Builtins::DeployStatusCommandTest < Minitest::Test
   end
 
   def channels
-    [channel("staging", "cellbound-3d-win64"), channel("steam", "cellbound-3d-steamworks"), channel("rubygems", "rspock")]
+    [channel("staging", "cellbound-3d-win64-dev"), channel("steam", "cellbound-3d-steamworks"), channel("rubygems", "rspock")]
   end
 
   def command

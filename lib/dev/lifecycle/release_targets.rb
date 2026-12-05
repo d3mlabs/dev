@@ -11,10 +11,11 @@ module Dev
     # What a release contains: the targets `release <version>` packages at
     # the tag and attaches to the GitHub release, from `release.targets` (a
     # list in the target grammar) or `release: {}` (every target of every
-    # packageable declaration). A release target is fully qualified in
-    # config, since a release holds one archive per target; a pattern
-    # spanning two configs is refused at load with the config to name. The
-    # platform axis may be left open.
+    # packageable declaration). A release target names its config when the
+    # declaration has several, since a release holds one archive per
+    # target and dev never picks between two values; a pattern spanning
+    # two configs is refused at load with the config to name. A single
+    # config needs no naming, and the platform axis may be left open.
     #
     # Owns the two other invariants of the list: every target is of a
     # packageable declaration, and no target appears twice.
@@ -23,7 +24,7 @@ module Dev
       include Dev::ValueEquality::Derived
 
       # A pattern that leaves the config open on a declaration naming
-      # configs, or — in the empty form — a packageable declaration that
+      # several, or — in the empty form — a packageable declaration that
       # names several.
       class ConfigNotNamedError < ArgumentError; end
 
@@ -54,8 +55,8 @@ module Dev
       class << self
         extend T::Sig
 
-        # The builds `release.targets` names: each pattern with its config
-        # given (when the target has one), spelled out per platform.
+        # The targets `release.targets` names: each pattern with its config
+        # given (when the declaration has several), spelled out per platform.
         #
         # @param patterns [Array<TargetPattern>] the list as parsed, in order
         # @return [ReleaseTargets]
@@ -65,7 +66,7 @@ module Dev
         sig { params(patterns: T::Array[TargetPattern]).returns(ReleaseTargets) }
         def declared(patterns)
           patterns.each do |pattern|
-            next unless pattern.declaration.configs? && pattern.config.nil?
+            next unless pattern.declaration.configs.size > 1 && pattern.config.nil?
 
             raise ConfigNotNamedError,
               "release.targets: '#{pattern}' spans #{pattern.declaration.configs.map(&:serialize).join(" and ")} — a release " \

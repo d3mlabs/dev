@@ -44,12 +44,12 @@ module Dev
       class ReleaseBuildCommand < LifecycleCommand
         extend T::Sig
 
-        # The unit takes exactly a version and a build.
+        # The unit takes exactly a version and a target.
         class ArgumentsError < ArgumentError; end
 
-        # A build the release does not contain: `release.targets` is what a
+        # A target the release does not contain: `release.targets` is what a
         # release carries, and a unit cannot add to it.
-        class NotAReleaseBuildError < ArgumentError; end
+        class NotAReleaseTargetError < ArgumentError; end
 
         # `package` ran and left no artifact in the store — a wiring bug.
         class NotPackagedError < StandardError; end
@@ -159,12 +159,12 @@ module Dev
 
         private
 
-        # The version and the build the two words name.
+        # The version and the target the two words name.
         #
         # @param args [Cli::ParsedArgs]
         # @return [Array(Lifecycle::ReleaseTag, Lifecycle::Target)]
         # @raise [ArgumentsError]
-        # @raise [NotAReleaseBuildError]
+        # @raise [NotAReleaseTargetError]
         # @raise [Lifecycle::ReleaseTag::InvalidVersionError]
         sig { params(args: Cli::ParsedArgs).returns([Lifecycle::ReleaseTag, Lifecycle::Target]) }
         def select(args)
@@ -174,13 +174,25 @@ module Dev
           end
 
           tag = Lifecycle::ReleaseTag.new(version)
-          target = @selector.select(Cli::ParsedArgs.new(words: [name], positionals: [name]))
-          unless @release.targets.include?(target)
-            raise NotAReleaseBuildError,
-              "#{target} is not a release target (release.targets: #{@release.targets.map(&:name).join(", ")}) — a release carries what it declares"
-          end
-
+          target = @selector.select(Cli::ParsedArgs.new(words: [name], positionals: [name])) { |candidates| released!(candidates, name) }
           [tag, target]
+        end
+
+        # The candidates the unit can act on: the release's. None is the
+        # refusal: `release.targets` is what a release carries, and a unit
+        # cannot add to it.
+        #
+        # @param candidates [Array<Lifecycle::Target>] what the name admits
+        # @param name [String] as written, for the message
+        # @return [Array<Lifecycle::Target>]
+        # @raise [NotAReleaseTargetError]
+        sig { params(candidates: T::Array[Lifecycle::Target], name: String).returns(T::Array[Lifecycle::Target]) }
+        def released!(candidates, name)
+          released = candidates.select { |target| @release.targets.include?(target) }
+          return released unless released.empty?
+
+          raise NotAReleaseTargetError,
+            "#{name} is not a release target (release.targets: #{@release.targets.map(&:name).join(", ")}) — a release carries what it declares"
         end
       end
     end

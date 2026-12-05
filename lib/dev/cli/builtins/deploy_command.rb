@@ -14,25 +14,25 @@ require "dev/cli/placement"
 module Dev
   module Cli
     module Builtins
-      # `dev deploy <channel> [<target>] [--config C] [--release V]
-      # [--allow-stale] [--force] [--dry-run]`: ship archives to one
-      # channel. One instance per channel, each a child of `deploy`
-      # (DeployAllCommand), so a channel is a subcommand with its own help,
-      # flags and completion. `deploy` never builds: what ships is selected
-      # (DeploySelector — the accept set narrowed by BUILD, one archive per
-      # accepted platform, `--config` choosing among configs) from the store
-      # — refused when missing, stale without `--allow-stale`, or outside the
-      # accept set without `--force` — or, under `--release <version>`, from
-      # the release of that version on the forge: its archives
-      # downloaded and verified against `release.json`, refused when the
-      # release carries none of a build.
+      # `dev deploy <channel> [--release V] [--allow-stale] [--dry-run]`:
+      # ship the channel to its destination. One instance per channel,
+      # each a child of `deploy` (DeployAllCommand), so a channel is a
+      # subcommand with its own help, flags and completion. A deploy is the
+      # channel, whole: its `targets:` is the shape of one shipment,
+      # decided in dev.yml, and the verb takes no target. `deploy` never
+      # builds: what ships is selected (DeploySelector — one archive per
+      # accepted target) from the store — refused when missing, or stale
+      # without `--allow-stale` — or, under `--release <version>`, from the
+      # release of that version on the forge: its archives downloaded and
+      # verified against `release.json`, refused when the release carries
+      # none of an accepted target.
       #
       # The stage: `before` resolves where the protocol runs (the channel's
       # `run:` environment under the host rule, the runner `--runner`
       # names, or the container `--container` forces; the host for an
       # integration's publisher) and hands that
-      # dispatch the invocation a remote host would run — the channel, the
-      # positional and the selection flags as given, so the host selects
+      # dispatch the invocation a remote host would run — the channel and
+      # the selection flags as given, so the host selects
       # from *its* store, or downloads the release itself (deploy never
       # fetches an artifact across the dispatch) — and, for a seam that runs
       # here, the env: the tree read once (what staleness is read against),
@@ -182,10 +182,6 @@ module Dev
           @channel.desc
         end
 
-        sig { override.returns(T::Array[Cli::Positional]) }
-        def positionals
-          [DeploySelector::POSITIONAL]
-        end
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
@@ -206,21 +202,13 @@ module Dev
           ["Accepts: #{@channel.targets.map(&:name).join(", ")}", protocol, *head]
         end
 
-        # Every name the positional admits: the accept patterns and the
-        # builds they span, in accept order.
-        sig { override.params(words: T::Array[String]).returns(T::Array[String]) }
-        def completions(words)
-          _ = words
-          @channel.accepts.flat_map { |pattern| [pattern.name] + pattern.targets.map(&:name) }.uniq
-        end
-
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[DeployEnv]) }
         def before(args:, context:)
           dispatch = @resolver.resolve(
             placement!, subject: "#{NAME} #{@channel}",
             runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
-          invocation = Lifecycle::VerbInvocation.new(words: [NAME, @channel.name, *args.positionals, *args.spelling(SELECTION_FLAGS)])
+          invocation = Lifecycle::VerbInvocation.new(words: [NAME, @channel.name, *args.spelling(SELECTION_FLAGS)])
           dispatch.dispatch(invocation) do
             state = Lifecycle::GitState.read(context.project!.root)
             DeployEnv.new(

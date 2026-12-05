@@ -21,7 +21,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     raw = {
       "desc" => "Ship an artifact to a channel",
       "commands" => {
-        "staging" => { "desc" => "rsync to the gamebox", "targets" => ["cellbound-3d-win64"], "run" => "./bin/stage", "environment" => "host" },
+        "staging" => { "desc" => "rsync to the gamebox", "targets" => ["cellbound-3d-win64-dev"], "run" => "./bin/stage", "environment" => "host" },
         "steam" => { "targets" => ["cellbound-3d-steamworks", "cellbound-3d-server-release"], "run" => "./bin/steam-upload" },
       },
     }
@@ -33,7 +33,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     channels.keys == ["staging", "steam"]
     channels["staging"] == Dev::Lifecycle::Channel.new(
       name: "staging", desc: "rsync to the gamebox",
-      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64-dev", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage", environment: Dev::EnvironmentRef::Host.new),
     )
     channels["steam"].desc == "(no description)"

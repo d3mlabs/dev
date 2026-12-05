@@ -121,15 +121,18 @@ module Dev
       end
 
       # A contributed channel as it stands undeclared: the integration's
-      # publisher over every packageable build. nil when no target is
-      # packageable — a channel accepting nothing has no meaning, so it
+      # publisher over every packageable declaration whose config is not a
+      # choice — one config or none; a declaration with several says which
+      # ships only when the project declares the channel. nil when that
+      # leaves nothing — a channel accepting nothing has no meaning, so it
       # does not appear (dev's there-iff-it-has-meaning rule).
       #
       # @param name [String] the channel's name
       # @return [Lifecycle::Channel, nil]
       sig { params(name: String).returns(T.nilable(Lifecycle::Channel)) }
       def contributed_channel(name)
-        accepts = @targets.select(&:packageable?).map { |declaration| Lifecycle::TargetPattern.new(declaration:) }
+        accepts = @targets.select { |declaration| declaration.packageable? && declaration.configs.size <= 1 }
+          .map { |declaration| Lifecycle::TargetPattern.new(declaration:) }
         return nil if accepts.empty?
 
         Lifecycle::Channel.new(

@@ -23,7 +23,6 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
       "cellbound-3d-win64-dev", "cellbound-3d-win64-release",
       "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release",
     ]
-    target.default_target.name == "cellbound-3d-win64-dev"
     target.to_s == "cellbound-3d"
   end
 
@@ -35,7 +34,7 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     !target.platforms?
     !target.configs?
     target.targets.map(&:name) == ["rspock"]
-    target.default_target == Dev::Lifecycle::Target.new(declaration: target)
+    target.targets == [Dev::Lifecycle::Target.new(declaration: target)]
     target.desc == "The gem"
   end
 

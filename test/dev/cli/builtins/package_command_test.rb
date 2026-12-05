@@ -138,7 +138,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   # The tool target as a test declares it; `tool_target` unless a test
   # reshapes its `files:` before building the command.
   def targets
-    [client, gem_declaration, checkout_target, unshipped, @tool]
+    @targets ||= [client, gem_declaration, checkout_target, unshipped, @tool]
   end
 
   def store
@@ -205,12 +205,12 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Dev::Lifecycle::Target.parse(name, targets)
   end
 
-  test "bare `dev package` builds the first target's default build, zips the stage and stamps build-id.json last" do
+  test "`dev package <target>` builds the named target, zips the stage and stamps build-id.json last" do
     Given
     the_build = target("cellbound-3d-linux64-dev")
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then "the builder ran once into the store's stage; the archive sits beside the manifest, " \
          "which records the clean tree, the builder and the archive's digest; the verb reports the artifact"
@@ -232,12 +232,12 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   test "a current artifact skips the build and re-packages the stage" do
     Given "an artifact packaged from this clean tree"
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
     @out.truncate(0)
     @out.rewind
 
     When "packaged again with nothing changed"
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     build_runs == 1
@@ -246,13 +246,13 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   test "a new commit makes the artifact stale: the build runs again and the stamp follows the commit" do
     Given "an artifact packaged from the previous commit"
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
     commit("two")
     @out.truncate(0)
     @out.rewind
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     build_runs == 2
@@ -262,13 +262,13 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   test "the build id's semver is read from VERSION as it is at package time, so a release's bump commit is what it stamps" do
     Given "an artifact packaged at 1.2.3, then the version bumped and committed"
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
     (@project / "VERSION").write("1.3.0\n")
     git("add", "VERSION")
     commit("Bump version to 1.3.0")
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.3.0+#{head}")
@@ -280,7 +280,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     commit("no version in source")
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id ==
@@ -290,12 +290,12 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   test "a dirty tree is never current: the build runs each time and the id carries dirty and the instant" do
     Given
     (@project / "wip.txt").write("x")
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
     @out.truncate(0)
     @out.rewind
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     build_runs == 2
@@ -423,7 +423,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Given "the gh channel accepting the client only, a recording channel accepting ai-flow"
     @tool = tool_target(files: ["/exe", "/dependencies.rb", "/Gemfile"])
     recording = RecordingPublisher.new
-    verb = command(channels: { channel("gh", "cellbound-3d") => gh_publisher, channel("brew", "ai-flow") => recording })
+    verb = command(channels: { channel("gh", "cellbound-3d-release") => gh_publisher, channel("brew", "ai-flow") => recording })
 
     When
     execute(verb, "ai-flow")
@@ -434,7 +434,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   test "a build that is no self-contained tree is accepted by the gh channel as the plain asset it is" do
     Given "the client's install: one built file, no manifest"
-    verb = command(channels: { channel("gh", "cellbound-3d") => gh_publisher })
+    verb = command(channels: { channel("gh", "cellbound-3d-release") => gh_publisher })
 
     When
     execute(verb, "cellbound-3d-release")
@@ -457,8 +457,35 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
     Then
     e = raises Dev::Cli::Builtins::PackageCommand::NotPackageableError
-    e.message == "target 'tools' declares `packager: none` — it is built, never packaged; `dev build tools` builds it"
+    e.message == "target 'tools' declares `packager: none` — built, never packaged; `dev build tools` builds it"
     @out.string == ""
+  end
+
+  test "#{words.inspect} is refused as ambiguous among the packageable targets: there is no default" do
+    When
+    execute(command, *words)
+
+    Then
+    error = raises(Dev::Cli::TargetSelector::AmbiguousTargetError)
+    error.message.include?(said)
+    @out.string == ""
+
+    Where
+    words                | said
+    # bare: every packageable target; `tools` (packager: none) is not among them
+    []                   | "the project declares 5 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release, rspock, site, ai-flow — name one"
+    ["cellbound-3d"]     | "'cellbound-3d' admits 2 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release — name one"
+  end
+
+  test "bare `dev package` in a project declaring one packageable target packages it: nothing was chosen" do
+    Given "the gem and the unpackaged tools: one target to package"
+    @targets = [gem_declaration, unshipped]
+
+    When
+    execute(command)
+
+    Then
+    @out.string.start_with?("packaged rspock → ")
   end
 
   test "a failing builder leaves no manifest behind: the directory reads as unpackaged" do
@@ -466,7 +493,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     (@project / "build.sh").write("exit 3\n")
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     raises Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError
@@ -574,7 +601,6 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     verb.desc.lines.first.start_with?("Package a target into its artifact")
     verb.listing.heading == "Targets"
     verb.listing.subjects.map(&:name) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "rspock", "site", "ai-flow"]
-    verb.completions([]) == ["cellbound-3d", "cellbound-3d-dev", "cellbound-3d-release", "cellbound-3d-linux64",
-                             "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "rspock", "site", "ai-flow"]
+    verb.completions([]) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "rspock", "site", "ai-flow"]
   end
 end

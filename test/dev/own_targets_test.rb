@@ -38,7 +38,7 @@ class Dev::OwnTargetsTest < Minitest::Test
   # @return [Array<String>] the zip's entries, sorted
   def archive_entries(name)
     declaration = @targets.fetch(name)
-    target = declaration.default_target
+    target = T.must(declaration.targets.first)
     install = @root / name / "install"
     @ports.builder_for(declaration).build(target, install)
     packed = @ports.packager_for(declaration).package(target, install, @root / name / "store" / name)

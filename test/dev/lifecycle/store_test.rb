@@ -50,7 +50,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
     root = Dir.mktmpdir("store-")
     store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     steam = Dev::Lifecycle::Channel.new(
-      name: "steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
+      name: "steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
 

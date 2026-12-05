@@ -91,7 +91,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
 
   def channel(options = OPTIONS)
     Dev::Lifecycle::Channel.new(
-      name: "egs", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
+      name: "egs", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "egs"), options:,
     )
   end

@@ -418,7 +418,7 @@ class ProjectManifestLoaderTest < Minitest::Test
         deploy:
           desc: Ship an artifact to a channel
           commands:
-            staging: { desc: rsync to the gamebox, targets: [cellbound-3d-win64], run: ./bin/stage }
+            staging: { desc: rsync to the gamebox, targets: [cellbound-3d-win64-dev], run: ./bin/stage }
     YAML
 
     When
@@ -458,7 +458,7 @@ class ProjectManifestLoaderTest < Minitest::Test
           commands:
             staging:
               desc: rsync to the gamebox
-              targets: [cellbound-3d-win64, cellbound-3d-server]
+              targets: [cellbound-3d-win64-dev, cellbound-3d-server]
               run: ./bin/stage
               environment: host
             steam:
@@ -472,7 +472,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.commands.keys == ["test"]
     manifest.channels.keys == ["staging", "steam"]
     manifest.channels["staging"].desc == "rsync to the gamebox"
-    manifest.channels["staging"].targets.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-win64-release", "cellbound-3d-server-linux64"]
+    manifest.channels["staging"].targets.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-server-linux64"]
     manifest.channels["staging"].publisher ==
       Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage", environment: Dev::EnvironmentRef::Host.new)
     manifest.channels["steam"].targets.map(&:name) == ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
@@ -708,6 +708,62 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Cleanup
     tmp.close!
+  end
+
+  test "#load refuses a channel shipping a target the release does not carry: `deploy --release` would find nothing (dev#754)" do
+    Given "a release of the client's release config; a channel shipping its dev config"
+    tmp = write_dev_yml(<<~YAML)
+      name: cellbound-3d
+      targets:
+        cellbound-3d: { platforms: [win64], configs: [dev, release] }
+      commands:
+        release: { targets: [cellbound-3d-release] }
+        deploy:
+          commands:
+            staging: { targets: [cellbound-3d-win64-dev], run: ./bin/stage }
+    YAML
+
+    When
+    build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    error = raises(Dev::Cli::ProjectManifestLoader::ChannelOutsideReleaseError)
+    error.message == "channel 'deploy staging' ships cellbound-3d-win64-dev, which the release does not carry " \
+      "(release.targets: cellbound-3d-win64-release) — add it to `release: { targets: [...] }`, or ship what the release carries"
+
+    Cleanup
+    tmp.close!
+  end
+
+  test "#load accepts a channel within the release, and a channel beside no release at all" do
+    Given
+    within = write_dev_yml(<<~YAML)
+      name: cellbound-3d
+      targets:
+        cellbound-3d: { platforms: [win64, linux64], configs: [dev, release] }
+      commands:
+        release: { targets: [cellbound-3d-release] }
+        deploy:
+          commands:
+            gh: { targets: [cellbound-3d-win64-release], run: ./bin/stage }
+    YAML
+    unreleased = write_dev_yml(<<~YAML)
+      name: cellbound-3d
+      targets:
+        cellbound-3d: { platforms: [win64], configs: [dev, release] }
+      commands:
+        deploy:
+          commands:
+            staging: { targets: [cellbound-3d-win64-dev], run: ./bin/stage }
+    YAML
+
+    Expect
+    build_loader.load(Pathname.new(within.path)).channels.keys == ["gh"]
+    build_loader.load(Pathname.new(unreleased.path)).channels.keys == ["staging"]
+
+    Cleanup
+    within.close!
+    unreleased.close!
   end
 
   test "#load carries a target's environment: faults from the parser and the target as the lifecycle fault: #{fault}" do

@@ -171,29 +171,6 @@ module Dev
         declaration.targets.select { |candidate| matches?(candidate) }
       end
 
-      # The pattern split along the platform axis, the config axis left as
-      # written: one pattern per declared platform it admits, or itself when
-      # it names one already or the declaration declares none. A channel
-      # ships one artifact per entry of this split.
-      #
-      # @return [Array<TargetPattern>] in the declaration's platform order
-      sig { returns(T::Array[TargetPattern]) }
-      def per_platform
-        return [self] if platform || !declaration.platforms?
-
-        declaration.platforms.map { |declared| TargetPattern.new(declaration:, platform: declared, config:) }
-      end
-
-      # The pattern with each omitted axis filled by the declaration's
-      # default (its first declared value) — what `build <declaration>`
-      # means.
-      #
-      # @return [Target]
-      sig { returns(Target) }
-      def default_target
-        Target.new(declaration:, platform: platform || declaration.platforms.first, config: config || declaration.configs.first)
-      end
-
       # Whether a target is one of this pattern's.
       #
       # @param candidate [Target]

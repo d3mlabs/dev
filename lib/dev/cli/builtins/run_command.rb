@@ -144,10 +144,11 @@ module Dev
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[RunEnv]) }
         def before(args:, context:)
           _ = context
-          target = @selector.select(args.before_terminator)
-          assert_runnable!(target.declaration)
           runner = args.value(DispatchResolver::RUNNER_FLAG)
           container = args.flag?(DispatchResolver::CONTAINER_FLAG)
+          target = @selector.select(args.before_terminator) do |candidates|
+            executable_among(runnable!(candidates), forced: !runner.nil? || container)
+          end
           # A target sent to a named host executes there or not; the
           # placement's own environment is what is checked otherwise.
           assert_executable!(target) unless runner || container
@@ -191,16 +192,41 @@ module Dev
           @selector.declarations.select(&:runnable?)
         end
 
-        # @param declaration [Lifecycle::TargetDeclaration]
-        # @return [void]
+        # The candidates `run` can act on: those of a declaration with a
+        # `run:`. None at all is the refusal, naming what was asked.
+        #
+        # @param candidates [Array<Lifecycle::Target>] what the name admits
+        # @return [Array<Lifecycle::Target>]
         # @raise [NotRunnableError]
-        sig { params(declaration: Lifecycle::TargetDeclaration).void }
-        def assert_runnable!(declaration)
-          return if declaration.runnable?
+        sig { params(candidates: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::Target]) }
+        def runnable!(candidates)
+          runnable = candidates.select { |target| target.declaration.runnable? }
+          return runnable unless runnable.empty?
 
+          silent = candidates.map(&:declaration).uniq
           raise NotRunnableError,
-            "target '#{declaration}' declares no `run:` — nothing executes it; " \
+            "#{silent.one? ? "target" : "targets"} #{silent.map { |declaration| "'#{declaration}'" }.join(", ")} " \
+              "#{silent.one? ? "declares" : "declare"} no `run:` — nothing executes #{silent.one? ? "it" : "them"}; " \
               "declare `run: <command>` under the target to run one"
+        end
+
+        # The narrowing a host does for free: of the runnable candidates,
+        # those whose placement executes here — the editor's macos target
+        # on the Mac, its linux64 one on the box — so a name spanning both
+        # resolves without being spelled. Not when a host was forced (the
+        # placement has no say there), and not when it would leave nothing
+        # (the one-value rule then refuses, or #assert_executable! says
+        # why the one cannot run here).
+        #
+        # @param runnable [Array<Lifecycle::Target>]
+        # @param forced [Boolean] whether `--runner` or `--container` named the host
+        # @return [Array<Lifecycle::Target>]
+        sig { params(runnable: T::Array[Lifecycle::Target], forced: T::Boolean).returns(T::Array[Lifecycle::Target]) }
+        def executable_among(runnable, forced:)
+          return runnable if forced
+
+          here = runnable.select { |target| @dispatcher.bound?(target) && @dispatcher.executes?(target) }
+          here.empty? ? runnable : here
         end
 
         # The stage `dev build` left, refused when there is none: `run`

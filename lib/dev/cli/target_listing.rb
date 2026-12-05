@@ -61,15 +61,16 @@ module Dev
         LifecycleCommand::Listing.new(heading:, subjects: targets.map { |target| subject(target, note:) })
       end
 
-      # Every name a verb's positional admits: each declaration's patterns
-      # and fully-qualified targets (TargetDeclaration#pattern_names), in
-      # declaration order.
+      # What Tab offers after the verb: every target's fully-qualified
+      # name, in declaration order. A pattern is not offered — one that
+      # spans several targets is refused, and one that leaves one is
+      # spelled by the name it leaves.
       #
       # @param targets [Array<Lifecycle::TargetDeclaration>] as for #listing
       # @return [Array<String>]
       sig { params(targets: T::Array[Lifecycle::TargetDeclaration]).returns(T::Array[String]) }
       def completions(targets: @targets)
-        targets.flat_map(&:pattern_names)
+        targets.flat_map(&:targets).map(&:name)
       end
 
       private

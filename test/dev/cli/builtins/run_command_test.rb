@@ -86,7 +86,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   end
 
   def targets
-    [client, failing, gem_declaration]
+    @targets ||= [client, failing, gem_declaration]
   end
 
   def store
@@ -141,7 +141,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
   def staging
     Dev::Lifecycle::Channel.new(
-      name: "staging", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", targets)],
+      name: "staging", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64-dev", targets)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
   end
@@ -167,16 +167,60 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, words), context: context)
   end
 
-  test "bare `dev run` runs the first declared target's default build from its stage, at the project root, env from the build" do
-    Given "the default build staged"
+  test "`dev run <target>` runs the named target from its stage, at the project root, env from the target" do
+    Given "the target staged"
     stage = stage_for("cellbound-3d-linux64-dev")
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     (stage / "ran.txt").read == "cellbound-3d linux64 dev\n#{stage}\n#{@project.realpath}\n"
     @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+  end
+
+  test "a name spanning both platforms resolves to the one this host executes: the linux64 target on a linux64 host" do
+    Given "the client's dev targets staged on both platforms; the host is linux64 and produces no win64"
+    stage_for("cellbound-3d-win64-dev")
+    stage_for("cellbound-3d-linux64-dev")
+
+    When
+    execute(command, "cellbound-3d-dev")
+
+    Then
+    @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+  end
+
+  test "#{words.inspect} is refused as ambiguous once the host has narrowed: #{said}" do
+    When
+    execute(command, *words)
+
+    Then
+    error = raises(Dev::Cli::TargetSelector::AmbiguousTargetError)
+    error.message.include?(said)
+    @out.string == ""
+
+    Where
+    words                 | said
+    # bare: the runnable targets this host executes — the client's two linux64 ones and the sim
+    []                    | "the project declares 3 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release, opencell — name one"
+    # the client: four runnable, two executable here
+    ["cellbound-3d"]      | "'cellbound-3d' admits 2 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release — name one"
+    # neither win64 target executes here: the narrowing leaves nothing and steps aside, and the rule refuses both
+    ["cellbound-3d-win64"] | "'cellbound-3d-win64' admits 2 targets: cellbound-3d-win64-dev, cellbound-3d-win64-release — name one"
+  end
+
+  test "bare `dev run` in a project declaring one runnable target runs it: nothing was chosen" do
+    Given
+    @targets = [failing, gem_declaration]
+    stage_for("opencell")
+
+    When
+    execute(command)
+
+    Then "the sim ran (and exited as it does)"
+    error = raises(Dev::Lifecycle::ScriptLauncher::LaunchFailedError)
+    error.exit_status == 7
   end
 
   test "the words after `--` reach the command whole, in order, and the build is read from the words before it: #{words.inspect}" do
@@ -191,11 +235,11 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @out.string == "ran #{expected} (sh ./run.sh)\n"
 
     Where
-    words                                                        | expected                        | args
-    ["cellbound-3d-release", "--", "-NullRHI"]                   | "cellbound-3d-linux64-release"  | ["-NullRHI"]
-    ["--", "-NullRHI", "-ExecCmds=Automation RunTests Snappy"]   | "cellbound-3d-linux64-dev"      | ["-NullRHI", "-ExecCmds=Automation RunTests Snappy"]
+    words | expected | args
+    ["cellbound-3d-release", "--", "-NullRHI"] | "cellbound-3d-linux64-release" | ["-NullRHI"]
+    ["cellbound-3d-linux64-dev", "--", "-NullRHI", "-ExecCmds=Automation RunTests Snappy"] | "cellbound-3d-linux64-dev" | ["-NullRHI", "-ExecCmds=Automation RunTests Snappy"]
     ["cellbound-3d-release", "--", "--target", "not-a-flag-here"] | "cellbound-3d-linux64-release" | ["--target", "not-a-flag-here"]
-    ["cellbound-3d", "--"] | "cellbound-3d-linux64-dev" | []
+    ["cellbound-3d-dev", "--"] | "cellbound-3d-linux64-dev" | []
   end
 
   test "a target with no `run:` is refused by name before anything is placed or read" do
@@ -210,7 +254,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
   test "`run` does not build: a runnable target with no stage is refused, naming the build to make first" do
     When
-    execute(command, "cellbound-3d")
+    execute(command, "cellbound-3d-dev")
 
     Then
     error = raises(Dev::Cli::Builtins::RunCommand::NotBuiltError)
@@ -237,7 +281,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     stage_for("cellbound-3d-win64-dev")
 
     When
-    execute(command(dispatcher: dispatcher(placements: image_placements), channels: [staging]), "cellbound-3d-win64")
+    execute(command(dispatcher: dispatcher(placements: image_placements), channels: [staging]), "cellbound-3d-win64-dev")
 
     Then
     error = raises(Dev::Cli::Builtins::RunCommand::NoExecutingHostError)
@@ -248,7 +292,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
   test "the refusal names no channel when none accepts the build" do
     When
-    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64")
+    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64-dev")
 
     Then
     error = raises(Dev::Cli::Builtins::RunCommand::NoExecutingHostError)
@@ -259,7 +303,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     Given "the client's win64 build on a linux64 host"
 
     When
-    execute(command, "cellbound-3d-win64")
+    execute(command, "cellbound-3d-win64-dev")
 
     Then
     raises Dev::Cli::Builtins::RunCommand::NoExecutingHostError
@@ -270,7 +314,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @remote.install_workflow
 
     When
-    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64", "--runner", "win64-pool", "--", "-NullRHI")
+    execute(command(dispatcher: dispatcher(placements: image_placements)), "cellbound-3d-win64-dev", "--runner", "win64-pool", "--", "-NullRHI")
 
     Then "the host runs the build by its full name with the words behind the terminator; nothing ran or was reported here"
     1 * @ui.print_remote_crossing(destination: "on win64-pool", workspace: ScriptedRemote::WORKSPACE)
@@ -285,7 +329,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @remote.install_workflow
 
     When
-    execute(command, "cellbound-3d", "--runner", "linux-pool", "--", "-ExecCmds=Automation RunTests")
+    execute(command, "cellbound-3d-linux64-dev", "--runner", "linux-pool", "--", "-ExecCmds=Automation RunTests")
 
     Then
     raises Dev::Lifecycle::VerbInvocation::UnspeakableWordError
@@ -293,7 +337,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @remote.sync.synced == []
   end
 
-  test "the verb's traits: Lifecycle section, the dispatch's flags only, the synopsis with the terminator, the runnable targets listed, completions over their patterns" do
+  test "the verb's traits: Lifecycle section, the dispatch's flags only, the synopsis with the terminator, the runnable targets listed, completions over the fully-qualified names" do
     Given
     verb = command
 
@@ -308,8 +352,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
                                           "cellbound-3d-win64-release", "opencell"]
     verb.listing.subjects.map(&:placement).uniq == [Dev::Cli::Placement::Host.new]
     verb.listing.subjects.map(&:note) == [nil, nil, "(no win64 host here)", "(no win64 host here)", nil]
-    verb.completions([]) == ["cellbound-3d", "cellbound-3d-dev", "cellbound-3d-release", "cellbound-3d-linux64",
-                             "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "cellbound-3d-win64", "cellbound-3d-win64-dev",
+    verb.completions([]) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "cellbound-3d-win64-dev",
                              "cellbound-3d-win64-release", "opencell"]
   end
 
@@ -327,7 +370,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
       ["cellbound-3d-linux64-dev", "cellbound-3d-linux", nil],
       ["cellbound-3d-linux64-release", "cellbound-3d-linux", nil],
       ["cellbound-3d-win64-dev", "cellbound-3d-linux", "(no win64 host here; `dev deploy staging` ships it to one that can)"],
-      ["cellbound-3d-win64-release", "cellbound-3d-linux", "(no win64 host here; `dev deploy staging` ships it to one that can)"],
+      ["cellbound-3d-win64-release", "cellbound-3d-linux", "(no win64 host here)"],
       ["opencell", "host", nil],
     ]
     none.listing.nil?

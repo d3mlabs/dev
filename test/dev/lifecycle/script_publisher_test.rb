@@ -46,7 +46,7 @@ class Dev::Lifecycle::ScriptPublisherTest < Minitest::Test
 
   def channel(command)
     Dev::Lifecycle::Channel.new(
-      name: "steam", desc: "Steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
+      name: "steam", desc: "Steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command:),
     )
   end

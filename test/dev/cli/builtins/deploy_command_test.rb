@@ -160,7 +160,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     )
     Dev::Cli::Builtins::DeployCommand.new(
       channel: channel,
-      selector: Dev::Cli::DeploySelector.new(channel: channel, targets: targets, store: store, release_archives:),
+      selector: Dev::Cli::DeploySelector.new(channel: channel, store: store, release_archives:),
       ports: Dev::Lifecycle::Ports.new(project_root: @project, publishers:),
       store: store,
       resolver: resolver,
@@ -283,6 +283,21 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     @out.string.end_with?("  recorded cellbound-3d-win64-release, cellbound-3d-linux64-release\nTo update locally: brew upgrade dev\n")
   end
 
+  test "a target named after the channel is refused: a deploy is the channel, whole" do
+    Given
+    stamp("rspock")
+
+    When
+    execute(command, "rspock")
+
+    Then
+    error = raises Dev::Cli::DeploySelector::UnexpectedArgumentError
+    error.message == "deploy ships the channel whole and takes no target: got \"rspock\" — channel 'staging' ships " \
+      "cellbound-3d-win64-dev, cellbound-3d-linux64-dev, rspock, as its `targets:` declares"
+    shipped == []
+    @gh.calls == []
+  end
+
   test "--dry-run selects and reports, running no protocol and recording nothing" do
     Given
     stamp("cellbound-3d-win64-dev")
@@ -290,7 +305,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     stamp("rspock")
 
     When
-    execute(command, "rspock", "--dry-run")
+    execute(command(channel("rspock")), "--dry-run")
 
     Then
     shipped == []
@@ -364,7 +379,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     forge_accepts
 
     When
-    execute(command, "rspock")
+    execute(command(channel("rspock")))
 
     Then
     raises Dev::Lifecycle::ScriptPublisher::DeployScriptFailedError
@@ -387,7 +402,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     @gh.refuses(["repo", "view"], with: "no git remotes found")
 
     When
-    execute(command, "rspock")
+    execute(command(channel("rspock")))
 
     Then
     raises Dev::Lifecycle::ScriptPublisher::DeployScriptFailedError
@@ -400,7 +415,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     @gh.resolving(REPO).refuses(["api", "-X", "POST"], with: "HTTP 422: No ref found for: #{head}")
 
     When
-    execute(command, "rspock")
+    execute(command(channel("rspock")))
 
     Then
     error = raises Dev::Cli::Builtins::DeployCommand::NotRecordedError
@@ -435,7 +450,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     commit("two")
 
     When
-    execute(command, "rspock")
+    execute(command(channel("rspock")))
 
     Then
     raises Dev::Cli::DeploySelector::StaleArtifactError
@@ -450,7 +465,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     forge_accepts
 
     When
-    execute(command, "rspock", "--allow-stale")
+    execute(command(channel("rspock")), "--allow-stale")
 
     Then "and the record's ref is the commit the artifact came from, not the tree's"
     shipped == ["staging testing rspock 1.2.3+#{stale.manifest.state.sha} #{stale.manifest.state.sha} false #{stale.archive}"]
@@ -480,7 +495,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     forge_accepts
 
     When
-    execute(command, "rspock")
+    execute(command(channel("rspock")))
 
     Then
     error = raises Dev::Lifecycle::ScriptPublisher::DeployScriptFailedError
@@ -490,7 +505,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
 
   test "a channel whose protocol has no placement bound is refused by name before the store is read" do
     When
-    execute(command(placement: nil), "rspock")
+    execute(command(placement: nil))
 
     Then
     error = raises Dev::Cli::Builtins::DeployCommand::UnboundChannelError
@@ -503,7 +518,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     verb = command(placement: nil, fault:)
 
     When
-    execute(verb, "rspock")
+    execute(verb)
 
     Then
     error = raises Dev::Cli::Builtins::DeployCommand::UnboundChannelError
@@ -513,15 +528,15 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     verb.details.length == 2
   end
 
-  test "`--runner` sends the verb to the label re-spelled as given — the channel, the build, the selection flags — and the host selects from its own store: nothing is read, shipped or recorded here" do
+  test "`--runner` sends the verb to the label re-spelled as given — the channel and the selection flags — and the host selects from its own store: nothing is read, shipped or recorded here" do
     Given "no artifact in this store at all"
     @remote.install_workflow
 
     When
-    execute(command, "rspock", "--runner", "gamebox", "--allow-stale", "--dry-run", "--config", "release", "--release", "1.2.0")
+    execute(command, "--runner", "gamebox", "--allow-stale", "--dry-run", "--release", "1.2.0")
 
     Then "the words in declared order, `--runner` left behind; no MissingArtifactError, since the host's store is the one that counts"
-    @remote.dispatched_verbs == "deploy staging rspock --config release --release 1.2.0 --allow-stale --dry-run"
+    @remote.dispatched_verbs == "deploy staging --release 1.2.0 --allow-stale --dry-run"
     @remote.sync.synced == ["gamebox"]
     shipped == []
     @gh.calls == []
@@ -530,7 +545,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
 
   test "a channel whose protocol has no placement bound is refused even under `--runner`" do
     When
-    execute(command(placement: nil), "rspock", "--runner", "gamebox")
+    execute(command(placement: nil), "--runner", "gamebox")
 
     Then
     raises Dev::Cli::Builtins::DeployCommand::UnboundChannelError
@@ -607,7 +622,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     release_on(@gh, { "rspock" => "gem" }, manifest: release_manifest({ "rspock" => "what the cut digested" }))
 
     When
-    execute(command, "rspock", "--release", "1.2.0")
+    execute(command(channel("rspock")), "--release", "1.2.0")
 
     Then
     raises Dev::Lifecycle::ReleaseArchives::ChecksumMismatchError
@@ -622,7 +637,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     dir = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
 
     When
-    execute(command, "rspock", "--release", "1.2.0", "--dry-run")
+    execute(command(channel("rspock")), "--release", "1.2.0", "--dry-run")
 
     Then
     shipped == []
@@ -635,18 +650,19 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     @gh.posted == []
   end
 
-  test "the verb's traits: the channel's desc, the selector's flags plus --dry-run, --runner and --container, its placement, the accept set, protocol and head strategy as details" do
+  test "the verb's traits: the channel's desc, no positional, the selector's flags plus --dry-run, --runner and --container, its placement, the accept set, protocol and head strategy as details" do
     Given
     verb = command
 
     Expect
     verb.category == Dev::Cli::Command::Category::Lifecycle
     verb.desc == "rsync to the gamebox"
-    verb.flags.map(&:name) == ["--config", "--release", "--allow-stale", "--force", "--dry-run", "--runner", "--container"]
+    verb.positionals == []
+    verb.flags.map(&:name) == ["--release", "--allow-stale", "--dry-run", "--runner", "--container"]
     verb.placement == Dev::Cli::Placement::Host.new
     verb.listing.nil?
     verb.details == ["Accepts: cellbound-3d-win64-dev, cellbound-3d-linux64-dev, rspock", "Protocol: run: sh ./stage.sh", "Head: pointed"]
-    verb.completions([]) == ["cellbound-3d-dev", "cellbound-3d-win64-dev", "cellbound-3d-linux64-dev", "rspock"]
+    verb.completions([]) == []
     command(steam_channel, publishers: { "steam" => RecordingPublisher.new }).details ==
       ["Accepts: cellbound-3d-win64-release, cellbound-3d-linux64-release", "Protocol: publisher: steam", "Head: pointed"]
   end

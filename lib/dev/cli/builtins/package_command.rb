@@ -204,8 +204,7 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[PackageEnv]) }
         def before(args:, context:)
-          target = @selector.select(args)
-          assert_packageable!(target.declaration)
+          target = @selector.select(args) { |candidates| packageable!(candidates) }
           no_build = args.flag?(NO_BUILD_FLAG)
           dispatch = @dispatcher.dispatch_for(
             target, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
@@ -308,15 +307,22 @@ module Dev
           Lifecycle::Acceptance.new(acceptors: receiving.to_h { |channel| [channel, @ports.publisher_for(channel)] })
         end
 
-        # @param declaration [Lifecycle::TargetDeclaration]
-        # @return [void]
+        # The candidates `package` can act on: those of a packageable
+        # declaration. None at all is the refusal, naming what was asked.
+        #
+        # @param candidates [Array<Lifecycle::Target>] what the name admits
+        # @return [Array<Lifecycle::Target>]
         # @raise [NotPackageableError]
-        sig { params(declaration: Lifecycle::TargetDeclaration).void }
-        def assert_packageable!(declaration)
-          return if declaration.packageable?
+        sig { params(candidates: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::Target]) }
+        def packageable!(candidates)
+          packageable = candidates.select { |target| target.declaration.packageable? }
+          return packageable unless packageable.empty?
 
+          unshipped = candidates.map(&:declaration).uniq
           raise NotPackageableError,
-            "target '#{declaration}' declares `packager: none` — it is built, never packaged; `dev build #{declaration}` builds it"
+            "#{unshipped.one? ? "target" : "targets"} #{unshipped.map { |declaration| "'#{declaration}'" }.join(", ")} " \
+              "#{unshipped.one? ? "declares" : "declare"} `packager: none` — built, never packaged; " \
+              "`dev build #{unshipped.first}` builds it"
         end
 
         # Why the builder does not run before the packager, or nil when it

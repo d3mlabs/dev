@@ -80,20 +80,20 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
   end
 
   def select(channel, *words, state: CLEAN)
-    Dev::Cli::DeploySelector.new(channel:, targets: all_declarations, store:, release_archives:).select(parsed_args(SelectingVerb.new, words), state:)
+    Dev::Cli::DeploySelector.new(channel:, store:, release_archives:).select(parsed_args(SelectingVerb.new, words), state:)
   end
 
-  test "bare: one artifact per accepted (target, platform), in accept order, the config decided by what the store holds" do
-    Given "a channel over the client on both platforms and the gem; the store holds one config of each client platform"
+  test "the selection is the channel, whole: one artifact per target it accepts, in accept order, from the store on the testing track" do
+    Given "a channel over the client's dev targets on both platforms and the gem; the store holds them"
     stamp("cellbound-3d-win64-dev")
-    stamp("cellbound-3d-linux64-release")
+    stamp("cellbound-3d-linux64-dev")
     stamp("rspock")
 
     When
-    selection = select(channel("cellbound-3d", "rspock"))
+    selection = select(channel("cellbound-3d-dev", "rspock"))
 
     Then "and a selection from the store is for the testing track: working artifacts never touch live"
-    selection.shipments.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-linux64-release", "rspock"]
+    selection.shipments.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-linux64-dev", "rspock"]
     selection.shipments.first.archive == store.root / "cellbound-3d-win64-dev" / "cellbound-3d-win64-dev.zip"
     selection.shipments.first.provenance == Dev::Lifecycle::Provenance::Store.new(state: CLEAN, packaged_at: NOON)
     selection.stale == []
@@ -101,12 +101,25 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     @gh.calls.empty?
   end
 
+  test "nothing at deploy time narrows the channel: a positional is refused, naming the channel's definition" do
+    Given
+    stamp("cellbound-3d-win64-dev")
+
+    When
+    select(channel("cellbound-3d-win64-dev", "rspock"), "cellbound-3d-win64-dev")
+
+    Then
+    error = raises(Dev::Cli::DeploySelector::UnexpectedArgumentError)
+    error.message == "deploy ships the channel whole and takes no target: got \"cellbound-3d-win64-dev\" — " \
+                     "channel 'staging' ships cellbound-3d-win64-dev, rspock, as its `targets:` declares"
+  end
+
   test "--release selects from the release's archives instead: downloaded, verified, the live track, the tag as provenance" do
-    Given "a release carrying one config of each client platform and the gem; the store empty"
+    Given "a release carrying the release config of each client platform and the gem; the store empty"
     release_on(@gh, { "cellbound-3d-win64-release" => "win", "cellbound-3d-linux64-release" => "linux", "rspock" => "gem" })
 
     When
-    selection = select(channel("cellbound-3d", "rspock"), "--release", "1.2.0")
+    selection = select(channel("cellbound-3d-release", "rspock"), "--release", "1.2.0")
 
     Then
     selection.shipments.map(&:name) == ["cellbound-3d-win64-release", "cellbound-3d-linux64-release", "rspock"]
@@ -116,43 +129,25 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     selection.track == Dev::Lifecycle::Track::Live
   end
 
-  test "--release narrows by the positional and --config like the store does: #{words.inspect}" do
-    Given "a release carrying both configs of win64 and the server"
-    release_on(@gh, { "cellbound-3d-win64-dev" => "wd", "cellbound-3d-win64-release" => "wr", "cellbound-3d-server-linux64-release" => "s" })
-
-    Expect
-    select(channel("cellbound-3d-win64", "cellbound-3d-server"), *words, "--release", "1.2.0").shipments.map(&:name) == selected
-
-    Where
-    words                                       | selected
-    ["--config", "release"]                     | ["cellbound-3d-win64-release", "cellbound-3d-server-linux64-release"]
-    ["cellbound-3d-win64-dev"]                  | ["cellbound-3d-win64-dev"]
-    ["cellbound-3d-server"]                     | ["cellbound-3d-server-linux64-release"]
-  end
-
-  test "a release carrying two configs of an accepted build is a refusal naming both — --config chooses" do
-    Given
+  test "a release carrying another config of an accepted target does not substitute: the channel's target is the one shipped" do
+    Given "the release carries both configs of win64; the channel ships dev"
     release_on(@gh, { "cellbound-3d-win64-dev" => "wd", "cellbound-3d-win64-release" => "wr" })
 
-    When
-    select(channel("cellbound-3d-win64"), "--release", "1.2.0")
-
-    Then
-    error = raises(Dev::Cli::DeploySelector::AmbiguousReleaseArchiveError)
-    error.message == "v1.2.0 carries 2 archives of 'cellbound-3d-win64': cellbound-3d-win64-dev-1.2.0.zip, cellbound-3d-win64-release-1.2.0.zip — --config chooses"
+    Expect
+    select(channel("cellbound-3d-win64-dev"), "--release", "1.2.0").shipments.map(&:name) == ["cellbound-3d-win64-dev"]
   end
 
-  test "a build the release carries no archive of is refused: deploy adds nothing to a release" do
+  test "a target the release carries no archive of is refused: deploy adds nothing to a release" do
     Given "a release of the gem only; the store holds the client, which must not substitute"
     stamp("cellbound-3d-win64-release")
     release_on(@gh, { "rspock" => "gem" })
 
     When
-    select(channel("cellbound-3d-release"), "--release", "1.2.0")
+    select(channel("cellbound-3d-win64-release"), "--release", "1.2.0")
 
     Then
     error = raises(Dev::Cli::DeploySelector::NotInReleaseError)
-    error.message == "v1.2.0 carries no archive of 'cellbound-3d-win64-release' (cellbound-3d-win64-release); it carries rspock — " \
+    error.message == "v1.2.0 carries no archive of cellbound-3d-win64-release; it carries rspock — " \
                      "a release ships what `release:` cut into it; deploy adds nothing"
     @gh.downloaded("v1.2.0") == [["release.json"]]
   end
@@ -182,65 +177,16 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     "not a version"     | "a b"     | Dev::Lifecycle::ReleaseTag::InvalidVersionError
   end
 
-  test "--config picks among several artifacts of an accepted build; without it two candidates are a refusal naming both" do
-    Given
-    stamp("cellbound-3d-win64-dev")
+  test "another config of an accepted target in the store does not substitute: the channel's target is the one looked for" do
+    Given "the store holds the release config; the channel ships dev"
     stamp("cellbound-3d-win64-release")
-    chosen = select(channel("cellbound-3d-win64"), "--config", "release")
 
     When
-    select(channel("cellbound-3d-win64"))
+    select(channel("cellbound-3d-win64-dev"))
 
     Then
-    chosen.shipments.map(&:name) == ["cellbound-3d-win64-release"]
-    error = raises(Dev::Cli::DeploySelector::AmbiguousArtifactError)
-    error.message == "'cellbound-3d-win64' has 2 artifacts in the store: cellbound-3d-win64-dev (1.2.0+3f2a1c9d8e7b), " \
-                     "cellbound-3d-win64-release (1.2.0+3f2a1c9d8e7b) — --config chooses"
-  end
-
-  test "a positional narrows the accept set to the builds it spans that the channel accepts: #{words.inspect}" do
-    Given "every client artifact present, and a channel accepting the release ones plus the server"
-    stamp("cellbound-3d-win64-dev")
-    stamp("cellbound-3d-win64-release")
-    stamp("cellbound-3d-linux64-dev")
-    stamp("cellbound-3d-linux64-release")
-    stamp("cellbound-3d-server-linux64-dev")
-
-    Expect
-    select(channel("cellbound-3d-release", "cellbound-3d-server-dev"), *words).shipments.map(&:name) == selected
-
-    Where
-    words                                        | selected
-    []                                           | ["cellbound-3d-win64-release", "cellbound-3d-linux64-release", "cellbound-3d-server-linux64-dev"]
-    ["cellbound-3d"]                             | ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
-    ["cellbound-3d-linux64"]                     | ["cellbound-3d-linux64-release"]
-    ["cellbound-3d-linux64-release"]             | ["cellbound-3d-linux64-release"]
-    ["cellbound-3d-server"]                      | ["cellbound-3d-server-linux64-dev"]
-    ["cellbound-3d", "--config", "release"]      | ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
-  end
-
-  test "a build outside the accept set is refused, naming what the channel accepts; --force ships it" do
-    Given
-    stamp("cellbound-3d-win64-dev")
-    forced = select(channel("cellbound-3d-release"), "cellbound-3d-win64-dev", "--force")
-
-    When
-    select(channel("cellbound-3d-release"), "cellbound-3d-win64-dev")
-
-    Then
-    forced.shipments.map(&:name) == ["cellbound-3d-win64-dev"]
-    error = raises(Dev::Cli::DeploySelector::OutsideAcceptSetError)
-    error.message == "'cellbound-3d-win64-dev' names no target channel 'staging' accepts " \
-                     "(it accepts cellbound-3d-win64-release, cellbound-3d-linux64-release); --force ships it anyway"
-  end
-
-  test "--force widens a pattern to every build it spans; the config rule still applies per platform" do
-    Given "a channel accepting only release; dev artifacts on both platforms"
-    stamp("cellbound-3d-win64-dev")
-    stamp("cellbound-3d-linux64-dev")
-
-    Expect
-    select(channel("cellbound-3d-release"), "cellbound-3d", "--force").shipments.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-linux64-dev"]
+    error = raises(Dev::Cli::DeploySelector::MissingArtifactError)
+    error.message == "no artifact of cellbound-3d-win64-dev in the store — `dev package cellbound-3d-win64-dev` first; deploy never builds"
   end
 
   test "a missing artifact is refused with the package command that makes it: deploy never builds" do
@@ -249,7 +195,7 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
 
     Then
     error = raises(Dev::Cli::DeploySelector::MissingArtifactError)
-    error.message == "no artifact of 'cellbound-3d-steamworks-win64' in the store (cellbound-3d-steamworks-win64-release) — " \
+    error.message == "no artifact of cellbound-3d-steamworks-win64-release in the store — " \
                      "`dev package cellbound-3d-steamworks-win64-release` first; deploy never builds"
   end
 
@@ -281,23 +227,8 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     raises Dev::Cli::DeploySelector::StaleArtifactError
   end
 
-  test "the argv's own faults: #{fault}" do
-    Given
-    stamp("cellbound-3d-win64-dev")
-
-    When
-    select(channel("cellbound-3d-win64-dev"), *words)
-
-    Then
-    error = raises(error_class)
-    error.message.include?(mention)
-
-    Where
-    fault                             | words                      | error_class | mention
-    "two positionals"                 | ["cellbound-3d", "rspock"] | Dev::Cli::DeploySelector::TooManyTargetsError     | "one target at a time"
-    "--force with no build named"     | ["--force"]                | Dev::Cli::DeploySelector::ForceWithoutTargetError | "name it"
-    "--config outside the accept set" | ["--config", "release"]    | Dev::Cli::DeploySelector::NoAcceptedConfigError  | "no target of 'cellbound-3d-win64-dev' has config 'release'"
-    "--config off the id set"         | ["--config", "shipping"]   | Dev::Lifecycle::UnknownConfigError               | "shipping"
-    "a positional naming no target"   | ["snappy"]                 | Dev::Lifecycle::TargetPattern::UnknownTargetError | "snappy"
+  test "the selector's flags are the source's: --release and --allow-stale; no --config, no --force" do
+    Expect
+    Dev::Cli::DeploySelector::FLAGS.map(&:name) == ["--release", "--allow-stale"]
   end
 end

@@ -183,14 +183,6 @@ module Dev
         platform_axis.product(config_axis).map { |platform, config| Target.new(declaration: self, platform:, config:) }
       end
 
-      # What bare `build` makes of this declaration: its first platform and
-      # first config — so a project lists its fast-loop axes first.
-      #
-      # @return [Target]
-      sig { returns(Target) }
-      def default_target
-        Target.new(declaration: self, platform: platforms.first, config: configs.first)
-      end
 
       # Every name that, parsed against this declaration, names a target or
       # a pattern over its targets: the bare name, each axis alone, and the

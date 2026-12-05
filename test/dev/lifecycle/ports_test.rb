@@ -150,7 +150,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
       packager: PACKAGER::Script.new(command: 'cp "$DEV_STAGE/built.txt" "$DEV_ARTIFACT.txt"'),
     )
     ports = Dev::Lifecycle::Ports.new(project_root: project)
-    target = declaration.default_target
+    target = T.must(declaration.targets.first)
     stage = root / "stage"
 
     When

@@ -86,7 +86,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   end
 
   def targets
-    [client, refusing, gem_declaration]
+    @targets ||= [client, refusing, gem_declaration]
   end
 
   def store
@@ -130,20 +130,20 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, words), context: context)
   end
 
-  test "bare `dev build` builds the first declared target's default build into the store's stage, env from the build" do
+  test "`dev build <target>` builds the named target into the store's stage, env from the target" do
     Given
     verb = command
 
     When
-    execute(verb)
+    execute(verb, "cellbound-3d-linux64-dev")
 
-    Then "the script ran with the build's axes and wrote into DEV_STAGE; the verb reports the stage"
+    Then "the script ran with the target's axes and wrote into DEV_STAGE; the verb reports the stage"
     stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
     (stage / "built.txt").read == "cellbound-3d linux64 dev\n#{stage}\n"
     @out.string == "built cellbound-3d-linux64-dev → #{stage}\n"
   end
 
-  test "#{words.inspect} builds #{expected}" do
+  test "#{words.inspect} builds #{expected}: a partial name is enough when it leaves one target" do
     When
     execute(command, *words)
 
@@ -152,10 +152,38 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     (store.stage_dir(Dev::Lifecycle::Target.parse(expected, targets)) / "built.txt").file?
 
     Where
-    words                          | expected
-    ["cellbound-3d-release"]       | "cellbound-3d-linux64-release"
-    ["cellbound-3d-linux64"]       | "cellbound-3d-linux64-dev"
-    []                             | "cellbound-3d-linux64-dev"
+    words                              | expected
+    ["cellbound-3d-linux64-release"]   | "cellbound-3d-linux64-release"
+    ["cellbound-3d-release"]           | "cellbound-3d-linux64-release"
+    ["cellbound-3d-dev"]               | "cellbound-3d-linux64-dev"
+  end
+
+  test "#{words.inspect} is refused as ambiguous: dev never picks between two targets, and there is no default" do
+    When
+    execute(command, *words)
+
+    Then
+    error = raises(Dev::Cli::TargetSelector::AmbiguousTargetError)
+    error.message.include?(said)
+    @out.string == ""
+
+    Where
+    words                      | said
+    []                         | "the project declares 4 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release, opencell, rspock — name one"
+    ["cellbound-3d"]           | "'cellbound-3d' admits 2 targets: cellbound-3d-linux64-dev, cellbound-3d-linux64-release — name one"
+    ["cellbound-3d-linux64"]   | "'cellbound-3d-linux64' admits 2 targets"
+  end
+
+  test "bare `dev build` in a project declaring one target builds it: nothing was chosen" do
+    Given
+    @targets = [gem_declaration]
+    commit_project
+
+    When
+    execute(command)
+
+    Then
+    @out.string == "built rspock → #{store.stage_dir(Dev::Lifecycle::Target.parse("rspock", targets))}\n"
   end
 
   test "a build: script that still reads $DEV_INSTALL builds through the one-release alias, and the verb says so after the report (dev#678)" do
@@ -167,7 +195,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     SH
 
     When
-    execute(command)
+    execute(command, "cellbound-3d-linux64-dev")
 
     Then
     stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
@@ -218,7 +246,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     )
 
     When
-    execute(command(dispatcher: dispatcher(placements: placements)), "cellbound-3d")
+    execute(command(dispatcher: dispatcher(placements: placements)), "cellbound-3d-dev")
 
     Then
     raises Dev::Cli::TargetPlacement::HostDoesNotProduceError
@@ -251,7 +279,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     )
 
     When
-    execute(command(dispatcher: dispatcher(placements: placements)), "cellbound-3d", "--runner", "linux-pool")
+    execute(command(dispatcher: dispatcher(placements: placements)), "cellbound-3d-dev", "--runner", "linux-pool")
 
     Then
     _ * @ui.print_remote_crossing
@@ -260,7 +288,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
 
   test "a remote dispatch from a project without the workflow is refused before anything crosses, with the copy named" do
     When
-    execute(command, "cellbound-3d", "--runner", "linux-pool")
+    execute(command, "cellbound-3d-dev", "--runner", "linux-pool")
 
     Then
     raises Dev::Lifecycle::LifecycleWorkflow::WorkflowMissingError
@@ -268,7 +296,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @remote.sync.synced == []
   end
 
-  test "the verb's traits: Lifecycle section, the dispatch's flags only, the targets listed with their environment, completions over the patterns" do
+  test "the verb's traits: Lifecycle section, the dispatch's flags only, the targets listed with their environment, completions over the fully-qualified names" do
     Given
     verb = command
 
@@ -278,14 +306,13 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     verb.flags.map(&:name) == ["--runner", "--container"]
     verb.desc == "Build a target's stage"
     verb.positionals.map(&:usage) == ["[<target>]"]
-    verb.positionals.fetch(0).desc.end_with?("(default: cellbound-3d-linux64-dev)")
+    verb.positionals.fetch(0).desc == "the target, as `<name>[-<platform>[-<config>]]`; a partial name, or none, when it leaves one target"
     verb.listing.heading == "Targets"
     verb.listing.subjects.map(&:name) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "opencell", "rspock"]
     verb.listing.subjects.map(&:desc) == ["Client", "Client", "Sim", "The gem"]
     verb.listing.subjects.map(&:placement).uniq == [Dev::Cli::Placement::Host.new]
     verb.listing.subjects.map(&:note).uniq == [nil]
-    verb.completions([]) == ["cellbound-3d", "cellbound-3d-dev", "cellbound-3d-release", "cellbound-3d-linux64",
-                             "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "opencell", "rspock"]
+    verb.completions([]) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "opencell", "rspock"]
   end
 
   test "the listing notes a host build this machine cannot produce, and leaves an unbound target without a column" do

@@ -28,7 +28,15 @@ class Dev::Lifecycle::ReleaseTargetsTest < Minitest::Test
     release == RELEASE_BUILDS.new(targets: release.targets)
   end
 
-  test "declared: a pattern that leaves the config open on a target declaring configs is refused with the configs to name" do
+  test "declared: a declaration with one config needs no naming — there is nothing to pick between" do
+    When
+    release = RELEASE_BUILDS.declared(patterns("cellbound-3d-steamworks"))
+
+    Then
+    release.names == ["cellbound-3d-steamworks-win64-release"]
+  end
+
+  test "declared: a pattern that leaves the config open on a declaration with several is refused with the configs to name" do
     When
     RELEASE_BUILDS.declared(patterns("cellbound-3d-win64"))
 

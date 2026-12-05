@@ -377,13 +377,13 @@ class RunnerTest < Minitest::Test
     out.rewind
     with_targets.run(["help", "build"])
 
-    Then "the verbs sit in the Lifecycle section, build's usage spells the positional and names the bare default; the other project has none"
+    Then "the verbs sit in the Lifecycle section, build's usage spells the positional and the one-value rule; the other project has none"
     root_usage.include?("Lifecycle:")
     root_usage.lines.any? { |l| l.strip.start_with?("build ") }
     root_usage.lines.any? { |l| l.strip.start_with?("run ") }
     root_usage.lines.any? { |l| l.strip.start_with?("package ") }
     out.string.include?("Usage: dev build [<target>]\n")
-    out.string.include?("Arguments:\n  <target>  the target, as `<name>[-<platform>[-<config>]]`; an omitted axis takes the first declared (default: rspock)\n")
+    out.string.include?("Arguments:\n  <target>  the target, as `<name>[-<platform>[-<config>]]`; a partial name, or none, when it leaves one target\n")
     without.string.lines.none? { |l| l.strip.start_with?("build ", "run ", "package ") }
   end
 
@@ -432,8 +432,8 @@ class RunnerTest < Minitest::Test
     ran = nil
 
     When "the build is made, then run with words the shell would split"
-    runner.run(["build"])
-    runner.run(["run", "--", "0", "two words", "-ExecCmds=Automation RunTests"])
+    runner.run(["build", "site-dev"])
+    runner.run(["run", "site-dev", "--", "0", "two words", "-ExecCmds=Automation RunTests"])
     ran = (stage / "ran").read
     runner.run(["run", "site-dev", "--", "3"])
 
@@ -558,8 +558,8 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
-  test "bare dev build runs the first declared target's build script with the env contract, into the store" do
-    Given "a project whose first target's build script records its env"
+  test "dev build <target> runs the target's build script with the env contract, into the store" do
+    Given "a project whose site target's build script records its env"
     root = Pathname.new(Dir.mktmpdir("runner-test-"))
     (@tmp_roots ||= []).push(root)
     data_root = root / "data"
@@ -571,7 +571,7 @@ class RunnerTest < Minitest::Test
     })
 
     When
-    runner.run(["build"])
+    runner.run(["build", "site-dev"])
 
     Then "site-dev was built into <data root>/artifacts/<project>/site-dev/stage"
     (data_root / "artifacts" / "testproject" / "site-dev" / "stage" / "env").read == "site dev\n"
@@ -626,7 +626,7 @@ class RunnerTest < Minitest::Test
       "rspock" => { "desc" => "The gem" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" },
+        "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" },
         "rubygems" => { "desc" => "gem push", "targets" => ["rspock"], "run" => "gem push \"$DEV_ARTIFACT\"", "environment" => "host" },
       } },
     })
@@ -654,12 +654,12 @@ class RunnerTest < Minitest::Test
                      Protocol: run: gem push "$DEV_ARTIFACT"
                      Head: pointed
         staging      rsync to the box                          host
-                     Accepts: site-dev, site-release
+                     Accepts: site-release
                      Protocol: run: ./bin/stage
                      Head: pointed
         status       What each channel carries and from where
     USAGE
-    out.string.include?("Runs on the host.\nAccepts: site-dev, site-release\nProtocol: run: ./bin/stage\nHead: pointed\n")
+    out.string.include?("Runs on the host.\nAccepts: site-release\nProtocol: run: ./bin/stage\nHead: pointed\n")
     out.string.include?("--allow-stale")
     out.string.include?("--dry-run")
   end
@@ -680,7 +680,7 @@ class RunnerTest < Minitest::Test
       "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "echo site > \"$DEV_STAGE/index.html\"" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "targets" => ["site"], "run" => "echo \"$DEV_CHANNEL $DEV_BUILD $DEV_ARTIFACT\" >> \"#{outside}/shipped\"", "environment" => "host" },
+        "staging" => { "targets" => ["site-release"], "run" => "echo \"$DEV_CHANNEL $DEV_BUILD $DEV_ARTIFACT\" >> \"#{outside}/shipped\"", "environment" => "host" },
       } },
     })
     commit_tree(root)
@@ -763,7 +763,7 @@ class RunnerTest < Minitest::Test
     runner = build_runner(out: out, gh: gh, targets: {
       "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true" },
     }, commands: {
-      "deploy" => { "commands" => { "staging" => { "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" } } },
+      "deploy" => { "commands" => { "staging" => { "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" } } },
     })
 
     When
@@ -785,7 +785,7 @@ class RunnerTest < Minitest::Test
       "rspock" => { "desc" => "The gem" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" },
+        "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" },
         "steam" => { "desc" => "Steam depots", "targets" => ["site-release"] },
       } },
     })
@@ -802,7 +802,7 @@ class RunnerTest < Minitest::Test
     out.string.include?(<<~USAGE)
       Commands:
         staging      rsync to the box                          host
-                     Accepts: site-dev, site-release
+                     Accepts: site-release
                      Protocol: run: ./bin/stage
                      Head: pointed
         status       What each channel carries and from where
@@ -1201,7 +1201,7 @@ class RunnerTest < Minitest::Test
       targets: { "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true" } },
       commands: {
         "release" => { "targets" => ["site-release"] },
-        "deploy" => { "commands" => { "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" } } },
+        "deploy" => { "commands" => { "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" } } },
       },
     )
 

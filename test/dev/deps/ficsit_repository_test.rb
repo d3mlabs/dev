@@ -74,7 +74,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "ficsit", desc: "SMR", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
+      name: "ficsit", desc: "SMR", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "ficsit"),
     )
   end

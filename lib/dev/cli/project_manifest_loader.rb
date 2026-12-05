@@ -114,6 +114,10 @@ module Dev
       # level: there is no build for a release to contain.
       class ReleaseWithoutTargetsError < RuntimeError; end
 
+      # A channel ships a target the release does not carry: its live track
+      # (`deploy <channel> --release V`) would find nothing to ship.
+      class ChannelOutsideReleaseError < RuntimeError; end
+
       # The verbs `targets:` derives; a project may not declare them.
       DERIVED_COMMANDS = T.let(["build", "run", "package"].freeze, T::Array[String])
 
@@ -227,15 +231,14 @@ module Dev
       # @return [LifecycleSection]
       # @raise [ChannelWithoutTargetsError]
       # @raise [ReleaseWithoutTargetsError]
+      # @raise [ChannelOutsideReleaseError]
       sig { params(raw_targets: T.untyped, raw_commands: T::Hash[T.untyped, T.untyped]).returns(LifecycleSection) }
       def parse_lifecycle(raw_targets, raw_commands)
         targets = @target_parser.parse_all(raw_targets)
-        LifecycleSection.new(
-          targets:,
-          channels: parse_channels(raw_commands, targets),
-          release: parse_release(raw_commands, targets),
-          fault: nil,
-        )
+        channels = parse_channels(raw_commands, targets)
+        release = parse_release(raw_commands, targets)
+        assert_channels_within_release!(channels, release)
+        LifecycleSection.new(targets:, channels:, release:, fault: nil)
       rescue ArgumentError => e
         LifecycleSection.new(
           targets: {},
@@ -274,6 +277,28 @@ module Dev
         raise ChannelWithoutTargetsError,
           "dev.yml declares a `deploy` channel (`#{ChannelParser::ACCEPTS_KEY}:` on a `deploy` child) but no `targets:` — " \
             "a channel accepts builds, so declare the targets they come from"
+      end
+
+      # A release is what `deploy --release` ships from, so every declared
+      # channel's targets must be among the release's; a channel beside no
+      # release ships from the store alone and has nothing to be within.
+      #
+      # @param channels [Hash{String => Lifecycle::Channel}]
+      # @param release [Lifecycle::ReleaseTargets, nil]
+      # @return [void]
+      # @raise [ChannelOutsideReleaseError]
+      sig { params(channels: T::Hash[String, Lifecycle::Channel], release: T.nilable(Lifecycle::ReleaseTargets)).void }
+      def assert_channels_within_release!(channels, release)
+        return if release.nil?
+
+        channels.each_value do |channel|
+          outside = channel.targets.reject { |target| release.targets.include?(target) }
+          next if outside.empty?
+
+          raise ChannelOutsideReleaseError,
+            "channel 'deploy #{channel}' ships #{outside.map(&:name).join(", ")}, which the release does not carry " \
+              "(release.targets: #{release.names.join(", ")}) — add it to `release: { targets: [...] }`, or ship what the release carries"
+        end
       end
 
       # With targets declared, `commands: release:` is what a release contains

@@ -663,7 +663,7 @@ module Dev
         channels = bindings.channels.to_h do |name, bound|
           command = Builtins::DeployCommand.new(
             channel: bound.channel,
-            selector: DeploySelector.new(channel: bound.channel, targets:, store:, release_archives:),
+            selector: DeploySelector.new(channel: bound.channel, store:, release_archives:),
             ports:,
             store:,
             resolver:,

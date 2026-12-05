@@ -14,7 +14,7 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
   SCRIPT = Dev::Lifecycle::PublisherSpec::Script
   INTEGRATION = Dev::Lifecycle::PublisherSpec::Integration
 
-  def channel(name, publisher, pattern = "cellbound-3d")
+  def channel(name, publisher, pattern = "cellbound-3d-dev")
     Dev::Lifecycle::Channel.new(name:, desc: name, accepts: [Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations)], publisher:)
   end
 
@@ -46,18 +46,18 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
     bound == { "steam" => steam }
   end
 
-  test "a contributed channel the project does not declare appears after the declared ones, over every packageable build" do
+  test "a contributed channel the project does not declare appears after the declared ones, over every packageable declaration whose config is not a choice" do
     Given
     staging = channel("staging", SCRIPT.new(command: "./bin/stage"))
 
     When
     bound = binder("steam", "brew").bind({ "staging" => staging })
 
-    Then "registry order after declaration order"
+    Then "registry order after declaration order; the client and server, with two configs, say which only when declared"
     bound.keys == ["staging", "steam", "brew"]
     bound["staging"] == staging
     bound["steam"].desc == "Ship through the lock's steam publisher"
-    bound["steam"].accepts.map(&:name) == ["cellbound-3d", "cellbound-3d-steamworks", "cellbound-3d-server", "rspock"]
+    bound["steam"].accepts.map(&:name) == ["cellbound-3d-steamworks", "rspock"]
     bound["steam"].publisher == INTEGRATION.new(name: "steam")
     bound["brew"].publisher == INTEGRATION.new(name: "brew")
   end

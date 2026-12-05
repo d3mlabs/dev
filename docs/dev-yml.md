@@ -149,8 +149,8 @@ name to its options is that **built-in**.
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `platforms` | list of `win64` \| `linux64` \| `macos` | no | none: the targets carry no platform segment | no id twice | The platforms the declaration builds for. First is the default. |
-| `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. First is the default. |
+| `platforms` | list of `win64` \| `linux64` \| `macos` | no | none: the targets carry no platform segment | no id twice | The platforms the declaration builds for. Order carries no meaning. |
+| `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. Order carries no meaning. |
 | `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the targets run: one value for every target, or one per platform (`{ linux64: img, macos: host }`). |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated; does not build first. A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
@@ -161,8 +161,10 @@ name to its options is that **built-in**.
 Targets are named `<declaration>[-<platform>][-<config>]`, with a
 segment present exactly when the declaration has that axis:
 `cellbound-3d-win64-release`, `cellbound-3d-editor-macos`, `rspock`. A
-partially qualified name is a pattern: an omitted segment means the
-axis's default when running a verb, or "any" where a set is accepted.
+partially qualified name is a pattern over the targets it leaves open:
+a verb accepts one when it leaves one target in the verb's scope
+([Naming a target](lifecycle.md#naming-a-target)); a release or a
+channel's `targets:` takes it as "every one of these".
 
 Validation: a declaration's name is lower-case alphanumeric segments
 joined by single dashes and may not end in a platform or config id. With
@@ -297,7 +299,7 @@ commands:
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `targets` | list of builds or patterns | yes | — | — | The **accept set**: the builds the channel ships. Bare `dev deploy <channel>` ships one artifact per accepted target and platform; a `BUILD` argument narrows it; a build outside the set needs `--force`. |
+| `targets` | list of targets or patterns, the config named where the declaration has several | yes | — | within the release's targets when the project declares a release | The **accept set**: the shape of one shipment, one archive per target. `dev deploy <channel>` ships exactly these; nothing narrows or extends the set at the command line. `cellbound-3d-release` over two platforms is two archives; `cellbound-3d-win64` on a declaration with `dev` and `release` is refused with the names to pick. |
 | `run` | string (shell command) | no | the lock's publisher of the channel's name | refused beside `<channel>:`; required when the lock contributes no publisher of that name | The channel's protocol as a script, run once per archive from the repo root. |
 | `environment` | image name \| `host` | no | the project's default, as for a command | requires `run` | Where `run:` executes. |
 | `<channel>:` | map (the publisher's options) | no | none | refused beside `run` | The lock publisher's options, under the channel's own name (`steam:` on the `steam` channel). What each publisher reads: [the channel contract](lifecycle.md#the-channel-contract). |
@@ -357,7 +359,7 @@ commands:
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `targets` | list of builds with the config named | no | every build of every packageable target, allowed when each such target has at most one config | no `packager: none` target | What the release contains: `cellbound-3d-release` means both platforms at release config; `cellbound-3d-win64` spans two configs and is refused with the fully qualified names to pick. |
+| `targets` | list of targets or patterns, the config named where the declaration has several | no | every target of every packageable declaration, allowed when each such declaration has at most one config | no `packager: none` target | What the release contains: `cellbound-3d-release` means both platforms at release config; `cellbound-3d-win64` spans two configs and is refused with the fully qualified names to pick. |
 | `run`, `commands` | — | — | — | refused | A release declaration is not a command. |
 
 What the verbs then do — `build`, `package`, `deploy`, `release`, where

@@ -114,7 +114,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: @project, publishers: { "steam" => @steam })
     verbs = channels.to_h do |name, channel|
       verb = Dev::Cli::Builtins::DeployCommand.new(
-        channel:, selector: Dev::Cli::DeploySelector.new(channel:, targets:, store:, release_archives:),
+        channel:, selector: Dev::Cli::DeploySelector.new(channel:, store:, release_archives:),
         ports:, store:, resolver:, placement: Dev::Cli::Placement::Host.new, deployments:, err: StringIO.new,
       )
       [name, verb]
@@ -194,7 +194,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
 
     Then
     error = raises Dev::Cli::DeploySelector::NotInReleaseError
-    error.message.start_with?("v1.2.0 carries no archive of 'rspock'")
+    error.message.start_with?("v1.2.0 carries no archive of rspock")
     @steam.calls.size == 1
     shipped == []
     @out.string.lines.last == "deploy rubygems --release 1.2.0\n"

@@ -34,8 +34,8 @@ commands:
   deploy:
     commands:
       staging:
-        desc: A script channel over the app
-        targets: [app]
+        desc: A script channel over the app's release config
+        targets: [app-release]
         run: sh ./bin/ship.sh
         environment: host
       gh:

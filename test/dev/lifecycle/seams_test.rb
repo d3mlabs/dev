@@ -268,7 +268,7 @@ class LifecycleSeamsTest < Minitest::Test
 
     Then
     status == 1
-    stderr == "dev: target 'probe' declares `packager: none` — it is built, never packaged; `dev build probe` builds it\n"
+    stderr == "dev: target 'probe' declares `packager: none` — built, never packaged; `dev build probe` builds it\n"
     (stage("probe") / "probe.txt").file?
   end
 

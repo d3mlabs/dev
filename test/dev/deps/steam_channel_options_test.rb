@@ -12,7 +12,7 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
 
   TRACK = Dev::Lifecycle::Track
 
-  def channel(options, accepts: ["cellbound-3d-steamworks", "cellbound-3d-server"])
+  def channel(options, accepts: ["cellbound-3d-steamworks", "cellbound-3d-server-release"])
     Dev::Lifecycle::Channel.new(
       name: "steam", accepts: accepts.map { |pattern| Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"), options:,

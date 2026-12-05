@@ -60,19 +60,6 @@ class Dev::Lifecycle::TargetPatternTest < Minitest::Test
     "cellbound-3d-steamworks" | "'cellbound-3d-steamworks' omits a declared axis: it is a pattern over 1 target (cellbound-3d-steamworks-win64-release)"
   end
 
-  test "default_target fills each omitted axis with the target's first declared value: #{name}" do
-    Expect
-    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).default_target.name == default
-
-    Where
-    name                    | default
-    "cellbound-3d"          | "cellbound-3d-win64-dev"
-    "cellbound-3d-linux64"  | "cellbound-3d-linux64-dev"
-    "cellbound-3d-release"  | "cellbound-3d-win64-release"
-    "cellbound-3d-server"   | "cellbound-3d-server-linux64-dev"
-    "rspock"                | "rspock"
-  end
-
   test "matches? admits a build of the same target whose given axes agree" do
     Given
     pattern = Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)
@@ -125,19 +112,6 @@ class Dev::Lifecycle::TargetPatternTest < Minitest::Test
     "cellbound-3d-dev-win64"         | "win64"       | "cellbound-3d-<win64|linux64>-<dev|release>"
     "cellbound-3d-foo-bar"           | "foo-bar"     | "cellbound-3d-<win64|linux64>-<dev|release>"
     "rspock-gem"                     | "gem"         | "the grammar is rspock"
-  end
-
-  test "per_platform splits a pattern along the platform axis only, leaving the config as written: #{name}" do
-    Expect
-    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).per_platform.map(&:name) == split
-
-    Where
-    name                                     | split
-    "cellbound-3d"                           | ["cellbound-3d-win64", "cellbound-3d-linux64"]
-    "cellbound-3d-release"                   | ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
-    "cellbound-3d-linux64"                   | ["cellbound-3d-linux64"]
-    "cellbound-3d-steamworks-win64-release"  | ["cellbound-3d-steamworks-win64-release"]
-    "rspock"                                 | ["rspock"]
   end
 
   test "patterns are values" do
