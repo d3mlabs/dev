@@ -27,13 +27,13 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     }
 
     When
-    channels = parser.parse_all(raw, all_targets)
+    channels = parser.parse_all(raw, all_declarations)
 
     Then
     channels.keys == ["staging", "steam"]
     channels["staging"] == Dev::Lifecycle::Channel.new(
       name: "staging", desc: "rsync to the gamebox",
-      accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage", environment: Dev::EnvironmentRef::Host.new),
     )
     channels["steam"].desc == "(no description)"
@@ -46,12 +46,12 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     raw = { "commands" => { "steam" => entry } }
 
     When
-    channels = parser.parse_all(raw, all_targets)
+    channels = parser.parse_all(raw, all_declarations)
 
     Then "the channel's protocol is the integration reference, unbound here — the composition root binds it against the lock"
     channels["steam"] == Dev::Lifecycle::Channel.new(
       name: "steam", desc: desc,
-      accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-steamworks", all_targets)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
     channels["steam"].publisher.to_s == "publisher: steam"
@@ -75,7 +75,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     }
 
     When
-    channels = parser.parse_all(raw, all_targets)
+    channels = parser.parse_all(raw, all_declarations)
 
     Then "the mapping is carried as declared — the publisher reads it in its own vocabulary"
     channels["steam"].options == { "app" => 480, "depots" => { "cellbound-3d-steamworks" => 481 }, "branches" => { "testing" => "beta" } }
@@ -84,7 +84,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
 
   test "publisher options are refused beside a run:, and when they are not a mapping: #{fault}" do
     When
-    parser.parse_all({ "commands" => { "steam" => entry } }, all_targets)
+    parser.parse_all({ "commands" => { "steam" => entry } }, all_declarations)
 
     Then
     error = raises Dev::Cli::ChannelParser::ChannelOptionsError
@@ -99,7 +99,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
 
   test "no deploy entry means no channel" do
     Expect
-    parser.parse_all(nil, all_targets) == {}
+    parser.parse_all(nil, all_declarations) == {}
   end
 
   test "channels_declared? recognizes the shape — a deploy child with targets: — and nothing else: #{what}" do
@@ -117,7 +117,7 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
 
   test "a malformed deploy entry is refused with the fix named: #{fault}" do
     When
-    parser.parse_all(raw, all_targets)
+    parser.parse_all(raw, all_declarations)
 
     Then
     error = raises(error_class)
@@ -139,8 +139,8 @@ class Dev::Cli::ChannelParserTest < Minitest::Test
     "a child with neither"         | { "commands" => { "steam" => { "desc" => "Steam" } } }                                             | Dev::Cli::ChannelParser::ChannelAcceptsError       | "`targets:` must be a non-empty list"
     "an empty targets: list"       | { "commands" => { "staging" => { "targets" => [], "run" => "r" } } }                               | Dev::Cli::ChannelParser::ChannelAcceptsError       | "got []"
     "a targets: string"            | { "commands" => { "staging" => { "targets" => "rspock", "run" => "r" } } }                         | Dev::Cli::ChannelParser::ChannelAcceptsError       | "got \"rspock\""
-    "a pattern naming no target"   | { "commands" => { "staging" => { "targets" => ["snappy"], "run" => "r" } } }                       | Dev::Lifecycle::BuildPattern::UnknownTargetError   | "snappy"
-    "a pattern off the grammar"    | { "commands" => { "staging" => { "targets" => ["cellbound-3d-win64-dev-steam"], "run" => "r" } } } | Dev::Lifecycle::BuildPattern::TrailingSegmentError | "steam"
-    "an environment off the shape" | { "commands" => { "staging" => { "targets" => ["rspock"], "run" => "r", "environment" => [1] } } } | Dev::Cli::CommandParser::InvalidEnvironmentError   | "deploy staging"
+    "a pattern naming no target"   | { "commands" => { "staging" => { "targets" => ["snappy"], "run" => "r" } } }                       | Dev::Lifecycle::TargetPattern::UnknownTargetError   | "snappy"
+    "a pattern off the grammar"    | { "commands" => { "staging" => { "targets" => ["cellbound-3d-win64-dev-steam"], "run" => "r" } } } | Dev::Lifecycle::TargetPattern::TrailingSegmentError | "steam"
+    "an environment off the shape" | { "commands" => { "staging" => { "targets" => ["rspock"], "run" => "r", "environment" => [1] } } } | Dev::Cli::CommandParser::InvalidEnvironmentError | "deploy staging"
   end
 end

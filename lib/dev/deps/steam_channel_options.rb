@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "dev/lifecycle/build"
-require "dev/lifecycle/build_pattern"
+require "dev/lifecycle/target"
+require "dev/lifecycle/target_pattern"
 require "dev/lifecycle/channel"
 require "dev/lifecycle/track"
 
@@ -56,7 +56,7 @@ module Dev
 
       const :app, Integer
       # In declaration order: the pattern a build must match → its DepotID.
-      const :depots, T::Hash[Lifecycle::BuildPattern, Integer]
+      const :depots, T::Hash[Lifecycle::TargetPattern, Integer]
       const :branches, T::Hash[Lifecycle::Track, String]
 
       class << self
@@ -68,7 +68,7 @@ module Dev
         # @return [SteamChannelOptions]
         # @raise [MissingOptionError]
         # @raise [InvalidOptionError]
-        # @raise [Lifecycle::BuildPattern::UnknownTargetError] and the
+        # @raise [Lifecycle::TargetPattern::UnknownTargetError] and the
         #   grammar's other errors, for a depot pattern no accepted target spells
         # @raise [Lifecycle::UnknownTrackError] for a branch keyed by no track
         sig { params(channel: Lifecycle::Channel).returns(SteamChannelOptions) }
@@ -81,9 +81,9 @@ module Dev
                 "(`cellbound-3d-steamworks-win64: 481`), got #{raw_depots.inspect}"
           end
 
-          targets = channel.accepts.map(&:target).uniq
+          targets = channel.accepts.map(&:declaration).uniq
           depots = raw_depots.to_h do |pattern, depot|
-            [Lifecycle::BuildPattern.parse(pattern.to_s, targets), positive_integer(depot, "#{DEPOTS_KEY}: #{pattern}", channel)]
+            [Lifecycle::TargetPattern.parse(pattern.to_s, targets), positive_integer(depot, "#{DEPOTS_KEY}: #{pattern}", channel)]
           end
           new(
             app: positive_integer(fetch(options, APP_KEY, channel), APP_KEY, channel),
@@ -141,21 +141,21 @@ module Dev
 
       # The depot a build ships to.
       #
-      # @param build [Lifecycle::Build]
+      # @param target [Lifecycle::Target]
       # @return [Integer] the DepotID
       # @raise [NoDepotError]
       # @raise [AmbiguousDepotError]
-      sig { params(build: Lifecycle::Build).returns(Integer) }
-      def depot_for(build)
-        matching = depots.select { |pattern, _| pattern.matches?(build) }
+      sig { params(target: Lifecycle::Target).returns(Integer) }
+      def depot_for(target)
+        matching = depots.select { |pattern, _| pattern.matches?(target) }
         case matching.size
         when 1 then T.must(matching.values.first)
         when 0
           raise NoDepotError,
-            "no depot for #{build}: `#{KEY}: #{DEPOTS_KEY}:` names #{depots.keys.join(", ")} — add a DepotID for it"
+            "no depot for #{target}: `#{KEY}: #{DEPOTS_KEY}:` names #{depots.keys.join(", ")} — add a DepotID for it"
         else
           raise AmbiguousDepotError,
-            "#{build} matches #{matching.size} depot patterns (#{matching.keys.join(", ")}) — make `#{KEY}: #{DEPOTS_KEY}:` " \
+            "#{target} matches #{matching.size} depot patterns (#{matching.keys.join(", ")}) — make `#{KEY}: #{DEPOTS_KEY}:` " \
               "name one depot per build"
         end
       end

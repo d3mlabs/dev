@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/target_parser"
+require "dev/cli/target_declaration_parser"
 require "dev/lifecycle"
 require "fileutils"
 require "open3"
@@ -23,7 +23,7 @@ class Dev::OwnTargetsTest < Minitest::Test
 
   def setup
     @root = Pathname(Dir.mktmpdir("dev-own-targets-"))
-    @targets = Dev::Cli::TargetParser.new.parse_all(YAML.safe_load_file(DEV_ROOT / "dev.yml").fetch("targets"))
+    @targets = Dev::Cli::TargetDeclarationParser.new.parse_all(YAML.safe_load_file(DEV_ROOT / "dev.yml").fetch("targets"))
     @ports = Dev::Lifecycle::Ports.new(project_root: DEV_ROOT)
   end
 
@@ -37,11 +37,11 @@ class Dev::OwnTargetsTest < Minitest::Test
   # @param name [String]
   # @return [Array<String>] the zip's entries, sorted
   def archive_entries(name)
-    target = @targets.fetch(name)
-    build = target.default_build
+    declaration = @targets.fetch(name)
+    target = declaration.default_target
     install = @root / name / "install"
-    @ports.builder_for(target).build(build, install)
-    packed = @ports.packager_for(target).package(build, install, @root / name / "store" / name)
+    @ports.builder_for(declaration).build(target, install)
+    packed = @ports.packager_for(declaration).package(target, install, @root / name / "store" / name)
     Open3.capture2("unzip", "-Z1", packed.archive.to_s).first.lines.map(&:chomp).sort
   end
 

@@ -25,7 +25,7 @@ class Dev::Cli::Builtins::DeployStatusCommandTest < Minitest::Test
 
   def channel(name, *patterns)
     Dev::Lifecycle::Channel.new(
-      name:, desc: name, accepts: patterns.map { |pattern| Dev::Lifecycle::BuildPattern.parse(pattern, all_targets) },
+      name:, desc: name, accepts: patterns.map { |pattern| Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/#{name}"),
     )
   end

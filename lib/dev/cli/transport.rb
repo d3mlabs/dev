@@ -244,7 +244,7 @@ module Dev
       # host is this machine, so the tree is delivered by bind-mounting the
       # checkout into the container at its own path — nothing committed,
       # pushed or fetched; what the verb writes is the checkout — and the
-      # verb's words are run there by the dev inside (`dev build <build>`),
+      # verb's words are run there by the dev inside (`dev build <target>`),
       # reached by `docker exec` (ProjectContainer). Watching is waiting:
       # the exec's exit status is the verdict. The artifact lands in the
       # container's data root; when the invocation asks (`--fetch`) it is

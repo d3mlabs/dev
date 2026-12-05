@@ -16,7 +16,7 @@ module Dev
     # status's description, the publisher's Receipt or the failure's
     # message. This record on the forge is a deploy's only trace.
     #
-    # A build is carried by name, not as a Build: the ledger outlives the
+    # A build is carried by name, not as a Target: the ledger outlives the
     # declarations, so reading a record never needs the project's targets.
     class DeploymentRecord < T::Struct
       extend T::Sig

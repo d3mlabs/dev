@@ -28,7 +28,7 @@ module ReleaseFixtures
   # @return [Dev::Lifecycle::Manifest::Release::Archive]
   def release_entry(build_name, bytes:, version: "1.2.0", extension: "zip")
     Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build(build_name),
+      target: target(build_name),
       name: "#{build_name}-#{version}.#{extension}",
       sha256: Digest::SHA256.hexdigest(bytes),
       build_id: Dev::Lifecycle::BuildId.new("#{version}+#{RELEASE_SHA[0, 12]}"),

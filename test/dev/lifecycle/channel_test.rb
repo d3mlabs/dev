@@ -11,7 +11,7 @@ class Dev::Lifecycle::ChannelTest < Minitest::Test
   include LifecycleFixtures
 
   def pattern(name)
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
   end
 
   def script(command = "./bin/stage", environment: nil)
@@ -30,9 +30,9 @@ class Dev::Lifecycle::ChannelTest < Minitest::Test
     )
 
     Expect
-    steam.builds.map(&:name) == ["cellbound-3d-steamworks-win64-release", "cellbound-3d-server-linux64-dev", "cellbound-3d-server-linux64-release"]
-    steam.accepts?(build("cellbound-3d-server-linux64-dev"))
-    !steam.accepts?(build("cellbound-3d-win64-dev"))
+    steam.targets.map(&:name) == ["cellbound-3d-steamworks-win64-release", "cellbound-3d-server-linux64-dev", "cellbound-3d-server-linux64-release"]
+    steam.accepts?(target("cellbound-3d-server-linux64-dev"))
+    !steam.accepts?(target("cellbound-3d-win64-dev"))
     steam.desc == "(no description)"
     steam.to_s == "steam"
   end
@@ -54,7 +54,7 @@ class Dev::Lifecycle::ChannelTest < Minitest::Test
 
     Then
     e = raises Dev::Lifecycle::Channel::EmptyAcceptSetError
-    e.message == "channel 'void': `targets:` lists no build — name the builds it accepts"
+    e.message == "channel 'void': `targets:` lists no target — name the targets it accepts"
   end
 
   test "channels and script publisher declarations compare by value; the declaration renders as its run: line" do

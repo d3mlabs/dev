@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
-require_relative "build"
+require_relative "target"
 require_relative "git_state"
 require_relative "manifest"
 require_relative "../value_equality"
@@ -33,16 +33,16 @@ module Dev
         freeze
       end
 
-      # @return [Build]
-      sig { returns(Build) }
-      def build
-        @manifest.build
+      # @return [Target]
+      sig { returns(Target) }
+      def target
+        @manifest.target
       end
 
       # @return [String] the build's fully-qualified name
       sig { returns(String) }
       def name
-        @manifest.build.name
+        @manifest.target.name
       end
 
       # @return [Pathname] the archive, beside the manifest

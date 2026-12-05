@@ -55,16 +55,16 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
   end
 
   def store
-    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: @root.to_s)
+    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: @root.to_s)
   end
 
   def release_archives
-    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store:, targets: all_targets)
+    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store:, targets: all_declarations)
   end
 
   def channel(*patterns)
     Dev::Lifecycle::Channel.new(
-      name: "staging", accepts: patterns.map { |name| Dev::Lifecycle::BuildPattern.parse(name, all_targets) },
+      name: "staging", accepts: patterns.map { |name| Dev::Lifecycle::TargetPattern.parse(name, all_declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage"),
     )
   end
@@ -73,14 +73,14 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     store.stamp(
       Dev::Lifecycle::Manifest::Artifact.new(
         stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-        build: build(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
+        target: target(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
         build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{state.sha}"), archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
       ),
     )
   end
 
   def select(channel, *words, state: CLEAN)
-    Dev::Cli::DeploySelector.new(channel:, targets: all_targets, store:, release_archives:).select(parsed_args(SelectingVerb.new, words), state:)
+    Dev::Cli::DeploySelector.new(channel:, targets: all_declarations, store:, release_archives:).select(parsed_args(SelectingVerb.new, words), state:)
   end
 
   test "bare: one artifact per accepted (target, platform), in accept order, the config decided by what the store holds" do
@@ -230,7 +230,7 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     Then
     forced.shipments.map(&:name) == ["cellbound-3d-win64-dev"]
     error = raises(Dev::Cli::DeploySelector::OutsideAcceptSetError)
-    error.message == "'cellbound-3d-win64-dev' names no build channel 'staging' accepts " \
+    error.message == "'cellbound-3d-win64-dev' names no target channel 'staging' accepts " \
                      "(it accepts cellbound-3d-win64-release, cellbound-3d-linux64-release); --force ships it anyway"
   end
 
@@ -293,11 +293,11 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     error.message.include?(mention)
 
     Where
-    fault                             | words                      | error_class                                      | mention
-    "two positionals"                 | ["cellbound-3d", "rspock"] | Dev::Cli::DeploySelector::TooManyBuildsError     | "one build at a time"
-    "--force with no build named"     | ["--force"]                | Dev::Cli::DeploySelector::ForceWithoutBuildError | "name it"
-    "--config outside the accept set" | ["--config", "release"]    | Dev::Cli::DeploySelector::NoAcceptedConfigError  | "no build of 'cellbound-3d-win64-dev' has config 'release'"
+    fault                             | words                      | error_class | mention
+    "two positionals"                 | ["cellbound-3d", "rspock"] | Dev::Cli::DeploySelector::TooManyTargetsError     | "one target at a time"
+    "--force with no build named"     | ["--force"]                | Dev::Cli::DeploySelector::ForceWithoutTargetError | "name it"
+    "--config outside the accept set" | ["--config", "release"]    | Dev::Cli::DeploySelector::NoAcceptedConfigError  | "no target of 'cellbound-3d-win64-dev' has config 'release'"
     "--config off the id set"         | ["--config", "shipping"]   | Dev::Lifecycle::UnknownConfigError               | "shipping"
-    "a positional naming no target"   | ["snappy"]                 | Dev::Lifecycle::BuildPattern::UnknownTargetError | "snappy"
+    "a positional naming no target"   | ["snappy"]                 | Dev::Lifecycle::TargetPattern::UnknownTargetError | "snappy"
   end
 end

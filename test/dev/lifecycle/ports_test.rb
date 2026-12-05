@@ -16,8 +16,8 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
   test "a build: line becomes a ScriptBuilder at the project root; no build: is the identity builder, the checkout (dev#674)" do
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
-    scripted = Dev::Lifecycle::Target.new(name: "cellbound-3d", builder: BUILDER::Script.new(command: "./bin/build"))
-    unscripted = Dev::Lifecycle::Target.new(name: "rspock")
+    scripted = Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder: BUILDER::Script.new(command: "./bin/build"))
+    unscripted = Dev::Lifecycle::TargetDeclaration.new(name: "rspock")
 
     Expect
     ports.builder_for(scripted).is_a?(Dev::Lifecycle::ScriptBuilder)
@@ -29,15 +29,15 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
   test "a target's run: line becomes a ScriptLauncher at the project root; a target with none has no launcher to ask for (dev#754)" do
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
-    runnable = Dev::Lifecycle::Target.new(name: "snappy-steam", launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh"))
-    inert = Dev::Lifecycle::Target.new(name: "rspock")
+    runnable = Dev::Lifecycle::TargetDeclaration.new(name: "snappy-steam", launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh"))
+    inert = Dev::Lifecycle::TargetDeclaration.new(name: "rspock")
 
     When
     ports.launcher_for(inert)
 
     Then
     error = raises(Dev::Lifecycle::Ports::NoLauncherDeclaredError)
-    error.message == "target 'rspock' declares no `run:`; the verb checks Target#runnable? before asking"
+    error.message == "target 'rspock' declares no `run:`; the verb checks TargetDeclaration#runnable? before asking"
     ports.launcher_for(runnable).is_a?(Dev::Lifecycle::ScriptLauncher)
     ports.launcher_for(runnable).command == "./bin/editor.sh"
     ports.launcher_for(runnable).to_s == "./bin/editor.sh"
@@ -46,7 +46,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
   test "each packager declaration becomes its port: #{spec}" do
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
-    target = Dev::Lifecycle::Target.new(name: "rspock", packager: spec)
+    target = Dev::Lifecycle::TargetDeclaration.new(name: "rspock", packager: spec)
 
     Expect
     ports.packager_for(target).is_a?(port_class)
@@ -69,7 +69,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
     files = Dev::Lifecycle::FileSelection.parse(["bin", "!bin/scratch"])
-    target = Dev::Lifecycle::Target.new(name: "dev-core", packager: PACKAGER::Archive.new(files:))
+    target = Dev::Lifecycle::TargetDeclaration.new(name: "dev-core", packager: PACKAGER::Archive.new(files:))
 
     Expect
     ports.packager_for(target).files == files
@@ -80,7 +80,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
     channel = Dev::Lifecycle::Channel.new(
       name: "staging",
-      accepts: [Dev::Lifecycle::BuildPattern.new(target: Dev::Lifecycle::Target.new(name: "rspock"))],
+      accepts: [Dev::Lifecycle::TargetPattern.new(declaration: Dev::Lifecycle::TargetDeclaration.new(name: "rspock"))],
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage"),
     )
 
@@ -95,7 +95,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"), publishers: { "steam" => steam, "brew" => RecordingPublisher.new })
     channel = Dev::Lifecycle::Channel.new(
       name: "steam",
-      accepts: [Dev::Lifecycle::BuildPattern.new(target: Dev::Lifecycle::Target.new(name: "rspock"))],
+      accepts: [Dev::Lifecycle::TargetPattern.new(declaration: Dev::Lifecycle::TargetDeclaration.new(name: "rspock"))],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
 
@@ -108,7 +108,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"), publishers: { "brew" => RecordingPublisher.new })
     channel = Dev::Lifecycle::Channel.new(
       name: "steam",
-      accepts: [Dev::Lifecycle::BuildPattern.new(target: Dev::Lifecycle::Target.new(name: "rspock"))],
+      accepts: [Dev::Lifecycle::TargetPattern.new(declaration: Dev::Lifecycle::TargetDeclaration.new(name: "rspock"))],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
 
@@ -126,7 +126,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
     channel = Dev::Lifecycle::Channel.new(
       name: "steam",
-      accepts: [Dev::Lifecycle::BuildPattern.new(target: Dev::Lifecycle::Target.new(name: "rspock"))],
+      accepts: [Dev::Lifecycle::TargetPattern.new(declaration: Dev::Lifecycle::TargetDeclaration.new(name: "rspock"))],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
 
@@ -143,20 +143,20 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     root = Pathname(Dir.mktmpdir("ports-"))
     project = root / "project"
     project.mkpath
-    target = Dev::Lifecycle::Target.new(
+    declaration = Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d",
       builder: BUILDER::Script.new(command: 'echo built > "$DEV_STAGE/built.txt"'),
       launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: 'cat "$DEV_STAGE/built.txt" > ran.txt; echo "$@" >> ran.txt'),
       packager: PACKAGER::Script.new(command: 'cp "$DEV_STAGE/built.txt" "$DEV_ARTIFACT.txt"'),
     )
     ports = Dev::Lifecycle::Ports.new(project_root: project)
-    build = target.default_build
+    target = declaration.default_target
     stage = root / "stage"
 
     When
-    ports.builder_for(target).build(build, stage)
-    ports.launcher_for(target).launch(build, stage, [])
-    packed = ports.packager_for(target).package(build, stage, root / "store/cellbound-3d")
+    ports.builder_for(declaration).build(target, stage)
+    ports.launcher_for(declaration).launch(target, stage, [])
+    packed = ports.packager_for(declaration).package(target, stage, root / "store/cellbound-3d")
 
     Then
     (project / "ran.txt").read == "built\n\n"

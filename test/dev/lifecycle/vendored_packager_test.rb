@@ -26,8 +26,8 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
       @packaged = []
     end
 
-    def package(build, stage, archive, acceptance: Dev::Lifecycle::Acceptance.unconditional)
-      @packaged << [build, stage, archive, acceptance]
+    def package(target, stage, archive, acceptance: Dev::Lifecycle::Acceptance.unconditional)
+      @packaged << [target, stage, archive, acceptance]
       Dev::Lifecycle::PackedArchive.new(archive: Pathname("#{archive}.zip"))
     end
 
@@ -52,7 +52,7 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
     exec = RecordingToolchainExec.new(effect: ->(_argv, env) { Pathname(env.fetch("BUNDLE_PATH")).join("ruby/4.0.0").mkpath })
     archiver = RecordingPackager.new
     packager = Dev::Lifecycle::VendoredPackager.new(packager: archiver, exec: exec)
-    released = build("rspock")
+    released = target("rspock")
     acceptance = Dev::Lifecycle::Acceptance.unconditional
 
     When
@@ -88,7 +88,7 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::VendoredPackager.new(packager: archive, exec: exec)
 
     When
-    packed = packager.package(build("rspock"), stage, root / "store/ai-flow")
+    packed = packager.package(target("rspock"), stage, root / "store/ai-flow")
 
     Then
     packed.archive == root / "store/ai-flow.tar.zst"
@@ -111,7 +111,7 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::VendoredPackager.new(packager: archiver, exec: exec)
 
     When
-    packager.package(build("cellbound-3d-win64-release"), stage, root / "store/cellbound-3d-win64-release")
+    packager.package(target("cellbound-3d-win64-release"), stage, root / "store/cellbound-3d-win64-release")
 
     Then
     error = raises(Dev::Lifecycle::VendoredPackager::NotSelfContainedError)
@@ -132,7 +132,7 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::VendoredPackager.new(packager: archiver, exec: RecordingToolchainExec.new(fail: true))
 
     When
-    packager.package(build("rspock"), stage, root / "store/ai-flow")
+    packager.package(target("rspock"), stage, root / "store/ai-flow")
 
     Then
     raises(Dev::Deps::SelfContainedTree::GemBundle::VendorError)

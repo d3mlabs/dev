@@ -70,15 +70,15 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
   end
 
   def targets
-    [client_target, gem_target]
+    [client_declaration, gem_declaration]
   end
 
   def store
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets:, data_root: (@root / "data").to_s)
   end
 
-  def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+  def target(name)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   # Script the forge to accept deployments and their statuses, as ids 41, 42, …
@@ -94,11 +94,11 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
   def channels
     {
       "steam" => Dev::Lifecycle::Channel.new(
-        name: "steam", desc: "Steam depots", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-release", targets)],
+        name: "steam", desc: "Steam depots", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", targets)],
         publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
       ),
       "rubygems" => Dev::Lifecycle::Channel.new(
-        name: "rubygems", desc: "gem push", accepts: [Dev::Lifecycle::BuildPattern.parse("rspock", targets)],
+        name: "rubygems", desc: "gem push", accepts: [Dev::Lifecycle::TargetPattern.parse("rspock", targets)],
         publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "sh ./stage.sh"),
       ),
     }

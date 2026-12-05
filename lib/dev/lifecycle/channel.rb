@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
-require_relative "build"
-require_relative "build_pattern"
+require_relative "target"
+require_relative "target_pattern"
 require_relative "publisher_spec"
 require_relative "../value_equality"
 
@@ -36,7 +36,7 @@ module Dev
       const :name, String
       const :desc, String, default: NO_DESCRIPTION
       # In declaration order; the order the artifacts ship in.
-      const :accepts, T::Array[BuildPattern]
+      const :accepts, T::Array[TargetPattern]
       const :publisher, PublisherSpec
       # The publisher's options as dev.yml delivered them; empty for a
       # script channel and for an integration channel configured by its
@@ -44,40 +44,40 @@ module Dev
       const :options, Options, default: {}
 
       # @param name [String] the `deploy` child's key
-      # @param accepts [Array<BuildPattern>] the `targets:` patterns, non-empty
+      # @param accepts [Array<TargetPattern>] the `targets:` patterns, non-empty
       # @param publisher [PublisherSpec] the protocol as declared
       # @param desc [String]
       # @param options [Hash{String => Object}] the publisher's options
       # @raise [EmptyAcceptSetError]
-      sig { params(name: String, accepts: T::Array[BuildPattern], publisher: PublisherSpec, desc: String, options: Options).void }
+      sig { params(name: String, accepts: T::Array[TargetPattern], publisher: PublisherSpec, desc: String, options: Options).void }
       def initialize(name:, accepts:, publisher:, desc: NO_DESCRIPTION, options: {})
         super
-        raise EmptyAcceptSetError, "channel '#{name}': `targets:` lists no build — name the builds it accepts" if accepts.empty?
+        raise EmptyAcceptSetError, "channel '#{name}': `targets:` lists no target — name the targets it accepts" if accepts.empty?
       end
 
       # Every build the channel accepts, in accept order, each once.
       #
-      # @return [Array<Build>]
-      sig { returns(T::Array[Build]) }
-      def builds
-        accepts.flat_map(&:builds).uniq
+      # @return [Array<Target>]
+      sig { returns(T::Array[Target]) }
+      def targets
+        accepts.flat_map(&:targets).uniq
       end
 
       # Whether a build is inside the accept set.
       #
-      # @param build [Build]
+      # @param target [Target]
       # @return [Boolean]
-      sig { params(build: Build).returns(T::Boolean) }
-      def accepts?(build)
-        accepts.any? { |pattern| pattern.matches?(build) }
+      sig { params(target: Target).returns(T::Boolean) }
+      def accepts?(target)
+        accepts.any? { |pattern| pattern.matches?(target) }
       end
 
       # The accept set with every platform spelled out and the config axis
       # left as declared. `deploy` ships one artifact per entry. Each once,
       # in accept order.
       #
-      # @return [Array<BuildPattern>]
-      sig { returns(T::Array[BuildPattern]) }
+      # @return [Array<TargetPattern>]
+      sig { returns(T::Array[TargetPattern]) }
       def artifact_patterns
         accepts.flat_map(&:per_platform).uniq
       end

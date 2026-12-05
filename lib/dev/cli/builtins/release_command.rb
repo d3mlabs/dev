@@ -3,7 +3,7 @@
 
 require "pathname"
 require "uri"
-require "dev/cli/build_listing"
+require "dev/cli/target_listing"
 require "dev/cli/command"
 require "dev/cli/dispatch"
 require "dev/lifecycle"
@@ -23,11 +23,11 @@ module Dev
       # GitHub release as a draft. Then each release build
       # (`release.targets`, or every build of every packageable target
       # under `release: {}`) is **released at the tag** — `dev release
-      # <version> <build>` run as itself per build (ReleaseBuildCommand),
+      # <version> <target>` run as itself per build (ReleaseBuildCommand),
       # so each dispatches by its own environment and the make-like rule
       # applies (a bump commit makes every earlier artifact stale by
       # construction, which is why the cut comes first) — the archive
-      # landing on the draft as `<build>-<version>.<ext>` from the host
+      # landing on the draft as `<target>-<version>.<ext>` from the host
       # that packaged it, with the build's fact beside it. **Nothing is
       # deployed**: distribution is `deploy <channel> --release <version>`
       # per channel, a week later from the same bytes if need be.
@@ -64,7 +64,7 @@ module Dev
       # and reads each build's fact before dispatching anything: a build
       # already on at the tag's commit is noted and its unit not run — so
       # a build an operator released onto another host by hand
-      # (`dev release <version> <build> --runner <label>`, the placed host
+      # (`dev release <version> <target> --runner <label>`, the placed host
       # being down) is not sent back to the host that failed. This command
       # keeps no state: what is done is read from the forge, the source a
       # first run reads.
@@ -119,7 +119,7 @@ module Dev
         class NoTerminalError < RuntimeError; end
 
         NAME = "release"
-        LISTING_HEADING = "Release builds"
+        LISTING_HEADING = "Release targets"
         YES_FLAG = "--yes"
         FLAGS = T.let(
           [Cli::Flag.new(YES_FLAG, desc: "skip the confirmation (required where there is no terminal to ask at)")].freeze,
@@ -138,18 +138,18 @@ module Dev
           sig { returns(Lifecycle::ReleaseCut::Plan) }
           attr_reader :plan
 
-          # @return [Array<Lifecycle::Build>] the release builds, in order
-          sig { returns(T::Array[Lifecycle::Build]) }
-          attr_reader :builds
+          # @return [Array<Lifecycle::Target>] the release targets, in order
+          sig { returns(T::Array[Lifecycle::Target]) }
+          attr_reader :targets
 
           # @return [Lifecycle::GithubReleases::Found, nil] the GitHub release the seam found or created
           sig { returns(T.nilable(Lifecycle::GithubReleases::Found)) }
           attr_accessor :release
 
-          # @return [Hash{Lifecycle::Build => Lifecycle::Manifest::Release::Archive}]
+          # @return [Hash{Lifecycle::Target => Lifecycle::Manifest::Release::Archive}]
           #   the builds the seam found already on the release at the tag's
           #   commit, with their entries: their units were not run
-          sig { returns(T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive]) }
+          sig { returns(T::Hash[Lifecycle::Target, Lifecycle::Manifest::Release::Archive]) }
           attr_accessor :done
 
           # @return [Boolean] whether the seam created the release this run
@@ -157,13 +157,13 @@ module Dev
           sig { returns(T::Boolean) }
           attr_accessor :created
 
-          sig { params(tag: Lifecycle::ReleaseTag, plan: Lifecycle::ReleaseCut::Plan, builds: T::Array[Lifecycle::Build]).void }
-          def initialize(tag:, plan:, builds:)
+          sig { params(tag: Lifecycle::ReleaseTag, plan: Lifecycle::ReleaseCut::Plan, targets: T::Array[Lifecycle::Target]).void }
+          def initialize(tag:, plan:, targets:)
             @tag = tag
             @plan = plan
-            @builds = builds
+            @targets = targets
             @release = T.let(nil, T.nilable(Lifecycle::GithubReleases::Found))
-            @done = T.let({}, T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive])
+            @done = T.let({}, T::Hash[Lifecycle::Target, Lifecycle::Manifest::Release::Archive])
             @created = T.let(false, T::Boolean)
           end
 
@@ -177,24 +177,24 @@ module Dev
 
         Env = type_member { { fixed: ReleaseEnv } }
 
-        # @param release [Lifecycle::ReleaseBuilds] what a release contains
+        # @param release [Lifecycle::ReleaseTargets] what a release contains
         # @param cut [Lifecycle::ReleaseCut] the git half, over the checkout
-        # @param unit [ReleaseBuildCommand] the verb run per release build
+        # @param unit [ReleaseBuildCommand] the verb run per release target
         # @param releases [Lifecycle::GithubReleases] the release archive on the forge
         # @param facts [Lifecycle::ReleaseFacts] the per-build facts each unit leaves on the release
-        # @param listing [BuildListing] what the usage lists
+        # @param listing [TargetListing] what the usage lists
         # @param designates_latest [Boolean] whether the forge may designate
         #   the release its latest; false on a project with a gh channel,
         #   whose head the designation is
         # @param executor [LifecycleExecutor] runs the unit as itself
         sig do
           params(
-            release: Lifecycle::ReleaseBuilds,
+            release: Lifecycle::ReleaseTargets,
             cut: Lifecycle::ReleaseCut,
             unit: ReleaseBuildCommand,
             releases: Lifecycle::GithubReleases,
             facts: Lifecycle::ReleaseFacts,
-            listing: BuildListing,
+            listing: TargetListing,
             designates_latest: T::Boolean,
             executor: LifecycleExecutor,
           ).void
@@ -213,16 +213,16 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Cut a release: tag, release each build at the tag from the host that packages it, publish the GitHub release\n" \
+          "Cut a release: tag, release each target at the tag from the host that packages it, publish the GitHub release\n" \
             "Bumps VERSION when the project keeps one — the patch when no version is given; a retry resumes a cut that landed. " \
-            "Deploys nothing. `release <version> <build>` releases one build onto an existing release."
+            "Deploys nothing. `release <version> <target>` releases one target onto an existing release."
         end
 
         # One word: a version, or the part of VERSION to bump; or the
         # unit's two.
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "[<version>|major|minor|patch] | <version> <build>"
+          "[<version>|major|minor|patch] | <version> <target>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
@@ -232,13 +232,13 @@ module Dev
               "version", optional: true,
               desc: "the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)",
             ),
-            Cli::Positional.new("build", optional: true, desc: "with a version: release this one build onto that version's release"),
+            Cli::Positional.new("target", optional: true, desc: "with a version: release this one target onto that version's release"),
           ]
         end
 
         sig { override.returns(T.nilable(Listing)) }
         def listing
-          @listing.listing_of(@release.builds, heading: LISTING_HEADING)
+          @listing.listing_of(@release.targets, heading: LISTING_HEADING)
         end
 
         # The unit's dispatch flags ride through this command's parse; the
@@ -259,11 +259,11 @@ module Dev
           DispatchResolver::FLAGS.each do |flag|
             next unless args.flag?(flag.name) || args.value(flag.name)
 
-            raise DispatchFlagError, "#{flag.name} applies to one build — `dev release <version> <build> #{flag.name}`; the cut runs here"
+            raise DispatchFlagError, "#{flag.name} applies to one target — `dev release <version> <target> #{flag.name}`; the cut runs here"
           end
 
           tag = Lifecycle::ReleaseTag.new(version(args, root: context.project!.root))
-          env = ReleaseEnv.new(tag:, plan: @cut.plan(tag), builds: @release.builds)
+          env = ReleaseEnv.new(tag:, plan: @cut.plan(tag), targets: @release.targets)
           show_plan(env, ui: context.ui)
           confirm!(args, ui: context.ui)
           # The verb orchestrates from here: the cut is this checkout's git,
@@ -287,12 +287,12 @@ module Dev
             env.done = already_released(env, ui:)
             # The unit spawns the builder with the terminal (its output,
             # its progress bars): a step, never a spin.
-            env.builds.each do |build|
-              entry = env.done[build]
+            env.targets.each do |target|
+              entry = env.done[target]
               if entry
-                ui.note("{{v}} #{build} already on #{plan.tag} (#{entry.build_id}) — not dispatched")
+                ui.note("{{v}} #{target} already on #{plan.tag} (#{entry.build_id}) — not dispatched")
               else
-                ui.step("Releasing #{build} onto #{plan.tag}") { release_build(build, tag: env.tag, context:) }
+                ui.step("Releasing #{target} onto #{plan.tag}") { release_build(target, tag: env.tag, context:) }
               end
             end
           end
@@ -331,7 +331,7 @@ module Dev
           if words.length > 1
             raise VersionArgumentError,
               "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), " \
-                "or a version and one build (`dev release 1.2.0 <build>`), got #{words.map(&:inspect).join(", ")}"
+                "or a version and one target (`dev release 1.2.0 <target>`), got #{words.map(&:inspect).join(", ")}"
           end
 
           word = words.first
@@ -400,7 +400,7 @@ module Dev
             plan.resuming ? nil : "Tag #{plan.tag}",
             "Push #{plan.branch} + tag #{plan.tag} to #{Lifecycle::ReleaseCut::REMOTE}",
             "Create GitHub release #{plan.tag} as a draft",
-            "Release #{env.builds.map(&:name).join(", ")} at the tag, each from the host that packages it",
+            "Release #{env.targets.map(&:name).join(", ")} at the tag, each from the host that packages it",
             "Publish GitHub release #{plan.tag} with #{Lifecycle::Manifest::Release::FILE_NAME}" \
               "#{" (not latest: `deploy gh` designates it)" unless @designates_latest}",
           ].compact
@@ -436,17 +436,17 @@ module Dev
         #
         # @param env [ReleaseEnv]
         # @param ui [Ui]
-        # @return [Hash{Lifecycle::Build => Lifecycle::Manifest::Release::Archive}]
-        sig { params(env: ReleaseEnv, ui: Ui).returns(T::Hash[Lifecycle::Build, Lifecycle::Manifest::Release::Archive]) }
+        # @return [Hash{Lifecycle::Target => Lifecycle::Manifest::Release::Archive}]
+        sig { params(env: ReleaseEnv, ui: Ui).returns(T::Hash[Lifecycle::Target, Lifecycle::Manifest::Release::Archive]) }
         def already_released(env, ui:)
           return {} if env.created
 
           at_tag = Lifecycle::GitState.new(sha: @cut.sha(env.tag)[0, Lifecycle::GitState::SHORT_SHA_LENGTH], dirty: false)
           ui.spin("Reading each build's fact from #{env.tag}'s release") do
             assets = @releases.asset_names(env.tag)
-            env.builds.filter_map do |build|
-              entry = @facts.read(env.tag, build)&.archive
-              [build, entry] if entry && assets.include?(entry.name) && entry.build_id.from?(at_tag)
+            env.targets.filter_map do |target|
+              entry = @facts.read(env.tag, target)&.archive
+              [target, entry] if entry && assets.include?(entry.name) && entry.build_id.from?(at_tag)
             end.to_h
           end
         end
@@ -471,17 +471,17 @@ module Dev
           end
         end
 
-        # `dev release <version> <build>` as itself for one release build:
+        # `dev release <version> <target>` as itself for one release build:
         # it packages at the tag and uploads from wherever its placement
         # runs it; what it left on the forge is `after`'s to read.
         #
-        # @param build [Lifecycle::Build]
+        # @param target [Lifecycle::Target]
         # @param tag [Lifecycle::ReleaseTag]
         # @param context [ExecutionContext]
         # @return [void]
-        sig { params(build: Lifecycle::Build, tag: Lifecycle::ReleaseTag, context: ExecutionContext).void }
-        def release_build(build, tag:, context:)
-          words = [tag.version, build.name]
+        sig { params(target: Lifecycle::Target, tag: Lifecycle::ReleaseTag, context: ExecutionContext).void }
+        def release_build(target, tag:, context:)
+          words = [tag.version, target.name]
           @executor.execute(@unit, args: Cli::ParsedArgs.new(words:, positionals: words), context:)
         end
 
@@ -500,16 +500,16 @@ module Dev
         def released_entries(env, sha:)
           assets = @releases.asset_names(env.tag)
           at_tag = Lifecycle::GitState.new(sha: sha[0, Lifecycle::GitState::SHORT_SHA_LENGTH], dirty: false)
-          env.builds.map do |build|
-            entry = env.done[build] || @facts.read(env.tag, build)&.archive
+          env.targets.map do |target|
+            entry = env.done[target] || @facts.read(env.tag, target)&.archive
             if entry.nil? || !assets.include?(entry.name)
               raise NotReleasedError,
-                "#{build} is not on #{env.tag}'s release after its unit ran — " \
+                "#{target} is not on #{env.tag}'s release after its unit ran — " \
                   "#{entry ? "its fact names #{entry.name}, which is not among the release's assets" : "it has no fact on the release"}"
             end
             unless entry.build_id.from?(at_tag)
               raise ArtifactNotAtTagError,
-                "#{build} released onto #{env.tag} as #{entry.build_id}, not from a clean tree at #{at_tag.sha} — a release carries what was packaged at its tag"
+                "#{target} released onto #{env.tag} as #{entry.build_id}, not from a clean tree at #{at_tag.sha} — a release carries what was packaged at its tag"
             end
 
             entry

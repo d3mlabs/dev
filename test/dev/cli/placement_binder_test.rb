@@ -13,7 +13,7 @@ require "dev/environment_ref"
 require "dev/cli/placement"
 require "dev/cli/placement_binder"
 require "dev/cli/project_images"
-require "dev/cli/target_parser"
+require "dev/cli/target_declaration_parser"
 require "fileutils"
 require "pathname"
 require "tmpdir"
@@ -125,7 +125,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     bound["cellbound-3d"].placements.keys == [Dev::Lifecycle::Platform::Win64, Dev::Lifecycle::Platform::Linux64]
     bound["cellbound-3d"].placements.values.all? { |placement| placement.name == "cellbound-3d-linux" }
     bound["payload"].placements == { nil => Dev::Cli::Placement::Image.new(image: images.named("cellbound-3d-server")) }
-    bound["payload"].target == targets["payload"]
+    bound["payload"].declaration == targets["payload"]
     bound["cellbound-3d"].host_platform == Dev::Lifecycle::Platform::Macos
   end
 
@@ -184,8 +184,8 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     editor = bound["cellbound-3d-editor"]
     editor.placements[Dev::Lifecycle::Platform::Macos] == Dev::Cli::Placement::Host.new
     editor.host_platform == Dev::Lifecycle::Platform::Linux64
-    !editor.buildable_here?(Dev::Lifecycle::Build.parse("cellbound-3d-editor-macos", targets.values))
-    editor.buildable_here?(Dev::Lifecycle::Build.parse("cellbound-3d-editor-linux64", targets.values))
+    !editor.buildable_here?(Dev::Lifecycle::Target.parse("cellbound-3d-editor-macos", targets.values))
+    editor.buildable_here?(Dev::Lifecycle::Target.parse("cellbound-3d-editor-linux64", targets.values))
   end
 
   test "a target's environment the lock does not pin fails at binding, under the build's name" do
@@ -287,7 +287,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
   end
 
   def parse_targets(targets)
-    Dev::Cli::TargetParser.new.parse_all(targets)
+    Dev::Cli::TargetDeclarationParser.new.parse_all(targets)
   end
 
   def parse_channels(channels)

@@ -9,229 +9,72 @@ transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::TargetTest < Minitest::Test
   include LifecycleFixtures
 
-  LINUX = Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
-  HOST = Dev::EnvironmentRef::Host.new
-
-  test "a target declares its axes; each present axis contributes a segment to every build" do
-    Given
-    target = client_target
-
-    Expect "the cross product, platforms outer, in declaration order"
-    target.platforms?
-    target.configs?
-    target.builds.map(&:name) == [
-      "cellbound-3d-win64-dev", "cellbound-3d-win64-release",
-      "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release",
-    ]
-    target.default_build.name == "cellbound-3d-win64-dev"
-    target.to_s == "cellbound-3d"
-  end
-
-  test "a target with no axes is its own single build, named as the target" do
-    Given
-    target = gem_target
-
+  test "a target names itself as <declaration>[-<platform>[-<config>]], each segment present iff the declaration has the axis" do
     Expect
-    !target.platforms?
-    !target.configs?
-    target.builds.map(&:name) == ["rspock"]
-    target.default_build == Dev::Lifecycle::Build.new(target: target)
-    target.desc == "The gem"
-  end
-
-  test "pattern_names is every spelling a build or pattern of the target can take" do
-    Expect
-    server_target.pattern_names == [
-      "cellbound-3d-server", "cellbound-3d-server-dev", "cellbound-3d-server-release",
-      "cellbound-3d-server-linux64", "cellbound-3d-server-linux64-dev", "cellbound-3d-server-linux64-release",
-    ]
-    gem_target.pattern_names == ["rspock"]
-  end
-
-  test "desc defaults when omitted" do
-    Expect
-    Dev::Lifecycle::Target.new(name: "opencell").desc == "(no description)"
-  end
-
-  test "a target name may not end in a platform or config id, since that spells a build of a shorter target: #{name}" do
-    When
-    Dev::Lifecycle::Target.new(name: name)
-
-    Then
-    error = raises(Dev::Lifecycle::Target::ReservedTargetSuffixError)
-    error.message.include?("'#{name}'")
-    error.message.include?("'#{shorter}'")
-
-    Where
-    name                      | shorter
-    "cellbound-3d-win64"      | "cellbound-3d"
-    "cellbound-3d-release"    | "cellbound-3d"
-    "snappy-server-linux64"   | "snappy-server"
-    "foo-win64-dev"           | "foo-win64"
-  end
-
-  test "a single-segment name that is itself an id has no shorter target to shadow, so it is allowed: #{name}" do
-    Expect
-    Dev::Lifecycle::Target.new(name: name).name == name
-
-    Where
-    name
-    "dev"
-    "release"
-    "macos"
-  end
-
-  test "a target name is lower-case alphanumeric segments joined by single dashes: #{name.inspect}" do
-    When
-    Dev::Lifecycle::Target.new(name: name)
-
-    Then
-    raises Dev::Lifecycle::Target::InvalidTargetNameError
-
-    Where
-    name
-    ""
-    "Cellbound"
-    "cellbound_3d"
-    "cellbound--3d"
-    "-cellbound"
-    "cellbound-"
-    "cell bound"
-  end
-
-  test "an axis may not list a value twice" do
-    When
-    Dev::Lifecycle::Target.new(name: "foo", configs: [Dev::Lifecycle::Config::Release, Dev::Lifecycle::Config::Release])
-
-    Then
-    error = raises(Dev::Lifecycle::Target::DuplicateAxisValueError)
-    error.message.include?("configs lists release more than once")
-  end
-
-  test "targets are values: equal by name, desc, axes, builder, launcher, packager and environment" do
-    Expect
-    client_target == client_target
-    client_target.hash == client_target.hash
-    client_target != steamworks_target
-    client_target != Dev::Lifecycle::Target.new(name: "cellbound-3d", desc: "Client", platforms: client_target.platforms)
-    client_target != Dev::Lifecycle::Target.new(
-      name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
-      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build"),
-    )
-    client_target != Dev::Lifecycle::Target.new(
-      name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
-      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh"),
-    )
-    client_target != Dev::Lifecycle::Target.new(
-      name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
-      packager: Dev::Lifecycle::PackagerSpec::None.new,
-    )
-    client_target != with_environment(client_target, single(LINUX))
-    { client_target => 1 }.key?(client_target)
-  end
-
-  test "a target declares nothing to compile and dev's archive packager unless it says otherwise" do
-    Given
-    target = Dev::Lifecycle::Target.new(name: "rspock")
-
-    Expect
-    target.builder.nil?
-    !target.buildable?
-    target.launcher.nil?
-    !target.runnable?
-    target.packager == Dev::Lifecycle::PackagerSpec::Archive.new
-    target.packageable?
-  end
-
-  test "a target with a run: line is runnable, and the launcher spec renders as the line (dev#754)" do
-    Given
-    editor = Dev::Lifecycle::Target.new(
-      name: "cellbound-3d-editor",
-      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game"),
-    )
-
-    Expect
-    editor.runnable?
-    editor.launcher.to_s == "./bin/editor.sh -game"
-    editor.launcher == Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game")
-    editor.launcher != Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh")
-  end
-
-  test "a target with a build: line is buildable; one with packager: none is built, never shipped" do
-    Given
-    editor = Dev::Lifecycle::Target.new(
-      name: "cellbound-3d-editor",
-      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build-editor"),
-      packager: Dev::Lifecycle::PackagerSpec::None.new,
-    )
-
-    Expect
-    editor.buildable?
-    editor.builder.to_s == "./bin/build-editor"
-    !editor.packageable?
-    editor.packager.to_s == "none"
-  end
-
-  test "a target declaring no environment leaves every build to the project's default, as a command does" do
-    Expect
-    client_target.environment.nil?
-    client_target.environment_for(PLATFORM::Win64).nil?
-    gem_target.environment_for(nil).nil?
-  end
-
-  test "a single environment is every build's, whatever its platform" do
-    Given
-    target = with_environment(client_target, single(LINUX))
-
-    Expect
-    target.environment_for(PLATFORM::Win64) == LINUX
-    target.environment_for(PLATFORM::Linux64) == LINUX
-    with_environment(gem_target, single(HOST)).environment_for(nil) == HOST
-  end
-
-  test "a per-platform environment answers each declared platform with its own reference" do
-    Given "the editor: built in the Linux image on linux64, on the host on macos"
-    target = Dev::Lifecycle::Target.new(
-      name: "cellbound-3d-editor",
-      platforms: [PLATFORM::Linux64, PLATFORM::Macos],
-      environment: per_platform(PLATFORM::Linux64 => LINUX, PLATFORM::Macos => HOST),
-    )
-
-    Expect
-    target.environment_for(PLATFORM::Linux64) == LINUX
-    target.environment_for(PLATFORM::Macos) == HOST
-  end
-
-  test "a per-platform environment must name exactly the declared platforms: #{fault}" do
-    When
-    Dev::Lifecycle::Target.new(name: "cellbound-3d", platforms: platforms, environment: per_platform(references))
-
-    Then
-    error = raises(Dev::Lifecycle::Target::EnvironmentPlatformsError)
-    error.message.include?("target 'cellbound-3d'")
-    error.message.include?(says)
-
-    Where
-    fault               | platforms                            | references                                            | says
-    "an undeclared one" | [PLATFORM::Win64]                    | { PLATFORM::Win64 => LINUX, PLATFORM::Macos => HOST } | "names macos, which the target does not declare"
-    "a missing one"     | [PLATFORM::Win64, PLATFORM::Linux64] | { PLATFORM::Win64 => LINUX }                          | "leaves out linux64"
-    "both at once"      | [PLATFORM::Win64, PLATFORM::Linux64] | { PLATFORM::Win64 => LINUX, PLATFORM::Macos => HOST } | "names macos, which the target does not declare and leaves out linux64"
-    "no platforms"      | []                                   | { PLATFORM::Win64 => LINUX }                          | "declares no platforms, so `environment:` takes one value"
-  end
-
-  private
-
-  def single(reference)
-    Dev::Lifecycle::TargetEnvironment::Single.new(reference:)
-  end
-
-  def per_platform(references)
-    Dev::Lifecycle::TargetEnvironment::PerPlatform.new(references:)
-  end
-
-  def with_environment(target, environment)
     Dev::Lifecycle::Target.new(
-      name: target.name, desc: target.desc, platforms: target.platforms, configs: target.configs, environment:,
+      declaration: client_declaration, platform: PLATFORM::Linux64, config: CONFIG::Release,
+    ).name == "cellbound-3d-linux64-release"
+    Dev::Lifecycle::Target.new(declaration: gem_declaration).name == "rspock"
+    Dev::Lifecycle::Target.new(declaration: gem_declaration).to_s == "rspock"
+  end
+
+  test "Target.parse reads a fully-qualified name back through the grammar: #{name}" do
+    When
+    parsed = Dev::Lifecycle::Target.parse(name, all_declarations)
+
+    Then
+    parsed.name == name
+    parsed.declaration.name == declared_name
+    [parsed.platform, parsed.config] == [platform, config]
+
+    Where
+    name                                    | declared_name             | platform                                 | config
+    "cellbound-3d-win64-dev"                | "cellbound-3d"            | LifecycleFixtures::PLATFORM::Win64       | LifecycleFixtures::CONFIG::Development
+    "cellbound-3d-linux64-release"          | "cellbound-3d"            | LifecycleFixtures::PLATFORM::Linux64     | LifecycleFixtures::CONFIG::Release
+    "cellbound-3d-steamworks-win64-release" | "cellbound-3d-steamworks" | LifecycleFixtures::PLATFORM::Win64       | LifecycleFixtures::CONFIG::Release
+    "cellbound-3d-server-linux64-dev"       | "cellbound-3d-server"     | LifecycleFixtures::PLATFORM::Linux64     | LifecycleFixtures::CONFIG::Development
+    "rspock"                                | "rspock"                  | nil                                      | nil
+  end
+
+  test "Target.parse refuses a pattern that omits a declared axis" do
+    When
+    Dev::Lifecycle::Target.parse("cellbound-3d-win64", all_declarations)
+
+    Then
+    error = raises(Dev::Lifecycle::TargetPattern::PartialPatternError)
+    error.message.include?("over 2 targets (cellbound-3d-win64-dev, cellbound-3d-win64-release)")
+  end
+
+  test "an axis is present exactly when the declaration has it, and holds one of its values: #{declared_name} × #{platform_id.inspect} × #{config_id.inspect}" do
+    Given
+    declaration = all_declarations.find { |candidate| candidate.name == declared_name }
+
+    When
+    Dev::Lifecycle::Target.new(
+      declaration: declaration,
+      platform: platform_id && PLATFORM.parse(platform_id),
+      config: config_id && CONFIG.parse(config_id),
     )
+
+    Then
+    error = raises(error_class)
+    error.message.include?(message)
+
+    Where
+    declared_name             | platform_id | config_id | error_class | message
+    "cellbound-3d"            | nil         | "release" | Dev::Lifecycle::Target::PlatformMismatchError | "declares platforms (win64, linux64)"
+    "rspock"                  | "win64"     | nil       | Dev::Lifecycle::Target::PlatformMismatchError | "declares no platforms"
+    "cellbound-3d-server"     | "win64"     | "release" | Dev::Lifecycle::Target::PlatformMismatchError | "does not declare platform 'win64' (declared: linux64)"
+    "cellbound-3d"            | "win64"     | nil       | Dev::Lifecycle::Target::ConfigMismatchError   | "declares configs (dev, release)"
+    "rspock"                  | nil         | "release" | Dev::Lifecycle::Target::ConfigMismatchError   | "declares no configs"
+    "cellbound-3d-steamworks" | "win64"     | "debug"   | Dev::Lifecycle::Target::ConfigMismatchError   | "does not declare config 'debug' (declared: release)"
+  end
+
+  test "targets are values: equal by declaration and axes, usable as hash keys" do
+    Expect
+    target("cellbound-3d-win64-dev") == target("cellbound-3d-win64-dev")
+    target("cellbound-3d-win64-dev").hash == target("cellbound-3d-win64-dev").hash
+    target("cellbound-3d-win64-dev") != target("cellbound-3d-win64-release")
+    { target("rspock") => 1 }.key?(target("rspock"))
   end
 end

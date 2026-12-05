@@ -41,7 +41,7 @@ class LifecycleSeamsTest < Minitest::Test
   RELEASE_BUILDS = %w[app-release big-macos bundle tool].freeze
   RELEASE_ARCHIVES = ["app-release-1.2.0.zip", "big-macos-1.2.0.MANIFEST", "bundle-1.2.0.tar.gz", "tool-1.2.0.tar.gz"].freeze
   # The fact each build's unit leaves beside its assets.
-  RELEASE_FACTS = RELEASE_BUILDS.map { |build| "#{build}-1.2.0.release.json" }.freeze
+  RELEASE_FACTS = RELEASE_BUILDS.map { |target| "#{target}-1.2.0.release.json" }.freeze
 
   def setup
     super
@@ -73,16 +73,16 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- checkout → builder --------------------------------------------------
 
-  test "the builder is handed the build's axes — DEV_TARGET, DEV_PLATFORM, DEV_CONFIG set per axis the target declares, unset otherwise — an empty stage, and runs from the repo root: #{build}" do
+  test "the builder is handed the build's axes — DEV_TARGET, DEV_PLATFORM, DEV_CONFIG set per axis the target declares, unset otherwise — an empty stage, and runs from the repo root: #{name}" do
     When
-    dev("build", build)
+    dev("build", name)
 
-    Then "one builder run, its contract as the target's axes say"
-    builder_runs == ["build target=#{target} platform=#{platform} config=#{config} cwd=#{@project} stage_entries=0 outer=unset"]
-    @out.string.include?("built #{build} → #{stage(build)}\n")
+    Then "one builder run, its contract as the declaration's axes say"
+    builder_runs == ["build target=#{declared} platform=#{platform} config=#{config} cwd=#{@project} stage_entries=0 outer=unset"]
+    @out.string.include?("built #{name} → #{stage(name)}\n")
 
     Where
-    build         | target   | platform | config
+    name          | declared | platform | config
     "app-dev"     | "app"    | "unset"  | "dev"
     "app-release" | "app"    | "unset"  | "release"
     "big-macos"   | "big"    | "macos"  | "unset"
@@ -137,7 +137,7 @@ class LifecycleSeamsTest < Minitest::Test
     ["--", "--fast", "two words", "a,b", ""]   | "[--fast][two words][a,b][]"
   end
 
-  test "run does not build: a build with no stage is refused naming the build to make, and the launcher never runs" do
+  test "run does not build: a target with no stage is refused naming the build to make, and the launcher never runs" do
     When
     status, stderr = refusal("run", "app-release")
 
@@ -153,7 +153,7 @@ class LifecycleSeamsTest < Minitest::Test
 
     Then
     status == 1
-    stderr == "dev: target 'tool' declares no `run:` — nothing executes its builds; declare `run: <command>` under the target to run one\n"
+    stderr == "dev: target 'tool' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one\n"
   end
 
   test "the launched process's status is the verb's: a run that exits 9 exits dev 9, the script and the status named" do
@@ -315,7 +315,7 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- archive + tag → release --------------------------------------------
 
-  test "release: bumps VERSION in a commit, tags it, runs the unit per release build at the tag — the assets and the build's fact uploaded from the host that packaged — lays the release out under .releases/<tag>/ with versioned names and digests, and publishes release.json composed from the facts" do
+  test "release: bumps VERSION in a commit, tags it, runs the unit per release target at the tag — the assets and the build's fact uploaded from the host that packaged — lays the release out under .releases/<tag>/ with versioned names and digests, and publishes release.json composed from the facts" do
     Given "a forge with no release for the tag"
     forge_has_no_release
     forge_creates
@@ -350,7 +350,7 @@ class LifecycleSeamsTest < Minitest::Test
     # The forge was asked in order: is there a release, create it; per build, its unit — the release found, no fact of
     # its own yet, its assets then its fact uploaded; then the publish — the assets, each fact read back, release.json
     # uploaded, the draft published, the release reported
-    forge_log == ["find", "create", *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
+    forge_log == ["find", "create", *RELEASE_BUILDS.flat_map { |target| ["find", "assets", "upload", "upload #{target}-1.2.0.release.json"] },
                   "assets", *RELEASE_BUILDS.flat_map { ["assets", "download"] }, "upload release.json", "publish", "facts"]
     uploaded = uploads.flatten
     uploaded.sort == children(release_dir)
@@ -380,7 +380,7 @@ class LifecycleSeamsTest < Minitest::Test
     git("log", "--format=%s").lines.map(&:strip) == ["Bump version to 1.2.0", "one"]
     builder_runs.size == 4
     forge_log == ["find", "assets", *RELEASE_BUILDS.map { "assets" },
-                  *RELEASE_BUILDS.flat_map { |build| ["find", "assets", "upload", "upload #{build}-1.2.0.release.json"] },
+                  *RELEASE_BUILDS.flat_map { |target| ["find", "assets", "upload", "upload #{target}-1.2.0.release.json"] },
                   "assets", *RELEASE_BUILDS.flat_map { ["assets", "download"] }, "upload release.json", "facts"]
     @gh.calls.select { |call| call.argv.first(2) == ["release", "upload"] }.all? { |call| call.argv.last == "--clobber" }
     @out.string.include?("Resuming #{TAG}\n")
@@ -410,7 +410,7 @@ class LifecycleSeamsTest < Minitest::Test
 
     Then
     status == 1
-    stderr.include?("probe is not a release build (release.targets: app-release, big-macos, bundle, tool)")
+    stderr.include?("probe is not a release target (release.targets: app-release, big-macos, bundle, tool)")
     builder_runs.empty?
     @gh.calls.empty?
   end
@@ -819,16 +819,16 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- the store ----------------------------------------------------------
 
-  # @param build [String]
+  # @param target [String]
   # @return [Pathname]
-  def artifact_dir(build)
-    Pathname(ENV.fetch("DEV_DATA_ROOT")) / "artifacts/seams" / build
+  def artifact_dir(target)
+    Pathname(ENV.fetch("DEV_DATA_ROOT")) / "artifacts/seams" / target
   end
 
-  # @param build [String]
+  # @param target [String]
   # @return [Pathname]
-  def stage(build)
-    artifact_dir(build) / "stage"
+  def stage(target)
+    artifact_dir(target) / "stage"
   end
 
   # @param dir [Pathname]

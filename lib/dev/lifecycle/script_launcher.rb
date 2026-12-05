@@ -4,7 +4,7 @@
 require "pathname"
 require "shellwords"
 require "dev/project_shadowenv"
-require_relative "build"
+require_relative "target"
 require_relative "launcher"
 require_relative "script_env"
 require_relative "shell"
@@ -68,19 +68,19 @@ module Dev
         @shadowenv = shadowenv
       end
 
-      # @param build [Build]
+      # @param target [Target]
       # @param stage [Pathname] the build's stage, handed to the command as `DEV_STAGE`
       # @param args [Array<String>] appended to the command line, each quoted as one word
       # @return [void]
       # @raise [LaunchFailedError]
       # @raise [Shell::SpawnError]
-      sig { override.params(build: Build, stage: Pathname, args: T::Array[String]).void }
-      def launch(build, stage, args)
+      sig { override.params(target: Target, stage: Pathname, args: T::Array[String]).void }
+      def launch(target, stage, args)
         argv = ["shadowenv", "exec", "--dir", @shadowenv.search_root.to_s, "--", "sh", "-c", command_line(args)]
-        status = @shell.run(argv, chdir: @project_root, env: ScriptEnv.for_run(build, stage:))
+        status = @shell.run(argv, chdir: @project_root, env: ScriptEnv.for_run(target, stage:))
         return if status.success?
 
-        raise LaunchFailedError.new("run script `#{@command}` for #{build} #{Shell.describe(status)}", status:)
+        raise LaunchFailedError.new("run script `#{@command}` for #{target} #{Shell.describe(status)}", status:)
       end
 
       # The declaration as `dev help` renders it: the line itself.

@@ -29,7 +29,7 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     stage = root / "store/cellbound-3d-win64-dev/stage"
 
     When
-    builder.build(build("cellbound-3d-win64-dev"), stage)
+    builder.build(target("cellbound-3d-win64-dev"), stage)
 
     Then
     (project / "env.txt").read.lines.map(&:chomp) == [project.realpath.to_s, "cellbound-3d win64 dev", "unset"]
@@ -55,7 +55,7 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::ScriptBuilder.new(command: "true", project_root: root)
 
     When
-    builder.build(build("rspock"), stage)
+    builder.build(target("rspock"), stage)
 
     Then
     stage.directory?
@@ -71,7 +71,7 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::ScriptBuilder.new(command: "exit 2", project_root: root)
 
     When
-    builder.build(build("cellbound-3d-server-linux64-dev"), root / "stage")
+    builder.build(target("cellbound-3d-server-linux64-dev"), root / "stage")
 
     Then
     error = raises(Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError)
@@ -91,7 +91,7 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     stage = root / "store/cellbound-3d-win64-dev/stage"
 
     When
-    builder.build(build("cellbound-3d-win64-dev"), stage)
+    builder.build(target("cellbound-3d-win64-dev"), stage)
 
     Then
     (stage / "game.txt").read == "staged\n"
@@ -110,7 +110,7 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::ScriptBuilder.new(command: "true", project_root: root / "nonexistent")
 
     When
-    builder.build(build("rspock"), root / "stage")
+    builder.build(target("rspock"), root / "stage")
 
     Then
     error = raises(Dev::Lifecycle::Shell::SpawnError)

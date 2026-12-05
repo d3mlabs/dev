@@ -21,7 +21,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
 
   def setup
     @root = Pathname(Dir.mktmpdir("store-gc-"))
-    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: @root.to_s)
+    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: @root.to_s)
     @ui = RecordingUi.new
     @gc = Dev::Lifecycle::StoreGc.new(store: @store, ui: @ui)
   end
@@ -33,11 +33,11 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
 
   # A packaged build in the store: stage, archive and manifest, as `package` leaves them.
   def packaged(build_name, state: AT_HEAD)
-    build = build(build_name)
-    (@store.stage_dir(build) / "bin").mkpath
+    target = target(build_name)
+    (@store.stage_dir(target) / "bin").mkpath
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.9.15", now: NOON),
-      build:, state:, packaged_at: NOON, builder: "script", builder_version: nil,
+      target:, state:, packaged_at: NOON, builder: "script", builder_version: nil,
       build_id: Dev::Lifecycle::BuildId.derive(state:, semver: "1.2.0", now: NOON),
       archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
     )
@@ -66,9 +66,9 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     @gc.gc(state: AT_HEAD, keep: 2)
 
     Then
-    @store.stage_dir(current.build).directory?
+    @store.stage_dir(current.target).directory?
     current.archive.file?
-    @store.artifact(current.build) == current
+    @store.artifact(current.target) == current
     @ui.rows == []
   end
 
@@ -82,7 +82,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
 
     Then "the stale directory is gone, the current one untouched, one spin under the artifacts frame"
     !stale.dir.exist?
-    @store.artifact(current.build) == current
+    @store.artifact(current.target) == current
     @ui.rows == [
       [:frame, "Artifacts under #{@store.root}: 1 stale", 0],
       [:spin, "Removing #{stale.dir} (#{stale.manifest.build_id}; HEAD is #{HEAD})", 1],
@@ -103,7 +103,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     @gc.gc(state: Dev::Lifecycle::GitState.new(sha: HEAD, dirty: true), keep: 2)
 
     Then
-    @store.artifact(current.build) == current
+    @store.artifact(current.target) == current
     @ui.rows == []
   end
 
@@ -115,13 +115,13 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     @gc.gc(state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true), keep: 2)
 
     Then
-    @store.artifact(elsewhere.build) == elsewhere
+    @store.artifact(elsewhere.target) == elsewhere
     @ui.rows == []
   end
 
   test "a stage without a manifest is kept: `package --no-build` trusts it, and no stamp says it is stale" do
     Given
-    stage = @store.stage_dir(build("cellbound-3d-win64-dev"))
+    stage = @store.stage_dir(target("cellbound-3d-win64-dev"))
     (stage / "bin").mkpath
 
     When
@@ -144,7 +144,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
 
     Then
     !orphan.exist?
-    @store.artifact(current.build) == current
+    @store.artifact(current.target) == current
     @ui.rows == [
       [:frame, "Artifacts under #{@store.root}: 1 stale", 0],
       [:spin, "Removing #{orphan} (no target declares opencell-win64-release)", 1],
@@ -199,7 +199,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
 
   test "a corrupt manifest is the store's error, and gc does not paper over it" do
     Given
-    dir = @store.dir(build("rspock"))
+    dir = @store.dir(target("rspock"))
     dir.mkpath
     (dir / "build-id.json").write("{not json")
 

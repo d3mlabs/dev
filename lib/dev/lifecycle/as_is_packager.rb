@@ -4,7 +4,7 @@
 require "fileutils"
 require "pathname"
 require_relative "acceptance"
-require_relative "build"
+require_relative "target"
 require_relative "packager"
 require_relative "packed_archive"
 require_relative "../value_equality"
@@ -29,7 +29,7 @@ module Dev
       # archive.
       class AmbiguousStageError < RuntimeError; end
 
-      # @param build [Build] unused: the adopted file carries its own extension
+      # @param target [Target] unused: the adopted file carries its own extension
       # @param stage [Pathname] the directory holding exactly one file
       # @param archive [Pathname] the path without extension; its directory
       #   is created if absent, and its previous output replaced
@@ -37,9 +37,9 @@ module Dev
       # @return [PackedArchive]
       # @raise [NoStageFileError]
       # @raise [AmbiguousStageError]
-      sig { override.params(build: Build, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
-      def package(build, stage, archive, acceptance: Acceptance.unconditional)
-        _ = [build, acceptance]
+      sig { override.params(target: Target, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
+      def package(target, stage, archive, acceptance: Acceptance.unconditional)
+        _ = [target, acceptance]
         source = the_one_file(stage)
         target = Pathname("#{archive}#{extension_of(source)}")
         target.dirname.mkpath

@@ -98,9 +98,13 @@ children.
 
 ## Targets
 
-A **target** is one thing the project builds: a client, a dedicated server,
-a library, a gem. Each target varies over two optional axes, `platforms`
-and `configs`, and dev derives one **build** per combination.
+A **target** is one thing the project builds, runs or packages: the
+client for win64 in release, the editor for macos, the gem. One entry of
+`targets:` is a **declaration**: it names the targets it declares in
+one go, varying over two optional axes, `platforms` and `configs` — one
+target per combination, named `<declaration>[-<platform>][-<config>]`.
+A declaration with neither axis is its one target. A **build** is what
+`dev build <target>` produces.
 
 ```yaml
 targets:
@@ -135,8 +139,9 @@ targets:
     desc: The gem
 ```
 
-A target has three **ports** — a builder, a launcher (`run`) and a
-packager — each declared under one key named for the port. The value
+A declaration has three **ports** — a builder, a launcher (`run`) and a
+packager — shared by its targets, each declared under one key named for
+the port. The value
 says how the port is filled: a string is a **script** (a shell command
 run from the repo root), a built-in's name or a map of one built-in's
 name to its options is that **built-in**.
@@ -144,26 +149,26 @@ name to its options is that **built-in**.
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `platforms` | list of `win64` \| `linux64` \| `macos` | no | none: builds carry no platform segment | no id twice | The platforms the target builds for. First is the default. |
-| `configs` | list of `debug` \| `dev` \| `release` | no | none: builds carry no config segment | no id twice | The configs the target builds in. First is the default. |
-| `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the builds run: one value for every build, or one per platform (`{ linux64: img, macos: host }`). |
+| `platforms` | list of `win64` \| `linux64` \| `macos` | no | none: the targets carry no platform segment | no id twice | The platforms the declaration builds for. First is the default. |
+| `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. First is the default. |
+| `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the targets run: one value for every target, or one per platform (`{ linux64: img, macos: host }`). |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
-| `run` | string | no | none: the target's builds are never executed, and `dev run` refuses them by name | — | How a build's stage is **executed** (`dev run <build> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the build is placed, with the locked deps activated; does not build first. A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
+| `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated; does not build first. A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 
-### Build names
+### Target names
 
-Builds are named `<target>[-<platform>][-<config>]`, with a segment present
-exactly when the target declares that axis: `cellbound-3d-win64-release`,
-`cellbound-3d-editor-macos`, `rspock`. A partially qualified name is a
-pattern: an omitted segment means the axis's default when running a verb,
-or "any" where a set is accepted.
+Targets are named `<declaration>[-<platform>][-<config>]`, with a
+segment present exactly when the declaration has that axis:
+`cellbound-3d-win64-release`, `cellbound-3d-editor-macos`, `rspock`. A
+partially qualified name is a pattern: an omitted segment means the
+axis's default when running a verb, or "any" where a set is accepted.
 
-Validation: a target name is lower-case alphanumeric segments joined by
-single dashes and may not end in a platform or config id. With targets
-declared, `commands: build:`, `commands: run:` and `commands: package:`
-are refused at load (the verbs are derived), and no command may be named
-like a build. A
+Validation: a declaration's name is lower-case alphanumeric segments
+joined by single dashes and may not end in a platform or config id. With
+targets declared, `commands: build:`, `commands: run:` and `commands:
+package:` are refused at load (the verbs are derived), and no command
+may be named like a target. A
 `targets:` block this dev cannot read is refused by the verbs it implies,
 not at load: see [dev.yml is read by older
 devs](#devyml-is-read-by-older-devs).
@@ -183,8 +188,8 @@ asks for the build, because the same `dev.yml` loads on every machine.
 
 | `packager` | result |
 |---|---|
-| `archive` (default) | `<build>.zip` of the stage's contents, symlinks kept; or, with options, a `.tar.zst`, split or whole, over a selection of the stage. See [archive](#archive). |
-| `as-is` | The stage already is the archive (Alpakit's zip, `gem build`'s `.gem`): its one file is adopted as `<build>.<ext>`. |
+| `archive` (default) | `<target>.zip` of the stage's contents, symlinks kept; or, with options, a `.tar.zst`, split or whole, over a selection of the stage. See [archive](#archive). |
+| `as-is` | The stage already is the archive (Alpakit's zip, `gem build`'s `.gem`): its one file is adopted as `<target>.<ext>`. |
 | `none` | Built, never shipped. Invisible to `package`, `release` and `deploy`. |
 | any other string | A script, run from the repo root, that writes the archive at `$DEV_ARTIFACT` plus the extension it chooses. |
 
@@ -206,8 +211,8 @@ takes these:
 
 | key | type | required | default | meaning |
 |---|---|---|---|---|
-| `format` | `zip` \| `tar` | no | `zip` | `tar` writes `<build>.tar.zst`; needs `zstd` on PATH |
-| `split` | size (`2GiB`) | no | none | `tar` only; cuts into `.00`, `.01`, … under the size plus a `<build>.MANIFEST` of SHA-256s; refused with `zip` |
+| `format` | `zip` \| `tar` | no | `zip` | `tar` writes `<target>.tar.zst`; needs `zstd` on PATH |
+| `split` | size (`2GiB`) | no | none | `tar` only; cuts into `.00`, `.01`, … under the size plus a `<target>.MANIFEST` of SHA-256s; refused with `zip` |
 | `vendor` | boolean | no | `false` | a frozen `bundle install` of the runtime groups (`BUNDLE_WITHOUT=development:test`) into the stage's `vendor/bundle` before archiving; requires `dependencies.rb` and `deps.lock` in the stage |
 | `files` | list of gitignore-syntax patterns | no | the whole stage | applied in order, `!` negating; a bare directory means its contents; paths unchanged; an empty selection is refused with the patterns named |
 

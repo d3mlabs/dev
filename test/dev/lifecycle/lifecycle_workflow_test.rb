@@ -149,7 +149,7 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
   end
 
   # What a verb writes to the forge — a release's assets under `release
-  # <version> <build>`,
+  # <version> <target>`,
   # the series tag under `deploy gh` — it writes as the job; what `dev up`
   # reads, it reads as the host, whose identity writes nowhere (dev#310).
   # The grant is the stub's (a called workflow cannot raise it); the body

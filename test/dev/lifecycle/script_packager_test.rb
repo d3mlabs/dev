@@ -30,7 +30,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     archive = root / "store/cellbound-3d-win64-release/cellbound-3d-win64-release"
 
     When
-    packed = packager.package(build("cellbound-3d-win64-release"), stage, archive)
+    packed = packager.package(target("cellbound-3d-win64-release"), stage, archive)
 
     Then
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/cellbound-3d-win64-release/cellbound-3d-win64-release.zip")
@@ -51,7 +51,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::ScriptPackager.new(command: 'cp "$DEV_INSTALL/mod.zip" "$DEV_ARTIFACT.zip"', project_root: root)
 
     When
-    packed = packager.package(build("rspock"), root / "stage", root / "store/rspock")
+    packed = packager.package(target("rspock"), root / "stage", root / "store/rspock")
 
     Then
     packed.archive.read == "zip bytes"
@@ -72,7 +72,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     archive = root / "store/rspock"
 
     When
-    packed = packager.package(build("rspock"), root / "stage", archive)
+    packed = packager.package(target("rspock"), root / "stage", archive)
 
     Then
     packed.archive == root / "store/rspock.MANIFEST"
@@ -93,7 +93,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::ScriptPackager.new(command: 'printf g > "$DEV_ARTIFACT.gem"', project_root: root)
 
     When
-    packed = packager.package(build("rspock"), root / "stage", root / "store/rspock")
+    packed = packager.package(target("rspock"), root / "stage", root / "store/rspock")
 
     Then "the archive is this run's, the stale extension gone, the release's copy untouched"
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/rspock.gem")
@@ -111,7 +111,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::ScriptPackager.new(command: "exit 3", project_root: root)
 
     When
-    packager.package(build("rspock"), root / "stage", root / "store/rspock")
+    packager.package(target("rspock"), root / "stage", root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::ScriptPackager::PackageScriptFailedError)
@@ -127,7 +127,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     packager = Dev::Lifecycle::ScriptPackager.new(command: "true", project_root: root)
 
     When
-    packager.package(build("rspock"), root / "stage", root / "store/rspock")
+    packager.package(target("rspock"), root / "stage", root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::ScriptPackager::NothingPackagedError)

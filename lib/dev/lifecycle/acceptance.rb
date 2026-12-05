@@ -4,7 +4,7 @@
 require "pathname"
 # Channel and Publisher appear in signatures only, which are resolved
 # lazily; requiring channel.rb here would close a load cycle (Channel →
-# Build → Target → PackagerSpec → Archive → Packager → this). `dev/lifecycle`
+# Target → TargetDeclaration → PackagerSpec → Archive → Packager → this). `dev/lifecycle`
 # loads all of them.
 
 module Dev

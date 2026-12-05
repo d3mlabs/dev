@@ -6,7 +6,7 @@ require "dev/lifecycle"
 module Dev
   module Cli
     # Parses the dev.yml `commands: release:` entry into the project's
-    # Lifecycle::ReleaseBuilds — the dev.yml boundary for the release, as
+    # Lifecycle::ReleaseTargets — the dev.yml boundary for the release, as
     # ChannelParser is for channels. With targets declared,
     # `release` is derived, not a command: the entry says what a release
     # contains and nothing else — `targets:`, a list in the build grammar
@@ -14,7 +14,7 @@ module Dev
     # at load), or nothing at all (`release: {}`, `release:`), which means
     # every build of every packageable target. The rules over the list (a
     # config named for every build, packageable targets only, no build
-    # twice; the empty form's single-config rule) are ReleaseBuilds' own and
+    # twice; the empty form's single-config rule) are ReleaseTargets' own and
     # surface from its constructors. A `run:` (the verb's body is dev's),
     # `commands:` (the verb has no children) or any other key is refused
     # with the fix named.
@@ -68,26 +68,26 @@ module Dev
       #
       # @param raw [Object] the `commands: release:` value as YAML delivered
       #   it — nil for `release:` with nothing under it
-      # @param targets [Array<Lifecycle::Target>] the project's declared targets
-      # @return [Lifecycle::ReleaseBuilds]
+      # @param targets [Array<Lifecycle::TargetDeclaration>] the project's declared targets
+      # @return [Lifecycle::ReleaseTargets]
       # @raise [InvalidReleaseError]
       # @raise [ReleaseBodyError]
       # @raise [ReleaseChildrenError]
       # @raise [UnknownReleaseKeyError]
       # @raise [ReleaseTargetsError]
-      # @raise [Lifecycle::ReleaseBuilds::ConfigNotNamedError] and the list's
+      # @raise [Lifecycle::ReleaseTargets::ConfigNotNamedError] and the list's
       #   other rules
-      # @raise [Lifecycle::BuildPattern::UnknownTargetError] and the grammar's
+      # @raise [Lifecycle::TargetPattern::UnknownTargetError] and the grammar's
       #   other errors, for a name no target admits
-      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::Target]).returns(Lifecycle::ReleaseBuilds) }
+      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::TargetDeclaration]).returns(Lifecycle::ReleaseTargets) }
       def parse(raw, targets)
         entry = raw.nil? ? {} : raw
         raise InvalidReleaseError, "command '#{RELEASE}': expected a mapping (#{TARGETS_KEY}), got #{raw.inspect}" unless entry.is_a?(Hash)
 
         reject_body!(entry)
-        return Lifecycle::ReleaseBuilds.default(targets) unless entry.key?(TARGETS_KEY)
+        return Lifecycle::ReleaseTargets.default(targets) unless entry.key?(TARGETS_KEY)
 
-        Lifecycle::ReleaseBuilds.declared(release_patterns(entry[TARGETS_KEY], targets))
+        Lifecycle::ReleaseTargets.declared(release_patterns(entry[TARGETS_KEY], targets))
       end
 
       private
@@ -120,10 +120,10 @@ module Dev
       # The `targets:` list as patterns in the one grammar.
       #
       # @param raw [Object] the `targets` value as YAML delivered it
-      # @param targets [Array<Lifecycle::Target>]
-      # @return [Array<Lifecycle::BuildPattern>] in declaration order
+      # @param targets [Array<Lifecycle::TargetDeclaration>]
+      # @return [Array<Lifecycle::TargetPattern>] in declaration order
       # @raise [ReleaseTargetsError]
-      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::BuildPattern]) }
+      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::TargetDeclaration]).returns(T::Array[Lifecycle::TargetPattern]) }
       def release_patterns(raw, targets)
         unless raw.is_a?(Array) && !raw.empty? && raw.all?(String)
           raise ReleaseTargetsError,
@@ -131,7 +131,7 @@ module Dev
               "(`<target>[-<platform>]-<config>`, the config named), got #{raw.inspect} — or `#{RELEASE}: {}` for every build"
         end
 
-        raw.map { |pattern| Lifecycle::BuildPattern.parse(pattern, targets) }
+        raw.map { |pattern| Lifecycle::TargetPattern.parse(pattern, targets) }
       end
     end
   end

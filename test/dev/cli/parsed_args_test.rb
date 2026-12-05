@@ -48,7 +48,7 @@ class Dev::Cli::ParsedArgsTest < Minitest::Test
   end
 
   test "before_terminator drops the trailing words from the positionals and keeps every other axis: #{positionals.inspect} after #{trailing.inspect}" do
-    Given "args as the parser builds them for `run [<build>] -- <arg>…`"
+    Given "args as the parser builds them for `run [<target>] -- <arg>…`"
     args = Dev::Cli::ParsedArgs.new(
       words: ["--config", "release", *positionals.take(positionals.size - trailing.size), "--", *trailing],
       positionals:, switches: ["--container"], values: { "--config" => ["release"] }, trailing:,

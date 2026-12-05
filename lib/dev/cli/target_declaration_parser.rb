@@ -6,7 +6,7 @@ require "dev/lifecycle"
 
 module Dev
   module Cli
-    # Parses the dev.yml `targets:` mapping into Lifecycle::Target values —
+    # Parses the dev.yml `targets:` mapping into Lifecycle::TargetDeclaration values —
     # the dev.yml boundary for the lifecycle vocabulary, as CommandParser is
     # for commands. Each entry's `desc`, `platforms`,
     # `configs` and `environment` are coerced here; the ids go through the
@@ -26,7 +26,7 @@ module Dev
     # commands are ProjectManifestLoader's.
     #
     # Stateless: reusable across manifests, inputs arrive as method arguments.
-    class TargetParser
+    class TargetDeclarationParser
       extend T::Sig
 
       # `targets:` holding something other than a mapping of name → entry.
@@ -79,7 +79,7 @@ module Dev
       # Parse the whole `targets:` mapping; absent means none declared.
       #
       # @param raw [Object] the `targets` value as YAML delivered it
-      # @return [Hash{String => Lifecycle::Target}] in declaration order
+      # @return [Hash{String => Lifecycle::TargetDeclaration}] in declaration order
       # @raise [InvalidTargetsError]
       # @raise [InvalidTargetError]
       # @raise [InvalidAxisError]
@@ -87,11 +87,11 @@ module Dev
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
-      # @raise [Lifecycle::Target::InvalidTargetNameError]
-      # @raise [Lifecycle::Target::ReservedTargetSuffixError]
-      # @raise [Lifecycle::Target::DuplicateAxisValueError]
-      # @raise [Lifecycle::Target::EnvironmentPlatformsError]
-      sig { params(raw: T.untyped).returns(T::Hash[String, Lifecycle::Target]) }
+      # @raise [Lifecycle::TargetDeclaration::InvalidTargetNameError]
+      # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
+      # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
+      # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
+      sig { params(raw: T.untyped).returns(T::Hash[String, Lifecycle::TargetDeclaration]) }
       def parse_all(raw)
         return {} if raw.nil?
         raise InvalidTargetsError, "'targets' must be a mapping of name to target" unless raw.is_a?(Hash)
@@ -111,21 +111,21 @@ module Dev
       #
       # @param name [String] the `targets:` key
       # @param target_hash [TargetHash] the entry
-      # @return [Lifecycle::Target]
+      # @return [Lifecycle::TargetDeclaration]
       # @raise [InvalidAxisError]
       # @raise [InvalidBuilderError]
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
-      # @raise [Lifecycle::Target::InvalidTargetNameError]
-      # @raise [Lifecycle::Target::ReservedTargetSuffixError]
-      # @raise [Lifecycle::Target::DuplicateAxisValueError]
-      # @raise [Lifecycle::Target::EnvironmentPlatformsError]
-      sig { params(name: String, target_hash: TargetHash).returns(Lifecycle::Target) }
+      # @raise [Lifecycle::TargetDeclaration::InvalidTargetNameError]
+      # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
+      # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
+      # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
+      sig { params(name: String, target_hash: TargetHash).returns(Lifecycle::TargetDeclaration) }
       def parse(name, target_hash)
         # Coerces NilClass, TrueClass and FalseClass to String, as CommandParser does.
         desc = target_hash["desc"].to_s
-        Lifecycle::Target.new(
+        Lifecycle::TargetDeclaration.new(
           name:,
           desc: desc.empty? ? "(no description)" : desc,
           platforms: axis_ids(name, PLATFORMS_KEY, target_hash[PLATFORMS_KEY]).map { |id| parse_platform(name, id) },

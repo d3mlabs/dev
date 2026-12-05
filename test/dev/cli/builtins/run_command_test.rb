@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtins/run_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -67,7 +67,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64, PLATFORM::Win64], configs: [CONFIG::Development, CONFIG::Release],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "true"),
       launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "sh ./run.sh"),
@@ -75,18 +75,18 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   end
 
   def failing
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "opencell", desc: "Sim", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "true"),
       launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "exit 7"),
     )
   end
 
-  def gem_target
-    Dev::Lifecycle::Target.new(name: "rspock", desc: "The gem")
+  def gem_declaration
+    Dev::Lifecycle::TargetDeclaration.new(name: "rspock", desc: "The gem")
   end
 
   def targets
-    [client, failing, gem_target]
+    [client, failing, gem_declaration]
   end
 
   def store
@@ -95,7 +95,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
   # The stage `dev build` would leave, made directly: `run` never builds.
   def stage_for(name)
-    store.stage_dir(Dev::Lifecycle::Build.parse(name, targets)).tap(&:mkpath)
+    store.stage_dir(Dev::Lifecycle::Target.parse(name, targets)).tap(&:mkpath)
   end
 
   def dispatcher(placements: host_placements)
@@ -104,14 +104,14 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     resolver = Dev::Cli::DispatchResolver.new(
       host_rule: host_rule, remotes: @remote.remotes, enrolled: NoneEnrolled.new, settings: settings,
     )
-    Dev::Cli::BuildDispatcher.new(placements: placements, resolver: resolver)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
   end
 
   def host_placements
     targets.to_h do |target|
       axis = target.platforms? ? target.platforms : [nil]
       placements = axis.to_h { |platform| [platform, Dev::Cli::Placement::Host.new] }
-      [target.name, Dev::Cli::TargetPlacement.new(target: target, placements: placements, host_platform: PLATFORM::Linux64)]
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: placements, host_platform: PLATFORM::Linux64)]
     end
   end
 
@@ -132,7 +132,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   def image_placements
     placements = host_placements
     placements["cellbound-3d"] = Dev::Cli::TargetPlacement.new(
-      target: client,
+      declaration: client,
       placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Image.new(image: linux_image), PLATFORM::Win64 => Dev::Cli::Placement::Image.new(image: linux_image) },
       host_platform: PLATFORM::Linux64,
     )
@@ -141,17 +141,17 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
   def staging
     Dev::Lifecycle::Channel.new(
-      name: "staging", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", targets)],
+      name: "staging", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", targets)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
   end
 
   def command(dispatcher: self.dispatcher, channels: [])
-    selector = Dev::Cli::BuildSelector.new(targets: targets)
+    selector = Dev::Cli::TargetSelector.new(declarations: targets)
     Dev::Cli::Builtins::RunCommand.new(
       selector: selector,
       dispatcher: dispatcher,
-      listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
+      listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
       channels: channels,
@@ -194,8 +194,8 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     words                                                        | expected                        | args
     ["cellbound-3d-release", "--", "-NullRHI"]                   | "cellbound-3d-linux64-release"  | ["-NullRHI"]
     ["--", "-NullRHI", "-ExecCmds=Automation RunTests Snappy"]   | "cellbound-3d-linux64-dev"      | ["-NullRHI", "-ExecCmds=Automation RunTests Snappy"]
-    ["--config", "release", "--", "--target", "not-a-flag-here"] | "cellbound-3d-linux64-release"  | ["--target", "not-a-flag-here"]
-    ["cellbound-3d", "--"]                                       | "cellbound-3d-linux64-dev"      | []
+    ["cellbound-3d-release", "--", "--target", "not-a-flag-here"] | "cellbound-3d-linux64-release" | ["--target", "not-a-flag-here"]
+    ["cellbound-3d", "--"] | "cellbound-3d-linux64-dev" | []
   end
 
   test "a target with no `run:` is refused by name before anything is placed or read" do
@@ -204,17 +204,17 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
 
     Then
     error = raises(Dev::Cli::Builtins::RunCommand::NotRunnableError)
-    error.message == "target 'rspock' declares no `run:` — nothing executes its builds; declare `run: <command>` under the target to run one"
+    error.message == "target 'rspock' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one"
     @out.string == ""
   end
 
-  test "`run` does not build: a runnable build with no stage is refused, naming the build to make first" do
+  test "`run` does not build: a runnable target with no stage is refused, naming the build to make first" do
     When
     execute(command, "cellbound-3d")
 
     Then
     error = raises(Dev::Cli::Builtins::RunCommand::NotBuiltError)
-    error.message == "`cellbound-3d-linux64-dev` has no stage at #{store.stage_dir(Dev::Lifecycle::Build.parse("cellbound-3d-linux64-dev", targets))}: " \
+    error.message == "`cellbound-3d-linux64-dev` has no stage at #{store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))}: " \
       "`run` does not build — `dev build cellbound-3d-linux64-dev` first"
     @out.string == ""
   end
@@ -265,7 +265,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     raises Dev::Cli::Builtins::RunCommand::NoExecutingHostError
   end
 
-  test "`--runner` sends the verb to the label as `run <build> -- <arg>…` over the snapshot, runs nothing here, and skips the executability question" do
+  test "`--runner` sends the verb to the label as `run <target> -- <arg>…` over the snapshot, runs nothing here, and skips the executability question" do
     Given "the win64 build in the Linux image, a runner named"
     @remote.install_workflow
 
@@ -293,17 +293,17 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     @remote.sync.synced == []
   end
 
-  test "the verb's traits: Lifecycle section, the selector's and the dispatch's flags, the synopsis with the terminator, the runnable builds listed, completions over their patterns" do
+  test "the verb's traits: Lifecycle section, the dispatch's flags only, the synopsis with the terminator, the runnable targets listed, completions over their patterns" do
     Given
     verb = command
 
     Expect
     verb.category == Dev::Cli::Command::Category::Lifecycle
-    verb.flags == Dev::Cli::BuildSelector::FLAGS + Dev::Cli::DispatchResolver::FLAGS
-    verb.desc.lines.first.chomp == "Run a build's stage through its target's `run:`, where the build is placed"
-    verb.synopsis == "[<build>] [-- <arg>…]"
-    verb.positionals.map(&:usage) == ["[<build>]", "[<arg>…]"]
-    verb.listing.heading == "Builds"
+    verb.flags == Dev::Cli::TargetSelector::FLAGS + Dev::Cli::DispatchResolver::FLAGS
+    verb.desc.lines.first.chomp == "Run a target's stage through its `run:`, where the target is placed"
+    verb.synopsis == "[<target>] [-- <arg>…]"
+    verb.positionals.map(&:usage) == ["[<target>]", "[<arg>…]"]
+    verb.listing.heading == "Targets"
     verb.listing.subjects.map(&:name) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "cellbound-3d-win64-dev",
                                           "cellbound-3d-win64-release", "opencell"]
     verb.listing.subjects.map(&:placement).uniq == [Dev::Cli::Placement::Host.new]
@@ -317,8 +317,8 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     Given
     noted = command(dispatcher: dispatcher(placements: image_placements), channels: [staging])
     none = Dev::Cli::Builtins::RunCommand.new(
-      selector: Dev::Cli::BuildSelector.new(targets: [gem_target]), dispatcher: dispatcher,
-      listing: Dev::Cli::BuildListing.new(targets: [gem_target], dispatcher: dispatcher),
+      selector: Dev::Cli::TargetSelector.new(declarations: [gem_declaration]), dispatcher: dispatcher,
+      listing: Dev::Cli::TargetListing.new(targets: [gem_declaration], dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, out: @out,
     )
 

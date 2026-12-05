@@ -48,7 +48,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   def shipment(build_name, zip)
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.13", now: NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: NOON,
       builder: "script",
@@ -74,7 +74,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "ficsit", desc: "SMR", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)],
+      name: "ficsit", desc: "SMR", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "ficsit"),
     )
   end

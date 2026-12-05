@@ -22,7 +22,7 @@ require_relative "script_launcher"
 require_relative "script_packager"
 require_relative "script_publisher"
 require_relative "shell"
-require_relative "target"
+require_relative "target_declaration"
 require_relative "vendored_packager"
 
 module Dev
@@ -49,7 +49,7 @@ module Dev
 
       # A launcher was asked of a target declaring no `run:`. The verb
       # refuses such a target by name before anything is placed
-      # (Target#runnable?), so reaching this is a dev wiring bug, not a
+      # (TargetDeclaration#runnable?), so reaching this is a dev wiring bug, not a
       # dev.yml error.
       class NoLauncherDeclaredError < StandardError; end
 
@@ -79,11 +79,11 @@ module Dev
       # The target's builder: its `builder:` script, or the identity builder —
       # the checkout's tracked files — when it declares none.
       #
-      # @param target [Target]
+      # @param declaration [TargetDeclaration]
       # @return [Builder]
-      sig { params(target: Target).returns(Builder) }
-      def builder_for(target)
-        spec = target.builder
+      sig { params(declaration: TargetDeclaration).returns(Builder) }
+      def builder_for(declaration)
+        spec = declaration.builder
         case spec
         when nil then @checkout_builder
         when BuilderSpec::Script then ScriptBuilder.new(command: spec.command, project_root: @project_root, shell: @shell)
@@ -98,15 +98,15 @@ module Dev
       # The target's launcher: its `run:` command. No identity form — a
       # target declaring none is not runnable, and the verb says so first.
       #
-      # @param target [Target]
+      # @param declaration [TargetDeclaration]
       # @return [Launcher]
       # @raise [NoLauncherDeclaredError]
-      sig { params(target: Target).returns(Launcher) }
-      def launcher_for(target)
-        spec = target.launcher
+      sig { params(declaration: TargetDeclaration).returns(Launcher) }
+      def launcher_for(declaration)
+        spec = declaration.launcher
         case spec
         when nil
-          raise NoLauncherDeclaredError, "target '#{target}' declares no `run:`; the verb checks Target#runnable? before asking"
+          raise NoLauncherDeclaredError, "target '#{declaration}' declares no `run:`; the verb checks TargetDeclaration#runnable? before asking"
         when LauncherSpec::Script then ScriptLauncher.new(command: spec.command, project_root: @project_root, shell: @shell)
         else
           # simplecov:disable — the sealed spec has no other variant yet;
@@ -117,14 +117,14 @@ module Dev
       end
 
       # The target's packager — a NonePackager for `packager: none`, which
-      # a caller checks with Target#packageable? before reaching for it; an
+      # a caller checks with TargetDeclaration#packageable? before reaching for it; an
       # archive with `vendor: true` is the Archive behind a VendoredPackager.
       #
-      # @param target [Target]
+      # @param declaration [TargetDeclaration]
       # @return [Packager]
-      sig { params(target: Target).returns(Packager) }
-      def packager_for(target)
-        spec = target.packager
+      sig { params(declaration: TargetDeclaration).returns(Packager) }
+      def packager_for(declaration)
+        spec = declaration.packager
         case spec
         when PackagerSpec::Script then ScriptPackager.new(command: spec.command, project_root: @project_root, shell: @shell)
         when PackagerSpec::Archive then archive_packager(spec)

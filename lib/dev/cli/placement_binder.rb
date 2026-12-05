@@ -71,14 +71,14 @@ module Dev
       # (one, under nil, for a target with none), each image checked to
       # produce its platform. In declaration order.
       #
-      # @param targets [Hash{String => Lifecycle::Target}] the parsed `targets:`
+      # @param targets [Hash{String => Lifecycle::TargetDeclaration}] the parsed `targets:`
       # @return [Hash{String => TargetPlacement}]
       # @raise [ProjectImages::UnknownImageError] a target names an image the lock does not pin
       # @raise [ProjectImages::AmbiguousEnvironmentImageError] a target names none among several
       # @raise [ImageDoesNotProduceError] a build's image does not produce its platform
-      sig { params(targets: T::Hash[String, Lifecycle::Target]).returns(T::Hash[String, TargetPlacement]) }
+      sig { params(targets: T::Hash[String, Lifecycle::TargetDeclaration]).returns(T::Hash[String, TargetPlacement]) }
       def bind_targets(targets)
-        targets.to_h { |name, target| [name, bind_target(target)] }
+        targets.to_h { |name, declaration| [name, bind_target(declaration)] }
       end
 
       # Bind every channel's protocol environment — a script channel's
@@ -127,19 +127,19 @@ module Dev
         end
       end
 
-      # @param target [Lifecycle::Target]
+      # @param declaration [Lifecycle::TargetDeclaration]
       # @return [TargetPlacement]
       # @raise [ImageDoesNotProduceError]
-      sig { params(target: Lifecycle::Target).returns(TargetPlacement) }
-      def bind_target(target)
-        platform_axis = target.platforms? ? target.platforms : [nil]
+      sig { params(declaration: Lifecycle::TargetDeclaration).returns(TargetPlacement) }
+      def bind_target(declaration)
+        platform_axis = declaration.platforms? ? declaration.platforms : [nil]
         placements = platform_axis.to_h do |platform|
-          subject = [target.name, platform&.serialize].compact.join("-")
-          placement = @images.bind(target.environment_for(platform), subject:)
+          subject = [declaration.name, platform&.serialize].compact.join("-")
+          placement = @images.bind(declaration.environment_for(platform), subject:)
           assert_image_produces!(placement, platform, subject:) if platform && placement.is_a?(Placement::Image)
           [platform, placement]
         end
-        TargetPlacement.new(target:, placements:, host_platform: @host_platform)
+        TargetPlacement.new(declaration:, placements:, host_platform: @host_platform)
       end
 
       # The image half of the capability check. A platform-less build has

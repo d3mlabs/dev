@@ -15,12 +15,12 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
   INTEGRATION = Dev::Lifecycle::PublisherSpec::Integration
 
   def channel(name, publisher, pattern = "cellbound-3d")
-    Dev::Lifecycle::Channel.new(name:, desc: name, accepts: [Dev::Lifecycle::BuildPattern.parse(pattern, all_targets)], publisher:)
+    Dev::Lifecycle::Channel.new(name:, desc: name, accepts: [Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations)], publisher:)
   end
 
   REACH = { "steam" => %i[steam], "brew" => %i[brew ruby] }.freeze
 
-  def binder(*contributed, targets: all_targets, reach: REACH)
+  def binder(*contributed, targets: all_declarations, reach: REACH)
     Dev::Cli::ChannelBinder.new(publishers: contributed.to_h { |name| [name, RecordingPublisher.new] }, reach:, targets:)
   end
 
@@ -64,8 +64,8 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
 
   test "a contributed channel over a project with nothing packageable does not appear: a channel accepting nothing has no meaning" do
     Given
-    none = Dev::Lifecycle::Target.new(name: "docs", packager: Dev::Lifecycle::PackagerSpec::None.new)
-    gem = gem_target
+    none = Dev::Lifecycle::TargetDeclaration.new(name: "docs", packager: Dev::Lifecycle::PackagerSpec::None.new)
+    gem = gem_declaration
 
     Expect
     binder("steam", targets: [none]).bind({}) == {}

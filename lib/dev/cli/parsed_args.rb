@@ -51,7 +51,7 @@ module Dev
       end
 
       # This argv without its trailing words: what a verb that forwards
-      # them (`dev run <build> -- <arg>…`) hands to the parts reading
+      # them (`dev run <target> -- <arg>…`) hands to the parts reading
       # positionals, so `dev run -- -NullRHI` selects a build from nothing
       # rather than from `-NullRHI`.
       #

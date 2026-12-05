@@ -32,7 +32,7 @@ class Dev::Lifecycle::ScriptPublisherTest < Minitest::Test
     (dir / "#{build_name}.zip").write("zip")
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: NOON,
       builder: "script",
@@ -46,7 +46,7 @@ class Dev::Lifecycle::ScriptPublisherTest < Minitest::Test
 
   def channel(command)
     Dev::Lifecycle::Channel.new(
-      name: "steam", desc: "Steam", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)],
+      name: "steam", desc: "Steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command:),
     )
   end

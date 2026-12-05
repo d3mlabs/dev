@@ -11,7 +11,7 @@ module Dev
     # What `dev deploy <channel>` makes of its argv: the
     # shipments — one archive per build — selected from a **source**, never
     # built, never guessed. The channel's accept set, narrowed by the
-    # positional when one is given (`[<build>]`, a name or a pattern in the
+    # positional when one is given (`[<target>]`, a name or a pattern in the
     # grammar), is spelled out per platform (Channel#artifact_patterns): one
     # archive ships per entry, and the config axis is the operator's choice —
     # `--config` chooses; without it the source must hold exactly one
@@ -44,18 +44,18 @@ module Dev
       # The one positional a channel takes: what narrows the accept set.
       POSITIONAL = T.let(
         Cli::Positional.new(
-          "build", optional: true,
-          desc: "a build name or pattern narrowing what ships, within the accept set (default: every build the channel accepts)",
+          "target", optional: true,
+          desc: "a target name or pattern narrowing what ships, within the accept set (default: every target the channel accepts)",
         ).freeze,
         Cli::Positional,
       )
 
       FLAGS = T.let(
         [
-          Cli::Flag.new(CONFIG_FLAG, takes_value: true, desc: "the config to ship when the source holds several of an accepted build"),
+          Cli::Flag.new(CONFIG_FLAG, takes_value: true, desc: "the config to ship when the source holds several of an accepted target"),
           Cli::Flag.new(RELEASE_FLAG, takes_value: true, desc: "ship the archives of this release, downloaded and verified, on the live track"),
           Cli::Flag.new(ALLOW_STALE_FLAG, desc: "ship an artifact not packaged from a clean tree at this commit"),
-          Cli::Flag.new(FORCE_FLAG, desc: "ship the <build> although the channel does not accept it"),
+          Cli::Flag.new(FORCE_FLAG, desc: "ship the <target> although the channel does not accept it"),
         ].freeze,
         T::Array[Cli::Flag],
       )
@@ -71,10 +71,10 @@ module Dev
       end
 
       # More than one positional: a deploy names at most one build or pattern.
-      class TooManyBuildsError < ArgumentError; end
+      class TooManyTargetsError < ArgumentError; end
 
       # `--force` with no build to force: the flag only widens the positional.
-      class ForceWithoutBuildError < ArgumentError; end
+      class ForceWithoutTargetError < ArgumentError; end
 
       # The positional names no build the channel accepts.
       class OutsideAcceptSetError < ArgumentError; end
@@ -105,13 +105,13 @@ module Dev
       class AmbiguousReleaseArchiveError < RuntimeError; end
 
       # @param channel [Lifecycle::Channel] the destination
-      # @param targets [Array<Lifecycle::Target>] the project's targets, the positional's grammar
+      # @param targets [Array<Lifecycle::TargetDeclaration>] the project's targets, the positional's grammar
       # @param store [Lifecycle::Store] where the working artifacts are
       # @param release_archives [Lifecycle::ReleaseArchives] where a release's are
       sig do
         params(
           channel: Lifecycle::Channel,
-          targets: T::Array[Lifecycle::Target],
+          targets: T::Array[Lifecycle::TargetDeclaration],
           store: Lifecycle::Store,
           release_archives: Lifecycle::ReleaseArchives,
         ).void
@@ -128,8 +128,8 @@ module Dev
       # @param args [Cli::ParsedArgs] parsed against FLAGS (and the verb's own)
       # @param state [Lifecycle::GitState] the tree now, what staleness is read against
       # @return [Selection]
-      # @raise [TooManyBuildsError]
-      # @raise [ForceWithoutBuildError]
+      # @raise [TooManyTargetsError]
+      # @raise [ForceWithoutTargetError]
       # @raise [OutsideAcceptSetError]
       # @raise [NoAcceptedConfigError]
       # @raise [AllowStaleWithReleaseError]
@@ -141,7 +141,7 @@ module Dev
       # @raise [Lifecycle::ReleaseTag::InvalidVersionError] for a `--release` that names no tag
       # @raise [Lifecycle::ReleaseArchives::NoReleaseError, Lifecycle::ReleaseArchives::TagMismatchError,
       #   Lifecycle::ReleaseArchives::ChecksumMismatchError, Lifecycle::GithubReleases::Error] reading the release
-      # @raise [Lifecycle::BuildPattern::UnknownTargetError] and the grammar's
+      # @raise [Lifecycle::TargetPattern::UnknownTargetError] and the grammar's
       #   other errors, for a positional no target admits
       # @raise [Lifecycle::UnknownConfigError] for a `--config` outside the id set
       # @raise [Lifecycle::Store::MisnamedArtifactError, Lifecycle::Manifest::MalformedManifestError]
@@ -164,7 +164,7 @@ module Dev
       # The store's selection: one artifact per entry, staleness read against
       # the tree, the testing track.
       #
-      # @param candidates [Array<[Lifecycle::BuildPattern, Array<Lifecycle::Build>]>]
+      # @param candidates [Array<[Lifecycle::TargetPattern, Array<Lifecycle::Target>]>]
       # @param config [Lifecycle::Config, nil] `--config`
       # @param allow_stale [Boolean] `--allow-stale`
       # @param state [Lifecycle::GitState]
@@ -172,14 +172,14 @@ module Dev
       # @raise [StaleArtifactError]
       sig do
         params(
-          candidates: T::Array[[Lifecycle::BuildPattern, T::Array[Lifecycle::Build]]],
+          candidates: T::Array[[Lifecycle::TargetPattern, T::Array[Lifecycle::Target]]],
           config: T.nilable(Lifecycle::Config),
           allow_stale: T::Boolean,
           state: Lifecycle::GitState,
         ).returns(Selection)
       end
       def from_store(candidates, config, allow_stale, state)
-        artifacts = candidates.map { |pattern, builds| pick(pattern, builds, config) }
+        artifacts = candidates.map { |pattern, targets| pick(pattern, targets, config) }
         stale = artifacts.reject { |artifact| artifact.current?(state) }
         unless stale.empty? || allow_stale
           raise StaleArtifactError,
@@ -198,20 +198,20 @@ module Dev
       # The release's selection: one of its archives per entry, downloaded
       # and verified, the live track.
       #
-      # @param candidates [Array<[Lifecycle::BuildPattern, Array<Lifecycle::Build>]>]
+      # @param candidates [Array<[Lifecycle::TargetPattern, Array<Lifecycle::Target>]>]
       # @param config [Lifecycle::Config, nil] `--config`
       # @param tag [Lifecycle::ReleaseTag]
       # @return [Selection]
       sig do
         params(
-          candidates: T::Array[[Lifecycle::BuildPattern, T::Array[Lifecycle::Build]]],
+          candidates: T::Array[[Lifecycle::TargetPattern, T::Array[Lifecycle::Target]]],
           config: T.nilable(Lifecycle::Config),
           tag: Lifecycle::ReleaseTag,
         ).returns(Selection)
       end
       def from_release(candidates, config, tag)
         release = @release_archives.manifest(tag)
-        entries = candidates.map { |pattern, builds| pick_from_release(pattern, builds, config, release, tag) }
+        entries = candidates.map { |pattern, targets| pick_from_release(pattern, targets, config, release, tag) }
         Selection.new(shipments: @release_archives.fetch(entries, release:, tag:), stale: [], track: Lifecycle::Track::Live)
       end
 
@@ -221,53 +221,53 @@ module Dev
       # `--force`).
       #
       # @param args [Cli::ParsedArgs]
-      # @return [Array<[Lifecycle::BuildPattern, Array<Lifecycle::Build>]>] in accept order
-      # @raise [TooManyBuildsError]
-      # @raise [ForceWithoutBuildError]
+      # @return [Array<[Lifecycle::TargetPattern, Array<Lifecycle::Target>]>] in accept order
+      # @raise [TooManyTargetsError]
+      # @raise [ForceWithoutTargetError]
       # @raise [OutsideAcceptSetError]
-      sig { params(args: Cli::ParsedArgs).returns(T::Array[[Lifecycle::BuildPattern, T::Array[Lifecycle::Build]]]) }
+      sig { params(args: Cli::ParsedArgs).returns(T::Array[[Lifecycle::TargetPattern, T::Array[Lifecycle::Target]]]) }
       def candidates(args)
         if args.positionals.size > 1
-          raise TooManyBuildsError, "one build at a time: got #{args.positionals.map(&:inspect).join(", ")}"
+          raise TooManyTargetsError, "one target at a time: got #{args.positionals.map(&:inspect).join(", ")}"
         end
 
         positional = args.positionals.first
         force = args.flag?(FORCE_FLAG)
         if positional.nil?
-          raise ForceWithoutBuildError, "#{FORCE_FLAG} ships a build the channel does not accept — name it" if force
+          raise ForceWithoutTargetError, "#{FORCE_FLAG} ships a target the channel does not accept — name it" if force
 
-          return @channel.artifact_patterns.map { |pattern| [pattern, pattern.builds] }
+          return @channel.artifact_patterns.map { |pattern| [pattern, pattern.targets] }
         end
 
-        asked = Lifecycle::BuildPattern.parse(positional, @targets)
+        asked = Lifecycle::TargetPattern.parse(positional, @targets)
         narrowed = asked.per_platform.filter_map do |pattern|
-          builds = force ? pattern.builds : pattern.builds.select { |build| @channel.accepts?(build) }
-          [pattern, builds] unless builds.empty?
+          targets = force ? pattern.targets : pattern.targets.select { |target| @channel.accepts?(target) }
+          [pattern, targets] unless targets.empty?
         end
         return narrowed unless narrowed.empty?
 
         raise OutsideAcceptSetError,
-          "'#{asked}' names no build channel '#{@channel}' accepts (it accepts #{@channel.builds.map(&:name).join(", ")}); " \
+          "'#{asked}' names no target channel '#{@channel}' accepts (it accepts #{@channel.targets.map(&:name).join(", ")}); " \
             "#{FORCE_FLAG} ships it anyway"
       end
 
       # The one artifact of a per-platform pattern: among its candidates (the
       # `--config` one when given), the single one the store holds.
       #
-      # @param pattern [Lifecycle::BuildPattern] what the artifact is chosen for, for messages
-      # @param builds [Array<Lifecycle::Build>] its candidates
+      # @param pattern [Lifecycle::TargetPattern] what the artifact is chosen for, for messages
+      # @param targets [Array<Lifecycle::Target>] its candidates
       # @param config [Lifecycle::Config, nil] `--config`
       # @return [Lifecycle::Artifact]
       # @raise [NoAcceptedConfigError]
       # @raise [MissingArtifactError]
       # @raise [AmbiguousArtifactError]
       sig do
-        params(pattern: Lifecycle::BuildPattern, builds: T::Array[Lifecycle::Build], config: T.nilable(Lifecycle::Config))
+        params(pattern: Lifecycle::TargetPattern, targets: T::Array[Lifecycle::Target], config: T.nilable(Lifecycle::Config))
           .returns(Lifecycle::Artifact)
       end
-      def pick(pattern, builds, config)
-        chosen = configured(pattern, builds, config)
-        present = chosen.filter_map { |build| @store.artifact(build) }
+      def pick(pattern, targets, config)
+        chosen = configured(pattern, targets, config)
+        present = chosen.filter_map { |target| @store.artifact(target) }
         case present.size
         when 0
           raise MissingArtifactError,
@@ -285,8 +285,8 @@ module Dev
       # candidates (the `--config` one when given), the single one the
       # release carries.
       #
-      # @param pattern [Lifecycle::BuildPattern] what the archive is chosen for, for messages
-      # @param builds [Array<Lifecycle::Build>] its candidates
+      # @param pattern [Lifecycle::TargetPattern] what the archive is chosen for, for messages
+      # @param targets [Array<Lifecycle::Target>] its candidates
       # @param config [Lifecycle::Config, nil] `--config`
       # @param release [Lifecycle::Manifest::Release] what the release carries
       # @param tag [Lifecycle::ReleaseTag] for messages
@@ -296,21 +296,21 @@ module Dev
       # @raise [AmbiguousReleaseArchiveError]
       sig do
         params(
-          pattern: Lifecycle::BuildPattern,
-          builds: T::Array[Lifecycle::Build],
+          pattern: Lifecycle::TargetPattern,
+          targets: T::Array[Lifecycle::Target],
           config: T.nilable(Lifecycle::Config),
           release: Lifecycle::Manifest::Release,
           tag: Lifecycle::ReleaseTag,
         ).returns(Lifecycle::Manifest::Release::Archive)
       end
-      def pick_from_release(pattern, builds, config, release, tag)
-        chosen = configured(pattern, builds, config)
-        carried = chosen.filter_map { |build| release.archive(build) }
+      def pick_from_release(pattern, targets, config, release, tag)
+        chosen = configured(pattern, targets, config)
+        carried = chosen.filter_map { |target| release.archive(target) }
         case carried.size
         when 0
           raise NotInReleaseError,
             "#{tag} carries no archive of '#{pattern}' (#{chosen.map(&:name).join(", ")}); it carries " \
-              "#{release.archives.map { |entry| entry.build.name }.join(", ")} — a release ships what `release:` cut into it; deploy adds nothing"
+              "#{release.archives.map { |entry| entry.target.name }.join(", ")} — a release ships what `release:` cut into it; deploy adds nothing"
         when 1 then T.must(carried.first)
         else
           raise AmbiguousReleaseArchiveError,
@@ -320,20 +320,20 @@ module Dev
 
       # The candidates `--config` leaves.
       #
-      # @param pattern [Lifecycle::BuildPattern] for messages
-      # @param builds [Array<Lifecycle::Build>]
+      # @param pattern [Lifecycle::TargetPattern] for messages
+      # @param targets [Array<Lifecycle::Target>]
       # @param config [Lifecycle::Config, nil]
-      # @return [Array<Lifecycle::Build>]
+      # @return [Array<Lifecycle::Target>]
       # @raise [NoAcceptedConfigError]
       sig do
-        params(pattern: Lifecycle::BuildPattern, builds: T::Array[Lifecycle::Build], config: T.nilable(Lifecycle::Config))
-          .returns(T::Array[Lifecycle::Build])
+        params(pattern: Lifecycle::TargetPattern, targets: T::Array[Lifecycle::Target], config: T.nilable(Lifecycle::Config))
+          .returns(T::Array[Lifecycle::Target])
       end
-      def configured(pattern, builds, config)
-        chosen = config ? builds.select { |build| build.config == config } : builds
+      def configured(pattern, targets, config)
+        chosen = config ? targets.select { |target| target.config == config } : targets
         return chosen unless chosen.empty?
 
-        raise NoAcceptedConfigError, "no build of '#{pattern}' has config '#{config}' (candidates: #{builds.map(&:name).join(", ")})"
+        raise NoAcceptedConfigError, "no target of '#{pattern}' has config '#{config}' (candidates: #{targets.map(&:name).join(", ")})"
       end
     end
   end

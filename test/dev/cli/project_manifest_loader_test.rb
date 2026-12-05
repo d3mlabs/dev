@@ -7,7 +7,7 @@ require "dev/cli/command_parser"
 require "dev/cli/project_manifest"
 require "dev/environment_ref"
 require "dev/cli/project_manifest_loader"
-require "dev/cli/target_parser"
+require "dev/cli/target_declaration_parser"
 require "fileutils"
 require "stringio"
 require "tempfile"
@@ -431,7 +431,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.targets["cellbound-3d"].environment_for(Dev::Lifecycle::Platform::Win64) == Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
     manifest.targets["cellbound-3d-editor"].environment_for(Dev::Lifecycle::Platform::Linux64) == Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
     manifest.targets["cellbound-3d-editor"].environment_for(Dev::Lifecycle::Platform::Macos) == Dev::EnvironmentRef::Host.new
-    manifest.targets["opencell"].builds.map(&:name) == ["opencell"]
+    manifest.targets["opencell"].targets.map(&:name) == ["opencell"]
     manifest.targets["opencell"].environment.nil?
     manifest.commands == {}
     manifest.channels.keys == ["staging"]
@@ -472,10 +472,10 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.commands.keys == ["test"]
     manifest.channels.keys == ["staging", "steam"]
     manifest.channels["staging"].desc == "rsync to the gamebox"
-    manifest.channels["staging"].builds.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-win64-release", "cellbound-3d-server-linux64"]
+    manifest.channels["staging"].targets.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-win64-release", "cellbound-3d-server-linux64"]
     manifest.channels["staging"].publisher ==
       Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage", environment: Dev::EnvironmentRef::Host.new)
-    manifest.channels["steam"].builds.map(&:name) == ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
+    manifest.channels["steam"].targets.map(&:name) == ["cellbound-3d-win64-release", "cellbound-3d-linux64-release"]
     manifest.channels["steam"].publisher == Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam")
 
     Cleanup
@@ -514,7 +514,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     "an environment: without run:" | "commands: { steam: { targets: [cellbound-3d], environment: host } }"     | Dev::Cli::ChannelParser::ChannelEnvironmentError
     "a child with children"       | "commands: { staging: { targets: [cellbound-3d], run: r, commands: {} } }" | Dev::Cli::ChannelParser::ChannelChildrenError
     "a child named help"          | "commands: { help: { targets: [cellbound-3d], run: r } }"                  | Dev::Cli::ChannelParser::ReservedChannelNameError
-    "a pattern naming no target"  | "commands: { staging: { targets: [snappy], run: r } }"                     | Dev::Lifecycle::BuildPattern::UnknownTargetError
+    "a pattern naming no target"  | "commands: { staging: { targets: [snappy], run: r } }"                     | Dev::Lifecycle::TargetPattern::UnknownTargetError
   end
 
   test "#load keeps deploy a plain command, children included, in a project without targets" do
@@ -663,10 +663,10 @@ class ProjectManifestLoaderTest < Minitest::Test
     "children"                     | "{ commands: { gem: { run: r } } }"              | Dev::Cli::ReleaseParser::ReleaseChildrenError
     "an unknown key"               | "{ targets: [cellbound-3d-release], env: host }" | Dev::Cli::ReleaseParser::UnknownReleaseKeyError
     "targets: not a list"          | "{ targets: cellbound-3d-release }"              | Dev::Cli::ReleaseParser::ReleaseTargetsError
-    "a pattern naming two configs" | "{ targets: [cellbound-3d-win64] }"              | Dev::Lifecycle::ReleaseBuilds::ConfigNotNamedError
-    "a packager: none target"      | "{ targets: [cellbound-3d-editor] }"             | Dev::Lifecycle::ReleaseBuilds::NotPackageableError
-    "the empty form over configs"  | "{}"                                             | Dev::Lifecycle::ReleaseBuilds::ConfigNotNamedError
-    "a pattern naming no target"   | "{ targets: [snappy] }"                          | Dev::Lifecycle::BuildPattern::UnknownTargetError
+    "a pattern naming two configs" | "{ targets: [cellbound-3d-win64] }"              | Dev::Lifecycle::ReleaseTargets::ConfigNotNamedError
+    "a packager: none target"      | "{ targets: [cellbound-3d-editor] }"             | Dev::Lifecycle::ReleaseTargets::NotPackageableError
+    "the empty form over configs"  | "{}"                                             | Dev::Lifecycle::ReleaseTargets::ConfigNotNamedError
+    "a pattern naming no target"   | "{ targets: [snappy] }"                          | Dev::Lifecycle::TargetPattern::UnknownTargetError
   end
 
   test "#load keeps release a plain command in a project without targets, and the manifest has no release" do
@@ -732,9 +732,9 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Where
     fault                       | environment_yaml                        | error_class
-    "not a name"                | "[cellbound-3d-linux]"                  | Dev::Cli::TargetParser::InvalidEnvironmentError
-    "a key outside the id set"  | "{ Win64: cellbound-3d-linux }"         | Dev::Cli::TargetParser::InvalidEnvironmentError
-    "a platform left out"       | "{ win64: cellbound-3d-linux }"         | Dev::Lifecycle::Target::EnvironmentPlatformsError
+    "not a name"                | "[cellbound-3d-linux]"                  | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError
+    "a key outside the id set"  | "{ Win64: cellbound-3d-linux }"         | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError
+    "a platform left out"       | "{ win64: cellbound-3d-linux }"         | Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError
   end
 
   test "#load leaves targets empty when the key is absent, and project build:, run: and package: commands are then plain commands" do
@@ -825,9 +825,9 @@ class ProjectManifestLoaderTest < Minitest::Test
     build_loader.load(Pathname.new(tmp.path))
 
     Then "one message listing every offender by path"
-    error = raises(Dev::Cli::ProjectManifestLoader::BuildNamedCommandError)
+    error = raises(Dev::Cli::ProjectManifestLoader::TargetNamedCommandError)
     error.message.include?("'opencell', 'ship cellbound-3d-win64'")
-    error.message.include?("`dev build <build>`")
+    error.message.include?("`dev build <target>`")
     !error.message.include?("'test'")
     !error.message.include?("'ship staging'")
 
@@ -849,8 +849,8 @@ class ProjectManifestLoaderTest < Minitest::Test
     build_loader.load(Pathname.new(tmp.path))
 
     Then
-    error = raises(Dev::Cli::ProjectManifestLoader::BuildNamedCommandError)
-    error.message.include?("names a command like a build: 'snappy-steam-win64'")
+    error = raises(Dev::Cli::ProjectManifestLoader::TargetNamedCommandError)
+    error.message.include?("names a command like a target: 'snappy-steam-win64'")
 
     Cleanup
     tmp.close!
@@ -898,10 +898,10 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Where
     fault                   | targets_yaml                                       | error_class
-    "a reserved suffix"     | "cellbound-3d-win64: { platforms: [win64] }"       | Dev::Lifecycle::Target::ReservedTargetSuffixError
-    "an unknown id"         | "cellbound-3d: { platforms: [windows-x64] }"       | Dev::Cli::TargetParser::InvalidAxisError
-    "a non-mapping entry"   | "cellbound-3d: ./bin/build"                        | Dev::Cli::TargetParser::InvalidTargetError
-    "a non-mapping block"   | "- cellbound-3d"                                   | Dev::Cli::TargetParser::InvalidTargetsError
+    "a reserved suffix"     | "cellbound-3d-win64: { platforms: [win64] }"       | Dev::Lifecycle::TargetDeclaration::ReservedTargetSuffixError
+    "an unknown id"         | "cellbound-3d: { platforms: [windows-x64] }"       | Dev::Cli::TargetDeclarationParser::InvalidAxisError
+    "a non-mapping entry"   | "cellbound-3d: ./bin/build"                        | Dev::Cli::TargetDeclarationParser::InvalidTargetError
+    "a non-mapping block"   | "- cellbound-3d"                                   | Dev::Cli::TargetDeclarationParser::InvalidTargetsError
   end
 
   # dev#689: a dev.yml is written for the dev of its day and read by the dev
@@ -1002,7 +1002,7 @@ class ProjectManifestLoaderTest < Minitest::Test
   private
 
   def build_loader
-    Dev::Cli::ProjectManifestLoader.new(command_parser: Dev::Cli::CommandParser.new, target_parser: Dev::Cli::TargetParser.new)
+    Dev::Cli::ProjectManifestLoader.new(command_parser: Dev::Cli::CommandParser.new, target_parser: Dev::Cli::TargetDeclarationParser.new)
   end
 
   test "#load extracts runner_roles: a declaration per key — labels alone is a repo's own role" do

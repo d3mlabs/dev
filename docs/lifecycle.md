@@ -11,17 +11,19 @@ is
 
 ## Vocabulary
 
-A **target** is one thing the project builds, declared in `dev.yml` with
-the axes it varies over (`platforms`, `configs`). A **build** is one
-point of target × platform × config, named `<target>[-<platform>][-<config>]`.
-dev derives the builds; nothing declares them.
+A **target** is one thing the project builds, runs or packages, named
+`<declaration>[-<platform>][-<config>]`. A **declaration** is one entry
+of `dev.yml` `targets:`, with the axes it varies over (`platforms`,
+`configs`): sugar for declaring one target per platform × config, each
+with the declaration's ports. A **build** is what `dev build <target>`
+produces.
 
-`dev build` produces a build's **stage**: the runnable, laid-out output,
+`dev build` produces a target's **stage**: the runnable, laid-out output,
 whatever the toolchain calls done — Unreal's cook → stage → package uses
 the word for the same thing. `dev run` executes the stage through the
-target's `run:`, where the build is placed. `dev package` turns the
+declaration's `run:`, where the target is placed. `dev package` turns the
 stage into an **artifact**: the archive plus a `build-id.json` manifest,
-kept in the **store** at `<data root>/artifacts/<project>/<build>/`. The
+kept in the **store** at `<data root>/artifacts/<project>/<target>/`. The
 store is keyed by the project's `name:`, so one host serves every
 checkout of the project.
 
@@ -41,7 +43,7 @@ contract](#the-channel-contract)).
 
 Each stage turns one thing into the next, through a port with built-in
 forms, a script as the escape hatch, and an **identity**: the form a
-target gets by declaring nothing, which hands the input through unchanged.
+declaration gets by declaring nothing, which hands the input through unchanged.
 
 | Stage | Input → output | Built-ins | Escape hatch | Identity |
 | --- | --- | --- | --- | --- |
@@ -50,48 +52,48 @@ target gets by declaring nothing, which hands the input through unchanged.
 | package | the stage → the archive | `archive`, `as-is`, `none` | `packager: <command>` | `as-is` — the one file the stage holds is the archive |
 | deploy | the archive → the destination | the lock's publishers, `gh` | `run: <command>` | — |
 
-## Naming a build
+## Naming a target
 
-Every verb acts on one build, named three ways that mean the same thing:
+Every verb acts on one target, named one way: the positional, or nothing.
 
-- **A positional**: a full build name (`cellbound-3d-win64-release`) or a
-  pattern with an axis left out (`cellbound-3d-release`,
-  `cellbound-3d`). An omitted axis takes the target's first declared
-  value. A target with no axes is its own build: `rspock`.
-- **Flags**: `--target T [--platform P] [--config C]`. They combine with
-  a positional pattern (`dev build cellbound-3d --config release`), but
-  an axis named on both sides is refused, as are two positionals or a
-  positional beside `--target`.
+- **A positional**: a full target name (`cellbound-3d-win64-release`) or
+  a pattern with an axis left out (`cellbound-3d-release`,
+  `cellbound-3d`). An omitted axis takes the declaration's first value.
+  A declaration with no axes is its one target: `rspock`. Two
+  positionals are refused.
 - **Nothing**: bare `dev build`, `dev run` and `dev package` mean the
-  first declared target's default build. `dev help build` says what that
-  is for this project. List the fast-loop target first.
+  first declaration's default target. `dev help build` says what that
+  is for this project. List the fast-loop declaration first.
 
-Parsing takes the longest declared target name that prefixes the input,
-then an optional platform, then an optional config. A platform or config
-the target does not declare is refused, as is a trailing segment or an
-unknown target.
+There is no flag form (`--target`, `--platform`, `--config`): the name
+is the one way to say which target.
 
-| Input | Target `cellbound-3d` (`win64 linux64` × `dev release`) |
+Parsing takes the longest declaration name that prefixes the input, then
+an optional platform, then an optional config. A platform or config the
+declaration does not have is refused, as is a trailing segment or an
+unknown declaration.
+
+| Input | Declaration `cellbound-3d` (`win64 linux64` × `dev release`) |
 | --- | --- |
-| `cellbound-3d-win64-release` | the build |
-| `cellbound-3d-release` | default build `cellbound-3d-win64-release` |
-| `cellbound-3d-linux64` | default build `cellbound-3d-linux64-dev` |
-| `cellbound-3d` | default build `cellbound-3d-win64-dev` |
-| `cellbound-3d-macos` | refused: the target declares no `macos` |
+| `cellbound-3d-win64-release` | the target |
+| `cellbound-3d-release` | default target `cellbound-3d-win64-release` |
+| `cellbound-3d-linux64` | default target `cellbound-3d-linux64-dev` |
+| `cellbound-3d` | default target `cellbound-3d-win64-dev` |
+| `cellbound-3d-macos` | refused: the declaration has no `macos` |
 
-Tab completion offers every build and every pattern; `run` offers only
-the targets with a `run:`, `package` only the shippable ones (every
-target but `packager: none`).
+Tab completion offers every target and every pattern; `run` offers only
+the declarations with a `run:`, `package` only the shippable ones (every
+declaration but `packager: none`).
 
 ## `dev build`
 
 ```
-dev build [BUILD] [--target T] [--platform P] [--config C] [--runner L | --container]
+dev build [TARGET] [--runner L | --container]
 ```
 
-Runs the target's `builder:` script at the repo root with the build in its
+Runs the declaration's `builder:` script at the repo root with the target in its
 environment ([the build script's environment](dev-yml.md#the-build-scripts-environment))
-and `DEV_STAGE` naming `<store>/<build>/stage/`. A target with no
+and `DEV_STAGE` naming `<store>/<target>/stage/`. A target with no
 `builder:` has the checkout as its stage: `dev build rspock` copies the
 checkout's tracked files (`git ls-files`, so nothing ignored or
 untracked — `coverage/`, `vendor/`, a nested checkout — ever reaches the
@@ -123,8 +125,8 @@ name: a script written for it still builds, and `dev build` (or `dev
 package`, for a `packager:` script) ends with a `deprecated:` line when
 the script's line, or a file it names, reads the old key. The next
 release drops it. A store an earlier dev wrote keeps each build's old
-stage at `<store>/<build>/install/`, which nothing reads now; reclaim it
-by hand (`rm -rf <data root>/artifacts/<project>/<build>/install`).
+stage at `<store>/<target>/install/`, which nothing reads now; reclaim it
+by hand (`rm -rf <data root>/artifacts/<project>/<target>/install`).
 
 Where the script runs is decided by the target's `environment:`; see
 [Where a verb runs](#where-a-verb-runs).
@@ -132,14 +134,14 @@ Where the script runs is decided by the target's `environment:`; see
 ## `dev run`
 
 ```
-dev run [BUILD] [--target T] [--platform P] [--config C] [--runner L | --container] [-- ARG…]
+dev run [TARGET] [--runner L | --container] [-- ARG…]
 ```
 
-Executes a build's stage through its target's `run:` command, where
-the build is placed: the editor for the fast loop, a test harness, a
-server. The command runs at the repo root with the build in its
-environment — `DEV_TARGET`, `DEV_PLATFORM`, `DEV_CONFIG` as the target
-declares them, `DEV_STAGE` naming the stage `dev build` left
+Executes a target's stage through its declaration's `run:` command,
+where the target is placed: the editor for the fast loop, a test
+harness, a server. The command runs at the repo root with the target in
+its environment — `DEV_TARGET` (the declaration's name), `DEV_PLATFORM`,
+`DEV_CONFIG` as the target carries them, `DEV_STAGE` naming the stage `dev build` left
 ([the build script's environment](dev-yml.md#the-build-scripts-environment))
 — under the project's activation, so the locked dependencies' binaries
 are on `PATH` whether the run is native, in the container or on a
@@ -174,19 +176,19 @@ question: the host named executes it or not.
 ## `dev package`
 
 ```
-dev package [BUILD] [--target T] [--platform P] [--config C] [--no-build] [--runner L | --container] [--fetch]
+dev package [TARGET] [--no-build] [--runner L | --container] [--fetch]
 ```
 
-`package` implies `build`, make-like. For the selected build:
+`package` implies `build`, make-like. For the selected target:
 
-1. A target declaring `packager: none` is refused by name: it is built,
-   never packaged.
+1. A target whose declaration has `packager: none` is refused by name:
+   it is built, never packaged.
 2. The builder runs — the `builder:` script, or the checkout copy for a
    target without one — unless `--no-build` was given or the store's
    artifact is **current**: packaged from a clean tree at the commit the
    tree is at now. A dirty tree is never current, so an uncommitted
    change rebuilds every time.
-3. The packager writes `<build>.<ext>` beside the stage: `archive`
+3. The packager writes `<target>.<ext>` beside the stage: `archive`
    zips the stage (or writes `.tar.zst`, split into parts with a
    `MANIFEST` when asked); `as-is` adopts the one file the stage holds;
    a `packager:` script writes whatever it writes at `$DEV_ARTIFACT.<ext>`.
@@ -235,7 +237,7 @@ brought back into this machine's store for the build, where `dev deploy`
 here reads them. Without it the artifact stays in the store of the host
 that packaged; see [`--fetch`](#--fetch).
 
-A release build is packaged by `dev release <version> <build>`, which
+A release build is packaged by `dev release <version> <target>`, which
 implies `package` the same way and puts the artifact on the GitHub
 release from the host that packaged it ([One build](#one-build)).
 
@@ -261,7 +263,7 @@ refuses with the fix named when that is not enough.
 2. **Config.** `--config C` keeps the builds of that config; otherwise
    every accepted config is a candidate.
 3. **Source.** From the store: the artifacts that exist. None is refused
-   with "`dev package <build>` first"; several is refused with both
+   with "`dev package <target>` first"; several is refused with both
    listed and `--config` as the fix. From a release: the builds the
    release carries an archive of. None is refused — a release ships what
    `release:` cut into it; the store never substitutes — and several is
@@ -404,7 +406,7 @@ command lives under `deploy`, and why no channel may be named `status`.
 
 ```
 dev release [<version> | major | minor | patch] [--yes]
-dev release <version> <build> [--runner L | --container]
+dev release <version> <target> [--runner L | --container]
 ```
 
 Cuts a release and stops: the tag and the archives on the GitHub
@@ -412,7 +414,7 @@ release, nothing deployed. Distribution is `dev deploy <channel>
 --release <version>`, a week later from the same bytes if need be.
 
 The one-word form is the cut: this checkout's git, the GitHub release,
-and one run of the two-word form per release build. The two-word form
+and one run of the two-word form per release target. The two-word form
 is that unit on its own — one build, packaged at the tag where its
 placement runs it and put on the release from there ([One
 build](#one-build)).
@@ -471,7 +473,7 @@ release is never cut on an assumed yes.
    already holds for the tag — a draft a failed run left, or one
    published — is used as it is.
 4. Each release build, in declaration order, is released **at the tag**
-   by running `dev release <version> <build>` as itself ([One
+   by running `dev release <version> <target>` as itself ([One
    build](#one-build)), so each dispatches by its target's
    `environment:` and the builder has the terminal — on this machine, in
    the container, or on a runner. Nothing crosses back from a remote
@@ -530,10 +532,10 @@ rule under immutable releases and dev's rule everywhere.
 ### One build
 
 ```
-dev release <version> <build> [--runner L | --container]
+dev release <version> <target> [--runner L | --container]
 ```
 
-The unit the cut runs per release build, and the repair step inside an
+The unit the cut runs per release target, and the repair step inside an
 unfinished cut: when one build's unit failed and its host is not coming
 back soon, the operator releases that build from a host the placement
 would not pick — `--runner <label>` to another pool, or natively on a
@@ -551,10 +553,10 @@ dispatch flags — and on that host:
    the forge — the cut creates it, and a unit never does, since the
    release needs the pushed tag and the identity that made it. Each
    refusal names the fact.
-2. `dev package <build>` runs as itself: the build is skipped when the
+2. `dev package <target>` runs as itself: the build is skipped when the
    artifact is current, the stage archived, the artifact stamped into
    that host's store.
-3. The build's fact on the release is read — `<build>-<version>.release.json`,
+3. The build's fact on the release is read — `<target>-<version>.release.json`,
    one file per build, so hosts releasing in parallel never write the
    same one. A fact naming this build id whose asset is on means the
    work is done: the unit prints `already on v<version>` and uploads
@@ -563,10 +565,10 @@ dispatch flags — and on that host:
    tree at the same commit is the same release build by the rule that
    skipped its compile.
 4. Otherwise the archive is gathered under its release name in that
-   host's store, `.releases/v<version>/` — `<build>-<version>.<ext>`
+   host's store, `.releases/v<version>/` — `<target>-<version>.<ext>`
    (`cellbound-3d-win64-release-1.2.0.zip`; a split set's parts as
-   `<build>-<version>.tar.zst.00`, … with a rewritten
-   `<build>-<version>.MANIFEST`), each a hard link to the slot's file,
+   `<target>-<version>.tar.zst.00`, … with a rewritten
+   `<target>-<version>.MANIFEST`), each a hard link to the slot's file,
    so the release costs no bytes and the gathered bytes outlive the
    slot's next packaging — which is where `deploy --release` on that
    host looks before downloading. The assets are uploaded with
@@ -821,7 +823,7 @@ egs:
 
 Each accepted build must match exactly one `artifacts:` pattern and be
 win64 or macos; a linux64 build is refused before anything runs. Per
-shipment the archive is unpacked into `.egs/builds/<build>/`,
+shipment the archive is unpacked into `.egs/builds/<target>/`,
 `BuildPatchTool -mode=UploadBinary` runs with the build root,
 `BuildVersion` the build id and a `CloudDir` of `.egs/cloud/<artifact
 id>/` (kept, so the tool diffs against the previous upload), then
@@ -876,7 +878,7 @@ then past the formula follows on its next converge (`dev up`'s
 self-update, the `d3mlabs/dev/up` action) by reinstalling at the tap's
 version — `brew upgrade` alone never goes down.
 
-One formula per shipment, named as the build: `Formula/<build>.rb`. The
+One formula per shipment, named as the build: `Formula/<target>.rb`. The
 publisher rewrites only the formula's stable `url`/`sha256` pair — never a
 `resource`'s or a bottle's — with the asset's download URL as GitHub
 reports it and the digest `release.json` carries. The formula's body
@@ -984,13 +986,13 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; for a target with no `builder:`, a git checkout to take the tracked files from | an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:` |
 | `run` | a target with a `run:`; the build's stage, as `dev build` left it; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; a build with no stage is refused naming the `dev build` to make it — `run` never builds; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
 | `package` | a current build; a tree every channel accepting the build takes | makes it: the builder runs when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
-| `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <build>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
+| `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <target>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
 | `deploy <channel> --release V` | release `V` cut, carrying an archive of each accepted build; `contents: read` for the download | "`dev release V` cuts it" for a tag with no release; a build the release has no archive of is refused; a download whose digest is not `release.json`'s is removed and refused |
 | `deploy gh --release V` | the above; release `V` immutable; `contents: write` for the series tag and the latest designation | a store artifact is refused naming `dev release`; a mutable release is refused naming the repository setting; a refused ref write is the heads' error |
 | `deploy --release V` | the above for every channel | stops at the first channel that refuses; name the channels to ship the rest |
 | `deploy status` | a channel; a repo `gh` reaches | the forge's refusal is the command's error |
 | `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; releases each build at the tag from the host that packaged, so staleness cannot arise and no store is a waypoint; a build whose fact is not on the release at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
-| `release <version> <build>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; never creates the release, never publishes; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
+| `release <version> <target>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; never creates the release, never publishes; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
 
 ## Where a verb runs
 
@@ -1120,7 +1122,7 @@ and its output is the terminal's directly.
 qualified (never a default the host would resolve differently), the
 seam's flags kept (`--no-build`; `deploy`'s `--config`,
 `--allow-stale`, `--force`, `--dry-run`) and the dispatch's consumed
-(`--runner`, `--container`, `--fetch`). `release <version> <build>`
+(`--runner`, `--container`, `--fetch`). `release <version> <target>`
 crosses as those two words, the build fully qualified.
 
 **`--runner <label>`** forces the remote dispatch to that label whatever
@@ -1139,7 +1141,7 @@ archive and `build-id.json` back into this machine's store directory for
 the build: from a runner, as the workflow artifact the job uploaded; from
 the container on a Mac, by `docker cp`. On a Linux host the container's
 data root is the host's, so the artifact is already there. A release
-needs none of this: `release <version> <build>` puts the archive on the
+needs none of this: `release <version> <target>` puts the archive on the
 GitHub release from the host that packaged it, and the cut reads the
 forge.
 
@@ -1150,7 +1152,7 @@ user's that reads the private pins the lock names and writes nowhere
 under it. The verbs step runs under the job's own token instead: the
 shipped workflow declares `permissions: contents: write` and sets
 `GH_TOKEN: ${{ github.token }}` on that step alone, so `release
-<version> <build>`'s uploads and `deploy gh`'s ref writes land on this
+<version> <target>`'s uploads and `deploy gh`'s ref writes land on this
 repository as the job, and a token that can write is minted only by a
 `workflow_dispatch` the operator asked for. A project carrying a copy of
 the workflow from before this grant sees the upload refused with the

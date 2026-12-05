@@ -615,7 +615,7 @@ the job sets nothing. On a Mac it is the `GH_TOKEN` register wrote into
 the [slot's `.env`](#mac-the-jobs-gh-credential), and the job sets
 nothing either. That is the install's credential, and it writes
 nowhere; a step that writes to the forge — the lifecycle
-workflow's verbs step, where `release <version> <build>`
+workflow's verbs step, where `release <version> <target>`
 uploads a release's assets and `deploy gh` moves the series tag — sets `GH_TOKEN`
 to the job's own token under `contents: write`, on that step alone
 ([lifecycle.md](lifecycle.md#where-a-verb-runs)).

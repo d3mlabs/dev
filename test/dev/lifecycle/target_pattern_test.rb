@@ -6,16 +6,16 @@ require "dev/lifecycle"
 require "support/lifecycle_fixtures"
 
 transform!(RSpock::AST::Transformation)
-class Dev::Lifecycle::BuildPatternTest < Minitest::Test
+class Dev::Lifecycle::TargetPatternTest < Minitest::Test
   include LifecycleFixtures
 
   test "a pattern expands over the axes it omits, and is fully qualified only when every declared axis is given: #{name}" do
     When
-    pattern = Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    pattern = Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
 
     Then
     pattern.name == name
-    pattern.builds.map(&:name) == expanded
+    pattern.targets.map(&:name) == expanded
     pattern.fully_qualified? == fully
 
     Where
@@ -31,38 +31,38 @@ class Dev::Lifecycle::BuildPatternTest < Minitest::Test
 
   test "the longest declared target prefix wins, so a longer-named sibling is never read as the shorter target plus segments" do
     When
-    pattern = Dev::Lifecycle::BuildPattern.parse("cellbound-3d-steamworks-win64", all_targets)
+    pattern = Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks-win64", all_declarations)
 
     Then
-    pattern.target == steamworks_target
+    pattern.declaration == steamworks_declaration
     pattern.platform == PLATFORM::Win64
     pattern.config.nil?
   end
 
-  test "build names the one build of a fully-qualified pattern" do
+  test "target names the one target of a fully-qualified pattern" do
     Expect
-    Dev::Lifecycle::BuildPattern.parse("cellbound-3d-steamworks-win64-release", all_targets).build.name ==
+    Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks-win64-release", all_declarations).target.name ==
       "cellbound-3d-steamworks-win64-release"
-    Dev::Lifecycle::BuildPattern.parse("rspock", all_targets).build.name == "rspock"
+    Dev::Lifecycle::TargetPattern.parse("rspock", all_declarations).target.name == "rspock"
   end
 
-  test "build refuses a pattern that omits a declared axis — even one spanning a single build — listing what it spans: #{name}" do
+  test "target refuses a pattern that omits a declared axis — even one spanning a single target — listing what it spans: #{name}" do
     When
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets).build
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).target
 
     Then
-    error = raises(Dev::Lifecycle::BuildPattern::PartialPatternError)
+    error = raises(Dev::Lifecycle::TargetPattern::PartialPatternError)
     error.message.include?(message)
 
     Where
     name                      | message
-    "cellbound-3d-dev"        | "'cellbound-3d-dev' omits a declared axis: it is a pattern over 2 builds (cellbound-3d-win64-dev, cellbound-3d-linux64-dev)"
-    "cellbound-3d-steamworks" | "'cellbound-3d-steamworks' omits a declared axis: it is a pattern over 1 build (cellbound-3d-steamworks-win64-release)"
+    "cellbound-3d-dev"        | "'cellbound-3d-dev' omits a declared axis: it is a pattern over 2 targets (cellbound-3d-win64-dev, cellbound-3d-linux64-dev)"
+    "cellbound-3d-steamworks" | "'cellbound-3d-steamworks' omits a declared axis: it is a pattern over 1 target (cellbound-3d-steamworks-win64-release)"
   end
 
-  test "default_build fills each omitted axis with the target's first declared value: #{name}" do
+  test "default_target fills each omitted axis with the target's first declared value: #{name}" do
     Expect
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets).default_build.name == default
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).default_target.name == default
 
     Where
     name                    | default
@@ -75,47 +75,47 @@ class Dev::Lifecycle::BuildPatternTest < Minitest::Test
 
   test "matches? admits a build of the same target whose given axes agree" do
     Given
-    pattern = Dev::Lifecycle::BuildPattern.parse("cellbound-3d-release", all_targets)
+    pattern = Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)
 
     Expect
-    pattern.matches?(build("cellbound-3d-win64-release"))
-    pattern.matches?(build("cellbound-3d-linux64-release"))
-    !pattern.matches?(build("cellbound-3d-win64-dev"))
-    !pattern.matches?(build("cellbound-3d-steamworks-win64-release"))
+    pattern.matches?(target("cellbound-3d-win64-release"))
+    pattern.matches?(target("cellbound-3d-linux64-release"))
+    !pattern.matches?(target("cellbound-3d-win64-dev"))
+    !pattern.matches?(target("cellbound-3d-steamworks-win64-release"))
   end
 
   test "parse names the declared targets when the name starts with none of them" do
     When
-    Dev::Lifecycle::BuildPattern.parse("opencell-win64", all_targets)
+    Dev::Lifecycle::TargetPattern.parse("opencell-win64", all_declarations)
 
     Then
-    error = raises(Dev::Lifecycle::BuildPattern::UnknownTargetError)
+    error = raises(Dev::Lifecycle::TargetPattern::UnknownTargetError)
     error.message.include?("'opencell-win64' names no declared target")
     error.message.include?("cellbound-3d, cellbound-3d-steamworks, cellbound-3d-server, rspock")
   end
 
   test "parse refuses an axis value the target does not declare — or any value, for a target without the axis: #{name}" do
     When
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
 
     Then
     error = raises(error_class)
     error.message.include?(message)
 
     Where
-    name                          | error_class                                             | message
-    "cellbound-3d-macos"          | Dev::Lifecycle::BuildPattern::UnsupportedPlatformError  | "does not declare platform 'macos' (declared: win64, linux64)"
-    "rspock-win64"                | Dev::Lifecycle::BuildPattern::UnsupportedPlatformError  | "target 'rspock' declares no platforms"
-    "cellbound-3d-steamworks-dev" | Dev::Lifecycle::BuildPattern::UnsupportedConfigError    | "does not declare config 'dev' (declared: release)"
-    "rspock-release"              | Dev::Lifecycle::BuildPattern::UnsupportedConfigError    | "target 'rspock' declares no configs"
+    name                          | error_class | message
+    "cellbound-3d-macos"          | Dev::Lifecycle::TargetPattern::UnsupportedPlatformError  | "does not declare platform 'macos' (declared: win64, linux64)"
+    "rspock-win64"                | Dev::Lifecycle::TargetPattern::UnsupportedPlatformError  | "target 'rspock' declares no platforms"
+    "cellbound-3d-steamworks-dev" | Dev::Lifecycle::TargetPattern::UnsupportedConfigError    | "does not declare config 'dev' (declared: release)"
+    "rspock-release"              | Dev::Lifecycle::TargetPattern::UnsupportedConfigError    | "target 'rspock' declares no configs"
   end
 
   test "parse refuses anything after the config segment, stating the target's grammar: #{name}" do
     When
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
 
     Then
-    error = raises(Dev::Lifecycle::BuildPattern::TrailingSegmentError)
+    error = raises(Dev::Lifecycle::TargetPattern::TrailingSegmentError)
     error.message.include?("'#{trailing}' follows")
     error.message.include?(grammar)
 
@@ -129,7 +129,7 @@ class Dev::Lifecycle::BuildPatternTest < Minitest::Test
 
   test "per_platform splits a pattern along the platform axis only, leaving the config as written: #{name}" do
     Expect
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets).per_platform.map(&:name) == split
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).per_platform.map(&:name) == split
 
     Where
     name                                     | split
@@ -142,12 +142,12 @@ class Dev::Lifecycle::BuildPatternTest < Minitest::Test
 
   test "patterns are values" do
     Expect
-    Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets) ==
-      Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets)
-    Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets).hash ==
-      Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets).hash
-    Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets) !=
-      Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)
-    Dev::Lifecycle::BuildPattern.parse("cellbound-3d-win64", all_targets).to_s == "cellbound-3d-win64"
+    Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations) ==
+      Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations)
+    Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations).hash ==
+      Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations).hash
+    Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations) !=
+      Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)
+    Dev::Lifecycle::TargetPattern.parse("cellbound-3d-win64", all_declarations).to_s == "cellbound-3d-win64"
   end
 end

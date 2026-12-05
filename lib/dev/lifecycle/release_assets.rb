@@ -12,7 +12,7 @@ require_relative "release_tag"
 module Dev
   module Lifecycle
     # The assets a release attaches for one artifact: the archive under its
-    # release name, `<build>-<version>.<ext>`, gathered into one directory
+    # release name, `<target>-<version>.<ext>`, gathered into one directory
     # the upload reads from. The archive is never copied or rewritten: the
     # asset is a hard link to the file in the store — the same bytes at no
     # cost, and its digest is the one `build-id.json` stamped. For the
@@ -30,7 +30,7 @@ module Dev
       extend T::Sig
 
       # An archive file whose name does not start with its build's name —
-      # a packager that broke the `<build>.<ext>` contract.
+      # a packager that broke the `<target>.<ext>` contract.
       class UnnamedArchiveError < RuntimeError; end
 
       # What one artifact contributes to a release: its `release.json`
@@ -59,7 +59,7 @@ module Dev
         name = asset_name(artifact.manifest.archive, artifact:, tag:)
         split = artifact.manifest.archive.end_with?(".#{Archive::Form::Tar::MANIFEST_EXTENSION}")
         files, sha256 = split ? gather_split(artifact, name, tag:) : [[link(artifact.archive, name)], artifact.manifest.archive_sha256]
-        entry = Manifest::Release::Archive.new(build: artifact.build, name:, sha256:, build_id: artifact.manifest.build_id)
+        entry = Manifest::Release::Archive.new(target: artifact.target, name:, sha256:, build_id: artifact.manifest.build_id)
         Gathered.new(archive: entry, files:)
       end
 
@@ -68,10 +68,10 @@ module Dev
       # The release name of one of an artifact's files: the version after
       # the build's name, the extension kept.
       #
-      # @param file_name [String] `<build>.<ext>`
+      # @param file_name [String] `<target>.<ext>`
       # @param artifact [Artifact]
       # @param tag [ReleaseTag]
-      # @return [String] `<build>-<version>.<ext>`
+      # @return [String] `<target>-<version>.<ext>`
       # @raise [UnnamedArchiveError]
       sig { params(file_name: String, artifact: Artifact, tag: ReleaseTag).returns(String) }
       def asset_name(file_name, artifact:, tag:)

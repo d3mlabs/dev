@@ -135,7 +135,7 @@ class Dev::Cli::Builtins::CacheGcCommandTest < Minitest::Test
     gc = typed_mock(Dev::Deps::CacheGc)
     branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
     store_gc = typed_mock(Dev::Lifecycle::StoreGc)
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root.to_s)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root.to_s)
     command = build_command(gc, branches, store:, store_gc:)
 
     When "running cache gc --keep 3 in that checkout"
@@ -175,7 +175,7 @@ class Dev::Cli::Builtins::CacheGcCommandTest < Minitest::Test
     gc = typed_mock(Dev::Deps::CacheGc)
     branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
     store_gc = typed_mock(Dev::Lifecycle::StoreGc)
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root.to_s)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root.to_s)
     command = Dev::Cli::Builtins::CacheGcCommand.new(store:)
 
     When "running cache gc"

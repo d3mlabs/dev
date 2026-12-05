@@ -53,12 +53,12 @@ module Dev
       #   could contribute, with the types whose pin reaches it
       #   (ProjectPublishers#reach) — tells a publisher this dev lacks from
       #   one the lock does not pin
-      # @param targets [Array<Lifecycle::Target>] the project's declared targets
+      # @param targets [Array<Lifecycle::TargetDeclaration>] the project's declared targets
       sig do
         params(
           publishers: T::Hash[String, Lifecycle::Publisher],
           reach: T::Hash[String, T::Array[Symbol]],
-          targets: T::Array[Lifecycle::Target],
+          targets: T::Array[Lifecycle::TargetDeclaration],
         ).void
       end
       def initialize(publishers:, reach:, targets:)
@@ -129,7 +129,7 @@ module Dev
       # @return [Lifecycle::Channel, nil]
       sig { params(name: String).returns(T.nilable(Lifecycle::Channel)) }
       def contributed_channel(name)
-        accepts = @targets.select(&:packageable?).map { |target| Lifecycle::BuildPattern.new(target:) }
+        accepts = @targets.select(&:packageable?).map { |declaration| Lifecycle::TargetPattern.new(declaration:) }
         return nil if accepts.empty?
 
         Lifecycle::Channel.new(

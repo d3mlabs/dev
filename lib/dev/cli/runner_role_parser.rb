@@ -8,7 +8,7 @@ require "dev/runner_role"
 module Dev
   module Cli
     # Parses the dev.yml `runner_roles:` block into RunnerRole entries —
-    # the dev.yml boundary for roles, as TargetParser is for targets. One
+    # the dev.yml boundary for roles, as TargetDeclarationParser is for targets. One
     # entry per key, in one of two shapes:
     #
     #   agent:                                   # a declaration (RunnerRole::Declaration)

@@ -34,7 +34,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     stage = root / "store/cellbound-3d-win64-dev/stage"
 
     When
-    launcher.launch(build("cellbound-3d-win64-dev"), stage, ["-NullRHI", "-ExecCmds=Automation RunTests Snappy", ""])
+    launcher.launch(target("cellbound-3d-win64-dev"), stage, ["-NullRHI", "-ExecCmds=Automation RunTests Snappy", ""])
 
     Then "no alias and no artifact key: the run contract is the axes and the stage; each word arrived as one"
     (project / "ran.txt").read.lines.map(&:chomp) == [
@@ -54,7 +54,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: "env > env.txt", project_root: root)
 
     When
-    launcher.launch(build("rspock"), root / "stage", [])
+    launcher.launch(target("rspock"), root / "stage", [])
 
     Then
     keys = (root / "env.txt").read.lines.map { |line| line.split("=", 2).first }
@@ -77,7 +77,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: %(echo "${DEV_LAUNCH_MARKER:-none}" > marker.txt), project_root: root, shadowenv: shadowenv)
 
     When
-    launcher.launch(build("rspock"), root / "stage", [])
+    launcher.launch(target("rspock"), root / "stage", [])
 
     Then
     (root / "marker.txt").read == "activated\n"
@@ -92,7 +92,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: "exit 3", project_root: root)
 
     When
-    launcher.launch(build("cellbound-3d-server-linux64-dev"), root / "stage", [])
+    launcher.launch(target("cellbound-3d-server-linux64-dev"), root / "stage", [])
 
     Then
     error = raises(Dev::Lifecycle::ScriptLauncher::LaunchFailedError)
@@ -109,7 +109,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: "kill -TERM $$", project_root: root)
 
     When
-    launcher.launch(build("rspock"), root / "stage", [])
+    launcher.launch(target("rspock"), root / "stage", [])
 
     Then
     error = raises(Dev::Lifecycle::ScriptLauncher::LaunchFailedError)
@@ -126,7 +126,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: "true", project_root: root / "nonexistent")
 
     When
-    launcher.launch(build("rspock"), root / "stage", [])
+    launcher.launch(target("rspock"), root / "stage", [])
 
     Then
     error = raises(Dev::Lifecycle::Shell::SpawnError)

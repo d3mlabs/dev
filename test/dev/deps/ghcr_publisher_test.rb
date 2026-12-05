@@ -56,7 +56,7 @@ class Dev::Deps::GhcrPublisherTest < Minitest::Test
     metadata = dirty ? "#{RELEASE_SHA[0, 12]}.dirty.20261106T120000Z" : RELEASE_SHA[0, 12]
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: RELEASE_NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: RELEASE_SHA[0, 12], dirty:),
       packaged_at: RELEASE_NOON,
       builder: "script",
@@ -70,7 +70,7 @@ class Dev::Deps::GhcrPublisherTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "ghcr", desc: "GHCR", accepts: [Dev::Lifecycle::BuildPattern.parse("rspock", all_targets)],
+      name: "ghcr", desc: "GHCR", accepts: [Dev::Lifecycle::TargetPattern.parse("rspock", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "ghcr"),
     )
   end

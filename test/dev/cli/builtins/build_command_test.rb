@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtins/build_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -71,22 +71,22 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64], configs: [CONFIG::Development, CONFIG::Release],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
   end
 
   def refusing
-    Dev::Lifecycle::Target.new(name: "opencell", desc: "Sim", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "exit 2"))
+    Dev::Lifecycle::TargetDeclaration.new(name: "opencell", desc: "Sim", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "exit 2"))
   end
 
-  def gem_target
-    Dev::Lifecycle::Target.new(name: "rspock", desc: "The gem")
+  def gem_declaration
+    Dev::Lifecycle::TargetDeclaration.new(name: "rspock", desc: "The gem")
   end
 
   def targets
-    [client, refusing, gem_target]
+    [client, refusing, gem_declaration]
   end
 
   def store
@@ -99,23 +99,23 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     resolver = Dev::Cli::DispatchResolver.new(
       host_rule: host_rule, remotes: @remote.remotes, enrolled: NoneEnrolled.new, settings: settings,
     )
-    Dev::Cli::BuildDispatcher.new(placements: placements, resolver: resolver)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
   end
 
   def host_placements
     targets.to_h do |target|
       axis = target.platforms? ? target.platforms : [nil]
       placements = axis.to_h { |platform| [platform, Dev::Cli::Placement::Host.new] }
-      [target.name, Dev::Cli::TargetPlacement.new(target: target, placements: placements, host_platform: PLATFORM::Linux64)]
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: placements, host_platform: PLATFORM::Linux64)]
     end
   end
 
   def command(dispatcher: self.dispatcher)
-    selector = Dev::Cli::BuildSelector.new(targets: targets)
+    selector = Dev::Cli::TargetSelector.new(declarations: targets)
     Dev::Cli::Builtins::BuildCommand.new(
       selector: selector,
       dispatcher: dispatcher,
-      listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
+      listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
       out: @out,
@@ -138,7 +138,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     execute(verb)
 
     Then "the script ran with the build's axes and wrote into DEV_STAGE; the verb reports the stage"
-    stage = store.stage_dir(Dev::Lifecycle::Build.parse("cellbound-3d-linux64-dev", targets))
+    stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
     (stage / "built.txt").read == "cellbound-3d linux64 dev\n#{stage}\n"
     @out.string == "built cellbound-3d-linux64-dev → #{stage}\n"
   end
@@ -149,13 +149,13 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
 
     Then
     @out.string.start_with?("built #{expected} → ")
-    (store.stage_dir(Dev::Lifecycle::Build.parse(expected, targets)) / "built.txt").file?
+    (store.stage_dir(Dev::Lifecycle::Target.parse(expected, targets)) / "built.txt").file?
 
     Where
-    words                                 | expected
-    ["cellbound-3d-release"]              | "cellbound-3d-linux64-release"
-    ["--target", "cellbound-3d", "--config", "release"] | "cellbound-3d-linux64-release"
-    ["cellbound-3d", "--platform", "linux64"]           | "cellbound-3d-linux64-dev"
+    words                          | expected
+    ["cellbound-3d-release"]       | "cellbound-3d-linux64-release"
+    ["cellbound-3d-linux64"]       | "cellbound-3d-linux64-dev"
+    []                             | "cellbound-3d-linux64-dev"
   end
 
   test "a build: script that still reads $DEV_INSTALL builds through the one-release alias, and the verb says so after the report (dev#678)" do
@@ -170,7 +170,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     execute(command)
 
     Then
-    stage = store.stage_dir(Dev::Lifecycle::Build.parse("cellbound-3d-linux64-dev", targets))
+    stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
     (stage / "built.txt").read == "cellbound-3d\n"
     @out.string == <<~OUT
       built cellbound-3d-linux64-dev → #{stage}
@@ -187,7 +187,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     execute(command, "rspock")
 
     Then
-    stage = store.stage_dir(Dev::Lifecycle::Build.parse("rspock", targets))
+    stage = store.stage_dir(Dev::Lifecycle::Target.parse("rspock", targets))
     @out.string == "built rspock → #{stage}\n"
     stage.children.map { |child| child.basename.to_s } == ["build.sh"]
   end
@@ -214,7 +214,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     Given "the client's linux64 build on the host of a Mac"
     placements = host_placements
     placements["cellbound-3d"] = Dev::Cli::TargetPlacement.new(
-      target: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
+      declaration: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
     )
 
     When
@@ -222,10 +222,10 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
 
     Then
     raises Dev::Cli::TargetPlacement::HostDoesNotProduceError
-    !store.stage_dir(Dev::Lifecycle::Build.parse("cellbound-3d-linux64-dev", targets)).exist?
+    !store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets)).exist?
   end
 
-  test "`--runner` sends the verb to the label as `build <build>` over the snapshot, builds nothing here, and prints the crossing" do
+  test "`--runner` sends the verb to the label as `build <target>` over the snapshot, builds nothing here, and prints the crossing" do
     Given
     @remote.install_workflow
 
@@ -237,7 +237,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @remote.dispatched_verbs == "build cellbound-3d-linux64-release"
     @remote.dispatched_inputs == { "verbs" => "build cellbound-3d-linux64-release", "runner" => "linux-pool", "fetch" => "false" }
     @remote.sync.synced == ["linux-pool"]
-    !store.stage_dir(Dev::Lifecycle::Build.parse("cellbound-3d-linux64-release", targets)).exist?
+    !store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-release", targets)).exist?
     @out.string == ""
     @remote.out.string.start_with?("dispatched `dev build cellbound-3d-linux64-release` on linux-pool: ")
   end
@@ -247,7 +247,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @remote.install_workflow
     placements = host_placements
     placements["cellbound-3d"] = Dev::Cli::TargetPlacement.new(
-      target: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
+      declaration: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
     )
 
     When
@@ -268,18 +268,18 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @remote.sync.synced == []
   end
 
-  test "the verb's traits: Lifecycle section, the selector's and the dispatch's flags, the builds listed with their environment, completions over the patterns" do
+  test "the verb's traits: Lifecycle section, the dispatch's flags only, the targets listed with their environment, completions over the patterns" do
     Given
     verb = command
 
     Expect
     verb.category == Dev::Cli::Command::Category::Lifecycle
-    verb.flags == Dev::Cli::BuildSelector::FLAGS + Dev::Cli::DispatchResolver::FLAGS
-    verb.flags.map(&:name) == ["--target", "--platform", "--config", "--runner", "--container"]
+    verb.flags == Dev::Cli::TargetSelector::FLAGS + Dev::Cli::DispatchResolver::FLAGS
+    verb.flags.map(&:name) == ["--runner", "--container"]
     verb.desc == "Build a target's stage"
-    verb.positionals.map(&:usage) == ["[<build>]"]
+    verb.positionals.map(&:usage) == ["[<target>]"]
     verb.positionals.fetch(0).desc.end_with?("(default: cellbound-3d-linux64-dev)")
-    verb.listing.heading == "Builds"
+    verb.listing.heading == "Targets"
     verb.listing.subjects.map(&:name) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "opencell", "rspock"]
     verb.listing.subjects.map(&:desc) == ["Client", "Client", "Sim", "The gem"]
     verb.listing.subjects.map(&:placement).uniq == [Dev::Cli::Placement::Host.new]
@@ -292,7 +292,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     Given "the client on a Mac; the other targets unbound (the lock was unreadable)"
     placements = {
       "cellbound-3d" => Dev::Cli::TargetPlacement.new(
-        target: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
+        declaration: client, placements: { PLATFORM::Linux64 => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos,
       ),
     }
     verb = command(dispatcher: dispatcher(placements: placements))

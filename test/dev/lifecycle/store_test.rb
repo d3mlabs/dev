@@ -18,13 +18,13 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "the store keys by project name and build under <data root>/artifacts" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
 
     Expect
     store.root == Pathname(root) / "artifacts/cellbound-3d"
-    store.dir(build("cellbound-3d-win64-dev")) == Pathname(root) / "artifacts/cellbound-3d/cellbound-3d-win64-dev"
-    store.dir(build("rspock")) == Pathname(root) / "artifacts/cellbound-3d/rspock"
-    store.artifact(build("cellbound-3d-win64-dev")).nil?
+    store.dir(target("cellbound-3d-win64-dev")) == Pathname(root) / "artifacts/cellbound-3d/cellbound-3d-win64-dev"
+    store.dir(target("rspock")) == Pathname(root) / "artifacts/cellbound-3d/rspock"
+    store.artifact(target("cellbound-3d-win64-dev")).nil?
     store.artifacts == []
 
     Cleanup
@@ -34,12 +34,12 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "the stage and the archive stem sit inside the build's directory, beside the manifest" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
 
     Expect
-    store.stage_dir(build("cellbound-3d-win64-dev")) == store.dir(build("cellbound-3d-win64-dev")) / "stage"
-    store.archive_stem(build("cellbound-3d-win64-dev")) == store.dir(build("cellbound-3d-win64-dev")) / "cellbound-3d-win64-dev"
-    store.archive_stem(build("rspock")) == Pathname(root) / "artifacts/cellbound-3d/rspock/rspock"
+    store.stage_dir(target("cellbound-3d-win64-dev")) == store.dir(target("cellbound-3d-win64-dev")) / "stage"
+    store.archive_stem(target("cellbound-3d-win64-dev")) == store.dir(target("cellbound-3d-win64-dev")) / "cellbound-3d-win64-dev"
+    store.archive_stem(target("rspock")) == Pathname(root) / "artifacts/cellbound-3d/rspock/rspock"
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -48,9 +48,9 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a channel's scratch is a dot-directory under the store root, so it never reads as a build (dev#422)" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     steam = Dev::Lifecycle::Channel.new(
-      name: "steam", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)],
+      name: "steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
 
@@ -70,7 +70,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a release's downloads live under .releases/<tag>/, a dot-directory like a scratch, so they never read as a build either (dev#425)" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
 
     When "a release has been downloaded"
     dir = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
@@ -88,11 +88,11 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a stage without a manifest is not an artifact: a build in progress reads as unpackaged" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
-    store.stage_dir(build("rspock")).mkpath
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
+    store.stage_dir(target("rspock")).mkpath
 
     Expect
-    store.artifact(build("rspock")).nil?
+    store.artifact(target("rspock")).nil?
     store.artifacts == []
 
     Cleanup
@@ -102,7 +102,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "stamp writes build-id.json into the build's directory and the artifact reads back from it" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     manifest = artifact_manifest("cellbound-3d-win64-dev")
 
     When
@@ -110,16 +110,16 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
     stamped.dir.join(manifest.archive).write("zip bytes")
 
     Then
-    stamped.dir == store.dir(build("cellbound-3d-win64-dev"))
+    stamped.dir == store.dir(target("cellbound-3d-win64-dev"))
     (stamped.dir / "build-id.json").file?
     stamped.manifest == manifest
-    stamped.build == build("cellbound-3d-win64-dev")
+    stamped.target == target("cellbound-3d-win64-dev")
     stamped.name == "cellbound-3d-win64-dev"
     stamped.archive == stamped.dir / "cellbound-3d-win64-dev.zip"
     stamped.archive.read == "zip bytes"
     stamped.current?(CLEAN)
     !stamped.current?(Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: true))
-    store.artifact(build("cellbound-3d-win64-dev")) == stamped
+    store.artifact(target("cellbound-3d-win64-dev")) == stamped
     store.artifacts == [stamped]
 
     Cleanup
@@ -129,7 +129,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "artifacts lists every stamped declared build in target order, skipping unstamped and undeclared directories" do
     Given "two stamped builds, a packaging that never finished, and an orphan from a renamed target"
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     gem = store.stamp(artifact_manifest("rspock"))
     client = store.stamp(artifact_manifest("cellbound-3d-linux64-release"))
     (store.root / "cellbound-3d-win64-dev").mkpath
@@ -139,7 +139,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
 
     Expect
     store.artifacts == [client, gem]
-    store.artifact(build("cellbound-3d-win64-dev")).nil?
+    store.artifact(target("cellbound-3d-win64-dev")).nil?
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -148,13 +148,13 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a directory whose manifest is of another build is corrupt, and an error" do
     Given "a manifest of one build written under another build's directory"
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
-    wrong_dir = store.dir(build("cellbound-3d-win64-release"))
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
+    wrong_dir = store.dir(target("cellbound-3d-win64-release"))
     wrong_dir.mkpath
     artifact_manifest("cellbound-3d-win64-dev").write(wrong_dir)
 
     When
-    store.artifact(build("cellbound-3d-win64-release"))
+    store.artifact(target("cellbound-3d-win64-release"))
 
     Then
     error = raises(Dev::Lifecycle::Store::MisnamedArtifactError)
@@ -168,8 +168,8 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a manifest that cannot be read surfaces as the manifest's own error" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
-    dir = store.dir(build("rspock"))
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
+    dir = store.dir(target("rspock"))
     dir.mkpath
     (dir / "build-id.json").write("{not json")
 
@@ -186,15 +186,15 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "artifacts are values over their directory and manifest" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     manifest = artifact_manifest("rspock")
 
     Expect
-    Dev::Lifecycle::Artifact.new(dir: store.dir(build("rspock")), manifest: manifest) ==
-      Dev::Lifecycle::Artifact.new(dir: store.dir(build("rspock")), manifest: manifest)
-    Dev::Lifecycle::Artifact.new(dir: store.dir(build("rspock")), manifest: manifest).hash ==
-      Dev::Lifecycle::Artifact.new(dir: store.dir(build("rspock")), manifest: manifest).hash
-    Dev::Lifecycle::Artifact.new(dir: store.dir(build("rspock")), manifest: manifest) !=
+    Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: manifest) ==
+      Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: manifest)
+    Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: manifest).hash ==
+      Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: manifest).hash
+    Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: manifest) !=
       Dev::Lifecycle::Artifact.new(dir: store.root / "elsewhere", manifest: manifest)
 
     Cleanup
@@ -204,9 +204,9 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "orphans are the build directories no declared target accounts for; dot-directories and files are neither builds nor orphans" do
     Given "a stamped build, an unstamped one, two directories of renamed targets, a scratch, a release and a stray file"
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     store.stamp(artifact_manifest("rspock"))
-    store.stage_dir(build("cellbound-3d-win64-dev")).mkpath
+    store.stage_dir(target("cellbound-3d-win64-dev")).mkpath
     (store.root / "opencell-win64-dev").mkpath
     (store.root / "cellbound-2d-win64-dev/stage").mkpath
     (store.root / ".steam").mkpath
@@ -224,7 +224,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "a store that does not exist yet has no orphans and no release downloads" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
 
     Expect
     store.orphans == []
@@ -237,7 +237,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "release_dirs lists every release's directory under .releases/, which releases_dir names" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")).mkpath
     store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.10.0")).mkpath
     (store.releases_dir / "notes.txt").write("")
@@ -253,9 +253,9 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "remove takes one of the store's directories away whole, whichever kind it is" do
     Given "a stamped build with a stage, an orphan and a release"
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     stamped = store.stamp(artifact_manifest("rspock"))
-    (store.stage_dir(build("rspock")) / "lib").mkpath
+    (store.stage_dir(target("rspock")) / "lib").mkpath
     orphan = store.root / "opencell-win64-dev"
     (orphan / "stage").mkpath
     release = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
@@ -271,7 +271,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
     !stamped.dir.exist?
     !orphan.exist?
     !release.exist?
-    store.artifact(build("rspock")).nil?
+    store.artifact(target("rspock")).nil?
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -280,7 +280,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   test "remove refuses a directory outside the store, or the store root itself: #{what}" do
     Given
     root = Dir.mktmpdir("store-")
-    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: root)
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
     (Pathname(root) / "artifacts/other-project/build").mkpath
 
     When
@@ -305,7 +305,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
   def artifact_manifest(build_name)
     Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: CLEAN,
       packaged_at: NOON,
       builder: "script",

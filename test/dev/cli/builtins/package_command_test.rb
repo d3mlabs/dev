@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtins/package_command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -102,25 +102,25 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64], configs: [CONFIG::Development, CONFIG::Release],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
   end
 
-  def gem_target
-    Dev::Lifecycle::Target.new(
+  def gem_declaration
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "rspock", desc: "The gem",
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./artifact.sh"), packager: Dev::Lifecycle::PackagerSpec::AsIs.new,
     )
   end
 
   def checkout_target
-    Dev::Lifecycle::Target.new(name: "site", desc: "The tracked files, zipped")
+    Dev::Lifecycle::TargetDeclaration.new(name: "site", desc: "The tracked files, zipped")
   end
 
   def unshipped
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "tools", desc: "Dev tools", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "true"),
       packager: Dev::Lifecycle::PackagerSpec::None.new,
     )
@@ -129,7 +129,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   # A self-contained tool as ai-flow ships it: the checkout is the stage,
   # `files:` selects what ships.
   def tool_target(files: ["/exe", "/dependencies.rb", "/deps.lock", "/Gemfile"])
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "ai-flow", desc: "The dispatcher",
       packager: Dev::Lifecycle::PackagerSpec::Archive.new(files: Dev::Lifecycle::FileSelection.parse(files)),
     )
@@ -138,7 +138,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   # The tool target as a test declares it; `tool_target` unless a test
   # reshapes its `files:` before building the command.
   def targets
-    [client, gem_target, checkout_target, unshipped, @tool]
+    [client, gem_declaration, checkout_target, unshipped, @tool]
   end
 
   def store
@@ -150,13 +150,13 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     placements = targets.to_h do |target|
       axis = target.platforms? ? target.platforms : [nil]
       host = axis.to_h { |platform| [platform, Dev::Cli::Placement::Host.new] }
-      [target.name, Dev::Cli::TargetPlacement.new(target: target, placements: host, host_platform: PLATFORM::Linux64)]
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: host, host_platform: PLATFORM::Linux64)]
     end
     settings = Dev::Settings.new(config_path: (@root / "config.yml").to_s, system_config_path: (@root / "none.yml").to_s)
     resolver = Dev::Cli::DispatchResolver.new(
       host_rule: host_rule, remotes: @remote.remotes, enrolled: NoneEnrolled.new, settings: settings,
     )
-    Dev::Cli::BuildDispatcher.new(placements: placements, resolver: resolver)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
   end
 
   # @param channels [Hash{Dev::Lifecycle::Channel => Dev::Lifecycle::Publisher}]
@@ -165,9 +165,9 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     dispatcher = self.dispatcher
     publishers = channels.to_h { |channel, publisher| [channel.publisher.name, publisher] }
     Dev::Cli::Builtins::PackageCommand.new(
-      selector: Dev::Cli::BuildSelector.new(targets: targets),
+      selector: Dev::Cli::TargetSelector.new(declarations: targets),
       dispatcher: dispatcher,
-      listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
+      listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project, publishers:),
       store: store,
       channels: channels.keys,
@@ -180,7 +180,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   # An integration channel accepting the named targets.
   def channel(name, *accepted)
     Dev::Lifecycle::Channel.new(
-      name:, accepts: accepted.map { |target_name| Dev::Lifecycle::BuildPattern.parse(target_name, targets) },
+      name:, accepts: accepted.map { |target_name| Dev::Lifecycle::TargetPattern.parse(target_name, targets) },
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name:),
     )
   end
@@ -190,7 +190,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   end
 
   def archive_entries(name)
-    Open3.capture2("unzip", "-Z1", store.artifact(build(name)).archive.to_s).first.lines.map(&:chomp).sort
+    Open3.capture2("unzip", "-Z1", store.artifact(target(name)).archive.to_s).first.lines.map(&:chomp).sort
   end
 
   def context
@@ -201,13 +201,13 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, words), context: context)
   end
 
-  def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+  def target(name)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   test "bare `dev package` builds the first target's default build, zips the stage and stamps build-id.json last" do
     Given
-    the_build = build("cellbound-3d-linux64-dev")
+    the_build = target("cellbound-3d-linux64-dev")
 
     When
     execute(command)
@@ -257,7 +257,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Then
     build_runs == 2
     !@out.string.include?("build skipped")
-    store.artifact(build("cellbound-3d-linux64-dev")).manifest.state.sha == head
+    store.artifact(target("cellbound-3d-linux64-dev")).manifest.state.sha == head
   end
 
   test "the build id's semver is read from VERSION as it is at package time, so a release's bump commit is what it stamps" do
@@ -271,7 +271,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     execute(command)
 
     Then
-    store.artifact(build("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.3.0+#{head}")
+    store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.3.0+#{head}")
   end
 
   test "a project without a VERSION file stamps the default semver" do
@@ -283,7 +283,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     execute(command)
 
     Then
-    store.artifact(build("cellbound-3d-linux64-dev")).manifest.build_id ==
+    store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id ==
       Dev::Lifecycle::BuildId.new("#{Dev::Lifecycle::BuildId::DEFAULT_SEMVER}+#{head}")
   end
 
@@ -299,7 +299,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
     Then
     build_runs == 2
-    store.artifact(build("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.3+#{head}.dirty.20261104T123000Z")
+    store.artifact(target("cellbound-3d-linux64-dev")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.3+#{head}.dirty.20261104T123000Z")
   end
 
   test "--no-build packages the stage as it is" do
@@ -315,13 +315,13 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Then
     build_runs == 1
     @out.string.lines.first == "build skipped: --no-build given\n"
-    store.artifact(build("cellbound-3d-linux64-release")).manifest.state.sha == head
+    store.artifact(target("cellbound-3d-linux64-release")).manifest.state.sha == head
   end
 
   test "a target with no build: stages the checkout's tracked files and archives them; untracked files never ship (dev#674)" do
     Given "an untracked file beside the tracked ones, and a stale file in the stage"
     (@project / "notes.txt").write("untracked")
-    stage = store.stage_dir(build("site"))
+    stage = store.stage_dir(target("site"))
     stage.mkpath
     (stage / "stale.txt").write("from a previous build")
 
@@ -332,8 +332,8 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     build_runs == 0
     !@out.string.include?("build skipped")
     stage.children.map { |child| child.basename.to_s }.sort == TRACKED
-    artifact = store.artifact(build("site"))
-    artifact.archive == store.dir(build("site")) / "site.zip"
+    artifact = store.artifact(target("site"))
+    artifact.archive == store.dir(target("site")) / "site.zip"
     Open3.capture2("unzip", "-Z1", artifact.archive.to_s).first.lines.map(&:chomp).sort == TRACKED_ENTRIES
     artifact.manifest.builder == "checkout"
     artifact.manifest.builder_version.nil?
@@ -342,7 +342,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   test "a target with no build: is current like any other: a second package from the same clean tree skips the checkout copy" do
     Given
     execute(command, "site")
-    (store.stage_dir(build("site")) / "marker.txt").write("left by hand")
+    (store.stage_dir(target("site")) / "marker.txt").write("left by hand")
     @out.truncate(0)
     @out.rewind
 
@@ -351,7 +351,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
     Then "the stage was not refreshed, so the marker survived into the re-archived zip"
     @out.string.lines.first == "build skipped: the artifact is current (1.2.3+#{head})\n"
-    (store.stage_dir(build("site")) / "marker.txt").file?
+    (store.stage_dir(target("site")) / "marker.txt").file?
   end
 
   test "a complete self-contained tree packages for the gh channel: the selection ships, nothing of the checkout beyond it" do
@@ -380,7 +380,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     error = raises Dev::Deps::GhPublisher::IncompleteTreeError
     error.message == "channel 'gh' refuses the tree as it would ship: " \
       "it ships dependencies.rb without deps.lock — a self-contained tree carries its lock beside its manifest"
-    store.artifact(build("ai-flow")).nil?
+    store.artifact(target("ai-flow")).nil?
     @out.string == ""
   end
 
@@ -398,7 +398,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     error = raises Dev::Deps::GhPublisher::IncompleteTreeError
     error.message.include?("channel 'gh' refuses")
     error.message.include?("pins no ruby in deps.lock")
-    store.artifact(build("ai-flow")).nil?
+    store.artifact(target("ai-flow")).nil?
   end
 
   test "a bin/<name> in the selection colliding with exe/<name> is refused at package" do
@@ -416,7 +416,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Then
     error = raises Dev::Deps::GhPublisher::IncompleteTreeError
     error.message.include?("carries bin/ai-flow beside exe/ai-flow")
-    store.artifact(build("ai-flow")).nil?
+    store.artifact(target("ai-flow")).nil?
   end
 
   test "a channel whose targets: does not name the build is not asked: the incomplete tree packages for the channels that take it" do
@@ -443,12 +443,12 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     archive_entries("cellbound-3d-linux64-release") == ["built.txt"]
   end
 
-  test "a script builder writing the gem, adopted as-is, lands as <build>.gem" do
+  test "a script builder writing the gem, adopted as-is, lands as <target>.gem" do
     When
     execute(command, "rspock")
 
     Then
-    store.artifact(build("rspock")).archive == store.dir(build("rspock")) / "rspock.gem"
+    store.artifact(target("rspock")).archive == store.dir(target("rspock")) / "rspock.gem"
   end
 
   test "a target declaring packager: none is refused by name before anything runs" do
@@ -470,14 +470,14 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
     Then
     raises Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError
-    store.artifact(build("cellbound-3d-linux64-dev")).nil?
+    store.artifact(target("cellbound-3d-linux64-dev")).nil?
     @out.string == ""
   end
 
   test "`after` without a packed archive is a wiring bug, named" do
     Given
     env = Dev::Cli::Builtins::PackageCommand::PackageEnv.new(
-      build: build("site"), stage: Pathname("/i"), archive_stem: Pathname("/a"),
+      target: target("site"), stage: Pathname("/i"), archive_stem: Pathname("/a"),
       builder: Dev::Lifecycle::CheckoutBuilder.new(project_root: @project), packager: Dev::Lifecycle::Archive.new,
       acceptance: Dev::Lifecycle::Acceptance.unconditional,
       state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true), build_skipped: nil,
@@ -499,7 +499,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     execute(command(step_outputs: Dev::Lifecycle::StepOutputs.new(path: outputs)), "cellbound-3d-release")
 
     Then "the artifact's name, then its files — the archive and the manifest — fenced as GitHub reads a multi-line value"
-    artifact = store.artifact(build("cellbound-3d-linux64-release"))
+    artifact = store.artifact(target("cellbound-3d-linux64-release"))
     lines = outputs.read.lines(chomp: true)
     lines.fetch(0) == "existing=1"
     lines.fetch(1) == "artifact=cellbound-3d-linux64-release"
@@ -517,7 +517,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     Dev::Lifecycle::StepOutputs.from_env({ "GITHUB_OUTPUT" => "/tmp/x" }).active?
   end
 
-  test "`--runner` sends `package <build>#{suffix}` to the label; nothing is built, packaged or reported here" do
+  test "`--runner` sends `package <target>#{suffix}` to the label; nothing is built, packaged or reported here" do
     Given
     @remote.install_workflow
 
@@ -530,7 +530,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     @remote.dispatched_inputs.fetch("fetch") == "false"
     @remote.download.nil?
     build_runs == 0
-    store.artifact(build("cellbound-3d-linux64-release")).nil?
+    store.artifact(target("cellbound-3d-linux64-release")).nil?
     @out.string == ""
 
     Where
@@ -542,7 +542,7 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
   test "`--fetch` asks the workflow to upload, then downloads the artifact by the build's name into the build's store directory" do
     Given
     @remote.install_workflow
-    the_build = build("cellbound-3d-linux64-release")
+    the_build = target("cellbound-3d-linux64-release")
 
     When
     execute(command, "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
@@ -564,15 +564,15 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     @remote.dispatched_verbs.nil?
   end
 
-  test "the verb's traits: the selector's flags plus --no-build, --runner, --container and --fetch; only packageable targets are listed and completed" do
+  test "the verb's traits: --no-build, --runner, --container and --fetch; only packageable targets are listed and completed" do
     Given
     verb = command
 
     Expect
     verb.category == Dev::Cli::Command::Category::Lifecycle
-    verb.flags.map(&:name) == ["--target", "--platform", "--config", "--no-build", "--runner", "--container", "--fetch"]
-    verb.desc.lines.first.start_with?("Package a build into its artifact")
-    verb.listing.heading == "Builds"
+    verb.flags.map(&:name) == ["--no-build", "--runner", "--container", "--fetch"]
+    verb.desc.lines.first.start_with?("Package a target into its artifact")
+    verb.listing.heading == "Targets"
     verb.listing.subjects.map(&:name) == ["cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "rspock", "site", "ai-flow"]
     verb.completions([]) == ["cellbound-3d", "cellbound-3d-dev", "cellbound-3d-release", "cellbound-3d-linux64",
                              "cellbound-3d-linux64-dev", "cellbound-3d-linux64-release", "rspock", "site", "ai-flow"]

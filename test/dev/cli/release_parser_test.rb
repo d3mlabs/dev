@@ -10,7 +10,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Cli::ReleaseParserTest < Minitest::Test
   include LifecycleFixtures
 
-  def parse(yaml, targets: all_targets)
+  def parse(yaml, targets: all_declarations)
     Dev::Cli::ReleaseParser.new.parse(YAML.safe_load(yaml), targets)
   end
 
@@ -27,7 +27,7 @@ class Dev::Cli::ReleaseParserTest < Minitest::Test
 
   test "#{form} means every build of every packageable target, when each has one config" do
     When
-    release = parse(yaml, targets: [steamworks_target, gem_target])
+    release = parse(yaml, targets: [steamworks_declaration, gem_declaration])
 
     Then
     release.names == ["cellbound-3d-steamworks-win64-release", "rspock"]
@@ -41,10 +41,10 @@ class Dev::Cli::ReleaseParserTest < Minitest::Test
 
   test "the empty form over a target with several configs is the list's refusal, naming the fix" do
     When
-    parse("{}", targets: [client_target])
+    parse("{}", targets: [client_declaration])
 
     Then
-    error = raises(Dev::Lifecycle::ReleaseBuilds::ConfigNotNamedError)
+    error = raises(Dev::Lifecycle::ReleaseTargets::ConfigNotNamedError)
     error.message.include?("cellbound-3d-dev, cellbound-3d-release")
   end
 
@@ -77,9 +77,9 @@ class Dev::Cli::ReleaseParserTest < Minitest::Test
 
     Where
     fault                           | yaml                                                      | error_class
-    "a pattern naming two configs"  | "{ targets: [cellbound-3d-win64] }"                       | Dev::Lifecycle::ReleaseBuilds::ConfigNotNamedError
-    "a build named twice"           | "{ targets: [rspock, rspock] }"                           | Dev::Lifecycle::ReleaseBuilds::DuplicateBuildError
-    "a name no target spells"       | "{ targets: [snappy] }"                                   | Dev::Lifecycle::BuildPattern::UnknownTargetError
+    "a pattern naming two configs"  | "{ targets: [cellbound-3d-win64] }"                       | Dev::Lifecycle::ReleaseTargets::ConfigNotNamedError
+    "a build named twice"           | "{ targets: [rspock, rspock] }"                           | Dev::Lifecycle::ReleaseTargets::DuplicateTargetError
+    "a name no target spells"       | "{ targets: [snappy] }"                                   | Dev::Lifecycle::TargetPattern::UnknownTargetError
   end
 
   test "release_declared? is the shape of a declaration — a release mapping carrying targets: — #{what}" do

@@ -102,21 +102,21 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Win64, PLATFORM::Linux64], configs: [CONFIG::Development, CONFIG::Release],
     )
   end
 
   def targets
-    [client, gem_target]
+    [client, gem_declaration]
   end
 
   def store
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: targets, data_root: (@root / "data").to_s)
   end
 
-  def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+  def target(name)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   def release_archives
@@ -126,7 +126,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
   def channel(*patterns)
     Dev::Lifecycle::Channel.new(
       name: "staging", desc: "rsync to the gamebox",
-      accepts: patterns.map { |name| Dev::Lifecycle::BuildPattern.parse(name, targets) },
+      accepts: patterns.map { |name| Dev::Lifecycle::TargetPattern.parse(name, targets) },
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "sh ./stage.sh"),
     )
   end
@@ -136,7 +136,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     artifact = store.stamp(
       Dev::Lifecycle::Manifest::Artifact.new(
         stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-        build: build(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
+        target: target(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
         build_id: Dev::Lifecycle::BuildId.new("1.2.3+#{sha}"), archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
       ),
     )
@@ -147,7 +147,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
   def steam_channel
     Dev::Lifecycle::Channel.new(
       name: "steam", desc: "Steam depots",
-      accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-release", targets)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", targets)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
     )
   end
@@ -297,7 +297,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     !(store.root / ".staging").exist?
     @out.string == <<~OUT
       Deploying staging (testing track) — dry run
-        rspock (1.2.3+#{head}): #{store.artifact(build("rspock")).archive}
+        rspock (1.2.3+#{head}): #{store.artifact(target("rspock")).archive}
       Nothing shipped, nothing recorded (--dry-run)
     OUT
     @gh.calls == []
@@ -373,7 +373,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
       "payload" => { "schema" => 1, "track" => "testing", "builds" => [{ "build" => "rspock", "build_id" => "1.2.3+#{head}" }] },
     }
     @gh.posted.last == { "state" => "failure", "description" => "deploy script `sh ./stage.sh` for rspock → staging exited 7" }
-    @out.string == "Deploying staging (testing track)\n  rspock (1.2.3+#{head}): #{store.artifact(build("rspock")).archive}\n" \
+    @out.string == "Deploying staging (testing track)\n  rspock (1.2.3+#{head}): #{store.artifact(target("rspock")).archive}\n" \
       "Shipping via run: sh ./stage.sh\n✗ Shipping via run: sh ./stage.sh\n"
     @err.string == ""
   end

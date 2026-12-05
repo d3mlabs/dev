@@ -54,7 +54,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     archive = root / "store/cellbound-3d-win64-dev"
 
     When
-    packed = Dev::Lifecycle::Archive.new.package(build("cellbound-3d-win64-dev"), stage, archive)
+    packed = Dev::Lifecycle::Archive.new.package(target("cellbound-3d-win64-dev"), stage, archive)
 
     Then
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/cellbound-3d-win64-dev.zip")
@@ -81,7 +81,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(form: FORM::Tar.new)
 
     When
-    packed = packager.package(build("rspock"), stage, archive)
+    packed = packager.package(target("rspock"), stage, archive)
 
     Then
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/dev-core.tar.zst")
@@ -105,7 +105,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(form: FORM::Tar.new(split:))
 
     When
-    packed = packager.package(build("rspock"), stage, archive)
+    packed = packager.package(target("rspock"), stage, archive)
 
     Then "the MANIFEST first, the parts in order and within the size; the MANIFEST in sha256sum -c's form; " \
       "the parts concatenated are the archive the gh integration's reader consumes"
@@ -144,7 +144,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(files:)
 
     When
-    packed = packager.package(build("rspock"), stage, root / "store/dev-core")
+    packed = packager.package(target("rspock"), stage, root / "store/dev-core")
 
     Then "the zip holds the selection at stage paths, with the directory entries a whole archive has"
     packed.archive == root / "store/dev-core.zip"
@@ -175,7 +175,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(form: FORM::Tar.new, files: Dev::Lifecycle::FileSelection.parse(["lib", "VERSION"]))
 
     When
-    packed = packager.package(build("rspock"), stage, root / "store/dev-core")
+    packed = packager.package(target("rspock"), stage, root / "store/dev-core")
 
     Then
     listing, = Open3.capture2("sh", "-c", "zstd -d -c #{packed.archive} | tar -tf -")
@@ -188,7 +188,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
 
   def gh_channel
     Dev::Lifecycle::Channel.new(
-      name: "gh", accepts: [Dev::Lifecycle::BuildPattern.new(target: gem_target)],
+      name: "gh", accepts: [Dev::Lifecycle::TargetPattern.new(declaration: gem_declaration)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "gh"),
     )
   end
@@ -209,7 +209,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(files: Dev::Lifecycle::FileSelection.parse(["exe", "dependencies.rb"]))
 
     When
-    packed = packager.package(build("rspock"), stage, root / "store/ai-flow", acceptance: acceptance(publisher))
+    packed = packager.package(target("rspock"), stage, root / "store/ai-flow", acceptance: acceptance(publisher))
 
     Then "the publisher saw the two selected entries under the channel, not the stage, and the archive followed"
     publisher.shown.map(&:entries) == [["dependencies.rb", "exe"]]
@@ -230,7 +230,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     publisher = ShownPublisher.new
 
     When
-    Dev::Lifecycle::Archive.new.package(build("rspock"), stage, root / "store/rspock", acceptance: acceptance(publisher))
+    Dev::Lifecycle::Archive.new.package(target("rspock"), stage, root / "store/rspock", acceptance: acceptance(publisher))
 
     Then
     publisher.shown.map(&:tree) == [stage]
@@ -246,11 +246,11 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     stage.mkpath
     (stage / "a.txt").write("a")
     archive = root / "store/rspock"
-    Dev::Lifecycle::Archive.new.package(build("rspock"), stage, archive)
+    Dev::Lifecycle::Archive.new.package(target("rspock"), stage, archive)
     before = (root / "store/rspock.zip").read
 
     When
-    Dev::Lifecycle::Archive.new.package(build("rspock"), stage, archive, acceptance: acceptance(ShownPublisher.new(refuse: true)))
+    Dev::Lifecycle::Archive.new.package(target("rspock"), stage, archive, acceptance: acceptance(ShownPublisher.new(refuse: true)))
 
     Then
     error = raises(ShownPublisher::RefusedError)
@@ -270,7 +270,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(files: Dev::Lifecycle::FileSelection.parse(["bin", "lib"]))
 
     When
-    packager.package(build("rspock"), stage, root / "store/rspock")
+    packager.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::FileSelection::EmptySelectionError)
@@ -288,11 +288,11 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     stage.mkpath
     (stage / "a.txt").write("a")
     archive = root / "store/rspock"
-    Dev::Lifecycle::Archive.new(form: FORM::Tar.new(split: Dev::Lifecycle::ByteSize.parse("1KiB"))).package(build("rspock"), stage, archive)
-    Dev::Lifecycle::Archive.new.package(build("rspock"), stage, archive)
+    Dev::Lifecycle::Archive.new(form: FORM::Tar.new(split: Dev::Lifecycle::ByteSize.parse("1KiB"))).package(target("rspock"), stage, archive)
+    Dev::Lifecycle::Archive.new.package(target("rspock"), stage, archive)
 
     When "the whole tar form is packaged over them"
-    packed = Dev::Lifecycle::Archive.new(form: FORM::Tar.new).package(build("rspock"), stage, archive)
+    packed = Dev::Lifecycle::Archive.new(form: FORM::Tar.new).package(target("rspock"), stage, archive)
 
     Then
     (root / "store").children.map { |path| path.basename.to_s } == ["rspock.tar.zst"]
@@ -307,7 +307,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     root = Pathname(Dir.mktmpdir("archive-"))
 
     When
-    Dev::Lifecycle::Archive.new.package(build("rspock"), root / "missing", root / "store/rspock")
+    Dev::Lifecycle::Archive.new.package(target("rspock"), root / "missing", root / "store/rspock")
 
     Then
     raises Dev::Lifecycle::Archive::MissingDirectoryError
@@ -323,7 +323,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     (root / "empty").mkpath
 
     When
-    Dev::Lifecycle::Archive.new.package(build("rspock"), root / "empty", root / "store/rspock")
+    Dev::Lifecycle::Archive.new.package(target("rspock"), root / "empty", root / "store/rspock")
 
     Then
     raises Dev::Lifecycle::Archive::EmptyDirectoryError
@@ -342,7 +342,7 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packager = Dev::Lifecycle::Archive.new(form: form, shell: FailingShell.new(fail_stage: 1))
 
     When
-    packager.package(build("rspock"), stage, root / "store/rspock")
+    packager.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::Archive::PackFailedError)

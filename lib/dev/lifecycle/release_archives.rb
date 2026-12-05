@@ -10,7 +10,7 @@ require_relative "part_list"
 require_relative "release_tag"
 require_relative "shipment"
 require_relative "store"
-require_relative "target"
+require_relative "target_declaration"
 
 module Dev
   module Lifecycle
@@ -43,8 +43,8 @@ module Dev
 
       # @param releases [GithubReleases] the release archive on the forge
       # @param store [Store] whose `.releases/` the downloads land in
-      # @param targets [Array<Target>] the project's declared targets, the manifest's grammar
-      sig { params(releases: GithubReleases, store: Store, targets: T::Array[Target]).void }
+      # @param targets [Array<TargetDeclaration>] the project's declared targets, the manifest's grammar
+      sig { params(releases: GithubReleases, store: Store, targets: T::Array[TargetDeclaration]).void }
       def initialize(releases:, store:, targets:)
         @releases = releases
         @store = store

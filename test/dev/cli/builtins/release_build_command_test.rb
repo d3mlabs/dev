@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtins/package_command"
 require "dev/cli/builtins/release_build_command"
 require "dev/cli/dispatch"
@@ -28,7 +28,7 @@ require "support/scripted_remote"
 require "time"
 require "tmpdir"
 
-# The unit of a release — `dev release <version> <build>` — end to end
+# The unit of a release — `dev release <version> <target>` — end to end
 # through the LifecycleExecutor: a real checkout at the tag, a real build
 # script, a real store in a temp data root and dev's packager under a
 # real PackageCommand, the release forge a ReleaseForgeGh that keeps what
@@ -95,14 +95,14 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64], configs: [CONFIG::Development, CONFIG::Release],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
   end
 
   def server
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d-server", desc: "Server", platforms: [PLATFORM::Linux64],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
@@ -113,13 +113,13 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
   end
 
   def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   # The release carries the client's release build only: the server is a
   # build, not a release build.
   def release_builds
-    Dev::Lifecycle::ReleaseBuilds.new(builds: [build("cellbound-3d-linux64-release")])
+    Dev::Lifecycle::ReleaseTargets.new(targets: [build("cellbound-3d-linux64-release")])
   end
 
   def store
@@ -133,13 +133,13 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
     host_rule = Dev::Cli::HostRule.new(host_environment: Dev::HostEnvironment.new(path: (@root / "no-marker").to_s), inside_container: false)
     placements = targets.to_h do |target|
       host = target.platforms.to_h { |platform| [platform, Dev::Cli::Placement::Host.new] }
-      [target.name, Dev::Cli::TargetPlacement.new(target: target, placements: host, host_platform: PLATFORM::Linux64)]
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: host, host_platform: PLATFORM::Linux64)]
     end
     settings = Dev::Settings.new(config_path: (@root / "config.yml").to_s, system_config_path: (@root / "none.yml").to_s)
     resolver = Dev::Cli::DispatchResolver.new(
       host_rule: host_rule, remotes: @remote.remotes, enrolled: NoneEnrolled.new, settings: settings,
     )
-    Dev::Cli::BuildDispatcher.new(placements: placements, resolver: resolver)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
   end
 
   def releases
@@ -151,13 +151,13 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
   end
 
   def selector
-    Dev::Cli::BuildSelector.new(targets: targets)
+    Dev::Cli::TargetSelector.new(declarations: targets)
   end
 
   def package
     dispatcher = self.dispatcher
     Dev::Cli::Builtins::PackageCommand.new(
-      selector:, dispatcher:, listing: Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher),
+      selector:, dispatcher:, listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
       ports: Dev::Lifecycle::Ports.new(project_root: @project), store:, clock: -> { NOW }, out: @out,
     )
   end
@@ -241,7 +241,7 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
       "cellbound-3d-linux64-release-1.2.3.zip already on v1.2.3's release (1.2.3+#{short_head})\n"
   end
 
-  test "`--runner` sends `release <version> <build>` to the label, the build fully qualified: nothing is built, packaged or released here, and this host never asks the release forge" do
+  test "`--runner` sends `release <version> <target>` to the label, the build fully qualified: nothing is built, packaged or released here, and this host never asks the release forge" do
     Given
     @remote.install_workflow
 
@@ -283,11 +283,11 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
 
     Where
     what                                   | words                                  | given                  | error_class                                                    | said
-    "no build"                             | ["1.2.3"]                              | nil                    | Dev::Cli::Builtins::ReleaseBuildCommand::ArgumentsError        | "takes a version and one build, got \"1.2.3\""
+    "no build"                             | ["1.2.3"]                              | nil                    | Dev::Cli::Builtins::ReleaseBuildCommand::ArgumentsError        | "takes a version and one target, got \"1.2.3\""
     "three words"                          | ["1.2.3", "cellbound-3d-release", "x"] | nil                    | Dev::Cli::Builtins::ReleaseBuildCommand::ArgumentsError        | "got \"1.2.3\", \"cellbound-3d-release\", \"x\""
     "a version that cannot name a tag"     | ["1.2/3", "cellbound-3d-release"]      | nil                    | Dev::Lifecycle::ReleaseTag::InvalidVersionError                | "1.2/3"
-    "a build no target declares"           | ["1.2.3", "nothing"]                   | nil                    | Dev::Lifecycle::BuildPattern::UnknownTargetError               | "'nothing' names no declared target"
-    "a build the release does not declare" | ["1.2.3", "cellbound-3d-server"]       | nil                    | Dev::Cli::Builtins::ReleaseBuildCommand::NotAReleaseBuildError | "cellbound-3d-server-linux64 is not a release build (release.targets: cellbound-3d-linux64-release)"
+    "a build no target declares"           | ["1.2.3", "nothing"]                   | nil                    | Dev::Lifecycle::TargetPattern::UnknownTargetError | "'nothing' names no declared target"
+    "a build the release does not declare" | ["1.2.3", "cellbound-3d-server"]       | nil                    | Dev::Cli::Builtins::ReleaseBuildCommand::NotAReleaseBuildError | "cellbound-3d-server-linux64 is not a release target (release.targets: cellbound-3d-linux64-release)"
     "a dirty tree"                         | ["1.2.3", "cellbound-3d-release"]      | :dirty_tree            | Dev::Lifecycle::ReleaseUpload::NotAtReleaseError               | "the tree is not clean"
     "a VERSION that is not the tag's"      | ["1.2.4", "cellbound-3d-release"]      | nil                    | Dev::Lifecycle::ReleaseUpload::NotAtReleaseError               | "VERSION reads 1.2.3, not 1.2.4"
     "a tag with no release on the forge"   | ["1.2.3", "cellbound-3d-release"]      | :forge_has_no_release  | Dev::Lifecycle::ReleaseUpload::NoReleaseError                  | "`dev release 1.2.3` creates it"
@@ -300,9 +300,9 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
     Expect
     Dev::Cli::Builtins::ReleaseBuildCommand::NAME == "release"
     verb.category == Dev::Cli::Command::Category::Lifecycle
-    verb.synopsis == "<version> <build>"
-    verb.positionals.map(&:name) == ["version", "build"]
+    verb.synopsis == "<version> <target>"
+    verb.positionals.map(&:name) == ["version", "target"]
     verb.flags.map(&:name) == ["--runner", "--container"]
-    verb.desc.lines.first.start_with?("Release one build at its tag")
+    verb.desc.lines.first.start_with?("Release one target at its tag")
   end
 end

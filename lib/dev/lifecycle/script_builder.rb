@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
-require_relative "build"
+require_relative "target"
 require_relative "builder"
 require_relative "script_env"
 require_relative "script_source"
@@ -42,18 +42,18 @@ module Dev
         @source = T.let(ScriptSource.new(command:, project_root:), ScriptSource)
       end
 
-      # @param build [Build]
+      # @param target [Target]
       # @param stage [Pathname] the fresh stage, handed to the script as
       #   `DEV_STAGE`
       # @return [void]
       # @raise [BuildScriptFailedError]
       # @raise [Shell::SpawnError]
-      sig { override.params(build: Build, stage: Pathname).void }
-      def fill(build, stage)
-        status = @shell.run(["sh", "-c", @command], chdir: @project_root, env: ScriptEnv.for_build(build, stage:))
+      sig { override.params(target: Target, stage: Pathname).void }
+      def fill(target, stage)
+        status = @shell.run(["sh", "-c", @command], chdir: @project_root, env: ScriptEnv.for_build(target, stage:))
         return if status.success?
 
-        raise BuildScriptFailedError, "build script `#{@command}` for #{build} #{Shell.describe(status)}"
+        raise BuildScriptFailedError, "build script `#{@command}` for #{target} #{Shell.describe(status)}"
       end
 
       # A script takes its parameters from the env, never from the target.

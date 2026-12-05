@@ -382,8 +382,8 @@ class RunnerTest < Minitest::Test
     root_usage.lines.any? { |l| l.strip.start_with?("build ") }
     root_usage.lines.any? { |l| l.strip.start_with?("run ") }
     root_usage.lines.any? { |l| l.strip.start_with?("package ") }
-    out.string.include?("Usage: dev build [<build>]\n")
-    out.string.include?("Arguments:\n  <build>  the build, as `<target>[-<platform>[-<config>]]`; an omitted axis takes the target's first (default: rspock)\n")
+    out.string.include?("Usage: dev build [<target>]\n")
+    out.string.include?("Arguments:\n  <target>  the target, as `<name>[-<platform>[-<config>]]`; an omitted axis takes the first declared (default: rspock)\n")
     without.string.lines.none? { |l| l.strip.start_with?("build ", "run ", "package ") }
   end
 
@@ -399,10 +399,10 @@ class RunnerTest < Minitest::Test
     runner.run(["help", "run"])
 
     Then
-    out.string.include?("Usage: dev run [<build>] [-- <arg>…]\n")
+    out.string.include?("Usage: dev run [<target>] [-- <arg>…]\n")
     out.string.include?("<arg>")
     out.string.include?(<<~LISTING)
-      Builds:
+      Targets:
         site-dev     The site  host
         site-release The site  host
     LISTING
@@ -474,12 +474,12 @@ class RunnerTest < Minitest::Test
 
     Where
     target   | refusal
-    "rspock" | "dev: target 'rspock' declares no `run:` — nothing executes its builds; declare `run: <command>` under the target to run one"
+    "rspock" | "dev: target 'rspock' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one"
     "site"   | "dev: `site` has no stage at"
     "site"   | "`run` does not build — `dev build site` first"
   end
 
-  test "release is registered in Lifecycle iff the project declares one; its usage lists the release builds (dev#424)" do
+  test "release is registered in Lifecycle iff the project declares one; its usage lists the release targets (dev#424)" do
     Given "a project with `release: {}`, one with `release.targets`, and one with targets but no release"
     every_build = StringIO.new
     build_runner(out: every_build, targets: {
@@ -494,17 +494,17 @@ class RunnerTest < Minitest::Test
     without = StringIO.new
     build_runner(out: without, targets: { "rspock" => { "desc" => "The gem" } }).run([])
 
-    Expect "the verb takes a version, or a version and one build, and lists what a release contains; the other project has no release"
-    every_build.string.include?("Usage: dev release [<version>|major|minor|patch] | <version> <build>\n")
+    Expect "the verb takes a version, or a version and one target, and lists what a release contains; the other project has no release"
+    every_build.string.include?("Usage: dev release [<version>|major|minor|patch] | <version> <target>\n")
     every_build.string.include?("Arguments:\n  <version>  the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)\n  " \
-      "<build>    with a version: release this one build onto that version's release\n")
+      "<target>   with a version: release this one target onto that version's release\n")
     every_build.string.include?(<<~LISTING)
-      Release builds:
+      Release targets:
         rspock       The gem   host
         site-release The site  host
     LISTING
     declared.string.include?(<<~LISTING)
-      Release builds:
+      Release targets:
         site-release The site  host
     LISTING
     without.string.lines.none? { |l| l.strip.start_with?("release") }
@@ -523,7 +523,7 @@ class RunnerTest < Minitest::Test
 
     Then
     out.string.include?(<<~LISTING)
-      Builds:
+      Targets:
         rspock       The gem   host
         site-dev     The site  host
         site-release The site  host

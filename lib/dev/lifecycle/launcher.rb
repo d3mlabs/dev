@@ -2,8 +2,8 @@
 # frozen_string_literal: true
 
 require "pathname"
-# Build appears in a signature only; as for Builder, requiring build.rb
-# here would close a load cycle through Target. `dev/lifecycle` loads both.
+# Target appears in a signature only; as for Builder, requiring target.rb
+# here would close a load cycle through TargetDeclaration. `dev/lifecycle` loads both.
 
 module Dev
   module Lifecycle
@@ -20,7 +20,7 @@ module Dev
     #
     # ScriptLauncher is the target's `run:` script, reading the build from
     # `DEV_*`. There is no identity launcher: a target that declares no
-    # `run:` is not runnable (Target#runnable?), and `dev run` refuses it.
+    # `run:` is not runnable (TargetDeclaration#runnable?), and `dev run` refuses it.
     module Launcher
       extend T::Sig
       extend T::Helpers
@@ -29,13 +29,13 @@ module Dev
 
       # Execute the build.
       #
-      # @param build [Build] what to run
+      # @param target [Target] what to run
       # @param stage [Pathname] the build's stage, as `dev build` left it
       # @param args [Array<String>] what the operator typed after `--`,
       #   appended to the launch verbatim
       # @return [void]
-      sig { abstract.params(build: Build, stage: Pathname, args: T::Array[String]).void }
-      def launch(build, stage, args); end
+      sig { abstract.params(target: Target, stage: Pathname, args: T::Array[String]).void }
+      def launch(target, stage, args); end
 
       # The declaration as `dev help` renders it.
       sig { abstract.returns(String) }

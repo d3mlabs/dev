@@ -1,7 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "dev/cli/build_selector"
+require "dev/cli/target_selector"
 require "dev/cli/command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -12,8 +12,8 @@ require_relative "package_command"
 module Dev
   module Cli
     module Builtins
-      # `dev release <version> <build>`: one build of a release, at its tag
-      # — the unit `dev release <version>` runs per release build, and the
+      # `dev release <version> <target>`: one build of a release, at its tag
+      # — the unit `dev release <version>` runs per release target, and the
       # repair step inside an unfinished cut: an operator releases the one
       # build whose host failed from another (`--runner <label>`, or
       # natively), then runs the cut again, which finds it on and finishes.
@@ -36,7 +36,7 @@ module Dev
       # tree, a `VERSION` that is not the tag's, a tag with no release on
       # the forge (`dev release <version>` creates it — a unit never does,
       # since the release needs the pushed tag and the identity that made
-      # it). The seam is `package <build>` run as itself through the
+      # it). The seam is `package <target>` run as itself through the
       # executor; `after` reads the artifact from the store and uploads.
       # The git half of a release — the bump, the tag, the push, the
       # draft, the publish — is none of this verb's: ReleaseCommand's, in
@@ -59,14 +59,14 @@ module Dev
         # What `before` resolves.
         class UnitEnv < T::Struct
           const :tag, Lifecycle::ReleaseTag
-          const :build, Lifecycle::Build
+          const :target, Lifecycle::Target
         end
 
         Env = type_member { { fixed: UnitEnv } }
 
-        # @param release [Lifecycle::ReleaseBuilds] what the release contains
-        # @param selector [BuildSelector] the build grammar
-        # @param dispatcher [BuildDispatcher] where a build runs
+        # @param release [Lifecycle::ReleaseTargets] what the release contains
+        # @param selector [TargetSelector] the build grammar
+        # @param dispatcher [TargetDispatcher] where a build runs
         # @param package [PackageCommand] the verb run on the host, as itself
         # @param store [Lifecycle::Store] where `package` leaves the artifact
         # @param upload [Lifecycle::ReleaseUpload] the artifact onto the release
@@ -74,9 +74,9 @@ module Dev
         # @param out [IO, StringIO] where the unit's line prints
         sig do
           params(
-            release: Lifecycle::ReleaseBuilds,
-            selector: BuildSelector,
-            dispatcher: BuildDispatcher,
+            release: Lifecycle::ReleaseTargets,
+            selector: TargetSelector,
+            dispatcher: TargetDispatcher,
             package: PackageCommand,
             store: Lifecycle::Store,
             upload: Lifecycle::ReleaseUpload,
@@ -98,20 +98,20 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Release one build at its tag: package it where it is placed and put it on the GitHub release from there\n" \
-            "What `dev release <version>` runs per release build; the release must exist (the cut creates it)."
+          "Release one target at its tag: package it where it is placed and put it on the GitHub release from there\n" \
+            "What `dev release <version>` runs per release target; the release must exist (the cut creates it)."
         end
 
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "<version> <build>"
+          "<version> <target>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
         def positionals
           [
             Cli::Positional.new("version", desc: "the version released, whose tag the tree must be at"),
-            Cli::Positional.new("build", desc: "one of the release's builds"),
+            Cli::Positional.new("target", desc: "one of the release's targets"),
           ]
         end
 
@@ -122,32 +122,32 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[UnitEnv]) }
         def before(args:, context:)
-          tag, build = select(args)
+          tag, target = select(args)
           dispatch = @dispatcher.dispatch_for(
-            build, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
+            target, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
-          dispatch.dispatch(Lifecycle::VerbInvocation.new(words: [NAME, tag.version, build.name])) do
+          dispatch.dispatch(Lifecycle::VerbInvocation.new(words: [NAME, tag.version, target.name])) do
             root = context.project!.root
             # Refused here, before the builder runs: a build of what is not
             # the release's would be a build for nothing.
             @upload.assert_releasable!(tag, state: Lifecycle::GitState.read(root), version: Lifecycle::ProjectVersion.declared(root))
-            UnitEnv.new(tag:, build:)
+            UnitEnv.new(tag:, target:)
           end
         end
 
-        # `package <build>` as itself: the make-like rule decides whether
+        # `package <target>` as itself: the make-like rule decides whether
         # the builder runs; the artifact lands in this host's store.
         sig { override.params(env: UnitEnv, context: ExecutionContext).void }
         def seam(env, context:)
-          name = env.build.name
+          name = env.target.name
           @executor.execute(@package, args: Cli::ParsedArgs.new(words: [name], positionals: [name]), context:)
         end
 
         sig { override.params(env: UnitEnv, context: ExecutionContext).void }
         def after(env, context:)
           _ = context
-          artifact = @store.artifact(env.build)
-          raise NotPackagedError, "#{env.build}: `package` left no artifact in the store at #{@store.dir(env.build)}" if artifact.nil?
+          artifact = @store.artifact(env.target)
+          raise NotPackagedError, "#{env.target}: `package` left no artifact in the store at #{@store.dir(env.target)}" if artifact.nil?
 
           uploaded = @upload.upload(artifact, tag: env.tag)
           @out.puts(
@@ -162,25 +162,25 @@ module Dev
         # The version and the build the two words name.
         #
         # @param args [Cli::ParsedArgs]
-        # @return [Array(Lifecycle::ReleaseTag, Lifecycle::Build)]
+        # @return [Array(Lifecycle::ReleaseTag, Lifecycle::Target)]
         # @raise [ArgumentsError]
         # @raise [NotAReleaseBuildError]
         # @raise [Lifecycle::ReleaseTag::InvalidVersionError]
-        sig { params(args: Cli::ParsedArgs).returns([Lifecycle::ReleaseTag, Lifecycle::Build]) }
+        sig { params(args: Cli::ParsedArgs).returns([Lifecycle::ReleaseTag, Lifecycle::Target]) }
         def select(args)
           version, name = args.positionals
           if version.nil? || name.nil? || args.positionals.size > 2
-            raise ArgumentsError, "`dev release <version> <build>` takes a version and one build, got #{args.positionals.map(&:inspect).join(", ")}"
+            raise ArgumentsError, "`dev release <version> <target>` takes a version and one target, got #{args.positionals.map(&:inspect).join(", ")}"
           end
 
           tag = Lifecycle::ReleaseTag.new(version)
-          build = @selector.select(Cli::ParsedArgs.new(words: [name], positionals: [name]))
-          unless @release.builds.include?(build)
+          target = @selector.select(Cli::ParsedArgs.new(words: [name], positionals: [name]))
+          unless @release.targets.include?(target)
             raise NotAReleaseBuildError,
-              "#{build} is not a release build (release.targets: #{@release.builds.map(&:name).join(", ")}) — a release carries what it declares"
+              "#{target} is not a release target (release.targets: #{@release.targets.map(&:name).join(", ")}) — a release carries what it declares"
           end
 
-          [tag, build]
+          [tag, target]
         end
       end
     end

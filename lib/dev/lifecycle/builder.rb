@@ -4,8 +4,8 @@
 require "etc"
 require "fileutils"
 require "pathname"
-# Build appears in a signature only; as for Packager, requiring build.rb
-# here would close a load cycle through Target. `dev/lifecycle` loads both.
+# Target appears in a signature only; as for Packager, requiring target.rb
+# here would close a load cycle through TargetDeclaration. `dev/lifecycle` loads both.
 
 module Dev
   module Lifecycle
@@ -58,26 +58,26 @@ module Dev
 
       # Make the build's stage: emptied, filled, then opened to the group.
       #
-      # @param build [Build] what to build
+      # @param target [Target] what to build
       # @param stage [Pathname] the directory the stage goes into; emptied
       #   and recreated here, then what the Packager reads next
       # @return [void]
       # @raise [StageNotEmptiedError] the previous stage is still there
-      sig(:final) { params(build: Build, stage: Pathname).void }
-      def build(build, stage)
+      sig(:final) { params(target: Target, stage: Pathname).void }
+      def build(target, stage)
         empty(stage)
         stage.mkpath
-        fill(build, stage)
+        fill(target, stage)
         share(stage)
       end
 
       # Fill the fresh stage with the build's output.
       #
-      # @param build [Build] what to build
+      # @param target [Target] what to build
       # @param stage [Pathname] exists and is empty
       # @return [void]
-      sig { abstract.params(build: Build, stage: Pathname).void }
-      def fill(build, stage); end
+      sig { abstract.params(target: Target, stage: Pathname).void }
+      def fill(target, stage); end
 
       # The keys a target may carry for this builder, namespaced under its
       # name in dev.yml; validated by the builder, never defined by dev.

@@ -14,7 +14,7 @@ require "dev/cli/placement"
 module Dev
   module Cli
     module Builtins
-      # `dev deploy <channel> [<build>] [--config C] [--release V]
+      # `dev deploy <channel> [<target>] [--config C] [--release V]
       # [--allow-stale] [--force] [--dry-run]`: ship archives to one
       # channel. One instance per channel, each a child of `deploy`
       # (DeployAllCommand), so a channel is a subcommand with its own help,
@@ -203,7 +203,7 @@ module Dev
         def details
           protocol = ["Protocol: #{@channel.publisher}", @fault&.summary].compact.join(" — ")
           head = @fault.nil? ? ["Head: #{@ports.publisher_for(@channel).head_strategy}"] : []
-          ["Accepts: #{@channel.builds.map(&:name).join(", ")}", protocol, *head]
+          ["Accepts: #{@channel.targets.map(&:name).join(", ")}", protocol, *head]
         end
 
         # Every name the positional admits: the accept patterns and the
@@ -211,7 +211,7 @@ module Dev
         sig { override.params(words: T::Array[String]).returns(T::Array[String]) }
         def completions(words)
           _ = words
-          @channel.accepts.flat_map { |pattern| [pattern.name] + pattern.builds.map(&:name) }.uniq
+          @channel.accepts.flat_map { |pattern| [pattern.name] + pattern.targets.map(&:name) }.uniq
         end
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[DeployEnv]) }

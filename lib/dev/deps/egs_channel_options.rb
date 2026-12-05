@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "dev/lifecycle/build"
-require "dev/lifecycle/build_pattern"
+require "dev/lifecycle/target"
+require "dev/lifecycle/target_pattern"
 require "dev/lifecycle/channel"
 require "dev/lifecycle/track"
 require_relative "../value_equality"
@@ -82,7 +82,7 @@ module Dev
       const :organization, String
       const :product, String
       # In declaration order: the pattern a build must match → its artifact.
-      const :artifacts, T::Hash[Lifecycle::BuildPattern, Artifact]
+      const :artifacts, T::Hash[Lifecycle::TargetPattern, Artifact]
       const :labels, T::Hash[Lifecycle::Track, String]
 
       class << self
@@ -94,7 +94,7 @@ module Dev
         # @return [EgsChannelOptions]
         # @raise [MissingOptionError]
         # @raise [InvalidOptionError]
-        # @raise [Lifecycle::BuildPattern::UnknownTargetError] and the
+        # @raise [Lifecycle::TargetPattern::UnknownTargetError] and the
         #   grammar's other errors, for an artifact pattern no accepted target spells
         # @raise [Lifecycle::UnknownTrackError] for a label keyed by no track
         sig { params(channel: Lifecycle::Channel).returns(EgsChannelOptions) }
@@ -107,9 +107,9 @@ module Dev
                 "(`cellbound-3d-win64: { id: …, launch: Game.exe }`), got #{raw_artifacts.inspect}"
           end
 
-          targets = channel.accepts.map(&:target).uniq
+          targets = channel.accepts.map(&:declaration).uniq
           artifacts = raw_artifacts.to_h do |pattern, raw|
-            [Lifecycle::BuildPattern.parse(pattern.to_s, targets), artifact(raw, pattern.to_s, channel)]
+            [Lifecycle::TargetPattern.parse(pattern.to_s, targets), artifact(raw, pattern.to_s, channel)]
           end
           new(
             organization: identifier(fetch(options, ORGANIZATION_KEY, channel), ORGANIZATION_KEY, channel),
@@ -194,21 +194,21 @@ module Dev
 
       # The artifact a build ships to.
       #
-      # @param build [Lifecycle::Build]
+      # @param target [Lifecycle::Target]
       # @return [Artifact]
       # @raise [NoArtifactError]
       # @raise [AmbiguousArtifactError]
-      sig { params(build: Lifecycle::Build).returns(Artifact) }
-      def artifact_for(build)
-        matching = artifacts.select { |pattern, _| pattern.matches?(build) }
+      sig { params(target: Lifecycle::Target).returns(Artifact) }
+      def artifact_for(target)
+        matching = artifacts.select { |pattern, _| pattern.matches?(target) }
         case matching.size
         when 1 then T.must(matching.values.first)
         when 0
           raise NoArtifactError,
-            "no artifact for #{build}: `#{KEY}: #{ARTIFACTS_KEY}:` names #{artifacts.keys.join(", ")} — add one for it"
+            "no artifact for #{target}: `#{KEY}: #{ARTIFACTS_KEY}:` names #{artifacts.keys.join(", ")} — add one for it"
         else
           raise AmbiguousArtifactError,
-            "#{build} matches #{matching.size} artifact patterns (#{matching.keys.join(", ")}) — make `#{KEY}: #{ARTIFACTS_KEY}:` " \
+            "#{target} matches #{matching.size} artifact patterns (#{matching.keys.join(", ")}) — make `#{KEY}: #{ARTIFACTS_KEY}:` " \
               "name one artifact per build"
         end
       end

@@ -3,7 +3,7 @@
 
 require "pathname"
 require_relative "artifact"
-require_relative "build"
+require_relative "target"
 require_relative "build_id"
 require_relative "git_state"
 require_relative "manifest"
@@ -93,7 +93,7 @@ module Dev
       include Dev::ValueEquality::Derived
 
       const :archive, Pathname
-      const :build, Build
+      const :target, Target
       const :build_id, BuildId
       const :archive_sha256, String
       const :provenance, Provenance
@@ -110,7 +110,7 @@ module Dev
           manifest = artifact.manifest
           new(
             archive: artifact.archive,
-            build: manifest.build,
+            target: manifest.target,
             build_id: manifest.build_id,
             archive_sha256: manifest.archive_sha256,
             provenance: Provenance::Store.new(state: manifest.state, packaged_at: manifest.packaged_at),
@@ -128,7 +128,7 @@ module Dev
         def of_release(entry, archive:, tag:, sha:)
           new(
             archive:,
-            build: entry.build,
+            target: entry.target,
             build_id: entry.build_id,
             archive_sha256: entry.sha256,
             provenance: Provenance::Release.new(tag:, sha:),
@@ -139,7 +139,7 @@ module Dev
       # @return [String] the build's fully-qualified name
       sig { returns(String) }
       def name
-        build.name
+        target.name
       end
 
       # What the deploy is recorded against (Provenance#ref).
@@ -158,7 +158,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [archive, build, build_id, archive_sha256, provenance]
+        [archive, target, build_id, archive_sha256, provenance]
       end
     end
   end
