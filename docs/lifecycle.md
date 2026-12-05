@@ -1,8 +1,8 @@
 # The lifecycle
 
-How `dev build`, `dev package`, `dev deploy` and `dev release` act on a
-project's targets and channels: what each verb does, what it leaves
-behind, where it runs, and what it refuses. The declarations themselves
+How `dev build`, `dev run`, `dev package`, `dev deploy` and `dev release`
+act on a project's targets and channels: what each verb does, what it
+leaves behind, where it runs, and what it refuses. The declarations themselves
 — `targets:`, `commands: deploy:`, `commands: release:` — are in
 [dev.yml](dev-yml.md#targets); the internals are in
 [lifecycle-architecture.md](lifecycle-architecture.md); the design record
@@ -18,11 +18,12 @@ dev derives the builds; nothing declares them.
 
 `dev build` produces a build's **stage**: the runnable, laid-out output,
 whatever the toolchain calls done — Unreal's cook → stage → package uses
-the word for the same thing. `dev package` turns the stage into an
-**artifact**: the archive plus a `build-id.json` manifest, kept in the
-**store** at `<data root>/artifacts/<project>/<build>/`. The store is
-keyed by the project's `name:`, so one host serves every checkout of the
-project.
+the word for the same thing. `dev run` executes the stage through the
+target's `run:`, where the build is placed. `dev package` turns the
+stage into an **artifact**: the archive plus a `build-id.json` manifest,
+kept in the **store** at `<data root>/artifacts/<project>/<build>/`. The
+store is keyed by the project's `name:`, so one host serves every
+checkout of the project.
 
 A **channel** is a destination artifacts ship to, declared under
 `commands: deploy:` or contributed by the lock. `dev deploy <channel>`
@@ -45,6 +46,7 @@ target gets by declaring nothing, which hands the input through unchanged.
 | Stage | Input → output | Built-ins | Escape hatch | Identity |
 | --- | --- | --- | --- | --- |
 | build | the checkout → the stage | — | `builder: <command>` | no `builder:` — the checkout's tracked files are the stage |
+| run | the stage → a process | — | `run: <command>` | — : a target with no `run:` is not runnable |
 | package | the stage → the archive | `archive`, `as-is`, `none` | `packager: <command>` | `as-is` — the one file the stage holds is the archive |
 | deploy | the archive → the destination | the lock's publishers, `gh` | `run: <command>` | — |
 
@@ -60,9 +62,9 @@ Every verb acts on one build, named three ways that mean the same thing:
   a positional pattern (`dev build cellbound-3d --config release`), but
   an axis named on both sides is refused, as are two positionals or a
   positional beside `--target`.
-- **Nothing**: bare `dev build` and `dev package` mean the first declared
-  target's default build. `dev help build` says what that is for this
-  project. List the fast-loop target first.
+- **Nothing**: bare `dev build`, `dev run` and `dev package` mean the
+  first declared target's default build. `dev help build` says what that
+  is for this project. List the fast-loop target first.
 
 Parsing takes the longest declared target name that prefixes the input,
 then an optional platform, then an optional config. A platform or config
@@ -77,8 +79,9 @@ unknown target.
 | `cellbound-3d` | default build `cellbound-3d-win64-dev` |
 | `cellbound-3d-macos` | refused: the target declares no `macos` |
 
-Tab completion offers every build and every pattern; `package` offers
-only the shippable ones (every target but `packager: none`).
+Tab completion offers every build and every pattern; `run` offers only
+the targets with a `run:`, `package` only the shippable ones (every
+target but `packager: none`).
 
 ## `dev build`
 
@@ -125,6 +128,48 @@ by hand (`rm -rf <data root>/artifacts/<project>/<build>/install`).
 
 Where the script runs is decided by the target's `environment:`; see
 [Where a verb runs](#where-a-verb-runs).
+
+## `dev run`
+
+```
+dev run [BUILD] [--target T] [--platform P] [--config C] [--runner L | --container] [-- ARG…]
+```
+
+Executes a build's stage through its target's `run:` command, where
+the build is placed: the editor for the fast loop, a test harness, a
+server. The command runs at the repo root with the build in its
+environment — `DEV_TARGET`, `DEV_PLATFORM`, `DEV_CONFIG` as the target
+declares them, `DEV_STAGE` naming the stage `dev build` left
+([the build script's environment](dev-yml.md#the-build-scripts-environment))
+— under the project's activation, so the locked dependencies' binaries
+are on `PATH` whether the run is native, in the container or on a
+runner. Everything after `--` is appended to the command, each word as
+typed: `dev run snappy-steam -- -NullRHI -ExecCmds="Automation RunTests
+Snappy"` hands the harness three words. `dev run` exits with the
+process's status and reports nothing else of its own, so a project
+command reads the run as its verdict.
+
+`run` does not imply `build`: it executes the stage as it stands and
+refuses a build with none, naming the `dev build` to make it. A project
+spells the loop as a command — `test: run: dev build snappy-steam && dev
+run snappy-steam -- -ExecCmds="Automation RunTests Snappy"` — and that
+command composes: each verb decides its placement once, under the
+command's environment and activation, and nothing crosses twice.
+
+A target with no `run:` is refused by name: nothing executes its builds.
+`dev help run` lists only the targets with one, each with where it would
+run as `dev help build` does, and completion offers their names.
+
+Placement is `build`'s ([Where a verb runs](#where-a-verb-runs)), with
+one more question: can the environment the build is placed in *execute*
+its platform? An image produces what its `target_platforms` list, and a
+Linux image cross-producing `win64` builds the client it cannot run. A
+build whose placement does not execute its platform is refused naming
+the placement and the channel that ships it to a host that can —
+`dev run snappy-steam-win64: no host here can execute win64;
+`dev deploy staging` ships it to one that can` — and the listing marks
+it `(no win64 host here; …)`. `--runner` and `--container` skip the
+question: the host named executes it or not.
 
 ## `dev package`
 
@@ -937,6 +982,7 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 | Verb | Needs | When missing |
 | --- | --- | --- |
 | `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; for a target with no `builder:`, a git checkout to take the tracked files from | an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:` |
+| `run` | a target with a `run:`; the build's stage, as `dev build` left it; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; a build with no stage is refused naming the `dev build` to make it — `run` never builds; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
 | `package` | a current build; a tree every channel accepting the build takes | makes it: the builder runs when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
 | `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <build>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
 | `deploy <channel> --release V` | release `V` cut, carrying an archive of each accepted build; `contents: read` for the download | "`dev release V` cuts it" for a tag with no release; a build the release has no archive of is refused; a download whose digest is not `release.json`'s is removed and refused |
@@ -948,10 +994,10 @@ read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 
 ## Where a verb runs
 
-A verb's seam — the builder, the packager, the channel's protocol — runs
-where the target's or channel's `environment:` places it, under [the host
-rule](containers.md#the-host-rule): natively when this machine is the
-environment, otherwise on a host that is.
+A verb's seam — the builder, the launcher, the packager, the channel's
+protocol — runs where the target's or channel's `environment:` places
+it, under [the host rule](containers.md#the-host-rule): natively when
+this machine is the environment, otherwise on a host that is.
 
 ### Dispatch resolution
 
@@ -971,7 +1017,11 @@ When a verb runs, for the selected build:
 2. **Can this host produce the build?** A host-placed `linux64` build on
    a Mac is refused and marked `(linux64 only)` in the listing. Skipped
    under `--runner` and `--container`: that host produces it, not this
-   one.
+   one. For `run` the question is whether the placement **executes** the
+   build's platform — the host when it is that platform, an image when
+   its OS is, never an image cross-producing another OS's build — and
+   the refusal names the channel that ships the build to a host that
+   can ([`dev run`](#dev-run)).
 3. **Where does the seam run?**
 
 | Placement | This machine | Runs |
@@ -1031,7 +1081,7 @@ nothing. Its inputs:
 
 | Input | Carries |
 | --- | --- |
-| `verbs` | one or several dev invocations, comma-separated, as typed after `dev` (`package cellbound-3d-win64-dev --no-build`) |
+| `verbs` | one or several dev invocations, comma-separated, as typed after `dev` (`package cellbound-3d-win64-dev --no-build`). The job word-splits each, so a word carrying a comma or whitespace (a `dev run … -- -ExecCmds="Automation RunTests"`) is refused before anything is pushed; the container's `docker exec` takes any word |
 | `runner` | the label the job demands beside `self-hosted` |
 | `fetch` | whether to upload the packaged artifact as a workflow artifact named after the build |
 

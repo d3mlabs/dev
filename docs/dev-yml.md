@@ -109,6 +109,7 @@ targets:
     platforms: [linux64, macos]
     environment: { linux64: cellbound-3d-linux, macos: host }
     builder: ./bin/build-editor
+    run: ./bin/editor.sh
     packager: none
   cellbound-3d:
     desc: Client
@@ -120,6 +121,7 @@ targets:
     desc: Client mod against the Steam game
     platforms: [win64]
     builder: ./bin/build.sh
+    run: ./bin/run-tests.sh
     packager: as-is
   ue-toolchain:
     desc: The engine toolchain tarball
@@ -133,11 +135,11 @@ targets:
     desc: The gem
 ```
 
-A target has two **ports**, a builder and a packager, each declared
-under one key named for the port. The value says how the port is
-filled: a string is a **script** (a shell command run from the repo
-root), a built-in's name or a map of one built-in's name to its options
-is that **built-in**.
+A target has three **ports** — a builder, a launcher (`run`) and a
+packager — each declared under one key named for the port. The value
+says how the port is filled: a string is a **script** (a shell command
+run from the repo root), a built-in's name or a map of one built-in's
+name to its options is that **built-in**.
 
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
@@ -146,6 +148,7 @@ is that **built-in**.
 | `configs` | list of `debug` \| `dev` \| `release` | no | none: builds carry no config segment | no id twice | The configs the target builds in. First is the default. |
 | `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the builds run: one value for every build, or one per platform (`{ linux64: img, macos: host }`). |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
+| `run` | string | no | none: the target's builds are never executed, and `dev run` refuses them by name | — | How a build's stage is **executed** (`dev run <build> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the build is placed, with the locked deps activated; does not build first. A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 
 ### Build names
@@ -158,8 +161,9 @@ or "any" where a set is accepted.
 
 Validation: a target name is lower-case alphanumeric segments joined by
 single dashes and may not end in a platform or config id. With targets
-declared, `commands: build:` and `commands: package:` are refused at load
-(the verbs are derived), and no command may be named like a build. A
+declared, `commands: build:`, `commands: run:` and `commands: package:`
+are refused at load (the verbs are derived), and no command may be named
+like a build. A
 `targets:` block this dev cannot read is refused by the verbs it implies,
 not at load: see [dev.yml is read by older
 devs](#devyml-is-read-by-older-devs).
@@ -239,21 +243,24 @@ deployment lists `/deploy/d3mlabs/config.yml`, `/deploy/d3mlabs/Brewfile`,
 
 ### The build script's environment
 
-`builder:` and `packager:` scripts read their parameters from the
+`builder:`, `run:` and `packager:` scripts read their parameters from the
 environment, never from flags:
 
 | Variable | Set when |
 |---|---|
 | `DEV_TARGET` | always |
 | `DEV_PLATFORM`, `DEV_CONFIG` | the target declares that axis |
-| `DEV_STAGE` | always; the stage, emptied and recreated before a `builder:` script runs — a previous build's files are never there to clear |
-| `DEV_INSTALL` | always, for one release: the same path under the key's old name. `dev build` and `dev package` end with a `deprecated:` line when the script's line, or a file it names, reads it; the next release drops it |
+| `DEV_STAGE` | always; the stage — emptied and recreated before a `builder:` script runs (a previous build's files are never there to clear), as `dev build` left it for a `run:` or `packager:` script |
+| `DEV_INSTALL` | `builder:` and `packager:` scripts, for one release: the same path under the key's old name. `dev build` and `dev package` end with a `deprecated:` line when the script's line, or a file it names, reads it; the next release drops it. Never set for `run:`, which is younger than the alias |
 | `DEV_ARTIFACT` | `packager:` scripts only; the archive path **without** its extension |
 
 Map dev's ids to the toolchain's switches in the script (`dev → Development`,
 `win64 → Win64`), and fail loudly on a name it does not handle
 (`*) exit 2`). An axis the target does not declare is unset, so `set -u`
-catches a `case` over it.
+catches a `case` over it. A `run:` command also gets the operator's
+words after `--` as its arguments, each one word however it was quoted
+(`dev run snappy-steam -- -ExecCmds="Automation RunTests Snappy"`), and
+its exit status is `dev run`'s.
 
 ## Deploy channels
 
@@ -401,7 +408,7 @@ The half of `dev.yml` that grows a grammar is `targets:`, with the
 channels and release contents derived from it. A `targets:` block this
 dev cannot read — a key it does not know, a packager option it predates —
 does not fail the load. The verbs the block implies exist and refuse:
-`build` and `package` always, `deploy` and `release` when `commands:`
+`build`, `run` and `package` always, `deploy` and `release` when `commands:`
 declares them, each with the key named and the two fixes (upgrade dev, or
 fix the declaration). `dev help` lists them as refused; every other
 command runs. The rules that need only the block's presence hold as

@@ -108,7 +108,7 @@ class Dev::Lifecycle::TargetTest < Minitest::Test
     error.message.include?("configs lists release more than once")
   end
 
-  test "targets are values: equal by name, desc, axes, builder, packager and environment" do
+  test "targets are values: equal by name, desc, axes, builder, launcher, packager and environment" do
     Expect
     client_target == client_target
     client_target.hash == client_target.hash
@@ -117,6 +117,10 @@ class Dev::Lifecycle::TargetTest < Minitest::Test
     client_target != Dev::Lifecycle::Target.new(
       name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build"),
+    )
+    client_target != Dev::Lifecycle::Target.new(
+      name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
+      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh"),
     )
     client_target != Dev::Lifecycle::Target.new(
       name: "cellbound-3d", desc: "Client", platforms: client_target.platforms, configs: client_target.configs,
@@ -133,8 +137,24 @@ class Dev::Lifecycle::TargetTest < Minitest::Test
     Expect
     target.builder.nil?
     !target.buildable?
+    target.launcher.nil?
+    !target.runnable?
     target.packager == Dev::Lifecycle::PackagerSpec::Archive.new
     target.packageable?
+  end
+
+  test "a target with a run: line is runnable, and the launcher spec renders as the line (dev#754)" do
+    Given
+    editor = Dev::Lifecycle::Target.new(
+      name: "cellbound-3d-editor",
+      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game"),
+    )
+
+    Expect
+    editor.runnable?
+    editor.launcher.to_s == "./bin/editor.sh -game"
+    editor.launcher == Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game")
+    editor.launcher != Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh")
   end
 
   test "a target with a build: line is buildable; one with packager: none is built, never shipped" do

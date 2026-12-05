@@ -52,21 +52,24 @@ One class per noun, none playing two roles.
 
 ## Ports
 
-Three ports separate dev from the toolchain and the destination. The
-**builder** makes the stage. The **packager** turns the stage into
-the archive. The **publisher** ships the archives `deploy` selected. The
-builder never knows the archive format; the packager never knows the
-toolchain; the publisher never selects and never rewrites an archive.
+Four ports separate dev from the toolchain, the executable and the
+destination. The **builder** makes the stage. The **launcher** executes
+it (`dev run`). The **packager** turns the stage into the archive. The
+**publisher** ships the archives `deploy` selected. The builder never
+knows the archive format; the launcher never builds; the packager never
+knows the toolchain; the publisher never selects and never rewrites an
+archive.
 
 | Port | Interface | Implementations | Declared as |
 | --- | --- | --- | --- |
 | Builder | `Lifecycle::Builder#build(build, stage)` (final: empties and recreates the stage — `StageNotEmptiedError`, naming the blocking directory's owner and mode, when it cannot — then `#fill(build, stage)`, then opens what this user wrote to the store's group, dirs `g+rwxs` and files `g+rw`), `#name`, `#version`, `#deprecations` (what the verb prints after the port ran; `ScriptBuilder` names the one-release `DEV_INSTALL` alias when its script reads it) | `ScriptBuilder` (`name` = `script`, no version); `CheckoutBuilder` (`name` = `checkout`, no version: the checkout's tracked files, the identity) | `builder: <command>`; no `builder:` |
+| Launcher | `Lifecycle::Launcher#launch(build, stage, args)` — runs the command at the project root under the project's activation (`shadowenv exec --dir` over `ProjectShadowenv#search_root`, the same seam `CommandRunner` uses) with `ScriptEnv.for_run`'s env and the operator's words appended; a nonzero exit is `LaunchFailedError`, carrying the status the CLI boundary exits with | `ScriptLauncher`; no identity — `Target#runnable?` is false without `run:` and `RunCommand` refuses by name before `Ports#launcher_for` is asked (`NoLauncherDeclaredError` is a wiring bug) | `run: <command>` |
 | Packager | `Lifecycle::Packager#package(build, stage, archive_stem, acceptance:) → PackedArchive` (`acceptance` unconditional by default; `Archive` shows it the selected tree before writing, the others have no tree to show), `#deprecations` | `Archive` (zip or tar.zst, optionally split; over the whole stage or the files its `Lifecycle::FileSelection` — `files:`, gitignore-syntax `Lifecycle::FilePattern`s — selects), `AsIsPackager`, `ScriptPackager`, `NonePackager`; `VendoredPackager` wraps an `Archive` for `vendor: true` | `packager: <name> \| { <name>: { options } } \| <command>` |
 | Publisher | `Lifecycle::Publisher#publish(shipments, channel:, track:, scratch:) → Receipt`, `#head_strategy → HeadStrategy`, `#preview(shipments, channel:, track:) → Array<String>` (default: none), `#owns_release_designation? → Boolean` (default: false; `release` cuts with `--latest=false` when any contributed publisher answers true), `#accept!(tree, channel:)` (default: accepts; `Deps::GhPublisher` raises `IncompleteTreeError` over `Deps::SelfContainedTree#gaps`) | `ScriptPublisher`; the lock's integration publishers; `Deps::GhPublisher`, reached by declaration | a channel's `run: <command>`; a registry entry's `publisher:` |
 
 `Lifecycle::Ports` maps a target's specs and a channel's to port
 instances. It is the one place that matches the sealed `BuilderSpec`,
-`PackagerSpec` and `PublisherSpec` variants to classes, and it holds the
+`LauncherSpec`, `PackagerSpec` and `PublisherSpec` variants to classes, and it holds the
 publishers the lock contributed, by channel name, so a
 `PublisherSpec::Integration` resolves to its instance. The manifest's
 `builder` and `builder_version` fields are the builder port's `name` and
@@ -146,7 +149,7 @@ or `✗ name` per spin, a step's name before and its glyph after.
 `NoUi#confirm` answers `nil`, which a caller treats as no, so `--yes` or
 `--force` is how a script consents. The plain tier is the contract: a
 failed action's reason is in the error that bubbles, not in a rendering.
-`deploy` and `release` run inside frames; `build` and `package` run bare.
+`deploy` and `release` run inside frames; `build`, `run` and `package` run bare.
 
 The forcing variables are the terminal's, never a reader's. `gh`
 honours `CLICOLOR_FORCE` on a pipe too and would colourise the JSON dev
@@ -163,8 +166,12 @@ and the decision table in
 then runs natively or leaves through a `Dev::Cli::Transport`.
 
 A transport keeps one contract, and `Dispatch::Remote` is its one
-caller: `assert_ready!` refuses, before anything leaves the machine,
-what the transport cannot carry; `with_workspace(tree)` delivers the
+caller: `assert_ready!(invocation)` refuses, before anything leaves the
+machine, what the transport cannot carry — the Actions runner asks the
+invocation `assert_speakable!`, since its `verbs` input is text the job
+word-splits, while the container's `docker exec` argv takes any word, so
+`dev run … -- "two words"` runs natively and in the container and is
+refused only on the way to a runner; `with_workspace(tree)` delivers the
 project tree to the host for the block's duration and yields what the
 host now holds of it as a `Lifecycle::Workspace`; `run(invocation,
 workspace:)` runs the verb there. Each transport delivers its own way:
@@ -186,6 +193,15 @@ mount of its own. The fan-out `deploy --release V`
 (`DeployAllCommand`) takes the same dispatch flags and runs each
 channel's deploy as a child invocation.
 
+`run` (`RunCommand`) dispatches by the build's placement as `build`
+does, with one more question asked of the same `TargetPlacement`:
+`executes?(build)` — the host when it is the build's platform, an image
+when `EnvironmentImage#executes?` says its OS is (never a platform the
+image merely cross-produces). The verb reads its build from
+`ParsedArgs#before_terminator` and forwards `ParsedArgs#trailing` (the
+words after `--`) both to the launcher and, behind the terminator again,
+in the `VerbInvocation` a remote host runs.
+
 `release` is split on the same seam. `ReleaseCommand` is the cut — the
 git half, the draft, the publish — always native, in the checkout the
 verb was typed in; it runs `release <version> <build>`
@@ -206,6 +222,8 @@ release is the record.
 A new builder implements `Lifecycle::Builder` (`fill`, `name`,
 `version` — `build` is the port's own: it empties the stage before
 `fill`, so no implementation clears a previous build's files); a new
+launcher `Lifecycle::Launcher` (`launch` — execute the stage as it
+stands, never build it); a new
 packager `Lifecycle::Packager` (`package`); a new
 publisher `Lifecycle::Publisher` (`publish`, and `head_strategy` — say
 whether the destination keeps a pointer `deploy` moves or versions dev
@@ -217,8 +235,8 @@ head is GitHub's latest designation on the project's releases, so the
 cut leaves it to `deploy`; override `accept!` when the destination
 installs a tree by rules of its own, so `package` refuses an incomplete
 one before it becomes an asset — raise the publisher's own typed error
-naming the channel and the gap). A builder or packager is wired in `Lifecycle::Ports` from a
-new `BuilderSpec` or `PackagerSpec` variant, and nowhere else. An
+naming the channel and the gap). A builder, launcher or packager is wired in `Lifecycle::Ports` from a
+new `BuilderSpec`, `LauncherSpec` or `PackagerSpec` variant, and nowhere else. An
 integration's publisher needs no new spec: set it as `publisher:` on the
 integration's registry entry and every project that reaches the entry —
 by its pin, or by declaring the channel when the entry says

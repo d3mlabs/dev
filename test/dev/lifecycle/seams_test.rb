@@ -23,7 +23,7 @@ require "tmpdir"
 # facts from the forge). Real files, real git, real tar and zip; the
 # network is the only double. The fixture's scripts append one line per call to
 # LIFECYCLE_SEAM_LOG, which is how a test reads what the builder, the
-# packager and the channel were handed.
+# launcher, the packager and the channel were handed.
 transform!(RSpock::AST::Transformation)
 class LifecycleSeamsTest < Minitest::Test
   extend T::Sig
@@ -115,6 +115,58 @@ class LifecycleSeamsTest < Minitest::Test
     stderr == "dev: build script `sh ./bin/build.sh` for app-release exited 7\n"
     !(artifact_dir("app-release") / "app-release.zip").exist?
     !(artifact_dir("app-release") / "build-id.json").exist?
+  end
+
+  # --- stage → launcher ---------------------------------------------------
+
+  test "the launcher is handed the build's axes and the stage `dev build` left, runs from the repo root under the project's activation, and gets the words after `--` whole: #{words.inspect}" do
+    Given "a built app"
+    dev("build", "app-dev")
+
+    When
+    dev("run", "app-dev", *words)
+
+    Then "one launcher run, the stage the builder filled, each word one word"
+    launcher_runs == ["run target=app platform=unset config=dev stage=#{stage("app-dev")} cwd=#{@project} outer=unset args=#{args}"]
+    @out.string.include?("ran app-dev (sh ./bin/run.sh)\n")
+
+    Where
+    words                                      | args
+    []                                         | ""
+    ["--", "-NullRHI"]                         | "[-NullRHI]"
+    ["--", "--fast", "two words", "a,b", ""]   | "[--fast][two words][a,b][]"
+  end
+
+  test "run does not build: a build with no stage is refused naming the build to make, and the launcher never runs" do
+    When
+    status, stderr = refusal("run", "app-release")
+
+    Then
+    status == 1
+    stderr == "dev: `app-release` has no stage at #{stage("app-release")}: `run` does not build — `dev build app-release` first\n"
+    launcher_runs.empty?
+  end
+
+  test "a target without run: is refused by name" do
+    When
+    status, stderr = refusal("run", "tool")
+
+    Then
+    status == 1
+    stderr == "dev: target 'tool' declares no `run:` — nothing executes its builds; declare `run: <command>` under the target to run one\n"
+  end
+
+  test "the launched process's status is the verb's: a run that exits 9 exits dev 9, the script and the status named" do
+    Given "a built app whose launcher is told to fail"
+    dev("build", "app-dev")
+    ENV["LIFECYCLE_SEAM_FAIL"] = "app"
+
+    When
+    status, stderr = refusal("run", "app-dev")
+
+    Then
+    status == 9
+    stderr == "dev: run script `sh ./bin/run.sh` for app-dev exited 9\n"
   end
 
   # --- stage → packager → archive -----------------------------------------
@@ -519,6 +571,36 @@ class LifecycleSeamsTest < Minitest::Test
     out.lines.none? { |line| line.start_with?(Dev::Ui::CROSSING_PREFIX) }
   end
 
+  test "a project command's script calling `dev build` then `dev run` composes: one placement decision each, no second dispatch, the env contract intact, the words after `--` whole, the run's status the command's" do
+    Given "the real entrypoint on PATH, the test harness's guards lifted for the child"
+    env = {
+      "PATH" => "#{File.join(DEV_ROOT, "bin")}:#{File.dirname(RbConfig.ruby)}:#{ENV.fetch("PATH")}",
+      "DEV_DATA_ROOT" => (@root / "data").to_s,
+      "LIFECYCLE_SEAM_LOG" => @log.to_s,
+      Dev::HostProbeGuard::ENV_VAR => nil,
+      Dev::ProvisioningGuard::ENV_VAR => nil,
+      "__shadowenv_data" => nil,
+      "CI" => nil,
+      "CLICOLOR_FORCE" => nil,
+    }
+    stage = @root / "data/artifacts/seams/app-dev/stage"
+
+    When "the project's test command runs, as a terminal would run it"
+    out, err, status = Open3.capture3(env, "sh", File.join(DEV_ROOT, "bin/dev"), "test", chdir: @project.to_s)
+
+    Then "one builder run and one launcher run, both in the outer command's environment, from the project root; the launched program's output is the command's"
+    status.success?
+    err.empty?
+    builder_runs == ["build target=app platform=unset config=dev cwd=#{@project} stage_entries=0 outer=test"]
+    launcher_runs == ["run target=app platform=unset config=dev stage=#{stage} cwd=#{@project} outer=test args=[--fast][two words]"]
+    out.include?("built app-dev → #{stage}\n")
+    out.include?("app dev\n")
+    out.include?("ran app-dev (sh ./bin/run.sh)\n")
+
+    # No second dispatch: nothing crossed to another environment
+    out.lines.none? { |line| line.start_with?(Dev::Ui::CROSSING_PREFIX) }
+  end
+
   # --- two writers --------------------------------------------------------
 
   test "what dev writes to the store is the group's too: the stage's directories setgid and group-writable, its files, the archive, the stamp and the release directory group-writable" do
@@ -770,6 +852,10 @@ class LifecycleSeamsTest < Minitest::Test
 
   def builder_runs
     seam_log.grep(/\Abuild /)
+  end
+
+  def launcher_runs
+    seam_log.grep(/\Arun /)
   end
 
   def packager_runs

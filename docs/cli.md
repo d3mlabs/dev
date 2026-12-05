@@ -49,7 +49,7 @@ the builtin's.
 
 Builtins are nouns with verbs — `dev deps update`, `dev runner status`,
 `dev plan push` — plus bare verbs at the root for the project lifecycle:
-`up`, `down`, `build`, `package`, `deploy`, `release`. The shape is `gh`'s,
+`up`, `down`, `build`, `run`, `package`, `deploy`, `release`. The shape is `gh`'s,
 and so are the expectations it sets. Every builtin follows the rules below;
 one that does not is a bug.
 
@@ -158,7 +158,7 @@ Each builtin runs in one of three scopes:
   `up` (host layer only).
 - **project** — needs a `dev.yml`: `deps`, `cache gc`.
 - **gated** — exists only when the project declares what it acts on:
-  `build` and `package` need `targets:`; `deploy` needs a channel; `release`
+  `build`, `run` and `package` need `targets:`; `deploy` needs a channel; `release`
   needs `commands: release:`; `down` and `container` need an `image` pin
   in the lock.
 
@@ -173,6 +173,7 @@ Each builtin runs in one of three scopes:
 | `dev deps check` | Exit non-zero when the manifest, lock, or installed state disagree. |
 | `dev deps path ficsit <mod> <platform> \| xcode \| gh <name> \| steam <name> \| egs <name> \| wwise <name>` | Print a locked artifact's path. |
 | `dev build [<build>] [--target <target>] [--platform <platform>] [--config <config>] [--runner <label> \| --container]` | Build one target's install. |
+| `dev run [<build>] [--target <target>] [--platform <platform>] [--config <config>] [--runner <label> \| --container] [-- <arg>…]` | Run a built stage through its target's `run:`, where the build is placed; the words after `--` go to the command; exits with its status. Does not build first. |
 | `dev package [<build>] [--target <target>] [--platform <platform>] [--config <config>] [--no-build] [--runner <label> \| --container] [--fetch]` | Build, then archive and stamp the artifact. `--fetch` brings a remote host's artifact into this machine's store. |
 | `dev deploy <channel> [<build>] [--release <version>] [--config <config>] [--allow-stale] [--force] [--dry-run] [--runner <label>]` | Ship artifacts to a channel. |
 | `dev deploy --release <version> [--dry-run]` | Ship a release to every channel. |

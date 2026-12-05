@@ -10,12 +10,15 @@ require_relative "builder"
 require_relative "builder_spec"
 require_relative "channel"
 require_relative "checkout_builder"
+require_relative "launcher"
+require_relative "launcher_spec"
 require_relative "none_packager"
 require_relative "packager"
 require_relative "packager_spec"
 require_relative "publisher"
 require_relative "publisher_spec"
 require_relative "script_builder"
+require_relative "script_launcher"
 require_relative "script_packager"
 require_relative "script_publisher"
 require_relative "shell"
@@ -26,10 +29,11 @@ module Dev
   module Lifecycle
     # Turns a target's and a channel's declarations into their ports for
     # this checkout: a `builder:` script becomes a ScriptBuilder and no
-    # `builder:` the CheckoutBuilder, a `packager:` script a ScriptPackager, a channel's
-    # `run:` a ScriptPublisher, a channel naming an integration the
-    # publisher the lock contributed under that name. The one place the
-    # sealed specs are matched.
+    # `builder:` the CheckoutBuilder, a target's `run:` a ScriptLauncher, a
+    # `packager:` script a ScriptPackager, a channel's `run:` a
+    # ScriptPublisher, a channel naming an integration the publisher the
+    # lock contributed under that name. The one place the sealed specs are
+    # matched.
     #
     # The project root, the shell, the project's toolchain seam, the lock's
     # publishers and the checkout builder are fixed for a checkout and so
@@ -42,6 +46,12 @@ module Dev
       # lock before the tree exists (ChannelBinder), so reaching this is a
       # dev wiring bug, not a dev.yml error.
       class UnknownPublisherError < StandardError; end
+
+      # A launcher was asked of a target declaring no `run:`. The verb
+      # refuses such a target by name before anything is placed
+      # (Target#runnable?), so reaching this is a dev wiring bug, not a
+      # dev.yml error.
+      class NoLauncherDeclaredError < StandardError; end
 
       # @param project_root [Pathname] where the script forms run
       # @param shell [Shell] the process boundary the script forms and the archive share
@@ -77,6 +87,27 @@ module Dev
         case spec
         when nil then @checkout_builder
         when BuilderSpec::Script then ScriptBuilder.new(command: spec.command, project_root: @project_root, shell: @shell)
+        else
+          # simplecov:disable — the sealed spec has no other variant yet;
+          # T.absurd keeps the static proof.
+          T.absurd(spec)
+          # simplecov:enable
+        end
+      end
+
+      # The target's launcher: its `run:` command. No identity form — a
+      # target declaring none is not runnable, and the verb says so first.
+      #
+      # @param target [Target]
+      # @return [Launcher]
+      # @raise [NoLauncherDeclaredError]
+      sig { params(target: Target).returns(Launcher) }
+      def launcher_for(target)
+        spec = target.launcher
+        case spec
+        when nil
+          raise NoLauncherDeclaredError, "target '#{target}' declares no `run:`; the verb checks Target#runnable? before asking"
+        when LauncherSpec::Script then ScriptLauncher.new(command: spec.command, project_root: @project_root, shell: @shell)
         else
           # simplecov:disable — the sealed spec has no other variant yet;
           # T.absurd keeps the static proof.

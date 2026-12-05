@@ -26,6 +26,23 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports.builder_for(unscripted).name == "checkout"
   end
 
+  test "a target's run: line becomes a ScriptLauncher at the project root; a target with none has no launcher to ask for (dev#754)" do
+    Given
+    ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
+    runnable = Dev::Lifecycle::Target.new(name: "snappy-steam", launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh"))
+    inert = Dev::Lifecycle::Target.new(name: "rspock")
+
+    When
+    ports.launcher_for(inert)
+
+    Then
+    error = raises(Dev::Lifecycle::Ports::NoLauncherDeclaredError)
+    error.message == "target 'rspock' declares no `run:`; the verb checks Target#runnable? before asking"
+    ports.launcher_for(runnable).is_a?(Dev::Lifecycle::ScriptLauncher)
+    ports.launcher_for(runnable).command == "./bin/editor.sh"
+    ports.launcher_for(runnable).to_s == "./bin/editor.sh"
+  end
+
   test "each packager declaration becomes its port: #{spec}" do
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
@@ -129,6 +146,7 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     target = Dev::Lifecycle::Target.new(
       name: "cellbound-3d",
       builder: BUILDER::Script.new(command: 'echo built > "$DEV_STAGE/built.txt"'),
+      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: 'cat "$DEV_STAGE/built.txt" > ran.txt; echo "$@" >> ran.txt'),
       packager: PACKAGER::Script.new(command: 'cp "$DEV_STAGE/built.txt" "$DEV_ARTIFACT.txt"'),
     )
     ports = Dev::Lifecycle::Ports.new(project_root: project)
@@ -137,9 +155,11 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
 
     When
     ports.builder_for(target).build(build, stage)
+    ports.launcher_for(target).launch(build, stage, [])
     packed = ports.packager_for(target).package(build, stage, root / "store/cellbound-3d")
 
     Then
+    (project / "ran.txt").read == "built\n\n"
     packed.archive == root / "store/cellbound-3d.txt"
     packed.archive.read == "built\n"
 

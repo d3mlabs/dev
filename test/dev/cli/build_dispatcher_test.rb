@@ -94,6 +94,14 @@ class Dev::Cli::BuildDispatcherTest < Minitest::Test
     dispatcher(placements: placements(host_platform: PLATFORM::Linux64)).buildable_here?(build("cellbound-3d-linux64-dev"))
   end
 
+  test "executes? reads the bound target placement: the Linux image runs no win64 binary, the host runs its own platform's (dev#754)" do
+    Expect
+    dispatcher.executes?(build("rspock"))
+    !dispatcher.executes?(build("cellbound-3d-win64-dev"))
+    !dispatcher.executes?(build("cellbound-3d-linux64-dev"))
+    dispatcher(placements: placements(host_platform: PLATFORM::Linux64)).executes?(build("cellbound-3d-linux64-dev"))
+  end
+
   test "a host build this machine produces dispatches native" do
     Expect
     dispatcher.dispatch_for(build("rspock")) == Dev::Cli::Dispatch::Native.new

@@ -55,13 +55,13 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     # cells are evaluated while the class body loads, before any instance.
     #
     # @return [Dev::Cli::ParsedArgs]
-    def parsed(words, positionals: [], switches: [], values: {})
-      Dev::Cli::ParsedArgs.new(words:, positionals:, switches:, values:)
+    def parsed(words, positionals: [], switches: [], values: {}, trailing: [])
+      Dev::Cli::ParsedArgs.new(words:, positionals:, switches:, values:, trailing:)
     end
   end
 
-  def parsed(words, positionals: [], switches: [], values: {})
-    self.class.parsed(words, positionals:, switches:, values:)
+  def parsed(words, positionals: [], switches: [], values: {}, trailing: [])
+    self.class.parsed(words, positionals:, switches:, values:, trailing:)
   end
 
   def build_service(builtins:, dependency_service:, executor: build_executor)
@@ -309,7 +309,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     "flagged builtin" | ["cache", "gc"] | ["--keep", "3"]  | "is parsed: the value is the next word"   | parsed(["--keep", "3"], values: { "--keep" => ["3"] })
     "flagged builtin" | ["cache", "gc"] | ["--keep=3"]     | "is parsed: the value is inline"          | parsed(["--keep=3"], values: { "--keep" => ["3"] })
     "flagged builtin" | ["cache", "gc"] | ["--hlep"]       | "is refused"                              | :unknown_flag
-    "flagged builtin" | ["cache", "gc"] | ["--", "--hlep"] | "is positional after the terminator"      | parsed(["--", "--hlep"], positionals: ["--hlep"])
+    "flagged builtin" | ["cache", "gc"] | ["--", "--hlep"] | "is positional after the terminator"      | parsed(["--", "--hlep"], positionals: ["--hlep"], trailing: ["--hlep"])
     "plain builtin"   | ["plain"]       | ["positional"]   | "is admitted: words are never flags"      | parsed(["positional"], positionals: ["positional"])
     "plain builtin"   | ["plain"]       | ["--any"]        | "is refused: nothing is declared"         | :unknown_flag
     "project command" | ["test"]        | ["--help"]       | "is forwarded: the script owns its argv"  | parsed(["--help"], positionals: ["--help"])

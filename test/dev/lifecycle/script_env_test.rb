@@ -121,6 +121,20 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     }
   end
 
+  test "a target's run: sees the build's declared axes and the stage as DEV_STAGE — without the alias, which predates the key (dev#754)" do
+    Expect
+    Dev::Lifecycle::ScriptEnv.for_run(build("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
+      "DEV_TARGET" => "cellbound-3d",
+      "DEV_PLATFORM" => "win64",
+      "DEV_CONFIG" => "dev",
+      "DEV_STAGE" => "/data/stage",
+    }
+    Dev::Lifecycle::ScriptEnv.for_run(build("rspock"), stage: Pathname("/data/stage")) == {
+      "DEV_TARGET" => "rspock",
+      "DEV_STAGE" => "/data/stage",
+    }
+  end
+
   test "a package: script sees the build's env plus the archive path without its extension" do
     Expect
     Dev::Lifecycle::ScriptEnv.for_package(
