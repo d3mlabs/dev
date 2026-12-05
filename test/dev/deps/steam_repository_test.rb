@@ -38,10 +38,10 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
     install.mkpath
     (install / "#{build_name}.bin").write(build_name)
     dir = @root / "store" / build_name
-    packed = Dev::Lifecycle::Archive.new.package(build(build_name), install, dir / build_name)
+    packed = Dev::Lifecycle::Archive.new.package(target(build_name), install, dir / build_name)
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: NOON,
       builder: "script",
@@ -56,7 +56,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   def channel(options)
     Dev::Lifecycle::Channel.new(
       name: "steam",
-      accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-steamworks", all_targets), Dev::Lifecycle::BuildPattern.parse("cellbound-3d-server", all_targets)],
+      accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks", all_declarations), Dev::Lifecycle::TargetPattern.parse("cellbound-3d-server-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
       options: { "app" => 480, "depots" => { "cellbound-3d-steamworks" => 481, "cellbound-3d-server" => 482 } }.merge(options),
     )
@@ -208,7 +208,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
     Given "a channel with no depots, and a steamcmd that must not be reached"
     steam_cmd = typed_mock(Dev::Deps::SteamCmd, class_of: true)
     bad = Dev::Lifecycle::Channel.new(
-      name: "steam", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-steamworks", all_targets)],
+      name: "steam", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-steamworks", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"), options: { "app" => 480 },
     )
 

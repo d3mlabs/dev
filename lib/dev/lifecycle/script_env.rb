@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
-require_relative "build"
+require_relative "target"
 require_relative "git_state"
 require_relative "manifest"
 require_relative "shipment"
@@ -15,7 +15,8 @@ module Dev
     # `DEV_PLATFORM` and `DEV_CONFIG` (each set exactly when the target
     # declares it, so a `case` over an undeclared axis fails under `set
     # -u`), `DEV_STAGE`, and for a `packager:` script `DEV_ARTIFACT` (the
-    # archive path without its extension).
+    # archive path without its extension). A target's `run:` gets the
+    # same axes and `DEV_STAGE`, the stage as `dev build` left it.
     #
     # A channel's `run:` gets the same axes for the archive it ships,
     # `DEV_ARTIFACT` as the archive file itself, `DEV_CHANNEL`, `DEV_TRACK`,
@@ -55,23 +56,35 @@ module Dev
 
         # The env a `builder:` script runs with.
         #
-        # @param build [Build]
+        # @param target [Target]
         # @param stage [Pathname] the directory to stage into
         # @return [Hash{String => String}]
-        sig { params(build: Build, stage: Pathname).returns(Env) }
-        def for_build(build, stage:)
-          axes(build).merge(STAGE => stage.to_s, STAGE_ALIAS => stage.to_s)
+        sig { params(target: Target, stage: Pathname).returns(Env) }
+        def for_build(target, stage:)
+          axes(target).merge(STAGE => stage.to_s, STAGE_ALIAS => stage.to_s)
         end
 
         # The env a `packager:` script runs with.
         #
-        # @param build [Build]
+        # @param target [Target]
         # @param stage [Pathname] the stage the builder wrote
         # @param archive [Pathname] the archive path without its extension
         # @return [Hash{String => String}]
-        sig { params(build: Build, stage: Pathname, archive: Pathname).returns(Env) }
-        def for_package(build, stage:, archive:)
-          for_build(build, stage:).merge(ARTIFACT => archive.to_s)
+        sig { params(target: Target, stage: Pathname, archive: Pathname).returns(Env) }
+        def for_package(target, stage:, archive:)
+          for_build(target, stage:).merge(ARTIFACT => archive.to_s)
+        end
+
+        # The env a target's `run:` command executes the build with: the
+        # axes and the stage. Without the stage's alias — the key is
+        # younger than the alias, so no `run:` was ever written for it.
+        #
+        # @param target [Target]
+        # @param stage [Pathname] the stage `dev build` left
+        # @return [Hash{String => String}]
+        sig { params(target: Target, stage: Pathname).returns(Env) }
+        def for_run(target, stage:)
+          axes(target).merge(STAGE => stage.to_s)
         end
 
         # The line a verb prints when a script still reads the alias: what
@@ -95,7 +108,7 @@ module Dev
         # @return [Hash{String => String}]
         sig { params(shipment: Shipment, channel: String, track: Track, scratch: Pathname).returns(Env) }
         def for_deploy(shipment, channel:, track:, scratch:)
-          axes(shipment.build).merge(
+          axes(shipment.target).merge(
             ARTIFACT => shipment.archive.to_s,
             CHANNEL => channel,
             TRACK => track.to_s,
@@ -134,13 +147,13 @@ module Dev
           end
         end
 
-        # @param build [Build]
+        # @param target [Target]
         # @return [Hash{String => String}] the declared axes only
-        sig { params(build: Build).returns(Env) }
-        def axes(build)
-          platform = build.platform
-          config = build.config
-          env = { TARGET => build.target.name }
+        sig { params(target: Target).returns(Env) }
+        def axes(target)
+          platform = target.platform
+          config = target.config
+          env = { TARGET => target.declaration.name }
           env[PLATFORM] = platform.to_s if platform
           env[CONFIG] = config.to_s if config
           env

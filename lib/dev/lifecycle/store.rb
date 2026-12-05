@@ -5,16 +5,16 @@ require "fileutils"
 require "pathname"
 require_relative "../data_root"
 require_relative "artifact"
-require_relative "build"
+require_relative "target"
 require_relative "channel"
 require_relative "manifest"
 require_relative "release_tag"
-require_relative "target"
+require_relative "target_declaration"
 
 module Dev
   module Lifecycle
     # The artifact store of one project: `<data root>/artifacts/<project>/
-    # <build>/{<archive>, build-id.json, stage/}`, one directory per
+    # <target>/{<archive>, build-id.json, stage/}`, one directory per
     # build, overwritten in place, the manifest authoritative. Under the
     # data root rather than the checkout, so one host serves several
     # checkouts of a project. Keyed by the project's dev.yml `name`.
@@ -57,9 +57,9 @@ module Dev
       attr_reader :root
 
       # @param project_name [String] dev.yml `name`
-      # @param targets [Array<Target>] the project's declared targets
+      # @param targets [Array<TargetDeclaration>] the project's declared targets
       # @param data_root [String] (tests use a tmpdir)
-      sig { params(project_name: String, targets: T::Array[Target], data_root: String).void }
+      sig { params(project_name: String, targets: T::Array[TargetDeclaration], data_root: String).void }
       def initialize(project_name:, targets:, data_root: Dev::DataRoot.path)
         @targets = targets
         @root = T.let(Pathname(data_root) / ARTIFACTS_DIR / project_name, Pathname)
@@ -67,11 +67,11 @@ module Dev
 
       # Where a build's artifact is — or would be.
       #
-      # @param build [Build]
+      # @param target [Target]
       # @return [Pathname]
-      sig { params(build: Build).returns(Pathname) }
-      def dir(build)
-        @root / build.name
+      sig { params(target: Target).returns(Pathname) }
+      def dir(target)
+        @root / target.name
       end
 
       # Where a build's stage goes: the directory the builder writes
@@ -79,21 +79,21 @@ module Dev
       # so one build's state is reclaimed as one. A store an earlier dev
       # wrote has it at `install/`, which nothing reads now.
       #
-      # @param build [Build]
+      # @param target [Target]
       # @return [Pathname]
-      sig { params(build: Build).returns(Pathname) }
-      def stage_dir(build)
-        dir(build) / STAGE_DIR
+      sig { params(target: Target).returns(Pathname) }
+      def stage_dir(target)
+        dir(target) / STAGE_DIR
       end
 
       # The archive's path without its extension — what the packager is
       # handed (`DEV_ARTIFACT`) and appends its format's extension to.
       #
-      # @param build [Build]
+      # @param target [Target]
       # @return [Pathname]
-      sig { params(build: Build).returns(Pathname) }
-      def archive_stem(build)
-        dir(build) / build.name
+      sig { params(target: Target).returns(Pathname) }
+      def archive_stem(target)
+        dir(target) / target.name
       end
 
       # A channel's scratch directory — handed to its publisher at deploy,
@@ -142,7 +142,7 @@ module Dev
       # @return [Array<Pathname>] sorted by name
       sig { returns(T::Array[Pathname]) }
       def orphans
-        declared = @targets.flat_map(&:builds).map(&:name)
+        declared = @targets.flat_map(&:targets).map(&:name)
         subdirectories(@root).reject do |directory|
           name = directory.basename.to_s
           name.start_with?(SCRATCH_PREFIX) || declared.include?(name)
@@ -167,19 +167,19 @@ module Dev
       # The stamped artifact of a build, or nil when none has been packaged
       # (or one was started and never stamped).
       #
-      # @param build [Build]
+      # @param target [Target]
       # @return [Artifact, nil]
       # @raise [MisnamedArtifactError]
       # @raise [Manifest::MalformedManifestError]
-      sig { params(build: Build).returns(T.nilable(Artifact)) }
-      def artifact(build)
-        directory = dir(build)
+      sig { params(target: Target).returns(T.nilable(Artifact)) }
+      def artifact(target)
+        directory = dir(target)
         return nil unless (directory / Manifest::Artifact::FILE_NAME).file?
 
         manifest = Manifest::Artifact.read(directory, targets: @targets)
-        unless manifest.build == build
+        unless manifest.target == target
           raise MisnamedArtifactError,
-            "#{directory} is named for #{build} but its #{Manifest::Artifact::FILE_NAME} says #{manifest.build}; " \
+            "#{directory} is named for #{target} but its #{Manifest::Artifact::FILE_NAME} says #{manifest.target}; " \
               "remove the directory and package again"
         end
 
@@ -194,7 +194,7 @@ module Dev
       # @raise [Manifest::MalformedManifestError]
       sig { returns(T::Array[Artifact]) }
       def artifacts
-        @targets.flat_map(&:builds).filter_map { |build| artifact(build) }
+        @targets.flat_map(&:targets).filter_map { |target| artifact(target) }
       end
 
       # Stamp a build's directory with its manifest — the last step of
@@ -205,7 +205,7 @@ module Dev
       # @return [Artifact] the stamped artifact
       sig { params(manifest: Manifest::Artifact).returns(Artifact) }
       def stamp(manifest)
-        directory = dir(manifest.build)
+        directory = dir(manifest.target)
         directory.mkpath
         manifest.write(directory)
         Artifact.new(dir: directory, manifest:)

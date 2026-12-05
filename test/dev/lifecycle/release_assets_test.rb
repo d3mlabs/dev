@@ -29,20 +29,20 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
 
   # An artifact in a store directory: the archive (and parts) written, the manifest stamped.
   def artifact(build_name, archive:, files: {})
-    build = build(build_name)
+    target = target(build_name)
     dir = @root / "store" / build_name
     dir.mkpath
     files.each { |name, content| (dir / name).write(content) }
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.6", now: NOON),
-      build:, state: Dev::Lifecycle::GitState.new(sha: "0123456789ab", dirty: false), packaged_at: NOON,
+      target:, state: Dev::Lifecycle::GitState.new(sha: "0123456789ab", dirty: false), packaged_at: NOON,
       builder: "script", builder_version: nil, build_id: Dev::Lifecycle::BuildId.new("1.2.0+0123456789ab"),
       archive:, archive_sha256: Digest::SHA256.file((dir / archive).to_s).hexdigest,
     )
     Dev::Lifecycle::Artifact.new(dir:, manifest:)
   end
 
-  test "a one-file archive is linked under <build>-<version>.<ext>, its entry carrying the store's digest and build id" do
+  test "a one-file archive is linked under <target>-<version>.<ext>, its entry carrying the store's digest and build id" do
     Given
     zipped = artifact("cellbound-3d-win64-release", archive: "cellbound-3d-win64-release.zip", files: { "cellbound-3d-win64-release.zip" => "zip bytes" })
 
@@ -60,7 +60,7 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     }
   end
 
-  test "an extension with dots keeps them: <build>.tar.zst → <build>-<version>.tar.zst" do
+  test "an extension with dots keeps them: <target>.tar.zst → <target>-<version>.tar.zst" do
     Given
     tarred = artifact("rspock", archive: "rspock.tar.zst", files: { "rspock.tar.zst" => "tar" })
 
@@ -98,7 +98,7 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     error.message.include?("'garbage'")
   end
 
-  test "an archive not named for its build is refused: the <build>.<ext> contract is what the release name is built on" do
+  test "an archive not named for its build is refused: the <target>.<ext> contract is what the release name is built on" do
     Given
     stray = artifact("rspock", archive: "gem.zip", files: { "gem.zip" => "x" })
 

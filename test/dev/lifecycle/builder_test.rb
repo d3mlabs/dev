@@ -21,8 +21,8 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
   class OwnerOnlyBuilder
     include Dev::Lifecycle::Builder
 
-    def fill(build, stage)
-      _ = build
+    def fill(target, stage)
+      _ = target
       (stage / "bin").mkpath
       (stage / "bin").chmod(0o755)
       (stage / "bin/tool").write("tool")
@@ -55,7 +55,7 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
     (stage / "stale.txt").write("from before")
 
     When
-    OwnerOnlyBuilder.new.build(build("rspock"), stage)
+    OwnerOnlyBuilder.new.build(target("rspock"), stage)
 
     Then "the previous file is gone and every entry this user wrote is group-writable, dirs setgid"
     !(stage / "stale.txt").exist?
@@ -80,7 +80,7 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
     user = Etc.getpwuid(Process.euid).name
 
     When
-    OwnerOnlyBuilder.new.build(build("rspock"), stage)
+    OwnerOnlyBuilder.new.build(target("rspock"), stage)
 
     Then "the builder never ran: the error names what blocks and the tree is as it was"
     error = raises Dev::Lifecycle::Builder::StageNotEmptiedError
@@ -104,7 +104,7 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
     (stage / "opaque").chmod(0o300)
 
     When
-    OwnerOnlyBuilder.new.build(build("rspock"), stage)
+    OwnerOnlyBuilder.new.build(target("rspock"), stage)
 
     Then "the unlisted file keeps the directory, and the message is the system's"
     error = raises Dev::Lifecycle::Builder::StageNotEmptiedError

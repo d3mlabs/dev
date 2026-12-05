@@ -26,7 +26,7 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
   def setup
     @root = Pathname(Dir.mktmpdir("release-facts-"))
     @gh = ReleaseForgeGh.new(root: @root)
-    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: (@root / "data").to_s)
+    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: (@root / "data").to_s)
   end
 
   def teardown
@@ -35,12 +35,12 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
   end
 
   def facts
-    Dev::Lifecycle::ReleaseFacts.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), targets: all_targets, store: @store, clock: -> { NOON })
+    Dev::Lifecycle::ReleaseFacts.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), targets: all_declarations, store: @store, clock: -> { NOON })
   end
 
   def entry(build_name, build_id: "1.2.0+0123456789ab")
     Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build(build_name), name: "#{build_name}-1.2.0.zip", sha256: "f" * 64, build_id: Dev::Lifecycle::BuildId.new(build_id),
+      target: target(build_name), name: "#{build_name}-1.2.0.zip", sha256: "f" * 64, build_id: Dev::Lifecycle::BuildId.new(build_id),
     )
   end
 
@@ -50,14 +50,14 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
 
   test "a build no unit has recorded has no fact: the release's assets are listed, nothing downloaded" do
     Expect
-    facts.read(TAG, build("cellbound-3d-win64-release")).nil?
+    facts.read(TAG, target("cellbound-3d-win64-release")).nil?
     forge_log == ["release view"]
   end
 
   test "record writes the build's fact in this host's .releases/<tag>/ and uploads it under its own name; read brings it back" do
     When
     recorded = facts.record(TAG, entry("cellbound-3d-win64-release"))
-    read = facts.read(TAG, build("cellbound-3d-win64-release"))
+    read = facts.read(TAG, target("cellbound-3d-win64-release"))
 
     Then "one asset per build, named for it; the file here is the file there"
     name = "cellbound-3d-win64-release-1.2.0.release.json"
@@ -79,8 +79,8 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
 
     Then
     @gh.attached("v1.2.0").keys.sort == ["cellbound-3d-server-linux64-release-1.2.0.release.json", "cellbound-3d-win64-release-1.2.0.release.json"]
-    facts.read(TAG, build("cellbound-3d-win64-release")).archive.build_id == Dev::Lifecycle::BuildId.new("1.2.0+abcdef012345")
-    facts.read(TAG, build("cellbound-3d-server-linux64-release")).archive.build_id == Dev::Lifecycle::BuildId.new("1.2.0+0123456789ab")
+    facts.read(TAG, target("cellbound-3d-win64-release")).archive.build_id == Dev::Lifecycle::BuildId.new("1.2.0+abcdef012345")
+    facts.read(TAG, target("cellbound-3d-server-linux64-release")).archive.build_id == Dev::Lifecycle::BuildId.new("1.2.0+0123456789ab")
   end
 
   test "release composes release.json from the entries in the order given, writes it here and uploads it" do
@@ -91,7 +91,7 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
     manifest.tag == "v1.2.0"
     manifest.sha == SHA
     manifest.archives.map(&:name) == ["cellbound-3d-win64-release-1.2.0.zip", "rspock-1.2.0.zip"]
-    Dev::Lifecycle::Manifest::Release.read(@store.release_dir(TAG), targets: all_targets) == manifest
+    Dev::Lifecycle::Manifest::Release.read(@store.release_dir(TAG), targets: all_declarations) == manifest
     JSON.parse(@gh.attached("v1.2.0").fetch("release.json")) == manifest.to_json_hash
     forge_log == ["release upload"]
   end
@@ -101,7 +101,7 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
     @gh.refuses(["release", "view", "v1.2.0", "--json", "assets"], with: "release not found")
 
     When
-    facts.read(TAG, build("rspock"))
+    facts.read(TAG, target("rspock"))
 
     Then
     raises(Dev::Lifecycle::GithubReleases::AssetMissingError)

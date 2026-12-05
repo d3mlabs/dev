@@ -57,8 +57,8 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     seed_tap
     @tap = Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs", url: "file://#{@origin}")
     @targets = [
-      Dev::Lifecycle::Target.new(name: "dev-core", desc: "The org-blank tool"),
-      Dev::Lifecycle::Target.new(name: "dev", desc: "The d3mlabs deployment"),
+      Dev::Lifecycle::TargetDeclaration.new(name: "dev-core", desc: "The org-blank tool"),
+      Dev::Lifecycle::TargetDeclaration.new(name: "dev", desc: "The d3mlabs deployment"),
     ]
   end
 
@@ -97,19 +97,19 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "brew", desc: "The tap", accepts: @targets.map { |target| Dev::Lifecycle::BuildPattern.new(target:) },
+      name: "brew", desc: "The tap", accepts: @targets.map { |target| Dev::Lifecycle::TargetPattern.new(declaration: target) },
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "brew"),
     )
   end
 
   def release_shipment(build_name, bytes: "zip of #{build_name}")
-    build = Dev::Lifecycle::Build.parse(build_name, @targets)
+    target = Dev::Lifecycle::Target.parse(build_name, @targets)
     name = "#{build_name}-0.8.0.zip"
     archive = @workspace / "store" / ".releases" / "v0.8.0" / name
     archive.dirname.mkpath
     archive.write(bytes)
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"),
+      target:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"),
     )
     Dev::Lifecycle::Shipment.of_release(entry, archive:, tag: TAG, sha: RELEASE_SHA)
   end
@@ -120,7 +120,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     (dir / "#{build_name}.zip").write("zip")
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.13", now: Time.utc(2026, 11, 8, 12, 0, 0)),
-      build: Dev::Lifecycle::Build.parse(build_name, @targets),
+      target: Dev::Lifecycle::Target.parse(build_name, @targets),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: Time.utc(2026, 11, 8, 12, 0, 0),
       builder: "script", builder_version: nil,
@@ -220,7 +220,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "the clone is made in the scratch when absent, under brew's own layout, before any formula is read" do
     Given "no clone yet, and a build the tap has no formula for — so the run ends right after the clone"
-    @targets << Dev::Lifecycle::Target.new(name: "dev-extra", desc: "No formula")
+    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No formula")
 
     When
     publisher(forge(lookups: 0)).publish([release_shipment("dev-extra")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
@@ -265,7 +265,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
   test "a build whose formula the tap does not carry is refused before anything is committed" do
     Given "a third target the tap has no formula for"
     prepare_clone
-    @targets << Dev::Lifecycle::Target.new(name: "dev-extra", desc: "No formula")
+    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No formula")
     gh = forge(lookups: 2).answers(["release", "view", "v0.8.0"], with: [{ "name" => "dev-extra-0.8.0.zip", "url" => "#{DOWNLOADS}/dev-extra-0.8.0.zip" }])
 
     When

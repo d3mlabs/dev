@@ -342,10 +342,10 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
     Given "a builtin declaring a required, an optional and a repeated positional, and a flag"
     printer = Dev::Cli::UsagePrinter.new
     command = FakeBuiltin.new(
-      desc: "Ship a build", category: Dev::Cli::Command::Category::Workflow,
+      desc: "Ship a target", category: Dev::Cli::Command::Category::Workflow,
       positionals: [
         Dev::Cli::Positional.new("channel", desc: "where it ships"),
-        Dev::Cli::Positional.new("build", desc: "which build (default: every accepted one)", optional: true),
+        Dev::Cli::Positional.new("target", desc: "which target (omitted: every accepted one)", optional: true),
         Dev::Cli::Positional.new("declaration", desc: "a declaration to float", optional: true, repeated: true),
       ],
       flags: [Dev::Cli::Flag.new("--dry-run", desc: "select and report, ship nothing")],
@@ -357,13 +357,13 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
 
     Then "the usage line carries the marked placeholders; the block labels by the bare placeholder, aligned, then the flags follow"
     out.string == <<~USAGE
-      Usage: dev ship <channel> [<build>] [<declaration>…]
+      Usage: dev ship <channel> [<target>] [<declaration>…]
 
-      Ship a build
+      Ship a target
 
       Arguments:
         <channel>      where it ships
-        <build>        which build (default: every accepted one)
+        <target>       which target (omitted: every accepted one)
         <declaration>  a declaration to float
 
       Flags:
@@ -510,13 +510,13 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
   # --- a lifecycle verb's listing (dev#414) -----------------------------
 
   test "a verb's own usage lists its subjects after its flags, in its order, labels fitted, each with its environment" do
-    Given "a host provisioned from neither image, and a verb listing four builds"
+    Given "a host provisioned from neither image, and a verb listing four targets"
     linux = image("cellbound-3d-linux")
     verb = FakeVerb.new(
       desc: "Build a target",
       flags: [Dev::Cli::Flag.new("--target", takes_value: true, desc: "the target")],
       listing: Dev::Cli::LifecycleCommand::Listing.new(
-        heading: "Builds",
+        heading: "Targets",
         subjects: [
           Dev::Cli::LifecycleCommand::Subject.new(name: "cellbound-3d-win64-dev", desc: "Client", placement: Dev::Cli::Placement::Image.new(image: linux)),
           Dev::Cli::LifecycleCommand::Subject.new(name: "cellbound-3d-editor-macos", desc: "Editor", placement: Dev::Cli::Placement::Host.new),
@@ -541,7 +541,7 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
       Flags:
         --target <value>  the target
 
-      Builds:
+      Targets:
         cellbound-3d-win64-dev      Client   cellbound-3d-linux (remote)
         cellbound-3d-editor-macos   Editor   host
         cellbound-3d-editor-linux64 Editor   host (linux64 only)

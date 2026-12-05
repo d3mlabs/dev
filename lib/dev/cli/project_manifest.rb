@@ -27,7 +27,7 @@ module Dev
       # What the project can build (`targets:`), in declaration
       # order — the first is what bare `build` means. Empty when the project
       # declares none, and then no lifecycle verb exists for it.
-      const :targets, T::Hash[String, Lifecycle::Target], default: {}
+      const :targets, T::Hash[String, Lifecycle::TargetDeclaration], default: {}
       # Where the project ships artifacts (`commands: deploy:`'s children),
       # in declaration order — lifted out of `commands` once
       # targets exist, since `deploy` is derived from them. Empty when the
@@ -37,7 +37,7 @@ module Dev
       # out of `commands` once targets exist, since `release` is derived
       # from them. Nil when the project declares none, and then `release`
       # does not exist for it.
-      const :release, T.nilable(Lifecycle::ReleaseBuilds), default: nil
+      const :release, T.nilable(Lifecycle::ReleaseTargets), default: nil
       # Why `targets:` — and with it the channels and the release — could
       # not be read by this dev, when it could not: the three above are then
       # empty, and the lifecycle verbs the declaration implies refuse with

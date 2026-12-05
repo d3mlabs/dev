@@ -20,7 +20,7 @@ class Dev::Lifecycle::AsIsPackagerTest < Minitest::Test
     (stage / file).write("bytes")
 
     When
-    packed = Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    packed = Dev::Lifecycle::AsIsPackager.new.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/#{adopted}")
@@ -45,12 +45,12 @@ class Dev::Lifecycle::AsIsPackagerTest < Minitest::Test
     stage = root / "stage"
     stage.mkpath
     (stage / "rspock-1.0.0.gem").write("released")
-    packed = Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    packed = Dev::Lifecycle::AsIsPackager.new.package(target("rspock"), stage, root / "store/rspock")
     (root / "rspock-1.0.0.gem").make_link(packed.archive)
     (stage / "rspock-1.0.0.gem").write("the next build")
 
     When
-    Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    Dev::Lifecycle::AsIsPackager.new.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     packed.archive.read == "the next build"
@@ -67,7 +67,7 @@ class Dev::Lifecycle::AsIsPackagerTest < Minitest::Test
     (stage / "sub").mkpath if present
 
     When
-    Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    Dev::Lifecycle::AsIsPackager.new.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::AsIsPackager::NoStageFileError)
@@ -91,7 +91,7 @@ class Dev::Lifecycle::AsIsPackagerTest < Minitest::Test
     (stage / "b.zip").write("b")
 
     When
-    Dev::Lifecycle::AsIsPackager.new.package(build("rspock"), stage, root / "store/rspock")
+    Dev::Lifecycle::AsIsPackager.new.package(target("rspock"), stage, root / "store/rspock")
 
     Then
     error = raises(Dev::Lifecycle::AsIsPackager::AmbiguousStageError)

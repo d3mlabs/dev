@@ -5,11 +5,11 @@ require "json"
 require "pathname"
 require "time"
 require "dev/version"
-require_relative "build"
+require_relative "target"
 require_relative "build_id"
 require_relative "git_state"
 require_relative "release_tag"
-require_relative "target"
+require_relative "target_declaration"
 require_relative "../value_equality"
 
 module Dev
@@ -166,9 +166,9 @@ module Dev
         sig(:final) { override.returns(Stamp) }
         attr_reader :stamp
 
-        # @return [Build] the build this artifact is of
-        sig(:final) { returns(Build) }
-        attr_reader :build
+        # @return [Target] the build this artifact is of
+        sig(:final) { returns(Target) }
+        attr_reader :target
 
         # @return [GitState] the tree the artifact was packaged from
         sig(:final) { returns(GitState) }
@@ -202,7 +202,7 @@ module Dev
         sig(:final) do
           params(
             stamp: Stamp,
-            build: Build,
+            target: Target,
             state: GitState,
             packaged_at: Time,
             builder: String,
@@ -212,9 +212,9 @@ module Dev
             archive_sha256: String,
           ).void
         end
-        def initialize(stamp:, build:, state:, packaged_at:, builder:, builder_version:, build_id:, archive:, archive_sha256:)
+        def initialize(stamp:, target:, state:, packaged_at:, builder:, builder_version:, build_id:, archive:, archive_sha256:)
           @stamp = stamp
-          @build = build
+          @target = target
           @state = state
           @packaged_at = T.let(packaged_at.utc, Time)
           @builder = builder
@@ -231,25 +231,25 @@ module Dev
           # The manifest in an artifact's directory.
           #
           # @param dir [Pathname] the artifact's directory
-          # @param targets [Array<Target>] the project's declared targets
+          # @param targets [Array<TargetDeclaration>] the project's declared targets
           # @return [Artifact]
           # @raise [MissingManifestError]
           # @raise [MalformedManifestError]
-          sig(:final) { params(dir: Pathname, targets: T::Array[Target]).returns(Artifact) }
+          sig(:final) { params(dir: Pathname, targets: T::Array[TargetDeclaration]).returns(Artifact) }
           def read(dir, targets:)
             Manifest.read_file(dir / FILE_NAME) { |hash| from_json_hash(hash, targets:) }
           end
 
           # @param hash [Hash] the parsed document
-          # @param targets [Array<Target>]
+          # @param targets [Array<TargetDeclaration>]
           # @return [Artifact]
           # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
           #   (Manifest.read_file maps them)
-          sig(:final) { params(hash: JsonHash, targets: T::Array[Target]).returns(Artifact) }
+          sig(:final) { params(hash: JsonHash, targets: T::Array[TargetDeclaration]).returns(Artifact) }
           def from_json_hash(hash, targets:)
             new(
               stamp: Stamp.from_json_hash(hash.fetch("stamp")),
-              build: Build.parse(hash.fetch("build").to_s, targets),
+              target: Target.parse(hash.fetch("build").to_s, targets),
               state: GitState.new(sha: hash.fetch("sha")&.to_s, dirty: hash.fetch("dirty") == true),
               packaged_at: Time.iso8601(hash.fetch("packaged_at").to_s),
               builder: hash.fetch("builder").to_s,
@@ -289,7 +289,7 @@ module Dev
         def to_json_hash
           {
             "stamp" => @stamp.to_json_hash,
-            "build" => @build.name,
+            "build" => @target.name,
             "sha" => @state.sha,
             "dirty" => @state.dirty,
             "packaged_at" => @packaged_at.strftime(INSTANT_FORMAT),
@@ -321,11 +321,11 @@ module Dev
         FILE_NAME = "release.json"
 
         # One archive of the release: which build, the asset's name
-        # (`<build>-<version>.<ext>`), its digest and provenance.
+        # (`<target>-<version>.<ext>`), its digest and provenance.
         class Archive < T::Struct
           extend T::Sig
 
-          const :build, Build
+          const :target, Target
           const :name, String
           const :sha256, String
           const :build_id, BuildId
@@ -334,13 +334,13 @@ module Dev
             extend T::Sig
 
             # @param hash [Hash] one entry of `archives`
-            # @param targets [Array<Target>]
+            # @param targets [Array<TargetDeclaration>]
             # @return [Archive]
             # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
-            sig { params(hash: JsonHash, targets: T::Array[Target]).returns(Archive) }
+            sig { params(hash: JsonHash, targets: T::Array[TargetDeclaration]).returns(Archive) }
             def from_json_hash(hash, targets:)
               new(
-                build: Build.parse(hash.fetch("build").to_s, targets),
+                target: Target.parse(hash.fetch("build").to_s, targets),
                 name: hash.fetch("name").to_s,
                 sha256: hash.fetch("sha256").to_s,
                 build_id: BuildId.new(hash.fetch("build_id").to_s),
@@ -351,7 +351,7 @@ module Dev
           # @return [Hash] the JSON shape
           sig { returns(JsonHash) }
           def to_json_hash
-            { "build" => build.name, "name" => name, "sha256" => sha256, "build_id" => build_id.to_s }
+            { "build" => target.name, "name" => name, "sha256" => sha256, "build_id" => build_id.to_s }
           end
         end
 
@@ -385,21 +385,21 @@ module Dev
           # The manifest in a release's directory.
           #
           # @param dir [Pathname] where the release's assets were gathered
-          # @param targets [Array<Target>] the project's declared targets
+          # @param targets [Array<TargetDeclaration>] the project's declared targets
           # @return [Release]
           # @raise [MissingManifestError]
           # @raise [MalformedManifestError]
-          sig(:final) { params(dir: Pathname, targets: T::Array[Target]).returns(Release) }
+          sig(:final) { params(dir: Pathname, targets: T::Array[TargetDeclaration]).returns(Release) }
           def read(dir, targets:)
             Manifest.read_file(dir / FILE_NAME) { |hash| from_json_hash(hash, targets:) }
           end
 
           # @param hash [Hash] the parsed document
-          # @param targets [Array<Target>]
+          # @param targets [Array<TargetDeclaration>]
           # @return [Release]
           # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
           #   (Manifest.read_file maps them)
-          sig(:final) { params(hash: JsonHash, targets: T::Array[Target]).returns(Release) }
+          sig(:final) { params(hash: JsonHash, targets: T::Array[TargetDeclaration]).returns(Release) }
           def from_json_hash(hash, targets:)
             archives = hash.fetch("archives")
             raise TypeError, "archives: expected a list" unless archives.is_a?(Array)
@@ -429,11 +429,11 @@ module Dev
         # none — what `deploy --release` selects by, as it reads the store
         # by Store#artifact.
         #
-        # @param build [Build]
+        # @param target [Target]
         # @return [Archive, nil]
-        sig(:final) { params(build: Build).returns(T.nilable(Archive)) }
-        def archive(build)
-          @archives.find { |entry| entry.build == build }
+        sig(:final) { params(target: Target).returns(T.nilable(Archive)) }
+        def archive(target)
+          @archives.find { |entry| entry.target == target }
         end
 
         sig(:final) { override.returns(JsonHash) }
@@ -448,9 +448,9 @@ module Dev
         end
       end
 
-      # `<build>-<version>.release.json`: one build's entry of `release.json`,
+      # `<target>-<version>.release.json`: one build's entry of `release.json`,
       # written by the host that released that build (`dev release
-      # <version> <build>`) beside the assets it uploaded. One file per
+      # <version> <target>`) beside the assets it uploaded. One file per
       # build, so hosts releasing in parallel never write the same one;
       # the cut composes `release.json` from them before publishing, and a
       # unit run again reads its own back to see its work is done. Always
@@ -488,32 +488,32 @@ module Dev
 
           # The fact's file name for a build of a release.
           #
-          # @param build [Build]
+          # @param target [Target]
           # @param tag [ReleaseTag]
-          # @return [String] `<build>-<version>.release.json`
-          sig(:final) { params(build: Build, tag: ReleaseTag).returns(String) }
-          def file_name_for(build, tag)
-            "#{build.name}-#{tag.version}.#{EXTENSION}"
+          # @return [String] `<target>-<version>.release.json`
+          sig(:final) { params(target: Target, tag: ReleaseTag).returns(String) }
+          def file_name_for(target, tag)
+            "#{target.name}-#{tag.version}.#{EXTENSION}"
           end
 
           # The fact at a path.
           #
           # @param path [Pathname] the file
-          # @param targets [Array<Target>] the project's declared targets
+          # @param targets [Array<TargetDeclaration>] the project's declared targets
           # @return [ReleaseFact]
           # @raise [MissingManifestError]
           # @raise [MalformedManifestError]
-          sig(:final) { params(path: Pathname, targets: T::Array[Target]).returns(ReleaseFact) }
+          sig(:final) { params(path: Pathname, targets: T::Array[TargetDeclaration]).returns(ReleaseFact) }
           def read(path, targets:)
             Manifest.read_file(path) { |hash| from_json_hash(hash, targets:) }
           end
 
           # @param hash [Hash] the parsed document
-          # @param targets [Array<Target>]
+          # @param targets [Array<TargetDeclaration>]
           # @return [ReleaseFact]
           # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
           #   (Manifest.read_file maps them)
-          sig(:final) { params(hash: JsonHash, targets: T::Array[Target]).returns(ReleaseFact) }
+          sig(:final) { params(hash: JsonHash, targets: T::Array[TargetDeclaration]).returns(ReleaseFact) }
           def from_json_hash(hash, targets:)
             archive = hash.fetch("archive")
             raise TypeError, "archive: expected an object" unless archive.is_a?(Hash)
@@ -528,7 +528,7 @@ module Dev
 
         sig(:final) { override.returns(String) }
         def file_name
-          ReleaseFact.file_name_for(@archive.build, ReleaseTag.new(@tag.delete_prefix(ReleaseTag::PREFIX)))
+          ReleaseFact.file_name_for(@archive.target, ReleaseTag.new(@tag.delete_prefix(ReleaseTag::PREFIX)))
         end
 
         # The tag is immutable: a fact is never stale.

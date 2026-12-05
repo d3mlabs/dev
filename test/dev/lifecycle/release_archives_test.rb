@@ -27,11 +27,11 @@ class Dev::Lifecycle::ReleaseArchivesTest < Minitest::Test
   end
 
   def store
-    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: @root.to_s)
+    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: @root.to_s)
   end
 
   def archives
-    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store:, targets: all_targets)
+    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store:, targets: all_declarations)
   end
 
   def release_dir
@@ -79,7 +79,7 @@ class Dev::Lifecycle::ReleaseArchivesTest < Minitest::Test
   test "fetch downloads the selected archives, verifies each against release.json, and hands back shipments with the release as provenance" do
     Given "a release of three builds, two selected"
     served = release_on(@gh, { "cellbound-3d-win64-release" => "win bytes", "cellbound-3d-linux64-release" => "linux bytes", "rspock" => "gem bytes" })
-    entries = [served.archive(build("cellbound-3d-win64-release")), served.archive(build("rspock"))]
+    entries = [served.archive(target("cellbound-3d-win64-release")), served.archive(target("rspock"))]
 
     When
     shipments = archives.fetch(entries, release: served, tag: TAG)
@@ -128,7 +128,7 @@ class Dev::Lifecycle::ReleaseArchivesTest < Minitest::Test
     parts = { "cellbound-3d-linux64-release-1.2.0.tar.zst.aa" => "part a", "cellbound-3d-linux64-release-1.2.0.tar.zst.ab" => "part b" }
     manifest_bytes = parts.map { |name, bytes| "#{Digest::SHA256.hexdigest(bytes)}  #{name}\n" }.join
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.MANIFEST",
+      target: target("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.MANIFEST",
       sha256: Digest::SHA256.hexdigest(manifest_bytes), build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
     )
     served = Dev::Lifecycle::Manifest::Release.new(stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: RELEASE_NOON), tag: "v1.2.0", sha: RELEASE_SHA, archives: [entry])
@@ -148,7 +148,7 @@ class Dev::Lifecycle::ReleaseArchivesTest < Minitest::Test
     Given
     manifest_bytes = "#{Digest::SHA256.hexdigest("the part the cut digested")}  cellbound-3d-linux64-release-1.2.0.tar.zst.aa\n"
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.MANIFEST",
+      target: target("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.MANIFEST",
       sha256: Digest::SHA256.hexdigest(manifest_bytes), build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
     )
     served = Dev::Lifecycle::Manifest::Release.new(stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: RELEASE_NOON), tag: "v1.2.0", sha: RELEASE_SHA, archives: [entry])
@@ -167,7 +167,7 @@ class Dev::Lifecycle::ReleaseArchivesTest < Minitest::Test
     Given
     served = release_on(@gh, { "rspock" => "gem bytes" })
     entry = served.archives.first
-    missing = Dev::Lifecycle::Manifest::Release::Archive.new(build: entry.build, name: "rspock-1.2.0.gem", sha256: entry.sha256, build_id: entry.build_id)
+    missing = Dev::Lifecycle::Manifest::Release::Archive.new(target: entry.target, name: "rspock-1.2.0.gem", sha256: entry.sha256, build_id: entry.build_id)
 
     When
     archives.fetch([missing], release: served, tag: TAG)

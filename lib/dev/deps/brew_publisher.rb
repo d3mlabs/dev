@@ -21,7 +21,7 @@ module Dev
     # The write side of the brew integration: the `deploy brew` channel a
     # project gets by pinning a formula from a tap. One target, one
     # formula, named alike: for each shipment, the formula
-    # `Formula/<build>.rb` of the tap gets `url` = that build's release
+    # `Formula/<target>.rb` of the tap gets `url` = that build's release
     # asset and `sha256` = the digest `release.json` records, and the
     # rewritten formulas are committed and pushed together.
     #

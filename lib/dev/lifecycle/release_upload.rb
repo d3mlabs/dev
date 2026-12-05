@@ -13,7 +13,7 @@ require_relative "store"
 
 module Dev
   module Lifecycle
-    # The forge half of `dev release <version> <build>`: one artifact onto
+    # The forge half of `dev release <version> <target>`: one artifact onto
     # the GitHub release of its tag, from the host that packaged it. The
     # assets are gathered in this host's store, `.releases/<tag>/`, as
     # hard links to the slot's files under their release names
@@ -126,7 +126,7 @@ module Dev
       # @return [Manifest::Release::Archive, nil]
       sig { params(tag: ReleaseTag, artifact: Artifact).returns(T.nilable(Manifest::Release::Archive)) }
       def already_on(tag, artifact)
-        fact = @facts.read(tag, artifact.build)
+        fact = @facts.read(tag, artifact.target)
         return nil if fact.nil? || fact.archive.build_id != artifact.manifest.build_id
         return nil unless @releases.asset_names(tag).include?(fact.archive.name)
 

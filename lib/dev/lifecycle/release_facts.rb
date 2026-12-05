@@ -4,18 +4,18 @@
 require "pathname"
 require "time"
 require "tmpdir"
-require_relative "build"
+require_relative "target"
 require_relative "github_releases"
 require_relative "manifest"
 require_relative "release_tag"
 require_relative "store"
-require_relative "target"
+require_relative "target_declaration"
 
 module Dev
   module Lifecycle
     # What a release's hosts tell its cut, through the forge: one fact per
-    # build (`<build>-<version>.release.json`, Manifest::ReleaseFact),
-    # written by `dev release <version> <build>` on whichever host ran it,
+    # build (`<target>-<version>.release.json`, Manifest::ReleaseFact),
+    # written by `dev release <version> <target>` on whichever host ran it,
     # after that build's assets are on — so a fact on the release means
     # its assets are. Facts are never merged on the hosts: each build's is
     # its own file, so two hosts finishing together write two files, and
@@ -30,10 +30,10 @@ module Dev
       extend T::Sig
 
       # @param releases [GithubReleases] the release archive on the forge
-      # @param targets [Array<Target>] the project's declared targets, the manifests' grammar
+      # @param targets [Array<TargetDeclaration>] the project's declared targets, the manifests' grammar
       # @param store [Store] this host's store, whose `.releases/<tag>/` the files are written in
       # @param clock [Proc] the stamps' instant (injectable for tests)
-      sig { params(releases: GithubReleases, targets: T::Array[Target], store: Store, clock: T.proc.returns(Time)).void }
+      sig { params(releases: GithubReleases, targets: T::Array[TargetDeclaration], store: Store, clock: T.proc.returns(Time)).void }
       def initialize(releases:, targets:, store:, clock: -> { Time.now })
         @releases = releases
         @targets = targets
@@ -44,14 +44,14 @@ module Dev
       # One build's fact as the forge holds it now.
       #
       # @param tag [ReleaseTag]
-      # @param build [Build]
+      # @param target [Target]
       # @return [Manifest::ReleaseFact, nil] nil when no unit has recorded this build yet
       # @raise [GithubReleases::AssetMissingError] a tag with no release
       # @raise [GithubReleases::Error] a refused read
       # @raise [Manifest::MalformedManifestError]
-      sig { params(tag: ReleaseTag, build: Build).returns(T.nilable(Manifest::ReleaseFact)) }
-      def read(tag, build)
-        name = Manifest::ReleaseFact.file_name_for(build, tag)
+      sig { params(tag: ReleaseTag, target: Target).returns(T.nilable(Manifest::ReleaseFact)) }
+      def read(tag, target)
+        name = Manifest::ReleaseFact.file_name_for(target, tag)
         return nil unless @releases.asset_names(tag).include?(name)
 
         Dir.mktmpdir("dev-release-fact-") do |tmp|

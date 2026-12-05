@@ -70,15 +70,15 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
   end
 
   def targets
-    [client_target, gem_target]
+    [client_declaration, gem_declaration]
   end
 
   def store
     Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets:, data_root: (@root / "data").to_s)
   end
 
-  def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+  def target(name)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   # Script the forge to accept deployments and their statuses, as ids 41, 42, …
@@ -94,11 +94,11 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
   def channels
     {
       "steam" => Dev::Lifecycle::Channel.new(
-        name: "steam", desc: "Steam depots", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d-release", targets)],
+        name: "steam", desc: "Steam depots", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", targets)],
         publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"),
       ),
       "rubygems" => Dev::Lifecycle::Channel.new(
-        name: "rubygems", desc: "gem push", accepts: [Dev::Lifecycle::BuildPattern.parse("rspock", targets)],
+        name: "rubygems", desc: "gem push", accepts: [Dev::Lifecycle::TargetPattern.parse("rspock", targets)],
         publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "sh ./stage.sh"),
       ),
     }
@@ -114,7 +114,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: @project, publishers: { "steam" => @steam })
     verbs = channels.to_h do |name, channel|
       verb = Dev::Cli::Builtins::DeployCommand.new(
-        channel:, selector: Dev::Cli::DeploySelector.new(channel:, targets:, store:, release_archives:),
+        channel:, selector: Dev::Cli::DeploySelector.new(channel:, store:, release_archives:),
         ports:, store:, resolver:, placement: Dev::Cli::Placement::Host.new, deployments:, err: StringIO.new,
       )
       [name, verb]
@@ -194,7 +194,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
 
     Then
     error = raises Dev::Cli::DeploySelector::NotInReleaseError
-    error.message.start_with?("v1.2.0 carries no archive of 'rspock'")
+    error.message.start_with?("v1.2.0 carries no archive of rspock")
     @steam.calls.size == 1
     shipped == []
     @out.string.lines.last == "deploy rubygems --release 1.2.0\n"

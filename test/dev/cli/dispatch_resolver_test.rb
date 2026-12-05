@@ -208,7 +208,7 @@ class Dev::Cli::DispatchResolverTest < Minitest::Test
     transport = dispatch.transport
 
     When "the transport is asked whether it can leave"
-    transport.assert_ready!
+    transport.assert_ready!(Dev::Lifecycle::VerbInvocation.new(words: ["build", "x"]))
 
     Then "it is the runner's, and it is what refuses"
     transport.is_a?(Dev::Cli::Transport::ActionsRunner)

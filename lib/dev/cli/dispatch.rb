@@ -196,7 +196,7 @@ module Dev
         end
         def dispatch(invocation, &blk)
           _ = blk
-          @transport.assert_ready!
+          @transport.assert_ready!(invocation)
           @transport.with_workspace(@root) do |workspace|
             @ui.print_remote_crossing(destination: @transport.destination, workspace: workspace.description)
             @transport.run(invocation, workspace:)

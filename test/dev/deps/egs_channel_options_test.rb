@@ -17,13 +17,13 @@ class Dev::Deps::EgsChannelOptionsTest < Minitest::Test
 
   def channel(options)
     Dev::Lifecycle::Channel.new(
-      name: "egs", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)],
+      name: "egs", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "egs"), options:,
     )
   end
 
   def pattern(name)
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
   end
 
   test "parse reads the organization, the product, an artifact per pattern and the labels, defaulting testing to Testing and live to Live" do
@@ -57,7 +57,7 @@ class Dev::Deps::EgsChannelOptionsTest < Minitest::Test
     options = Dev::Deps::EgsChannelOptions.parse(channel(BASE.merge("artifacts" => { "cellbound-3d-win64" => WIN64 })))
 
     Expect
-    options.artifact_for(build("cellbound-3d-win64-release")) == ARTIFACT.new(id: "a-win", launch: "Cellbound3D.exe")
+    options.artifact_for(target("cellbound-3d-win64-release")) == ARTIFACT.new(id: "a-win", launch: "Cellbound3D.exe")
   end
 
   test "artifact_for refuses a build no artifact takes" do
@@ -65,7 +65,7 @@ class Dev::Deps::EgsChannelOptionsTest < Minitest::Test
     options = Dev::Deps::EgsChannelOptions.parse(channel(BASE.merge("artifacts" => { "cellbound-3d-win64" => WIN64 })))
 
     When
-    options.artifact_for(build("cellbound-3d-linux64-dev"))
+    options.artifact_for(target("cellbound-3d-linux64-dev"))
 
     Then
     error = raises Dev::Deps::EgsChannelOptions::NoArtifactError
@@ -77,7 +77,7 @@ class Dev::Deps::EgsChannelOptionsTest < Minitest::Test
     options = Dev::Deps::EgsChannelOptions.parse(channel(BASE.merge("artifacts" => { "cellbound-3d" => WIN64, "cellbound-3d-win64" => WIN64 })))
 
     When
-    options.artifact_for(build("cellbound-3d-win64-release"))
+    options.artifact_for(target("cellbound-3d-win64-release"))
 
     Then
     error = raises Dev::Deps::EgsChannelOptions::AmbiguousArtifactError
@@ -131,7 +131,7 @@ class Dev::Deps::EgsChannelOptionsTest < Minitest::Test
 
     Where
     options                                                                             | error
-    { "artifacts" => { "rspock" => WIN64 } }                                            | Dev::Lifecycle::BuildPattern::UnknownTargetError
+    { "artifacts" => { "rspock" => WIN64 } }                                            | Dev::Lifecycle::TargetPattern::UnknownTargetError
     { "artifacts" => { "cellbound-3d-win64" => WIN64 }, "labels" => { "qa" => "QA" } }  | Dev::Lifecycle::UnknownTrackError
   end
 end

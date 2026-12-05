@@ -10,26 +10,30 @@ require_relative "builder"
 require_relative "builder_spec"
 require_relative "channel"
 require_relative "checkout_builder"
+require_relative "launcher"
+require_relative "launcher_spec"
 require_relative "none_packager"
 require_relative "packager"
 require_relative "packager_spec"
 require_relative "publisher"
 require_relative "publisher_spec"
 require_relative "script_builder"
+require_relative "script_launcher"
 require_relative "script_packager"
 require_relative "script_publisher"
 require_relative "shell"
-require_relative "target"
+require_relative "target_declaration"
 require_relative "vendored_packager"
 
 module Dev
   module Lifecycle
     # Turns a target's and a channel's declarations into their ports for
     # this checkout: a `builder:` script becomes a ScriptBuilder and no
-    # `builder:` the CheckoutBuilder, a `packager:` script a ScriptPackager, a channel's
-    # `run:` a ScriptPublisher, a channel naming an integration the
-    # publisher the lock contributed under that name. The one place the
-    # sealed specs are matched.
+    # `builder:` the CheckoutBuilder, a target's `run:` a ScriptLauncher, a
+    # `packager:` script a ScriptPackager, a channel's `run:` a
+    # ScriptPublisher, a channel naming an integration the publisher the
+    # lock contributed under that name. The one place the sealed specs are
+    # matched.
     #
     # The project root, the shell, the project's toolchain seam, the lock's
     # publishers and the checkout builder are fixed for a checkout and so
@@ -42,6 +46,12 @@ module Dev
       # lock before the tree exists (ChannelBinder), so reaching this is a
       # dev wiring bug, not a dev.yml error.
       class UnknownPublisherError < StandardError; end
+
+      # A launcher was asked of a target declaring no `run:`. The verb
+      # refuses such a target by name before anything is placed
+      # (TargetDeclaration#runnable?), so reaching this is a dev wiring bug, not a
+      # dev.yml error.
+      class NoLauncherDeclaredError < StandardError; end
 
       # @param project_root [Pathname] where the script forms run
       # @param shell [Shell] the process boundary the script forms and the archive share
@@ -69,11 +79,11 @@ module Dev
       # The target's builder: its `builder:` script, or the identity builder —
       # the checkout's tracked files — when it declares none.
       #
-      # @param target [Target]
+      # @param declaration [TargetDeclaration]
       # @return [Builder]
-      sig { params(target: Target).returns(Builder) }
-      def builder_for(target)
-        spec = target.builder
+      sig { params(declaration: TargetDeclaration).returns(Builder) }
+      def builder_for(declaration)
+        spec = declaration.builder
         case spec
         when nil then @checkout_builder
         when BuilderSpec::Script then ScriptBuilder.new(command: spec.command, project_root: @project_root, shell: @shell)
@@ -85,15 +95,36 @@ module Dev
         end
       end
 
+      # The target's launcher: its `run:` command. No identity form — a
+      # target declaring none is not runnable, and the verb says so first.
+      #
+      # @param declaration [TargetDeclaration]
+      # @return [Launcher]
+      # @raise [NoLauncherDeclaredError]
+      sig { params(declaration: TargetDeclaration).returns(Launcher) }
+      def launcher_for(declaration)
+        spec = declaration.launcher
+        case spec
+        when nil
+          raise NoLauncherDeclaredError, "target '#{declaration}' declares no `run:`; the verb checks TargetDeclaration#runnable? before asking"
+        when LauncherSpec::Script then ScriptLauncher.new(command: spec.command, project_root: @project_root, shell: @shell)
+        else
+          # simplecov:disable — the sealed spec has no other variant yet;
+          # T.absurd keeps the static proof.
+          T.absurd(spec)
+          # simplecov:enable
+        end
+      end
+
       # The target's packager — a NonePackager for `packager: none`, which
-      # a caller checks with Target#packageable? before reaching for it; an
+      # a caller checks with TargetDeclaration#packageable? before reaching for it; an
       # archive with `vendor: true` is the Archive behind a VendoredPackager.
       #
-      # @param target [Target]
+      # @param declaration [TargetDeclaration]
       # @return [Packager]
-      sig { params(target: Target).returns(Packager) }
-      def packager_for(target)
-        spec = target.packager
+      sig { params(declaration: TargetDeclaration).returns(Packager) }
+      def packager_for(declaration)
+        spec = declaration.packager
         case spec
         when PackagerSpec::Script then ScriptPackager.new(command: spec.command, project_root: @project_root, shell: @shell)
         when PackagerSpec::Archive then archive_packager(spec)

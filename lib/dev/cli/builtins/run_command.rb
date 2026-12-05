@@ -1,0 +1,288 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "pathname"
+require "stringio"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
+require "dev/cli/command"
+require "dev/cli/dispatch"
+require "dev/cli/dispatch_resolver"
+require "dev/cli/flag_vocabulary"
+require "dev/lifecycle"
+
+module Dev
+  module Cli
+    module Builtins
+      # `dev run [<target>] [-- <arg>…]`: execute one target's stage
+      # through its declaration's `run:`, where the target is placed. The
+      # verb exists iff the project declares `targets:`, and acts on one
+      # target, named as `build` names it (the selector spells the
+      # positional); a declaration with no `run:` has nothing to execute
+      # and is refused by name. The words after `--` go to the command
+      # untouched.
+      #
+      # `run` does not imply `build`: it executes the stage `dev build`
+      # left, and refuses a target with none — a project command spells
+      # the loop (`test: run: dev build app && dev run app`), and the verb
+      # exits with the process's status.
+      #
+      # The stage: `before` consumes the argv into the target
+      # (TargetSelector, over the words before `--`), refuses a declaration
+      # without `run:`, then resolves where it runs (TargetDispatcher — the
+      # same placement `build` uses) and, unless a host was named, refuses
+      # a placement that cannot execute the target's platform (an image
+      # that cross-produces win64 runs no win64 binary), naming the channel
+      # that ships it to one that can; the dispatch gets the verb's
+      # invocation (`run <target> -- <arg>…`, fully qualified, for a remote
+      # host) and the env for a seam that runs here; the seam is the
+      # launcher, running the command at the project root with the
+      # target's env contract and the locked deps activated; `after`
+      # reports.
+      class RunCommand < LifecycleCommand
+        extend T::Sig
+
+        NAME = "run"
+
+        # `run` reached a target whose declaration has no `run:`.
+        class NotRunnableError < ArgumentError; end
+
+        # `run` reached a target whose stage `dev build` has not left.
+        class NotBuiltError < ArgumentError; end
+
+        # The target's placement does not execute its platform, and no host
+        # was named to send it to.
+        class NoExecutingHostError < RuntimeError; end
+
+        # What `before` resolves and the seam and `after` read.
+        class RunEnv < T::Struct
+          const :target, Lifecycle::Target
+          const :stage, Pathname
+          const :launcher, Lifecycle::Launcher
+          const :args, T::Array[String]
+        end
+
+        Env = type_member { { fixed: RunEnv } }
+
+        # @param selector [TargetSelector] argv → the target
+        # @param dispatcher [TargetDispatcher] the target → where it runs
+        # @param listing [TargetListing] what the usage and completion list
+        # @param ports [Lifecycle::Ports] the declarations' launchers
+        # @param store [Lifecycle::Store] where the stage is
+        # @param channels [Array<Lifecycle::Channel>] the project's channels
+        #   with a protocol; the ones accepting a target are what the refusal
+        #   of an unexecutable placement names
+        # @param out [IO, StringIO]
+        sig do
+          params(
+            selector: TargetSelector,
+            dispatcher: TargetDispatcher,
+            listing: TargetListing,
+            ports: Lifecycle::Ports,
+            store: Lifecycle::Store,
+            channels: T::Array[Lifecycle::Channel],
+            out: T.any(IO, StringIO),
+          ).void
+        end
+        def initialize(selector:, dispatcher:, listing:, ports:, store:, channels: [], out: $stdout)
+          super()
+          @selector = selector
+          @dispatcher = dispatcher
+          @listing = listing
+          @ports = ports
+          @store = store
+          @channels = channels
+          @out = out
+          @note = T.let(->(target) { executability_note(target) }, TargetListing::Note)
+        end
+
+        sig { override.returns(String) }
+        def desc
+          "Run a target's stage through its `run:`, where the target is placed\n" \
+            "Executes the stage `dev build` left, with the target's env contract and the locked deps activated; " \
+            "the words after `--` go to the command; exits with its status."
+        end
+
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "[<target>] [#{FlagVocabulary::TERMINATOR} <arg>…]"
+        end
+
+        sig { override.returns(T::Array[Cli::Positional]) }
+        def positionals
+          [
+            @selector.positional,
+            Cli::Positional.new(
+              "arg", optional: true, repeated: true,
+              desc: "the words after `#{FlagVocabulary::TERMINATOR}`, appended to the `run:` command as given",
+            ),
+          ]
+        end
+
+        sig { override.returns(T::Array[Cli::Flag]) }
+        def flags
+          TargetSelector::FLAGS + DispatchResolver::FLAGS
+        end
+
+        # Nothing to list when no declaration has a `run:`: the section is
+        # absent rather than headed and empty.
+        sig { override.returns(T.nilable(Listing)) }
+        def listing
+          targets = runnable_targets
+          return nil if targets.empty?
+
+          @listing.listing(targets:, note: @note)
+        end
+
+        sig { override.params(words: T::Array[String]).returns(T::Array[String]) }
+        def completions(words)
+          _ = words
+          @listing.completions(targets: runnable_targets)
+        end
+
+        sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[RunEnv]) }
+        def before(args:, context:)
+          _ = context
+          runner = args.value(DispatchResolver::RUNNER_FLAG)
+          container = args.flag?(DispatchResolver::CONTAINER_FLAG)
+          target = @selector.select(args.before_terminator) do |candidates|
+            executable_among(runnable!(candidates), forced: !runner.nil? || container)
+          end
+          # A target sent to a named host executes there or not; the
+          # placement's own environment is what is checked otherwise.
+          assert_executable!(target) unless runner || container
+          dispatch = @dispatcher.dispatch_for(target, runner:, container:)
+          dispatch.dispatch(invocation(target, args.trailing)) do
+            RunEnv.new(target:, stage: stage!(target), launcher: @ports.launcher_for(target.declaration), args: args.trailing)
+          end
+        end
+
+        sig { override.params(env: RunEnv, context: ExecutionContext).void }
+        def seam(env, context:)
+          _ = context
+          env.launcher.launch(env.target, env.stage, env.args)
+        end
+
+        sig { override.params(env: RunEnv, context: ExecutionContext).void }
+        def after(env, context:)
+          _ = context
+          @out.puts "ran #{env.target} (#{env.launcher})"
+        end
+
+        private
+
+        # The verb as a remote host runs it: the target fully qualified and
+        # the trailing words behind the terminator again, so the host's
+        # `run` reads them as this one did.
+        #
+        # @param target [Lifecycle::Target]
+        # @param trailing [Array<String>] the words after `--`
+        # @return [Lifecycle::VerbInvocation]
+        sig { params(target: Lifecycle::Target, trailing: T::Array[String]).returns(Lifecycle::VerbInvocation) }
+        def invocation(target, trailing)
+          words = [NAME, target.name]
+          words.concat([FlagVocabulary::TERMINATOR, *trailing]) unless trailing.empty?
+          Lifecycle::VerbInvocation.new(words:)
+        end
+
+        # @return [Array<Lifecycle::TargetDeclaration>] the declarations `run` acts on
+        sig { returns(T::Array[Lifecycle::TargetDeclaration]) }
+        def runnable_targets
+          @selector.declarations.select(&:runnable?)
+        end
+
+        # The candidates `run` can act on: those of a declaration with a
+        # `run:`. None at all is the refusal, naming what was asked.
+        #
+        # @param candidates [Array<Lifecycle::Target>] what the name admits
+        # @return [Array<Lifecycle::Target>]
+        # @raise [NotRunnableError]
+        sig { params(candidates: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::Target]) }
+        def runnable!(candidates)
+          runnable = candidates.select { |target| target.declaration.runnable? }
+          return runnable unless runnable.empty?
+
+          silent = candidates.map(&:declaration).uniq
+          raise NotRunnableError,
+            "#{silent.one? ? "target" : "targets"} #{silent.map { |declaration| "'#{declaration}'" }.join(", ")} " \
+              "#{silent.one? ? "declares" : "declare"} no `run:` — nothing executes #{silent.one? ? "it" : "them"}; " \
+              "declare `run: <command>` under the target to run one"
+        end
+
+        # The narrowing a host does for free: of the runnable candidates,
+        # those whose placement executes here — the editor's macos target
+        # on the Mac, its linux64 one on the box — so a name spanning both
+        # resolves without being spelled. Not when a host was forced (the
+        # placement has no say there), and not when it would leave nothing
+        # (the one-value rule then refuses, or #assert_executable! says
+        # why the one cannot run here).
+        #
+        # @param runnable [Array<Lifecycle::Target>]
+        # @param forced [Boolean] whether `--runner` or `--container` named the host
+        # @return [Array<Lifecycle::Target>]
+        sig { params(runnable: T::Array[Lifecycle::Target], forced: T::Boolean).returns(T::Array[Lifecycle::Target]) }
+        def executable_among(runnable, forced:)
+          return runnable if forced
+
+          here = runnable.select { |target| @dispatcher.bound?(target) && @dispatcher.executes?(target) }
+          here.empty? ? runnable : here
+        end
+
+        # The stage `dev build` left, refused when there is none: `run`
+        # never builds.
+        #
+        # @param target [Lifecycle::Target]
+        # @return [Pathname]
+        # @raise [NotBuiltError]
+        sig { params(target: Lifecycle::Target).returns(Pathname) }
+        def stage!(target)
+          stage = @store.stage_dir(target)
+          return stage if stage.directory?
+
+          raise NotBuiltError, "`#{target}` has no stage at #{stage}: `run` does not build — `dev build #{target}` first"
+        end
+
+        # Refuse a target whose placement cannot execute its platform,
+        # naming the channel that ships it to a host that can.
+        #
+        # @param target [Lifecycle::Target]
+        # @return [void]
+        # @raise [NoExecutingHostError]
+        # @raise [TargetDispatcher::UnboundTargetError]
+        sig { params(target: Lifecycle::Target).void }
+        def assert_executable!(target)
+          return if @dispatcher.executes?(target)
+
+          raise NoExecutingHostError,
+            "no host here can execute #{target.platform}: `#{target}` is placed on #{@dispatcher.placement_for(target).name}, " \
+              "which is not a #{target.platform} environment#{shipping_clause(target)}"
+        end
+
+        # The listing's caveat on a target `run` cannot execute here.
+        #
+        # @param target [Lifecycle::Target]
+        # @return [String, nil]
+        sig { params(target: Lifecycle::Target).returns(T.nilable(String)) }
+        def executability_note(target)
+          return nil if @dispatcher.executes?(target)
+
+          "(no #{target.platform} host here#{shipping_clause(target)})"
+        end
+
+        # `; deploy <channel> ships it to one that can` for the first
+        # channel accepting the target; empty when none does.
+        #
+        # @param target [Lifecycle::Target]
+        # @return [String]
+        sig { params(target: Lifecycle::Target).returns(String) }
+        def shipping_clause(target)
+          channel = @channels.find { |candidate| candidate.accepts?(target) }
+          return "" if channel.nil?
+
+          "; `dev deploy #{channel}` ships it to one that can"
+        end
+      end
+    end
+  end
+end

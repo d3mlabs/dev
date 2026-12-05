@@ -121,7 +121,7 @@ module Dev
       def publish(shipments, channel:, track:, scratch:)
         options = EgsChannelOptions.parse(channel)
         label = options.label_for(track)
-        uploads = shipments.map { |shipment| [shipment, options.artifact_for(shipment.build), label_platform(shipment)] }
+        uploads = shipments.map { |shipment| [shipment, options.artifact_for(shipment.target), label_platform(shipment)] }
         tool = tool_binary
         client_id, env = client
         scratch.mkpath
@@ -148,7 +148,7 @@ module Dev
       # @raise [UnsupportedPlatformError]
       sig { params(shipment: Lifecycle::Shipment).returns(String) }
       def label_platform(shipment)
-        platform = shipment.build.platform
+        platform = shipment.target.platform
         named = platform.nil? ? nil : LABEL_PLATFORMS[platform]
         return named unless named.nil?
 

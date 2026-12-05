@@ -12,15 +12,15 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
 
   TRACK = Dev::Lifecycle::Track
 
-  def channel(options, accepts: ["cellbound-3d-steamworks", "cellbound-3d-server"])
+  def channel(options, accepts: ["cellbound-3d-steamworks", "cellbound-3d-server-release"])
     Dev::Lifecycle::Channel.new(
-      name: "steam", accepts: accepts.map { |pattern| Dev::Lifecycle::BuildPattern.parse(pattern, all_targets) },
+      name: "steam", accepts: accepts.map { |pattern| Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "steam"), options:,
     )
   end
 
   def pattern(name)
-    Dev::Lifecycle::BuildPattern.parse(name, all_targets)
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations)
   end
 
   test "parse reads the app, a depot per pattern and the branches, defaulting testing to beta and live to default" do
@@ -52,8 +52,8 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
     }))
 
     Expect
-    options.depot_for(build("cellbound-3d-steamworks-win64-release")) == 481
-    options.depot_for(build("cellbound-3d-server-linux64-dev")) == 482
+    options.depot_for(target("cellbound-3d-steamworks-win64-release")) == 481
+    options.depot_for(target("cellbound-3d-server-linux64-dev")) == 482
   end
 
   test "depot_for refuses a build no depot takes" do
@@ -61,7 +61,7 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
     options = Dev::Deps::SteamChannelOptions.parse(channel({ "app" => 480, "depots" => { "cellbound-3d-steamworks" => 481 } }))
 
     When
-    options.depot_for(build("cellbound-3d-server-linux64-dev"))
+    options.depot_for(target("cellbound-3d-server-linux64-dev"))
 
     Then
     error = raises Dev::Deps::SteamChannelOptions::NoDepotError
@@ -76,7 +76,7 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
     }))
 
     When
-    options.depot_for(build("cellbound-3d-steamworks-win64-release"))
+    options.depot_for(target("cellbound-3d-steamworks-win64-release"))
 
     Then
     error = raises Dev::Deps::SteamChannelOptions::AmbiguousDepotError
@@ -126,7 +126,7 @@ class Dev::Deps::SteamChannelOptionsTest < Minitest::Test
 
     Where
     options                                                                                          | error
-    { "app" => 480, "depots" => { "rspock" => 481 } }                                                | Dev::Lifecycle::BuildPattern::UnknownTargetError
+    { "app" => 480, "depots" => { "rspock" => 481 } }                                                | Dev::Lifecycle::TargetPattern::UnknownTargetError
     { "app" => 480, "depots" => { "cellbound-3d-steamworks" => 481 }, "branches" => { "qa" => "b" } } | Dev::Lifecycle::UnknownTrackError
   end
 end

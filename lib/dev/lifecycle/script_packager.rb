@@ -3,7 +3,7 @@
 
 require "pathname"
 require_relative "acceptance"
-require_relative "build"
+require_relative "target"
 require_relative "packager"
 require_relative "packed_archive"
 require_relative "script_env"
@@ -47,7 +47,7 @@ module Dev
         @source = T.let(ScriptSource.new(command:, project_root:), ScriptSource)
       end
 
-      # @param build [Build]
+      # @param target [Target]
       # @param stage [Pathname] the stage the builder wrote
       # @param archive [Pathname] the path without extension; its directory
       #   is created if absent
@@ -57,21 +57,21 @@ module Dev
       # @raise [PackageScriptFailedError]
       # @raise [NothingPackagedError]
       # @raise [Shell::SpawnError]
-      sig { override.params(build: Build, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
-      def package(build, stage, archive, acceptance: Acceptance.unconditional)
+      sig { override.params(target: Target, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
+      def package(target, stage, archive, acceptance: Acceptance.unconditional)
         _ = acceptance
         archive.dirname.mkpath
         written(archive).each(&:delete)
-        env = ScriptEnv.for_package(build, stage:, archive:)
+        env = ScriptEnv.for_package(target, stage:, archive:)
         status = @shell.run(["sh", "-c", @command], chdir: @project_root, env:)
         unless status.success?
-          raise PackageScriptFailedError, "package script `#{@command}` for #{build} #{Shell.describe(status)}"
+          raise PackageScriptFailedError, "package script `#{@command}` for #{target} #{Shell.describe(status)}"
         end
 
         files = written(archive)
         if files.empty?
           raise NothingPackagedError,
-            "package script `#{@command}` for #{build} wrote nothing at #{ScriptEnv::ARTIFACT}=#{archive}.<ext>"
+            "package script `#{@command}` for #{target} wrote nothing at #{ScriptEnv::ARTIFACT}=#{archive}.<ext>"
         end
 
         PackedArchive.new(archive: T.must(files.first), parts: T.must(files[1..]))

@@ -54,7 +54,7 @@ Design notes:
 | `venv/<project>/<host\|container>/<keg>/` | Project venvs |
 | `cache/<sha256>` | Content-addressed downloads (tarballs, mod archives) |
 | `tool-caches/<tool>/` | Download caches handed to bundler, brew and pip |
-| `artifacts/<project>/<build>/` | The lifecycle store: a build's stage, archive and `build-id.json` ([below](#the-lifecycle-store)) |
+| `artifacts/<project>/<target>/` | The lifecycle store: a build's stage, archive and `build-id.json` ([below](#the-lifecycle-store)) |
 | `artifacts/<project>/.<channel>/` | A deploy channel's scratch |
 | `artifacts/<project>/.releases/v<version>/` | A release's assets as the forge has them |
 
@@ -77,15 +77,15 @@ serves every checkout of a project:
 
 ```
 artifacts/<project>/
-  <build>/                       one directory per build, overwritten in place
+  <target>/                       one directory per build, overwritten in place
     stage/                       the builder's output, what the packager reads
-    <build>.<ext>                the archive (zip, tar.zst, gem, …)
-    <build>.tar.zst.00, .01, …   a split archive's parts, and
-    <build>.MANIFEST             the part list that stands for the archive
+    <target>.<ext>                the archive (zip, tar.zst, gem, …)
+    <target>.tar.zst.00, .01, …   a split archive's parts, and
+    <target>.MANIFEST             the part list that stands for the archive
     build-id.json                what the archive was packaged from
   .<channel>/                    a publisher's scratch
   .releases/v<version>/          a release's assets as the forge has them
-    <build>-<version>.<ext>      the archives under their release names
+    <target>-<version>.<ext>      the archives under their release names
     release.json
 ```
 
@@ -93,7 +93,7 @@ What each verb reads and writes there:
 
 | Verb | Reads | Writes |
 |---|---|---|
-| `build` | — | `<build>/stage/`, emptied first |
+| `build` | — | `<target>/stage/`, emptied first |
 | `package` | `build-id.json` (to skip the build when current), `stage/` | the archive, then `build-id.json` last — a directory without one is unpackaged |
 | `deploy <channel>` | the archive, `build-id.json` | `.<channel>/` as its publisher needs |
 | `deploy <channel> --release V` | `.releases/vV/`: what is there and verifies is not downloaded | `.releases/vV/`: `release.json` fresh, the missing or failing archives |
@@ -116,7 +116,7 @@ from the host that cut it, crosses the wire at most once. A file that does
 not verify is deleted and fetched again.
 
 A store an earlier dev wrote keeps each build's old stage at
-`<build>/install/`, which nothing reads now; reclaim it by hand.
+`<target>/install/`, which nothing reads now; reclaim it by hand.
 
 ## dev cache gc
 

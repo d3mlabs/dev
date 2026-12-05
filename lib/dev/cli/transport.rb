@@ -61,12 +61,14 @@ module Dev
       def destination; end
 
       # Refuse before anything leaves the machine when the transport cannot
-      # carry a verb (the project carries no copy of the workflow; the
-      # engine is down; this dev already runs inside an Actions job).
+      # carry the verb (the project carries no copy of the workflow; the
+      # engine is down; this dev already runs inside an Actions job; a
+      # word the transport's medium cannot carry whole).
       #
+      # @param invocation [Lifecycle::VerbInvocation] the verb about to cross
       # @return [void]
-      sig { abstract.void }
-      def assert_ready!; end
+      sig { abstract.params(invocation: Lifecycle::VerbInvocation).void }
+      def assert_ready!(invocation); end
 
       # Deliver the tree to the host as a workspace for the block's
       # duration, and take it back after, however the block ends.
@@ -159,17 +161,22 @@ module Dev
           @out = out
         end
 
+        # The words cross as the workflow's `verbs` input, text the job
+        # word-splits, so each must survive that whole.
+        #
         # @raise [DispatchFromJobError] inside an Actions job
+        # @raise [Lifecycle::VerbInvocation::UnspeakableWordError]
         # @raise [Lifecycle::LifecycleWorkflow::WorkflowMissingError]
         # @raise [Lifecycle::LifecycleWorkflow::WorkflowStaleError]
-        sig(:final) { override.void }
-        def assert_ready!
+        sig(:final) { override.params(invocation: Lifecycle::VerbInvocation).void }
+        def assert_ready!(invocation)
           if @inside_job
             raise DispatchFromJobError,
               "the verb would leave this Actions job for runner `#{@runner}`: a job never dispatches a job — " \
                 "the job's runner is not the build's environment; provision it from the image, or name a runner that is"
           end
 
+          invocation.assert_speakable!
           @workflow.assert_installed!
         end
 
@@ -237,7 +244,7 @@ module Dev
       # host is this machine, so the tree is delivered by bind-mounting the
       # checkout into the container at its own path — nothing committed,
       # pushed or fetched; what the verb writes is the checkout — and the
-      # verb's words are run there by the dev inside (`dev build <build>`),
+      # verb's words are run there by the dev inside (`dev build <target>`),
       # reached by `docker exec` (ProjectContainer). Watching is waiting:
       # the exec's exit status is the verdict. The artifact lands in the
       # container's data root; when the invocation asks (`--fetch`) it is
@@ -290,9 +297,13 @@ module Dev
           @containers.destination(@image)
         end
 
+        # The words cross as `docker exec`'s argv, any word whole, so the
+        # invocation has nothing to refuse — only the engine can.
+        #
         # @raise [ProjectContainer::EngineUnavailableError]
-        sig(:final) { override.void }
-        def assert_ready!
+        sig(:final) { override.params(invocation: Lifecycle::VerbInvocation).void }
+        def assert_ready!(invocation)
+          _ = invocation
           @containers.assert_engine_up!
         end
 

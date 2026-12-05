@@ -85,12 +85,24 @@ class Dev::Cli::FlagVocabularyTest < Minitest::Test
       args: ["--tool-caches", "--keep", "3", "--group=a", "x", "--group", "b", "--", "--bogus", "--"],
     )
 
-    Then "every axis is read, and the words are kept as typed"
+    Then "every axis is read, the words after the terminator are kept apart as the trailing words, and the words are kept as typed"
     args.flag?("--tool-caches")
     args.value("--keep") == "3"
     args.values("--group") == ["a", "b"]
     args.positionals == ["x", "--bogus", "--"]
+    args.trailing == ["--bogus", "--"]
     args.words == ["--tool-caches", "--keep", "3", "--group=a", "x", "--group", "b", "--", "--bogus", "--"]
+  end
+
+  test "without a terminator nothing trails: #{args.inspect}" do
+    Expect
+    Dev::Cli::FlagVocabulary.new.parse(VocabularyFakeBuiltin.new, path: ["run"], args: args).trailing == []
+
+    Where
+    args
+    []
+    ["x"]
+    ["x", "--help"]
   end
 
   test "a value flag consumes the next token whatever its shape: #{args.inspect}" do

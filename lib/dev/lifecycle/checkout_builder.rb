@@ -3,7 +3,7 @@
 
 require "fileutils"
 require "pathname"
-require_relative "build"
+require_relative "target"
 require_relative "builder"
 require_relative "git"
 
@@ -40,15 +40,15 @@ module Dev
         @git = T.let(Git.new(root: project_root), Git)
       end
 
-      # @param build [Build] unused: the checkout is the same for every build of the target
+      # @param target [Target] unused: the checkout is the same for every build of the target
       # @param stage [Pathname] the fresh stage
       # @return [void]
       # @raise [NotACheckoutError]
       # @raise [Git::CommandFailedError]
       # @raise [Git::GitMissingError]
-      sig { override.params(build: Build, stage: Pathname).void }
-      def fill(build, stage)
-        _ = build
+      sig { override.params(target: Target, stage: Pathname).void }
+      def fill(target, stage)
+        _ = target
         tracked_files.each do |relative|
           source = @project_root / relative
           # An index entry whose file was deleted from the working tree is

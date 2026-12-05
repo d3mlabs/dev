@@ -50,7 +50,7 @@ class Dev::Cli::TransportTest < Minitest::Test
     transport = actions_runner(gh, inside_job: true)
 
     When
-    transport.assert_ready!
+    transport.assert_ready!(Dev::Lifecycle::VerbInvocation.new(words: ["build", "x"]))
 
     Then
     error = raises(Dev::Cli::Transport::ActionsRunner::DispatchFromJobError)
@@ -58,6 +58,32 @@ class Dev::Cli::TransportTest < Minitest::Test
     error.message.include?("a job never dispatches a job")
     error.message.include?("provision it from the image, or name a runner that is")
     gh.calls.empty?
+  end
+
+  test "the Actions runner refuses an invocation whose word cannot cross its text input whole, before the workflow is checked" do
+    Given "a transport outside a job, over a project carrying no workflow copy — which would be the next refusal"
+    gh = FakeGh.new(root: Pathname("/nonexistent"))
+    transport = actions_runner(gh)
+
+    When
+    transport.assert_ready!(Dev::Lifecycle::VerbInvocation.new(words: ["run", "x", "--", "-ExecCmds=Automation RunTests"]))
+
+    Then
+    error = raises(Dev::Lifecycle::VerbInvocation::UnspeakableWordError)
+    error.message.include?("\"-ExecCmds=Automation RunTests\" cannot cross to a remote host as one word")
+    gh.calls.empty?
+  end
+
+  test "the local container carries any word: its argv takes the words whole, and only the engine can refuse" do
+    Given "an engine that answers `docker info`"
+    engine = FakeContainerEngine.new(capture_result: "8 17179869184")
+    transport = local_container(engine:)
+
+    When
+    transport.assert_ready!(Dev::Lifecycle::VerbInvocation.new(words: ["run", "x", "--", "-ExecCmds=Automation RunTests"]))
+
+    Then "nothing is raised; the engine was asked"
+    engine.captures.size == 1
   end
 
   test "ActionsRunner#with_workspace builds the sync step over the tree it is handed, syncs for its label, and yields the pushed snapshot as the workspace" do
@@ -137,10 +163,10 @@ class Dev::Cli::TransportTest < Minitest::Test
     )
   end
 
-  def local_container
+  def local_container(engine: FakeContainerEngine.new)
     containers = Dev::ProjectContainer.new(
       project_root: Pathname("/src/checkout"),
-      client: Dev::BuildContainer.new(engine: FakeContainerEngine.new),
+      client: Dev::BuildContainer.new(engine:),
       github_token: Dev::ContainerGithubToken.new(source: -> { nil }),
     )
     Dev::Cli::Transport::LocalContainer.new(image:, containers:, out: StringIO.new)

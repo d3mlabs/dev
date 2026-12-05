@@ -20,7 +20,7 @@ class Dev::Lifecycle::DeploymentRecordTest < Minitest::Test
     state = Dev::Lifecycle::GitState.new(sha:, dirty:)
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.6", now: NOON),
-      build: build(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
+      target: target(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
       build_id: Dev::Lifecycle::BuildId.derive(state:, semver: "1.2.0", now: NOON),
       archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
     )
@@ -29,7 +29,7 @@ class Dev::Lifecycle::DeploymentRecordTest < Minitest::Test
 
   def released(build_name, version: "1.2.0")
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build(build_name), name: "#{build_name}-#{version}.zip", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("#{version}+3f2a1c9d8e7b"),
+      target: target(build_name), name: "#{build_name}-#{version}.zip", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("#{version}+3f2a1c9d8e7b"),
     )
     Dev::Lifecycle::Shipment.of_release(entry, archive: Pathname("/store/.releases/v#{version}") / entry.name, tag: Dev::Lifecycle::ReleaseTag.new(version), sha: "3f2a1c9d8e7b4455")
   end

@@ -15,7 +15,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     Given "an artifact packaged from a clean tree"
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: Time.utc(2026, 11, 4, 12, 0, 0)),
-      build: build("cellbound-3d-win64-dev"),
+      target: target("cellbound-3d-win64-dev"),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: Time.utc(2026, 11, 4, 12, 30, 0),
       builder: "script",
@@ -50,7 +50,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     Given
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: Time.utc(2026, 11, 4)),
-      build: build("rspock"),
+      target: target("rspock"),
       state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true),
       packaged_at: Time.utc(2026, 11, 4),
       builder: "none",
@@ -76,7 +76,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
   test "a release's archive ships with DEV_RELEASE_VERSION and the tag's commit as DEV_SHA, and none of the store's keys (dev#425)" do
     Given
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip", sha256: "cd" * 32,
+      target: target("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip", sha256: "cd" * 32,
       build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
     )
     shipment = Dev::Lifecycle::Shipment.of_release(
@@ -103,7 +103,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
 
   test "a build: script sees the build's declared axes and the stage as DEV_STAGE — and as DEV_INSTALL, one release's alias of it (dev#678)" do
     Expect
-    Dev::Lifecycle::ScriptEnv.for_build(build("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
+    Dev::Lifecycle::ScriptEnv.for_build(target("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
       "DEV_TARGET" => "cellbound-3d",
       "DEV_PLATFORM" => "win64",
       "DEV_CONFIG" => "dev",
@@ -114,17 +114,31 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
 
   test "an axis the target does not declare is absent, not empty" do
     Expect
-    Dev::Lifecycle::ScriptEnv.for_build(build("rspock"), stage: Pathname("/data/stage")) == {
+    Dev::Lifecycle::ScriptEnv.for_build(target("rspock"), stage: Pathname("/data/stage")) == {
       "DEV_TARGET" => "rspock",
       "DEV_STAGE" => "/data/stage",
       "DEV_INSTALL" => "/data/stage",
     }
   end
 
+  test "a target's run: sees the build's declared axes and the stage as DEV_STAGE — without the alias, which predates the key (dev#754)" do
+    Expect
+    Dev::Lifecycle::ScriptEnv.for_run(target("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
+      "DEV_TARGET" => "cellbound-3d",
+      "DEV_PLATFORM" => "win64",
+      "DEV_CONFIG" => "dev",
+      "DEV_STAGE" => "/data/stage",
+    }
+    Dev::Lifecycle::ScriptEnv.for_run(target("rspock"), stage: Pathname("/data/stage")) == {
+      "DEV_TARGET" => "rspock",
+      "DEV_STAGE" => "/data/stage",
+    }
+  end
+
   test "a package: script sees the build's env plus the archive path without its extension" do
     Expect
     Dev::Lifecycle::ScriptEnv.for_package(
-      build("cellbound-3d-server-linux64-release"),
+      target("cellbound-3d-server-linux64-release"),
       stage: Pathname("/data/stage"),
       archive: Pathname("/data/store/cellbound-3d-server-linux64-release"),
     ) == {

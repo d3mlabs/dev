@@ -12,7 +12,7 @@ require_relative "packed_archive"
 require_relative "part_list"
 require_relative "shell"
 require_relative "../value_equality"
-# Build appears in a signature only; see packager.rb for why build.rb is
+# Target appears in a signature only; see packager.rb for why target.rb is
 # not required here.
 
 module Dev
@@ -21,9 +21,9 @@ module Dev
     # declares no other, and what `dev pack` runs over any directory. Two
     # forms over a stage's contents:
     #
-    # - zip (the default): `<build>.zip`, symlinks kept as symlinks.
-    # - tar: `<build>.tar.zst`; with `split:`, cut into `<build>.tar.zst.00`,
-    #   `.01`, … of at most that size, plus `<build>.MANIFEST` listing each
+    # - zip (the default): `<target>.zip`, symlinks kept as symlinks.
+    # - tar: `<target>.tar.zst`; with `split:`, cut into `<target>.tar.zst.00`,
+    #   `.01`, … of at most that size, plus `<target>.MANIFEST` listing each
     #   part's SHA-256 in `sha256sum -c` form. GitHub's 2 GiB per release
     #   asset is the limit the split exists for.
     #
@@ -128,7 +128,7 @@ module Dev
         sig { abstract.returns(String) }
         def to_s; end
 
-        # `<build>.zip`.
+        # `<target>.zip`.
         class Zip < T::Struct
           extend T::Sig
           include Form
@@ -152,8 +152,8 @@ module Dev
           end
         end
 
-        # `<build>.tar.zst`, or with `split` the parts of at most that size
-        # plus `<build>.MANIFEST`.
+        # `<target>.tar.zst`, or with `split` the parts of at most that size
+        # plus `<target>.MANIFEST`.
         class Tar < T::Struct
           extend T::Sig
           include Form
@@ -208,7 +208,7 @@ module Dev
       # The Packager port: the form does not depend on the build, so this
       # is #pack.
       #
-      # @param build [Build] unused
+      # @param target [Target] unused
       # @param stage [Pathname]
       # @param archive [Pathname]
       # @param acceptance [Acceptance] shown the selected tree before it is written
@@ -218,9 +218,9 @@ module Dev
       # @raise [FileSelection::EmptySelectionError]
       # @raise [PackFailedError]
       # @raise [Shell::SpawnError]
-      sig { override.params(build: Build, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
-      def package(build, stage, archive, acceptance: Acceptance.unconditional)
-        _ = build
+      sig { override.params(target: Target, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
+      def package(target, stage, archive, acceptance: Acceptance.unconditional)
+        _ = target
         pack(stage, archive, acceptance:)
       end
 

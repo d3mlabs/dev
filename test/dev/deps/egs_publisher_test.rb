@@ -74,10 +74,10 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
     install.mkpath
     (install / "#{build_name}.bin").write(build_name)
     dir = @root / "store" / build_name
-    packed = Dev::Lifecycle::Archive.new.package(build(build_name), install, dir / build_name)
+    packed = Dev::Lifecycle::Archive.new.package(target(build_name), install, dir / build_name)
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: NOON,
       builder: "script",
@@ -91,7 +91,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
 
   def channel(options = OPTIONS)
     Dev::Lifecycle::Channel.new(
-      name: "egs", accepts: [Dev::Lifecycle::BuildPattern.parse("cellbound-3d", all_targets)],
+      name: "egs", accepts: [Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "egs"), options:,
     )
   end
@@ -172,7 +172,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
     Given "a channel accepting the gem"
     tool
     gem_channel = Dev::Lifecycle::Channel.new(
-      name: "egs", accepts: [Dev::Lifecycle::BuildPattern.parse("rspock", all_targets)],
+      name: "egs", accepts: [Dev::Lifecycle::TargetPattern.parse("rspock", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "egs"),
       options: OPTIONS.merge("artifacts" => { "rspock" => { "id" => "a-gem", "launch" => "rspock" } }),
     )

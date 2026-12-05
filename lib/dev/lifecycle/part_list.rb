@@ -79,7 +79,7 @@ module Dev
         path.write(render)
       end
 
-      # The same parts under other names — a release's, `<build>-<version>.<ext>`.
+      # The same parts under other names — a release's, `<target>-<version>.<ext>`.
       #
       # @yieldparam name [String] a part's name as listed
       # @yieldreturn [String] its new name

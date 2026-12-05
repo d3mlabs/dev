@@ -9,7 +9,7 @@ require_relative "command_parser"
 module Dev
   module Cli
     # Parses the dev.yml `commands: deploy:` entry into Lifecycle::Channel
-    # values — the dev.yml boundary for channels, as TargetParser is for
+    # values — the dev.yml boundary for channels, as TargetDeclarationParser is for
     # targets. With targets declared, `deploy` is derived from
     # its children: every child is a **channel** — `targets:` the build
     # patterns it accepts (parsed in the one grammar against the project's
@@ -111,7 +111,7 @@ module Dev
       # Parse the `deploy` entry; absent means no channel declared.
       #
       # @param raw [Object] the `commands: deploy:` value as YAML delivered it
-      # @param targets [Array<Lifecycle::Target>] the project's declared targets
+      # @param targets [Array<Lifecycle::TargetDeclaration>] the project's declared targets
       # @return [Hash{String => Lifecycle::Channel}] in declaration order
       # @raise [DeployBodyError]
       # @raise [NoChannelsError]
@@ -121,9 +121,9 @@ module Dev
       # @raise [ChannelEnvironmentError]
       # @raise [ChannelChildrenError]
       # @raise [CommandParser::InvalidEnvironmentError]
-      # @raise [Lifecycle::BuildPattern::UnknownTargetError] and the grammar's
+      # @raise [Lifecycle::TargetPattern::UnknownTargetError] and the grammar's
       #   other errors, for an accept pattern no target admits
-      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::Target]).returns(T::Hash[String, Lifecycle::Channel]) }
+      sig { params(raw: T.untyped, targets: T::Array[Lifecycle::TargetDeclaration]).returns(T::Hash[String, Lifecycle::Channel]) }
       def parse_all(raw, targets)
         return {} if raw.nil?
 
@@ -160,14 +160,14 @@ module Dev
       #
       # @param name [String] the `deploy` child's key
       # @param entry [DeployHash]
-      # @param targets [Array<Lifecycle::Target>]
+      # @param targets [Array<Lifecycle::TargetDeclaration>]
       # @return [Lifecycle::Channel]
       # @raise [ChannelAcceptsError]
       # @raise [ChannelEnvironmentError]
       # @raise [ChannelChildrenError]
       # @raise [ChannelOptionsError]
       # @raise [CommandParser::InvalidEnvironmentError]
-      sig { params(name: String, entry: DeployHash, targets: T::Array[Lifecycle::Target]).returns(Lifecycle::Channel) }
+      sig { params(name: String, entry: DeployHash, targets: T::Array[Lifecycle::TargetDeclaration]).returns(Lifecycle::Channel) }
       def parse(name, entry, targets)
         path = [DEPLOY, name]
         if entry.key?("commands")
@@ -203,12 +203,12 @@ module Dev
       # @param name [String]
       # @param path [Array<String>] the channel's command path, for messages
       # @param entry [DeployHash]
-      # @param accepts [Array<Lifecycle::BuildPattern>]
+      # @param accepts [Array<Lifecycle::TargetPattern>]
       # @return [Lifecycle::Channel]
       # @raise [ChannelEnvironmentError]
       # @raise [ChannelOptionsError]
       sig do
-        params(name: String, path: T::Array[String], entry: DeployHash, accepts: T::Array[Lifecycle::BuildPattern])
+        params(name: String, path: T::Array[String], entry: DeployHash, accepts: T::Array[Lifecycle::TargetPattern])
           .returns(Lifecycle::Channel)
       end
       def integration_channel(name, path, entry, accepts)
@@ -251,10 +251,10 @@ module Dev
       #
       # @param path [Array<String>] the channel's command path, for messages
       # @param raw [Object] the `targets` value as YAML delivered it
-      # @param targets [Array<Lifecycle::Target>]
-      # @return [Array<Lifecycle::BuildPattern>] in declaration order
+      # @param targets [Array<Lifecycle::TargetDeclaration>]
+      # @return [Array<Lifecycle::TargetPattern>] in declaration order
       # @raise [ChannelAcceptsError]
-      sig { params(path: T::Array[String], raw: T.untyped, targets: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::BuildPattern]) }
+      sig { params(path: T::Array[String], raw: T.untyped, targets: T::Array[Lifecycle::TargetDeclaration]).returns(T::Array[Lifecycle::TargetPattern]) }
       def accept_patterns(path, raw, targets)
         unless raw.is_a?(Array) && !raw.empty? && raw.all?(String)
           raise ChannelAcceptsError,
@@ -262,7 +262,7 @@ module Dev
               "(`<target>[-<platform>[-<config>]]`, an omitted axis meaning any), got #{raw.inspect}"
         end
 
-        raw.map { |pattern| Lifecycle::BuildPattern.parse(pattern, targets) }
+        raw.map { |pattern| Lifecycle::TargetPattern.parse(pattern, targets) }
       end
     end
   end

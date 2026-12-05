@@ -49,7 +49,7 @@ the builtin's.
 
 Builtins are nouns with verbs — `dev deps update`, `dev runner status`,
 `dev plan push` — plus bare verbs at the root for the project lifecycle:
-`up`, `down`, `build`, `package`, `deploy`, `release`. The shape is `gh`'s,
+`up`, `down`, `build`, `run`, `package`, `deploy`, `release`. The shape is `gh`'s,
 and so are the expectations it sets. Every builtin follows the rules below;
 one that does not is a bug.
 
@@ -158,7 +158,7 @@ Each builtin runs in one of three scopes:
   `up` (host layer only).
 - **project** — needs a `dev.yml`: `deps`, `cache gc`.
 - **gated** — exists only when the project declares what it acts on:
-  `build` and `package` need `targets:`; `deploy` needs a channel; `release`
+  `build`, `run` and `package` need `targets:`; `deploy` needs a channel; `release`
   needs `commands: release:`; `down` and `container` need an `image` pin
   in the lock.
 
@@ -172,13 +172,14 @@ Each builtin runs in one of three scopes:
 | `dev deps install [--group <name>] [--except <name>] [--integration <name>] [--pinned-taps]` | Install the lock on this machine. |
 | `dev deps check` | Exit non-zero when the manifest, lock, or installed state disagree. |
 | `dev deps path ficsit <mod> <platform> \| xcode \| gh <name> \| steam <name> \| egs <name> \| wwise <name>` | Print a locked artifact's path. |
-| `dev build [<build>] [--target <target>] [--platform <platform>] [--config <config>] [--runner <label> \| --container]` | Build one target's install. |
-| `dev package [<build>] [--target <target>] [--platform <platform>] [--config <config>] [--no-build] [--runner <label> \| --container] [--fetch]` | Build, then archive and stamp the artifact. `--fetch` brings a remote host's artifact into this machine's store. |
-| `dev deploy <channel> [<build>] [--release <version>] [--config <config>] [--allow-stale] [--force] [--dry-run] [--runner <label>]` | Ship artifacts to a channel. |
+| `dev build [<target>] [--runner <label> \| --container]` | Build one target's stage; the name may be partial or omitted when it leaves one target. |
+| `dev run [<target>] [--runner <label> \| --container] [-- <arg>…]` | Run a target's stage through its `run:`, where the target is placed; the words after `--` go to the command; exits with its status. Does not build first. |
+| `dev package [<target>] [--no-build] [--runner <label> \| --container] [--fetch]` | Build, then archive and stamp the artifact. `--fetch` brings a remote host's artifact into this machine's store. |
+| `dev deploy <channel> [--release <version>] [--allow-stale] [--dry-run] [--runner <label>]` | Ship the channel: one archive per target its `targets:` declares. |
 | `dev deploy --release <version> [--dry-run]` | Ship a release to every channel. |
 | `dev deploy status [--release <version>]` | What each channel carries. |
-| `dev release [<version>\|major\|minor\|patch] [--yes]` | Tag, push, release each build at the tag from the host that packages it, publish the GitHub release. |
-| `dev release <version> <build> [--runner L \| --container]` | One build of an unfinished release: package it where it is placed and put it on the GitHub release from there. Never creates or publishes the release; `dev release <version>` run again finishes it. |
+| `dev release [<version>\|major\|minor\|patch] [--yes]` | Tag, push, release each target at the tag from the host that packages it, publish the GitHub release. |
+| `dev release <version> <target> [--runner L \| --container]` | One target of an unfinished release: package it where it is placed and put it on the GitHub release from there. Never creates or publishes the release; `dev release <version>` run again finishes it. |
 | `dev cd <query>` | Jump to a checkout by fuzzy name. |
 | `dev clone <repo> [--path]` | Clone into the canonical path and land there. |
 | `dev config list\|get <key>\|set <key> <value>` | Settings. |

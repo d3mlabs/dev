@@ -3,9 +3,9 @@
 
 require "pathname"
 require "stringio"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtin_executor"
 require "dev/cli/builtins"
 require "dev/cli/channel_binder"
@@ -249,6 +249,11 @@ module Dev
           # Exit 2: the getopt/cobra convention for a malformed command line.
           Cli::UsagePrinter.new.print_usage_error(error, out: $stderr)
           Kernel.exit(2)
+        when Lifecycle::ScriptLauncher::LaunchFailedError
+          # `dev run` is the process it ran: its status is the verdict a
+          # caller (`test: run: dev build X && dev run X`) reads.
+          $stderr.puts "dev: #{error}"
+          Kernel.exit(error.exit_status)
         when ArgumentError, RuntimeError, RunnerRegistry::QueryError, RunnerRegistry::AmendError, RunnerSetup::Error
           # The last three are GitHub's (or gh's) answer at the runner
           # boundary, reported in GitHub's words rather than as a dev bug.
@@ -596,7 +601,7 @@ module Dev
       # recording into one ledger on the forge, which `deploy status` reads
       # back per channel. `release`, when the project declares what one
       # contains: the cut over this checkout's git heading one unit per
-      # release build (`release <version> <build>`, which runs the same
+      # release build (`release <version> <target>`, which runs the same
       # `package` instance where the build is placed and uploads from
       # there), the release archive and each build's fact on the forge.
       #
@@ -613,11 +618,11 @@ module Dev
       end
       def lifecycle_builtins(manifest, project, bindings, store:, ui:, hosts:)
         targets = manifest.targets.values
-        selector = BuildSelector.new(targets:)
+        selector = TargetSelector.new(declarations: targets)
         remotes = RemoteDispatches.new(root: project.root, ui:, out: @out, sync_for: hosts.sync_for, containers: hosts.containers)
         resolver = DispatchResolver.new(host_rule: @host_rule, remotes:)
-        dispatcher = BuildDispatcher.new(placements: bindings.targets, resolver:)
-        listing = BuildListing.new(targets:, dispatcher:)
+        dispatcher = TargetDispatcher.new(placements: bindings.targets, resolver:)
+        listing = TargetListing.new(targets:, dispatcher:)
         ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers)
         # A channel bound with a fault has no publisher to show a tree to;
         # `deploy <channel>` is what refuses it.
@@ -625,6 +630,7 @@ module Dev
         package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out)
         verbs = T.let({
           "build" => Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, out: @out),
+          "run" => Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, channels: with_protocol, out: @out),
           "package" => package,
         }, T::Hash[String, Command])
         # The forge's release archive is built lazily: a project with neither
@@ -657,7 +663,7 @@ module Dev
         channels = bindings.channels.to_h do |name, bound|
           command = Builtins::DeployCommand.new(
             channel: bound.channel,
-            selector: DeploySelector.new(channel: bound.channel, targets:, store:, release_archives:),
+            selector: DeploySelector.new(channel: bound.channel, store:, release_archives:),
             ports:,
             store:,
             resolver:,

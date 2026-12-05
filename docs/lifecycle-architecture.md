@@ -13,15 +13,15 @@ One class per noun, none playing two roles.
 
 | Concept | Class | What it is |
 | --- | --- | --- |
-| Target | `Lifecycle::Target` | What can be built, with the axes it varies over (`platforms`, `configs`), a builder spec, a packager spec and an environment. Declared in `dev.yml`. |
-| Build | `Lifecycle::Build` | One point of target × platform × config, fully qualified, with one name. Derived, never declared. |
-| Build pattern | `Lifecycle::BuildPattern` | A build name with an axis left out; names a set and has one default build. What a verb's positional parses to. |
+| Target declaration | `Lifecycle::TargetDeclaration` | One entry of `dev.yml` `targets:`: the axes it varies over (`platforms`, `configs`), a builder spec, a launcher spec, a packager spec and an environment, shared by the targets it declares. |
+| Target | `Lifecycle::Target` | One point of declaration × platform × config, fully qualified, with one name: what `build`, `run` and `package` act on. |
+| Target pattern | `Lifecycle::TargetPattern` | A target name with an axis left out; names the set of targets it leaves open. What a verb's positional and a `targets:` entry parse to. |
 | Artifact | `Lifecycle::Artifact` | What `package` makes of one build: the archive beside its `build-id.json`, in the store. A directory without the manifest is not one. |
 | Manifest | `Lifecycle::Manifest` | `build-id.json`: the stamp, the build, the sha and dirtiness, the build id, the archive's name and digest. |
 | Build id | `Lifecycle::BuildId` | `<semver>+<sha>`, with `.dirty.<instant>` or `unknown.<instant>` when the tree or git cannot vouch for it. |
-| Store | `Lifecycle::Store` | `<data root>/artifacts/<project>/<build>/`, one directory per declared build, keyed by the project's `name:`. Reserves `.<channel>/` as a publisher's scratch and `.releases/<tag>/` for a release's assets as the forge has them (linked there by `release`, downloaded there by `deploy --release`). Enumerates and removes its own directories (`orphans`, `release_dirs`, `remove`) so no policy walks the layout. |
+| Store | `Lifecycle::Store` | `<data root>/artifacts/<project>/<target>/`, one directory per declared build, keyed by the project's `name:`. Reserves `.<channel>/` as a publisher's scratch and `.releases/<tag>/` for a release's assets as the forge has them (linked there by `release`, downloaded there by `deploy --release`). Enumerates and removes its own directories (`orphans`, `release_dirs`, `remove`) so no policy walks the layout. |
 | Store gc | `Lifecycle::StoreGc` | The lifecycle half of `dev cache gc`: reclaims a build directory stamped from another commit or a dirty tree, and one no declared build accounts for; keeps the current artifact whole, stage included, and a stage no manifest vouches for; thins `.releases/<tag>/` to the newest `--keep`. Outside a checkout nothing is stale. |
-| Channel | `Lifecycle::Channel` | Where shipments go: a name, the build patterns it accepts and a publisher spec. Declared under `commands: deploy:`, or contributed by the lock under an integration's name. |
+| Channel | `Lifecycle::Channel` | Where shipments go: a name, the target patterns it accepts (the shape of one shipment; the config named where the declaration has several) and a publisher spec. Declared under `commands: deploy:`, or contributed by the lock under an integration's name over every packageable declaration whose config is not a choice. |
 | Shipment | `Lifecycle::Shipment` | One archive as `deploy` hands it to a publisher: file, build, build id, digest and its **provenance** (`Lifecycle::Provenance`, sealed): `Store` (the tree it was packaged from) or `Release` (the tag and the commit `release.json` records). The provenance decides the track and what a script is told; how a publisher ships the bytes does not depend on it. |
 | Track | `Lifecycle::Track` | `testing` or `live`. Decided by the provenance, never the operator. |
 | Publisher | `Lifecycle::Publisher` | The channel's protocol: ships the selected shipments on a track with a scratch and answers with a receipt, declares how its destination keeps its head, may preview its destination for `--dry-run` (what it holds, what would move; nothing by default), and may refuse the tree `package` is about to archive for it (accepts any by default). `ScriptPublisher` is the `run:` form; an integration publisher is set on its registry entry. |
@@ -33,13 +33,13 @@ One class per noun, none playing two roles.
 | Deployment record | `Lifecycle::DeploymentRecord` | What dev says about one deploy: channel, ref, track, builds with ids, outcome, receipt. One per distinct commit among the shipped artifacts. |
 | Deployment ledger | `Lifecycle::GithubDeployments` | The records as GitHub Deployments, written and read through `gh api`. `Lifecycle::Deployment` is one as the forge holds it (id, time, page); `Lifecycle::DeploymentState` is its status. |
 | Release tag | `Lifecycle::ReleaseTag` | `v<version>`: what `release` cuts, what a release's deployments are recorded against, what `deploy status --release` reads. |
-| Release builds | `Lifecycle::ReleaseBuilds` | What a release contains: the fully-qualified packageable builds `release.targets` names, or every build of every packageable target under `release: {}`. Owns the list's rules. |
+| Release targets | `Lifecycle::ReleaseTargets` | What a release contains: the packageable targets `release.targets` names (the config named where the declaration has several), or every target of every packageable declaration under `release: {}`. Owns the list's rules; every declared channel's targets are within it. |
 | Release cut | `Lifecycle::ReleaseCut` | The git half of `release`: a clean tree on a branch, the `VERSION` bump with the `Gemfile.lock` lines mirroring it (`Lifecycle::ProjectVersion.files`), the tag, the push. Read into a `Plan` first; resumable when HEAD is already tagged. |
-| Release assets | `Lifecycle::ReleaseAssets` | An artifact's archive under its release name, `<build>-<version>.<ext>` (a split set's parts and a rewritten `MANIFEST`), with the entry `release.json` records for it. Each asset is a hard link to the store's file, gathered in the store's `.releases/<tag>/`, so the release costs no bytes and outlives the slot's next packaging. |
+| Release assets | `Lifecycle::ReleaseAssets` | An artifact's archive under its release name, `<target>-<version>.<ext>` (a split set's parts and a rewritten `MANIFEST`), with the entry `release.json` records for it. Each asset is a hard link to the store's file, gathered in the store's `.releases/<tag>/`, so the release costs no bytes and outlives the slot's next packaging. |
 | Part list | `Lifecycle::PartList` | A split archive's `MANIFEST`: `<sha256>  <part>` per line, the shape `sha256sum -c` reads. Written by the archive, renamed by the release assets, read back by the release download. |
 | Release archive | `Lifecycle::GithubReleases` | The release on the forge: created once as a draft, assets uploaded with `--clobber`, listed and downloaded back by name, published (as latest, or not when a head owns that designation), its facts (`immutable`, `prerelease`) read back. Through `gh`. |
-| Release facts | `Lifecycle::ReleaseFacts` | What a release's hosts tell its cut, through the forge: one fact per build (`<build>-<version>.release.json`, `Manifest::ReleaseFact`), recorded by the unit after that build's assets are on and read back by a unit run again; `release.json` composed from all of them by the cut before the publish. Never merged on the hosts — one file per build, never the bytes. |
-| Release upload | `Lifecycle::ReleaseUpload` | The forge half of `release <version> <build>` on the host that packaged: refuses before the build a tree that is dirty, not at the version, or whose tag has no release; after it, reads the build's fact — a fact at this build id with its asset on is the work done — else gathers the artifact under its release names (`ReleaseAssets`), uploads them, records the fact. |
+| Release facts | `Lifecycle::ReleaseFacts` | What a release's hosts tell its cut, through the forge: one fact per build (`<target>-<version>.release.json`, `Manifest::ReleaseFact`), recorded by the unit after that build's assets are on and read back by a unit run again; `release.json` composed from all of them by the cut before the publish. Never merged on the hosts — one file per build, never the bytes. |
+| Release upload | `Lifecycle::ReleaseUpload` | The forge half of `release <version> <target>` on the host that packaged: refuses before the build a tree that is dirty, not at the version, or whose tag has no release; after it, reads the build's fact — a fact at this build id with its asset on is the work done — else gathers the artifact under its release names (`ReleaseAssets`), uploads them, records the fact. |
 | Heads on the forge | `Lifecycle::GithubHeads` | The gh channel's heads as the repo keeps them: one series tag `v<major>` per deployed series (read from the `v`-tag refs, created or force-moved through the git refs API) and GitHub's latest designation (`gh release edit --latest`). `Deps::GhPublisher` reads them into a candidate and moves them. |
 | Release archives | `Lifecycle::ReleaseArchives` | A cut release read back for `deploy --release`: `release.json` downloaded fresh, the selected archives downloaded into `.releases/<tag>/` and verified against its digests; a verified file is not fetched again, a failing one is removed and refused. |
 | Snapshot | `Lifecycle::Snapshot` | The working tree as a runner reaches it: a commit through a temporary index (`Lifecycle::SnapshotCommit`) on a `Lifecycle::SnapshotBranch` (`dev/build/<runner>/<id>`) at `origin`, for as long as the dispatch needs it. `Lifecycle::SnapshotSync` runs the step; `Lifecycle::SnapshotBranches` prunes the leftovers; `Lifecycle::WorkflowTriggers` reads the project's workflows for the `on: push` refusal. |
@@ -52,21 +52,24 @@ One class per noun, none playing two roles.
 
 ## Ports
 
-Three ports separate dev from the toolchain and the destination. The
-**builder** makes the stage. The **packager** turns the stage into
-the archive. The **publisher** ships the archives `deploy` selected. The
-builder never knows the archive format; the packager never knows the
-toolchain; the publisher never selects and never rewrites an archive.
+Four ports separate dev from the toolchain, the executable and the
+destination. The **builder** makes the stage. The **launcher** executes
+it (`dev run`). The **packager** turns the stage into the archive. The
+**publisher** ships the archives `deploy` selected. The builder never
+knows the archive format; the launcher never builds; the packager never
+knows the toolchain; the publisher never selects and never rewrites an
+archive.
 
 | Port | Interface | Implementations | Declared as |
 | --- | --- | --- | --- |
 | Builder | `Lifecycle::Builder#build(build, stage)` (final: empties and recreates the stage — `StageNotEmptiedError`, naming the blocking directory's owner and mode, when it cannot — then `#fill(build, stage)`, then opens what this user wrote to the store's group, dirs `g+rwxs` and files `g+rw`), `#name`, `#version`, `#deprecations` (what the verb prints after the port ran; `ScriptBuilder` names the one-release `DEV_INSTALL` alias when its script reads it) | `ScriptBuilder` (`name` = `script`, no version); `CheckoutBuilder` (`name` = `checkout`, no version: the checkout's tracked files, the identity) | `builder: <command>`; no `builder:` |
+| Launcher | `Lifecycle::Launcher#launch(build, stage, args)` — runs the command at the project root under the project's activation (`shadowenv exec --dir` over `ProjectShadowenv#search_root`, the same seam `CommandRunner` uses) with `ScriptEnv.for_run`'s env and the operator's words appended; a nonzero exit is `LaunchFailedError`, carrying the status the CLI boundary exits with | `ScriptLauncher`; no identity — `Target#runnable?` is false without `run:` and `RunCommand` refuses by name before `Ports#launcher_for` is asked (`NoLauncherDeclaredError` is a wiring bug) | `run: <command>` |
 | Packager | `Lifecycle::Packager#package(build, stage, archive_stem, acceptance:) → PackedArchive` (`acceptance` unconditional by default; `Archive` shows it the selected tree before writing, the others have no tree to show), `#deprecations` | `Archive` (zip or tar.zst, optionally split; over the whole stage or the files its `Lifecycle::FileSelection` — `files:`, gitignore-syntax `Lifecycle::FilePattern`s — selects), `AsIsPackager`, `ScriptPackager`, `NonePackager`; `VendoredPackager` wraps an `Archive` for `vendor: true` | `packager: <name> \| { <name>: { options } } \| <command>` |
 | Publisher | `Lifecycle::Publisher#publish(shipments, channel:, track:, scratch:) → Receipt`, `#head_strategy → HeadStrategy`, `#preview(shipments, channel:, track:) → Array<String>` (default: none), `#owns_release_designation? → Boolean` (default: false; `release` cuts with `--latest=false` when any contributed publisher answers true), `#accept!(tree, channel:)` (default: accepts; `Deps::GhPublisher` raises `IncompleteTreeError` over `Deps::SelfContainedTree#gaps`) | `ScriptPublisher`; the lock's integration publishers; `Deps::GhPublisher`, reached by declaration | a channel's `run: <command>`; a registry entry's `publisher:` |
 
 `Lifecycle::Ports` maps a target's specs and a channel's to port
 instances. It is the one place that matches the sealed `BuilderSpec`,
-`PackagerSpec` and `PublisherSpec` variants to classes, and it holds the
+`LauncherSpec`, `PackagerSpec` and `PublisherSpec` variants to classes, and it holds the
 publishers the lock contributed, by channel name, so a
 `PublisherSpec::Integration` resolves to its instance. The manifest's
 `builder` and `builder_version` fields are the builder port's `name` and
@@ -146,7 +149,7 @@ or `✗ name` per spin, a step's name before and its glyph after.
 `NoUi#confirm` answers `nil`, which a caller treats as no, so `--yes` or
 `--force` is how a script consents. The plain tier is the contract: a
 failed action's reason is in the error that bubbles, not in a rendering.
-`deploy` and `release` run inside frames; `build` and `package` run bare.
+`deploy` and `release` run inside frames; `build`, `run` and `package` run bare.
 
 The forcing variables are the terminal's, never a reader's. `gh`
 honours `CLICOLOR_FORCE` on a pipe too and would colourise the JSON dev
@@ -163,8 +166,12 @@ and the decision table in
 then runs natively or leaves through a `Dev::Cli::Transport`.
 
 A transport keeps one contract, and `Dispatch::Remote` is its one
-caller: `assert_ready!` refuses, before anything leaves the machine,
-what the transport cannot carry; `with_workspace(tree)` delivers the
+caller: `assert_ready!(invocation)` refuses, before anything leaves the
+machine, what the transport cannot carry — the Actions runner asks the
+invocation `assert_speakable!`, since its `verbs` input is text the job
+word-splits, while the container's `docker exec` argv takes any word, so
+`dev run … -- "two words"` runs natively and in the container and is
+refused only on the way to a runner; `with_workspace(tree)` delivers the
 project tree to the host for the block's duration and yields what the
 host now holds of it as a `Lifecycle::Workspace`; `run(invocation,
 workspace:)` runs the verb there. Each transport delivers its own way:
@@ -186,10 +193,19 @@ mount of its own. The fan-out `deploy --release V`
 (`DeployAllCommand`) takes the same dispatch flags and runs each
 channel's deploy as a child invocation.
 
+`run` (`RunCommand`) dispatches by the build's placement as `build`
+does, with one more question asked of the same `TargetPlacement`:
+`executes?(build)` — the host when it is the build's platform, an image
+when `EnvironmentImage#executes?` says its OS is (never a platform the
+image merely cross-produces). The verb reads its build from
+`ParsedArgs#before_terminator` and forwards `ParsedArgs#trailing` (the
+words after `--`) both to the launcher and, behind the terminator again,
+in the `VerbInvocation` a remote host runs.
+
 `release` is split on the same seam. `ReleaseCommand` is the cut — the
 git half, the draft, the publish — always native, in the checkout the
-verb was typed in; it runs `release <version> <build>`
-(`ReleaseBuildCommand`, the unit) per release build through the
+verb was typed in; it runs `release <version> <target>`
+(`ReleaseBuildCommand`, the unit) per release target through the
 `LifecycleExecutor`, and routes the two-word form typed by an operator
 to the same unit. The unit dispatches by the build's placement as
 `package` does, implies `package` on that host, and puts the artifact
@@ -206,6 +222,8 @@ release is the record.
 A new builder implements `Lifecycle::Builder` (`fill`, `name`,
 `version` — `build` is the port's own: it empties the stage before
 `fill`, so no implementation clears a previous build's files); a new
+launcher `Lifecycle::Launcher` (`launch` — execute the stage as it
+stands, never build it); a new
 packager `Lifecycle::Packager` (`package`); a new
 publisher `Lifecycle::Publisher` (`publish`, and `head_strategy` — say
 whether the destination keeps a pointer `deploy` moves or versions dev
@@ -217,8 +235,8 @@ head is GitHub's latest designation on the project's releases, so the
 cut leaves it to `deploy`; override `accept!` when the destination
 installs a tree by rules of its own, so `package` refuses an incomplete
 one before it becomes an asset — raise the publisher's own typed error
-naming the channel and the gap). A builder or packager is wired in `Lifecycle::Ports` from a
-new `BuilderSpec` or `PackagerSpec` variant, and nowhere else. An
+naming the channel and the gap). A builder, launcher or packager is wired in `Lifecycle::Ports` from a
+new `BuilderSpec`, `LauncherSpec` or `PackagerSpec` variant, and nowhere else. An
 integration's publisher needs no new spec: set it as `publisher:` on the
 integration's registry entry and every project that reaches the entry —
 by its pin, or by declaring the channel when the entry says

@@ -3,11 +3,11 @@
 
 require "test_helper"
 require "dev/lifecycle"
-require "dev/cli/target_parser"
+require "dev/cli/target_declaration_parser"
 require "yaml"
 
 transform!(RSpock::AST::Transformation)
-class Dev::Cli::TargetParserTest < Minitest::Test
+class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
   test "parse_all turns the targets: mapping into Targets in declaration order, ids through the enums" do
     Given "cellbound-3d's declared targets, as dev.yml spells them"
     raw = YAML.safe_load(<<~YAML)
@@ -23,11 +23,11 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
     targets.keys == ["cellbound-3d", "cellbound-3d-server", "opencell"]
-    targets["cellbound-3d"] == Dev::Lifecycle::Target.new(
+    targets["cellbound-3d"] == Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d",
       desc: "Client",
       platforms: [Dev::Lifecycle::Platform::Win64, Dev::Lifecycle::Platform::Linux64],
@@ -35,17 +35,17 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     )
     targets["cellbound-3d-server"].desc == "(no description)"
     targets["cellbound-3d-server"].platforms == [Dev::Lifecycle::Platform::Linux64]
-    targets["opencell"] == Dev::Lifecycle::Target.new(name: "opencell", desc: "Simulation library")
+    targets["opencell"] == Dev::Lifecycle::TargetDeclaration.new(name: "opencell", desc: "Simulation library")
   end
 
   test "parse_all with no targets: key declares none" do
     Expect
-    Dev::Cli::TargetParser.new.parse_all(nil) == {}
+    Dev::Cli::TargetDeclarationParser.new.parse_all(nil) == {}
   end
 
   test "parse coerces a non-string desc the way CommandParser does: #{raw_desc.inspect}" do
     Expect
-    Dev::Cli::TargetParser.new.parse("opencell", { "desc" => raw_desc }).desc == desc
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "desc" => raw_desc }).desc == desc
 
     Where
     raw_desc | desc
@@ -57,18 +57,18 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "targets: must be a mapping" do
     When
-    Dev::Cli::TargetParser.new.parse_all(["cellbound-3d"])
+    Dev::Cli::TargetDeclarationParser.new.parse_all(["cellbound-3d"])
 
     Then
-    raises Dev::Cli::TargetParser::InvalidTargetsError
+    raises Dev::Cli::TargetDeclarationParser::InvalidTargetsError
   end
 
   test "a target entry must be a mapping: #{entry.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse_all({ "opencell" => entry })
+    Dev::Cli::TargetDeclarationParser.new.parse_all({ "opencell" => entry })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidTargetError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidTargetError)
     error.message.include?("target 'opencell'")
 
     Where
@@ -80,10 +80,10 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "an axis must be a list of ids: #{key}: #{raw.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { key => raw })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => raw })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidAxisError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidAxisError)
     error.message.include?("target 'opencell': '#{key}' must be a list of ids")
 
     Where
@@ -95,10 +95,10 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "an id outside dev's closed set is refused naming the target and listing the set: #{key}: #{id}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { key => [id] })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => [id] })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidAxisError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidAxisError)
     error.message.include?("target 'opencell': #{key}:")
     error.message.include?(set)
 
@@ -131,7 +131,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
     targets["cellbound-3d-editor"].builder == Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build-editor")
@@ -145,9 +145,39 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     targets["rspock"].packager == Dev::Lifecycle::PackagerSpec::Archive.new
   end
 
+  test "run: takes a command line and no run: declares none: the target is runnable iff it has one (dev#754)" do
+    Given
+    raw = YAML.safe_load(<<~YAML)
+      snappy-steam:
+        platforms: [win64]
+        builder: ./bin/build.sh
+        run: ./bin/editor.sh -game
+      rspock: {}
+    YAML
+
+    When
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
+
+    Then
+    targets["snappy-steam"].launcher == Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/editor.sh -game")
+    targets["snappy-steam"].runnable?
+    targets["rspock"].launcher.nil?
+    !targets["rspock"].runnable?
+  end
+
+  test "run: as a mapping is refused: dev has no built-in launcher to name" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "run" => { "unreal" => { "map" => "Lobby" } } })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidRunError)
+    error.message.include?("target 'cellbound-3d': `run:` as a mapping names a built-in launcher, and dev has none")
+    error.message.include?("`run: ./bin/editor.sh`")
+  end
+
   test "a packager: string that is not a built-in's name is a script: #{raw.inspect}" do
     Expect
-    Dev::Cli::TargetParser.new.parse("combatmode", { "packager" => raw }).packager ==
+    Dev::Cli::TargetDeclarationParser.new.parse("combatmode", { "packager" => raw }).packager ==
       Dev::Lifecycle::PackagerSpec::Script.new(command: raw)
 
     Where
@@ -166,13 +196,13 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
     targets["snappy-steam"].builder == Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build.sh")
     targets["snappy-steam"].packager == Dev::Lifecycle::PackagerSpec::AsIs.new
-    !Dev::Cli::TargetParser.const_defined?(:DEPRECATED_PORT_KEYS)
-    !Dev::Cli::TargetParser.const_defined?(:ConflictingPortError)
+    !Dev::Cli::TargetDeclarationParser.const_defined?(:DEPRECATED_PORT_KEYS)
+    !Dev::Cli::TargetDeclarationParser.const_defined?(:ConflictingPortError)
   end
 
   test "packager: archive takes its form and vendoring as options: #{options.inspect}" do
@@ -180,7 +210,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     raw = YAML.safe_load(options)
 
     Expect
-    Dev::Cli::TargetParser.new.parse("ue-toolchain", { "packager" => raw }).packager ==
+    Dev::Cli::TargetDeclarationParser.new.parse("ue-toolchain", { "packager" => raw }).packager ==
       Dev::Lifecycle::PackagerSpec::Archive.new(form: form, vendor: vendor)
 
     Where
@@ -214,7 +244,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
     targets["dev-core"].packager ==
@@ -229,7 +259,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "a port's script form must be a command line: #{key}: #{raw.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { key => raw })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => raw })
 
     Then
     error = raises(error_class)
@@ -237,30 +267,35 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
     Where
     key        | raw     | error_class
-    "builder"  | ""      | Dev::Cli::TargetParser::InvalidBuilderError
-    "builder"  | true    | Dev::Cli::TargetParser::InvalidBuilderError
-    "builder"  | ["sh"]  | Dev::Cli::TargetParser::InvalidBuilderError
-    "builder"  | nil     | Dev::Cli::TargetParser::InvalidBuilderError
-    "packager" | "   "   | Dev::Cli::TargetParser::InvalidPackagerError
-    "packager" | ""      | Dev::Cli::TargetParser::InvalidPackagerError
+    "builder"  | ""      | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
+    "builder"  | true    | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
+    "builder"  | ["sh"]  | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
+    "builder"  | nil     | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
+    "run"      | ""      | Dev::Cli::TargetDeclarationParser::InvalidRunError
+    "run"      | "  "    | Dev::Cli::TargetDeclarationParser::InvalidRunError
+    "run"      | true    | Dev::Cli::TargetDeclarationParser::InvalidRunError
+    "run"      | ["sh"]  | Dev::Cli::TargetDeclarationParser::InvalidRunError
+    "run"      | nil     | Dev::Cli::TargetDeclarationParser::InvalidRunError
+    "packager" | "   "   | Dev::Cli::TargetDeclarationParser::InvalidPackagerError
+    "packager" | ""      | Dev::Cli::TargetDeclarationParser::InvalidPackagerError
   end
 
   test "builder: as a mapping names a built-in, and dev has none yet" do
     When
-    Dev::Cli::TargetParser.new.parse("cellbound-3d", { "builder" => { "unreal" => { "engine" => "5.6" } } })
+    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "builder" => { "unreal" => { "engine" => "5.6" } } })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidBuilderError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidBuilderError)
     error.message.include?("target 'cellbound-3d': `builder:` as a mapping names a built-in builder, and dev has none yet")
     error.message.include?("`builder: ./bin/build`")
   end
 
   test "a packager: that is neither a command line, a built-in nor a mapping is refused: #{raw.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { "packager" => raw })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "packager" => raw })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidPackagerError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidPackagerError)
     error.message.include?("target 'opencell': `packager:` is a script's command line, a built-in's name (archive, as-is, none)")
     error.message.include?("got #{raw.inspect}")
 
@@ -274,10 +309,10 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "a packager: mapping naming no built-in, or carrying options it does not take, is refused: #{raw.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { "packager" => YAML.safe_load(raw) })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "packager" => YAML.safe_load(raw) })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidPackagerError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidPackagerError)
     error.message.include?("target 'opencell'")
     error.message.include?(message)
 
@@ -302,17 +337,17 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "the rules a target owns surface from its constructor: #{name} #{entry.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse(name, entry)
+    Dev::Cli::TargetDeclarationParser.new.parse(name, entry)
 
     Then
     raises error_class
 
     Where
     name                 | entry                                                                              | error_class
-    "cellbound-3d-win64" | {}                                                                                 | Dev::Lifecycle::Target::ReservedTargetSuffixError
-    "Cellbound"          | {}                                                                                 | Dev::Lifecycle::Target::InvalidTargetNameError
-    "opencell"           | { "configs" => ["release", "release"] }                                            | Dev::Lifecycle::Target::DuplicateAxisValueError
-    "opencell"           | { "platforms" => ["win64"], "environment" => { "linux64" => "cellbound-3d-linux" } } | Dev::Lifecycle::Target::EnvironmentPlatformsError
+    "cellbound-3d-win64" | {}                                                                                 | Dev::Lifecycle::TargetDeclaration::ReservedTargetSuffixError
+    "Cellbound"          | {}                                                                                 | Dev::Lifecycle::TargetDeclaration::InvalidTargetNameError
+    "opencell"           | { "configs" => ["release", "release"] }                                            | Dev::Lifecycle::TargetDeclaration::DuplicateAxisValueError
+    "opencell"           | { "platforms" => ["win64"], "environment" => { "linux64" => "cellbound-3d-linux" } } | Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError
   end
 
   test "environment: as one name is a single reference for every build — an image's, or host" do
@@ -327,7 +362,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    targets = Dev::Cli::TargetParser.new.parse_all(raw)
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
     targets["cellbound-3d"].environment == Dev::Lifecycle::TargetEnvironment::Single.new(
@@ -344,7 +379,7 @@ class Dev::Cli::TargetParserTest < Minitest::Test
     YAML
 
     When
-    target = Dev::Cli::TargetParser.new.parse("cellbound-3d-editor", raw)
+    target = Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d-editor", raw)
 
     Then
     target.environment == Dev::Lifecycle::TargetEnvironment::PerPlatform.new(
@@ -357,15 +392,15 @@ class Dev::Cli::TargetParserTest < Minitest::Test
 
   test "environment: omitted leaves the target to the project's default" do
     Expect
-    Dev::Cli::TargetParser.new.parse("opencell", {}).environment.nil?
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", {}).environment.nil?
   end
 
   test "environment: must be a name or a mapping of platform id to name: #{raw.inspect}" do
     When
-    Dev::Cli::TargetParser.new.parse("opencell", { "platforms" => ["win64"], "environment" => raw })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "platforms" => ["win64"], "environment" => raw })
 
     Then
-    error = raises(Dev::Cli::TargetParser::InvalidEnvironmentError)
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
     error.message.include?("target 'opencell': 'environment'")
     error.message.include?(says)
 

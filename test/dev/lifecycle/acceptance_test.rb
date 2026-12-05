@@ -17,7 +17,7 @@ class Dev::Lifecycle::AcceptanceTest < Minitest::Test
 
   def channel(name)
     Dev::Lifecycle::Channel.new(
-      name:, accepts: [Dev::Lifecycle::BuildPattern.new(target: gem_target)],
+      name:, accepts: [Dev::Lifecycle::TargetPattern.new(declaration: gem_declaration)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name:),
     )
   end

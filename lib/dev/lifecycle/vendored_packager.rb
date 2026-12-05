@@ -8,7 +8,7 @@ require_relative "acceptance"
 require_relative "packager"
 require_relative "packager_spec"
 require_relative "packed_archive"
-# Build appears in a signature only; see packager.rb for why build.rb is
+# Target appears in a signature only; see packager.rb for why target.rb is
 # not required here.
 
 module Dev
@@ -47,19 +47,19 @@ module Dev
         @exec = exec
       end
 
-      # @param build [Build]
+      # @param target [Target]
       # @param stage [Pathname] the self-contained tree the builder wrote
       # @param archive [Pathname] the path without extension
       # @param acceptance [Acceptance] handed to the wrapped packager, which presents the vendored tree
       # @return [PackedArchive]
       # @raise [NotSelfContainedError]
       # @raise [Deps::SelfContainedTree::GemBundle::VendorError]
-      sig { override.params(build: Build, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
-      def package(build, stage, archive, acceptance: Acceptance.unconditional)
+      sig { override.params(target: Target, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
+      def package(target, stage, archive, acceptance: Acceptance.unconditional)
         raise NotSelfContainedError.new(stage:) unless Deps::SelfContainedTree.carried_by?(stage)
 
         Deps::SelfContainedTree.new(root: stage).gem_bundle.vendor!(exec: @exec)
-        @packager.package(build, stage, archive, acceptance:)
+        @packager.package(target, stage, archive, acceptance:)
       end
 
       # The wrapped packager's: vendoring deprecates nothing of its own.

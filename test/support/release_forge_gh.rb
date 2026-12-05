@@ -7,7 +7,7 @@ require "support/fake_gh"
 
 # A FakeGh that keeps a release's assets the way the forge does, for the
 # verbs that write one and read it back in the same run (`release
-# <version> <build>`, `release`): `release upload` stores each file's
+# <version> <target>`, `release`): `release upload` stores each file's
 # bytes under the tag, `release view <tag> --json assets` lists what is
 # on, and `release download` serves it (FakeGh's `serves`). Everything
 # else — `release view` for the page, `create`, `edit`, `api` — stays

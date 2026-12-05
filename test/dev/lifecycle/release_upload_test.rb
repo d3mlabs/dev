@@ -32,7 +32,7 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
   def setup
     @root = Pathname(Dir.mktmpdir("release-upload-"))
     @gh = ReleaseForgeGh.new(root: @root)
-    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_targets, data_root: (@root / "data").to_s)
+    @store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: (@root / "data").to_s)
   end
 
   def teardown
@@ -45,7 +45,7 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
   end
 
   def facts
-    Dev::Lifecycle::ReleaseFacts.new(releases:, targets: all_targets, store: @store, clock: -> { NOON })
+    Dev::Lifecycle::ReleaseFacts.new(releases:, targets: all_declarations, store: @store, clock: -> { NOON })
   end
 
   def upload
@@ -55,8 +55,8 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
   # An artifact in the store: the archive written with these bytes, the
   # manifest stamped from this tree state.
   def artifact(build_name, bytes: "zip bytes", state: CLEAN, build_id: "1.2.0+0123456789ab")
-    build = build(build_name)
-    dir = @store.dir(build)
+    target = target(build_name)
+    dir = @store.dir(target)
     dir.mkpath
     archive = "#{build_name}.zip"
     # As the packager does (Archive#remove_previous): the earlier file is
@@ -64,7 +64,7 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     (dir / archive).delete if (dir / archive).file?
     (dir / archive).write(bytes)
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
-      stamp: Dev::Lifecycle::Manifest::Stamp.now(now: NOON), build:, state:, packaged_at: NOON,
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(now: NOON), target:, state:, packaged_at: NOON,
       builder: "script", builder_version: nil, build_id: Dev::Lifecycle::BuildId.new(build_id),
       archive:, archive_sha256: Digest::SHA256.hexdigest(bytes),
     )

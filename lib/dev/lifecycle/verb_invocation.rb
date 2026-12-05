@@ -14,9 +14,12 @@ module Dev
     #
     # The words are what the generic workflow's `verbs` input carries and
     # what `docker exec dev …` takes, with the dispatch flags consumed so
-    # the host never dispatches again. No word may carry the input's
-    # delimiter or whitespace: the job word-splits each entry back into an
-    # argv.
+    # the host never dispatches again. The container takes them as an
+    # argv, any word whole; the workflow input is text the job word-splits
+    # back into an argv, so a transport carrying the words as text asks
+    # `assert_speakable!` before leaving — a word with the input's
+    # delimiter or whitespace (`-ExecCmds="Automation RunTests"`) can
+    # still run natively or in the container.
     class VerbInvocation
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -41,20 +44,28 @@ module Dev
       # @param words [Array<String>]
       # @param fetch [ArtifactFetch, nil]
       # @raise [EmptyInvocationError]
-      # @raise [UnspeakableWordError]
       sig { params(words: T::Array[String], fetch: T.nilable(ArtifactFetch)).void }
       def initialize(words:, fetch: nil)
         raise EmptyInvocationError, "a verb invocation needs at least the verb" if words.empty?
 
-        unspeakable = words.find { |word| word.empty? || FORBIDDEN.match?(word) }
-        if unspeakable
-          raise UnspeakableWordError,
-            "#{unspeakable.inspect} cannot cross to a remote host as one word (no commas, no whitespace, not empty)"
-        end
-
         @words = T.let(words.dup.freeze, T::Array[String])
         @fetch = fetch
         freeze
+      end
+
+      # Refuse when a word cannot cross as text and come back the same
+      # word: a transport that spells the invocation into the workflow's
+      # `verbs` input asks this before anything leaves the machine.
+      #
+      # @return [void]
+      # @raise [UnspeakableWordError]
+      sig { void }
+      def assert_speakable!
+        unspeakable = @words.find { |word| word.empty? || FORBIDDEN.match?(word) }
+        return if unspeakable.nil?
+
+        raise UnspeakableWordError,
+          "#{unspeakable.inspect} cannot cross to a remote host as one word (no commas, no whitespace, not empty)"
       end
 
       # @return [String] the verb's name

@@ -12,7 +12,7 @@ require_relative "lifecycle_fault"
 require_relative "project_manifest"
 require_relative "release_parser"
 require_relative "runner_role_parser"
-require_relative "target_parser"
+require_relative "target_declaration_parser"
 
 module Dev
   module Cli
@@ -26,7 +26,7 @@ module Dev
     # With `targets:` declared it also holds the rules that span
     # targets and commands: `build` and `package` are derived from the
     # targets, so a project may not declare them as commands; no command may
-    # be named like a build, so a positional `dev build <build>` is never
+    # be named like a build, so a positional `dev build <target>` is never
     # ambiguous; and `commands: deploy:` is the project's channels — lifted
     # out of the command tree into the manifest's `channels` (ChannelParser),
     # since `deploy` is derived from them; and `commands: release:` is what a
@@ -64,9 +64,9 @@ module Dev
       class LifecycleSection < T::Struct
         extend T::Sig
 
-        const :targets, T::Hash[String, Lifecycle::Target]
+        const :targets, T::Hash[String, Lifecycle::TargetDeclaration]
         const :channels, T::Hash[String, Lifecycle::Channel]
-        const :release, T.nilable(Lifecycle::ReleaseBuilds)
+        const :release, T.nilable(Lifecycle::ReleaseTargets)
         const :fault, T.nilable(LifecycleFault)
 
         # Whether `targets:` is declared at all, readable or not — what
@@ -100,9 +100,9 @@ module Dev
       class DerivedCommandDeclaredError < RuntimeError; end
 
       # Raised when a project with `targets:` names a command like one of its
-      # builds (or a pattern over them): `dev build <build>` is positional,
+      # builds (or a pattern over them): `dev build <target>` is positional,
       # so the two vocabularies may not overlap.
-      class BuildNamedCommandError < RuntimeError; end
+      class TargetNamedCommandError < RuntimeError; end
 
       # Raised when a `deploy` child declares `targets:` (the shape of a
       # channel) in a project that declares no `targets:` at the top level:
@@ -114,8 +114,12 @@ module Dev
       # level: there is no build for a release to contain.
       class ReleaseWithoutTargetsError < RuntimeError; end
 
+      # A channel ships a target the release does not carry: its live track
+      # (`deploy <channel> --release V`) would find nothing to ship.
+      class ChannelOutsideReleaseError < RuntimeError; end
+
       # The verbs `targets:` derives; a project may not declare them.
-      DERIVED_COMMANDS = T.let(["build", "package"].freeze, T::Array[String])
+      DERIVED_COMMANDS = T.let(["build", "run", "package"].freeze, T::Array[String])
 
       # The key `runs_on:` became: the command parser's key, named here for
       # the migration messages.
@@ -141,20 +145,20 @@ module Dev
       # The retired spellings of a target's port keys → the key each became
       # (dev#692); the value under either is unchanged.
       RETIRED_PORT_KEYS = T.let(
-        { "build" => TargetParser::BUILDER_KEY, "package" => TargetParser::PACKAGER_KEY }.freeze,
+        { "build" => TargetDeclarationParser::BUILDER_KEY, "package" => TargetDeclarationParser::PACKAGER_KEY }.freeze,
         T::Hash[String, String],
       )
 
       sig do
         params(
           command_parser: CommandParser,
-          target_parser: TargetParser,
+          target_parser: TargetDeclarationParser,
           channel_parser: ChannelParser,
           release_parser: ReleaseParser,
           runner_role_parser: RunnerRoleParser,
         ).void
       end
-      def initialize(command_parser: CommandParser.new, target_parser: TargetParser.new, channel_parser: ChannelParser.new,
+      def initialize(command_parser: CommandParser.new, target_parser: TargetDeclarationParser.new, channel_parser: ChannelParser.new,
                      release_parser: ReleaseParser.new, runner_role_parser: RunnerRoleParser.new)
         @command_parser = command_parser
         @target_parser = target_parser
@@ -172,8 +176,8 @@ module Dev
       # @raise [RetiredKeysError] when dev.yml carries `build.container`, a
       #   command's `container:` flag or a command's `runs_on:`
       # @raise [DerivedCommandDeclaredError] when `targets:` is declared
-      #   beside `commands: build:` or `commands: package:`
-      # @raise [BuildNamedCommandError] when `targets:` is declared and a
+      #   beside `commands: build:`, `commands: run:` or `commands: package:`
+      # @raise [TargetNamedCommandError] when `targets:` is declared and a
       #   command is named like one of its builds
       # @raise [ChannelWithoutTargetsError] when a `deploy` child declares
       #   `targets:` and the project declares none
@@ -214,8 +218,8 @@ module Dev
       # the verbs it implies carry it (LifecycleFault) — so a dev.yml one
       # grammar ahead of this dev still loads for every other command.
       #
-      # Every lifecycle parser (TargetParser, ChannelParser, ReleaseParser)
-      # and the vocabulary they build (Target, BuildPattern, ReleaseBuilds,
+      # Every lifecycle parser (TargetDeclarationParser, ChannelParser, ReleaseParser)
+      # and the vocabulary they build (Target, TargetPattern, ReleaseTargets,
       # Channel) refuses a declaration as an ArgumentError, as CommandParser
       # refuses a command; that one class is what makes the deferral one
       # rescue. The loader's own cross-rules are RuntimeErrors and pass
@@ -227,15 +231,14 @@ module Dev
       # @return [LifecycleSection]
       # @raise [ChannelWithoutTargetsError]
       # @raise [ReleaseWithoutTargetsError]
+      # @raise [ChannelOutsideReleaseError]
       sig { params(raw_targets: T.untyped, raw_commands: T::Hash[T.untyped, T.untyped]).returns(LifecycleSection) }
       def parse_lifecycle(raw_targets, raw_commands)
         targets = @target_parser.parse_all(raw_targets)
-        LifecycleSection.new(
-          targets:,
-          channels: parse_channels(raw_commands, targets),
-          release: parse_release(raw_commands, targets),
-          fault: nil,
-        )
+        channels = parse_channels(raw_commands, targets)
+        release = parse_release(raw_commands, targets)
+        assert_channels_within_release!(channels, release)
+        LifecycleSection.new(targets:, channels:, release:, fault: nil)
       rescue ArgumentError => e
         LifecycleSection.new(
           targets: {},
@@ -245,8 +248,8 @@ module Dev
         )
       end
 
-      # The verbs a declared `targets:` implies, readable or not: `build`
-      # and `package` from the key itself, `deploy` and `release` from the
+      # The verbs a declared `targets:` implies, readable or not: `build`,
+      # `run` and `package` from the key itself, `deploy` and `release` from the
       # `commands:` entries that would have been lifted out as channels and
       # the release declaration.
       #
@@ -263,10 +266,10 @@ module Dev
       # carries `targets:`, the one shape that cannot mean anything there.
       #
       # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
-      # @param targets [Hash{String => Lifecycle::Target}]
+      # @param targets [Hash{String => Lifecycle::TargetDeclaration}]
       # @return [Hash{String => Lifecycle::Channel}] empty without targets
       # @raise [ChannelWithoutTargetsError]
-      sig { params(raw_commands: T::Hash[T.untyped, T.untyped], targets: T::Hash[String, Lifecycle::Target]).returns(T::Hash[String, Lifecycle::Channel]) }
+      sig { params(raw_commands: T::Hash[T.untyped, T.untyped], targets: T::Hash[String, Lifecycle::TargetDeclaration]).returns(T::Hash[String, Lifecycle::Channel]) }
       def parse_channels(raw_commands, targets)
         return @channel_parser.parse_all(raw_commands[ChannelParser::DEPLOY], targets.values) if targets.any?
         return {} unless @channel_parser.channels_declared?(raw_commands)
@@ -276,6 +279,28 @@ module Dev
             "a channel accepts builds, so declare the targets they come from"
       end
 
+      # A release is what `deploy --release` ships from, so every declared
+      # channel's targets must be among the release's; a channel beside no
+      # release ships from the store alone and has nothing to be within.
+      #
+      # @param channels [Hash{String => Lifecycle::Channel}]
+      # @param release [Lifecycle::ReleaseTargets, nil]
+      # @return [void]
+      # @raise [ChannelOutsideReleaseError]
+      sig { params(channels: T::Hash[String, Lifecycle::Channel], release: T.nilable(Lifecycle::ReleaseTargets)).void }
+      def assert_channels_within_release!(channels, release)
+        return if release.nil?
+
+        channels.each_value do |channel|
+          outside = channel.targets.reject { |target| release.targets.include?(target) }
+          next if outside.empty?
+
+          raise ChannelOutsideReleaseError,
+            "channel 'deploy #{channel}' ships #{outside.map(&:name).join(", ")}, which the release does not carry " \
+              "(release.targets: #{release.names.join(", ")}) — add it to `release: { targets: [...] }`, or ship what the release carries"
+        end
+      end
+
       # With targets declared, `commands: release:` is what a release contains
       # and leaves the command tree (the caller drops the key); absent, there
       # is no release and no `release` verb. Without targets, `release` stays
@@ -283,11 +308,11 @@ module Dev
       # that cannot mean anything there.
       #
       # @param raw_commands [Hash] the `commands` mapping as YAML delivered it
-      # @param targets [Hash{String => Lifecycle::Target}]
-      # @return [Lifecycle::ReleaseBuilds, nil] nil without targets or without
+      # @param targets [Hash{String => Lifecycle::TargetDeclaration}]
+      # @return [Lifecycle::ReleaseTargets, nil] nil without targets or without
       #   a `release` entry
       # @raise [ReleaseWithoutTargetsError]
-      sig { params(raw_commands: T::Hash[T.untyped, T.untyped], targets: T::Hash[String, Lifecycle::Target]).returns(T.nilable(Lifecycle::ReleaseBuilds)) }
+      sig { params(raw_commands: T::Hash[T.untyped, T.untyped], targets: T::Hash[String, Lifecycle::TargetDeclaration]).returns(T.nilable(Lifecycle::ReleaseTargets)) }
       def parse_release(raw_commands, targets)
         if targets.any?
           return nil unless raw_commands.key?(ReleaseParser::RELEASE)
@@ -301,10 +326,10 @@ module Dev
             "a release packages builds, so declare the targets they come from"
       end
 
-      # With targets declared, `build` and `package` exist as derived verbs,
-      # so a project command of either name is refused with what to declare
-      # instead. The rule needs only the key: it holds for a `targets:` this
-      # dev could not read.
+      # With targets declared, `build`, `run` and `package` exist as derived
+      # verbs, so a project command of any of those names is refused with
+      # what to declare instead. The rule needs only the key: it holds for
+      # a `targets:` this dev could not read.
       #
       # @param commands [Hash{String => ProjectNode}] the top-level commands
       # @param targets_declared [Boolean] whether dev.yml declares `targets:`
@@ -317,10 +342,22 @@ module Dev
         declared = DERIVED_COMMANDS & commands.keys
         return if declared.empty?
 
-        keys = declared.map { |verb| "`commands: #{verb}:`" }.join(" and ")
+        keys = prose_list(declared.map { |verb| "`commands: #{verb}:`" })
         raise DerivedCommandDeclaredError,
-          "dev.yml declares #{keys} beside `targets:`, but #{declared.join(" and ")} #{declared.one? ? "is" : "are"} " \
-            "derived from `targets:` — declare what it ran as a target's builder and delete the command"
+          "dev.yml declares #{keys} beside `targets:`, but #{prose_list(declared)} #{declared.one? ? "is" : "are"} " \
+            "derived from `targets:` — declare what it ran on the target (`#{TargetDeclarationParser::BUILDER_KEY}:`, " \
+            "`#{TargetDeclarationParser::RUN_KEY}:`, `#{TargetDeclarationParser::PACKAGER_KEY}:`) and delete the command"
+      end
+
+      # `a`, `a and b`, `a, b and c`.
+      #
+      # @param items [Array<String>]
+      # @return [String]
+      sig { params(items: T::Array[String]).returns(String) }
+      def prose_list(items)
+        return items.join(" and ") if items.size <= 2
+
+        "#{T.must(items[0...-1]).join(", ")} and #{items.last}"
       end
 
       # With targets declared, no command at any depth may be named like a
@@ -328,10 +365,10 @@ module Dev
       # positionally, and a child of the same name would shadow it.
       #
       # @param commands [Hash{String => ProjectNode}] the top-level commands
-      # @param targets [Hash{String => Lifecycle::Target}]
+      # @param targets [Hash{String => Lifecycle::TargetDeclaration}]
       # @return [void]
-      # @raise [BuildNamedCommandError]
-      sig { params(commands: T::Hash[String, ProjectNode], targets: T::Hash[String, Lifecycle::Target]).void }
+      # @raise [TargetNamedCommandError]
+      sig { params(commands: T::Hash[String, ProjectNode], targets: T::Hash[String, Lifecycle::TargetDeclaration]).void }
       def reject_build_named_commands(commands, targets)
         return if targets.empty?
 
@@ -339,10 +376,10 @@ module Dev
         offending = command_paths(commands).select { |path| build_names.include?(T.must(path.last)) }
         return if offending.empty?
 
-        raise BuildNamedCommandError,
-          "dev.yml names #{offending.one? ? "a command" : "commands"} like a build: " \
+        raise TargetNamedCommandError,
+          "dev.yml names #{offending.one? ? "a command" : "commands"} like a target: " \
             "#{offending.map { |path| "'#{path.join(" ")}'" }.join(", ")} — the lifecycle verbs take a build " \
-            "positionally (`dev build <build>`), so rename the command or the target"
+            "positionally (`dev build <target>`), so rename the command or the target"
       end
 
       # Every command path in the tree, parents before children, in
@@ -381,7 +418,7 @@ module Dev
         raise RetiredKeysError,
           "dev.yml carries retired keys — migrate each (the Dockerfile path is gone: " \
             "declare an `image` block in dependencies.rb; `#{RUNS_ON_KEY}:` is `#{ENVIRONMENT_KEY}:`; " \
-            "a target's ports are `#{TargetParser::BUILDER_KEY}:` and `#{TargetParser::PACKAGER_KEY}:`):" \
+            "a target's ports are `#{TargetDeclarationParser::BUILDER_KEY}:` and `#{TargetDeclarationParser::PACKAGER_KEY}:`):" \
             "\n  #{lines.join("\n  ")}"
       end
 

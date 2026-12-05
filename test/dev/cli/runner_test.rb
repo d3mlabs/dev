@@ -360,7 +360,7 @@ class RunnerTest < Minitest::Test
     "down"      | ["down"]
   end
 
-  test "build and package are registered in Lifecycle iff the project declares targets" do
+  test "build, run and package are registered in Lifecycle iff the project declares targets" do
     Given "a Runner over a project with two targets, and one without"
     out = StringIO.new
     with_targets = build_runner(out: out, targets: {
@@ -377,16 +377,109 @@ class RunnerTest < Minitest::Test
     out.rewind
     with_targets.run(["help", "build"])
 
-    Then "the verbs sit in the Lifecycle section, build's usage spells the positional and names the bare default; the other project has neither"
+    Then "the verbs sit in the Lifecycle section, build's usage spells the positional and the one-value rule; the other project has none"
     root_usage.include?("Lifecycle:")
     root_usage.lines.any? { |l| l.strip.start_with?("build ") }
+    root_usage.lines.any? { |l| l.strip.start_with?("run ") }
     root_usage.lines.any? { |l| l.strip.start_with?("package ") }
-    out.string.include?("Usage: dev build [<build>]\n")
-    out.string.include?("Arguments:\n  <build>  the build, as `<target>[-<platform>[-<config>]]`; an omitted axis takes the target's first (default: rspock)\n")
-    without.string.lines.none? { |l| l.strip.start_with?("build ", "package ") }
+    out.string.include?("Usage: dev build [<target>]\n")
+    out.string.include?("Arguments:\n  <target>  the target, as `<name>[-<platform>[-<config>]]`; a partial name, or none, when it leaves one target\n")
+    without.string.lines.none? { |l| l.strip.start_with?("build ", "run ", "package ") }
   end
 
-  test "release is registered in Lifecycle iff the project declares one; its usage lists the release builds (dev#424)" do
+  test "dev help run lists only the targets with a `run:`, where each would run, and spells the trailing words (dev#754)" do
+    Given "a project with one runnable target among two, placed on the host"
+    out = StringIO.new
+    runner = build_runner(out: out, targets: {
+      "rspock" => { "desc" => "The gem" },
+      "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true", "run" => "./bin/serve" },
+    })
+
+    When
+    runner.run(["help", "run"])
+
+    Then
+    out.string.include?("Usage: dev run [<target>] [-- <arg>…]\n")
+    out.string.include?("<arg>")
+    out.string.include?(<<~LISTING)
+      Targets:
+        site-dev     The site  host
+        site-release The site  host
+    LISTING
+    out.string.lines.none? { |line| line.strip.start_with?("rspock ") }
+  end
+
+  test "dev run executes a built stage's `run:` at the project root with the env contract and the words after `--`, and exits with its status" do
+    Given "a project whose runnable target's run: records its env and args, then exits as its first arg says"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    data_root = root / "data"
+    ENV["DEV_DATA_ROOT"] = data_root.to_s
+    out = StringIO.new
+    old_stderr = $stderr
+    $stderr = StringIO.new
+    (root / "bin").mkpath
+    (root / "bin" / "serve.sh").write(<<~SH)
+      #!/bin/sh
+      printf '%s|%s|%s|%s|%s\\n' "$DEV_TARGET" "$DEV_CONFIG" "$DEV_STAGE" "$PWD" "$*" > "$DEV_STAGE/ran"
+      exit "$1"
+    SH
+    (root / "bin" / "serve.sh").chmod(0o755)
+    runner = build_runner(out: out, root: root, targets: {
+      "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true", "run" => "./bin/serve.sh" },
+    })
+    stage = data_root / "artifacts" / "testproject" / "site-dev" / "stage"
+    ran = nil
+
+    When "the build is made, then run with words the shell would split"
+    runner.run(["build", "site-dev"])
+    runner.run(["run", "site-dev", "--", "0", "two words", "-ExecCmds=Automation RunTests"])
+    ran = (stage / "ran").read
+    runner.run(["run", "site-dev", "--", "3"])
+
+    Then "the first run saw the contract and the words whole; the second's status is dev's"
+    ran == "site|dev|#{stage}|#{root.realpath}|0 two words -ExecCmds=Automation RunTests\n"
+    out.string.include?("ran site-dev (./bin/serve.sh)")
+    e = raises SystemExit
+    e.status == 3
+    $stderr.string.include?("dev: run script") && $stderr.string.include?("exited 3")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "dev run refuses a target without `run:` by name, and a runnable build `dev build` has not staged: #{target}" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    ENV["DEV_DATA_ROOT"] = (root / "data").to_s
+    out = StringIO.new
+    old_stderr = $stderr
+    $stderr = StringIO.new
+    runner = build_runner(out: out, root: root, targets: {
+      "rspock" => { "desc" => "The gem" },
+      "site" => { "desc" => "The site", "builder" => "true", "run" => "true" },
+    })
+
+    When
+    runner.run(["run", target])
+
+    Then
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?(refusal)
+
+    Cleanup
+    $stderr = old_stderr
+
+    Where
+    target   | refusal
+    "rspock" | "dev: target 'rspock' declares no `run:` — nothing executes it; declare `run: <command>` under the target to run one"
+    "site"   | "dev: `site` has no stage at"
+    "site"   | "`run` does not build — `dev build site` first"
+  end
+
+  test "release is registered in Lifecycle iff the project declares one; its usage lists the release targets (dev#424)" do
     Given "a project with `release: {}`, one with `release.targets`, and one with targets but no release"
     every_build = StringIO.new
     build_runner(out: every_build, targets: {
@@ -401,17 +494,17 @@ class RunnerTest < Minitest::Test
     without = StringIO.new
     build_runner(out: without, targets: { "rspock" => { "desc" => "The gem" } }).run([])
 
-    Expect "the verb takes a version, or a version and one build, and lists what a release contains; the other project has no release"
-    every_build.string.include?("Usage: dev release [<version>|major|minor|patch] | <version> <build>\n")
+    Expect "the verb takes a version, or a version and one target, and lists what a release contains; the other project has no release"
+    every_build.string.include?("Usage: dev release [<version>|major|minor|patch] | <version> <target>\n")
     every_build.string.include?("Arguments:\n  <version>  the version to cut, or the part of VERSION to bump — major, minor or patch (default: patch)\n  " \
-      "<build>    with a version: release this one build onto that version's release\n")
+      "<target>   with a version: release this one target onto that version's release\n")
     every_build.string.include?(<<~LISTING)
-      Release builds:
+      Release targets:
         rspock       The gem   host
         site-release The site  host
     LISTING
     declared.string.include?(<<~LISTING)
-      Release builds:
+      Release targets:
         site-release The site  host
     LISTING
     without.string.lines.none? { |l| l.strip.start_with?("release") }
@@ -430,7 +523,7 @@ class RunnerTest < Minitest::Test
 
     Then
     out.string.include?(<<~LISTING)
-      Builds:
+      Targets:
         rspock       The gem   host
         site-dev     The site  host
         site-release The site  host
@@ -465,8 +558,8 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
-  test "bare dev build runs the first declared target's build script with the env contract, into the store" do
-    Given "a project whose first target's build script records its env"
+  test "dev build <target> runs the target's build script with the env contract, into the store" do
+    Given "a project whose site target's build script records its env"
     root = Pathname.new(Dir.mktmpdir("runner-test-"))
     (@tmp_roots ||= []).push(root)
     data_root = root / "data"
@@ -478,7 +571,7 @@ class RunnerTest < Minitest::Test
     })
 
     When
-    runner.run(["build"])
+    runner.run(["build", "site-dev"])
 
     Then "site-dev was built into <data root>/artifacts/<project>/site-dev/stage"
     (data_root / "artifacts" / "testproject" / "site-dev" / "stage" / "env").read == "site dev\n"
@@ -533,7 +626,7 @@ class RunnerTest < Minitest::Test
       "rspock" => { "desc" => "The gem" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" },
+        "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" },
         "rubygems" => { "desc" => "gem push", "targets" => ["rspock"], "run" => "gem push \"$DEV_ARTIFACT\"", "environment" => "host" },
       } },
     })
@@ -561,12 +654,12 @@ class RunnerTest < Minitest::Test
                      Protocol: run: gem push "$DEV_ARTIFACT"
                      Head: pointed
         staging      rsync to the box                          host
-                     Accepts: site-dev, site-release
+                     Accepts: site-release
                      Protocol: run: ./bin/stage
                      Head: pointed
         status       What each channel carries and from where
     USAGE
-    out.string.include?("Runs on the host.\nAccepts: site-dev, site-release\nProtocol: run: ./bin/stage\nHead: pointed\n")
+    out.string.include?("Runs on the host.\nAccepts: site-release\nProtocol: run: ./bin/stage\nHead: pointed\n")
     out.string.include?("--allow-stale")
     out.string.include?("--dry-run")
   end
@@ -587,7 +680,7 @@ class RunnerTest < Minitest::Test
       "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "echo site > \"$DEV_STAGE/index.html\"" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "targets" => ["site"], "run" => "echo \"$DEV_CHANNEL $DEV_BUILD $DEV_ARTIFACT\" >> \"#{outside}/shipped\"", "environment" => "host" },
+        "staging" => { "targets" => ["site-release"], "run" => "echo \"$DEV_CHANNEL $DEV_BUILD $DEV_ARTIFACT\" >> \"#{outside}/shipped\"", "environment" => "host" },
       } },
     })
     commit_tree(root)
@@ -670,7 +763,7 @@ class RunnerTest < Minitest::Test
     runner = build_runner(out: out, gh: gh, targets: {
       "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true" },
     }, commands: {
-      "deploy" => { "commands" => { "staging" => { "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" } } },
+      "deploy" => { "commands" => { "staging" => { "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" } } },
     })
 
     When
@@ -692,7 +785,7 @@ class RunnerTest < Minitest::Test
       "rspock" => { "desc" => "The gem" },
     }, commands: {
       "deploy" => { "commands" => {
-        "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" },
+        "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" },
         "steam" => { "desc" => "Steam depots", "targets" => ["site-release"] },
       } },
     })
@@ -709,7 +802,7 @@ class RunnerTest < Minitest::Test
     out.string.include?(<<~USAGE)
       Commands:
         staging      rsync to the box                          host
-                     Accepts: site-dev, site-release
+                     Accepts: site-release
                      Protocol: run: ./bin/stage
                      Head: pointed
         status       What each channel carries and from where
@@ -787,7 +880,7 @@ class RunnerTest < Minitest::Test
     out.string.include?("  up           Setup dev environment")
     out.string.include?("  test         Run this repo's tests")
     out.string.include?("Lifecycle:")
-    %w[build package deploy release].all? do |listed|
+    %w[build run package deploy release].all? do |listed|
       out.string.lines.any? { |line| line.start_with?("  #{listed} ") && line.include?("Refused: this dev cannot read dev.yml `targets:`") }
     end
     refusals = $stderr.string.lines.grep(/^dev: /)
@@ -802,12 +895,13 @@ class RunnerTest < Minitest::Test
     Where
     verb
     "build"
+    "run"
     "package"
     "deploy"
     "release"
   end
 
-  test "a `targets:` this dev cannot read registers only the verbs the declaration implies: build and package alone without deploy: or release: entries" do
+  test "a `targets:` this dev cannot read registers only the verbs the declaration implies: build, run and package alone without deploy: or release: entries" do
     Given
     out = StringIO.new
     runner = build_runner(out: out, targets: { "snappy" => { "platforms" => ["win64"], "packager" => { "archive" => { "level" => 9 } } } })
@@ -818,10 +912,11 @@ class RunnerTest < Minitest::Test
     runner.run([])
     runner.run(["deploy"])
 
-    Then "build and package list; deploy is not found, as in any project without channels"
+    Then "build, run and package list; deploy is not found, as in any project without channels"
     e = raises SystemExit
     e.status == 1
     out.string.lines.any? { |line| line.start_with?("  build ") }
+    out.string.lines.any? { |line| line.start_with?("  run ") }
     out.string.lines.any? { |line| line.start_with?("  package ") }
     out.string.lines.none? { |line| line.start_with?("  deploy ", "  release ") }
     $stderr.string.include?("Command 'deploy' not found")
@@ -1106,7 +1201,7 @@ class RunnerTest < Minitest::Test
       targets: { "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true" } },
       commands: {
         "release" => { "targets" => ["site-release"] },
-        "deploy" => { "commands" => { "staging" => { "desc" => "rsync to the box", "targets" => ["site"], "run" => "./bin/stage", "environment" => "host" } } },
+        "deploy" => { "commands" => { "staging" => { "desc" => "rsync to the box", "targets" => ["site-release"], "run" => "./bin/stage", "environment" => "host" } } },
       },
     )
 
@@ -1114,7 +1209,7 @@ class RunnerTest < Minitest::Test
     usages = every_path(runner, out).to_h { |path| [path, usage(runner, out, path)] }
 
     Then "the tree is the full one, and no node's summary line — what its parent lists — carries a `<` or a `|`"
-    (%w[up deps cache container down build package release deploy runner cd clone config cred engine learnings skills plan version help] -
+    (%w[up deps cache container down build run package release deploy runner cd clone config cred engine learnings skills plan version help] -
       usages.keys.select { |path| path.size == 1 }.map(&:first)).empty?
     usages.keys.include?(["deps", "update"])
     usages.keys.include?(["deploy", "staging"])

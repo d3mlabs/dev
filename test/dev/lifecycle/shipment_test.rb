@@ -17,18 +17,18 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
   def manifest(state:)
     Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build("rspock"), state:, packaged_at: NOON, builder: "script", builder_version: nil,
+      target: target("rspock"), state:, packaged_at: NOON, builder: "script", builder_version: nil,
       build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), archive: "rspock.gem", archive_sha256: "ab" * 32,
     )
   end
 
   def entry
     Dev::Lifecycle::Manifest::Release::Archive.new(
-      build: build("rspock"), name: "rspock-1.2.0.gem", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
+      target: target("rspock"), name: "rspock-1.2.0.gem", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
     )
   end
 
-  test "of_artifact carries the store's artifact: its archive, build, id and digest, with the tree it was packaged from as provenance" do
+  test "of_artifact carries the store's artifact: its archive, target, id and digest, with the tree it was packaged from as provenance" do
     Given
     state = Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false)
     artifact = Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest: manifest(state:))

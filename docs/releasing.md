@@ -24,7 +24,7 @@ dev deploy gh --release 0.8.1     # move the series tag (`v0`) and latest to the
 drift from `origin`) and asks to proceed (`--yes` skips). It bumps
 `VERSION` and the `Gemfile.lock` line that mirrors it, commits, tags
 `v<version>`, pushes, creates the GitHub release as a draft, runs `dev
-release <version> <build>` per target — packaged at the tag,
+release <version> <target>` per target — packaged at the tag,
 `dev-core-<version>.zip` or `dev-<version>.zip` put on the draft from
 the host that packaged it — and publishes the draft with `release.json`.
 Nothing is deployed.

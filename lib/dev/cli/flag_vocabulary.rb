@@ -121,9 +121,11 @@ module Dev
         positionals = T.let([], T::Array[String])
         switches = T.let([], T::Array[String])
         values = T.let({}, T::Hash[String, T::Array[String]])
+        trailing = T.let([], T::Array[String])
         tokens = args.dup
         while (token = tokens.shift)
           if token == TERMINATOR
+            trailing = tokens
             positionals.concat(tokens)
             break
           end
@@ -154,7 +156,7 @@ module Dev
           end
         end
 
-        ParsedArgs.new(words: args, positionals:, switches:, values:)
+        ParsedArgs.new(words: args, positionals:, switches:, values:, trailing:)
       end
 
       private

@@ -53,12 +53,12 @@ module Dev
       #   could contribute, with the types whose pin reaches it
       #   (ProjectPublishers#reach) — tells a publisher this dev lacks from
       #   one the lock does not pin
-      # @param targets [Array<Lifecycle::Target>] the project's declared targets
+      # @param targets [Array<Lifecycle::TargetDeclaration>] the project's declared targets
       sig do
         params(
           publishers: T::Hash[String, Lifecycle::Publisher],
           reach: T::Hash[String, T::Array[Symbol]],
-          targets: T::Array[Lifecycle::Target],
+          targets: T::Array[Lifecycle::TargetDeclaration],
         ).void
       end
       def initialize(publishers:, reach:, targets:)
@@ -121,15 +121,18 @@ module Dev
       end
 
       # A contributed channel as it stands undeclared: the integration's
-      # publisher over every packageable build. nil when no target is
-      # packageable — a channel accepting nothing has no meaning, so it
+      # publisher over every packageable declaration whose config is not a
+      # choice — one config or none; a declaration with several says which
+      # ships only when the project declares the channel. nil when that
+      # leaves nothing — a channel accepting nothing has no meaning, so it
       # does not appear (dev's there-iff-it-has-meaning rule).
       #
       # @param name [String] the channel's name
       # @return [Lifecycle::Channel, nil]
       sig { params(name: String).returns(T.nilable(Lifecycle::Channel)) }
       def contributed_channel(name)
-        accepts = @targets.select(&:packageable?).map { |target| Lifecycle::BuildPattern.new(target:) }
+        accepts = @targets.select { |declaration| declaration.packageable? && declaration.configs.size <= 1 }
+          .map { |declaration| Lifecycle::TargetPattern.new(declaration:) }
         return nil if accepts.empty?
 
         Lifecycle::Channel.new(

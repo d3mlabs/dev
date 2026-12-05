@@ -14,7 +14,7 @@ module Dev
     # platform.
     #
     # Sealed: single or per platform, nothing else. A target that declares
-    # none carries nil and takes the project's default. Target owns the
+    # none carries nil and takes the project's default. TargetDeclaration owns the
     # check that a per-platform declaration covers exactly its platforms.
     module TargetEnvironment
       extend T::Sig

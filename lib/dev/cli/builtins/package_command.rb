@@ -5,9 +5,9 @@ require "digest"
 require "pathname"
 require "stringio"
 require "time"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/command"
 require "dev/cli/dispatch"
 require "dev/cli/dispatch_resolver"
@@ -16,26 +16,25 @@ require "dev/lifecycle"
 module Dev
   module Cli
     module Builtins
-      # `dev package [<build>] [--target T] [--platform P] [--config C]
-      # [--no-build]`: turn one build into its artifact in the store — the
-      # archive its target's packager makes of the stage, stamped with
-      # `build-id.json`. `package` implies `build`,
-      # make-like: the builder runs first unless the store's artifact for the
-      # build is current — packaged from a clean tree at the commit the tree
-      # is at now (Manifest::Artifact#current?) — or `--no-build` says to
-      # trust the stage as it is; a target with no `builder:` stages the
-      # checkout's tracked files (the identity builder). A target with
-      # `packager: none` is built, never packaged, and is refused here by
-      # name.
+      # `dev package [<target>] [--no-build]`: turn one target into its
+      # artifact in the store — the archive its declaration's packager
+      # makes of the stage, stamped with `build-id.json`. `package` implies
+      # `build`, make-like: the builder runs first unless the store's
+      # artifact for the target is current — packaged from a clean tree at
+      # the commit the tree is at now (Manifest::Artifact#current?) — or
+      # `--no-build` says to trust the stage as it is; a declaration with
+      # no `builder:` stages the checkout's tracked files (the identity
+      # builder). A declaration with `packager: none` is built, never
+      # packaged, and is refused here by name.
       #
-      # The stage: `before` consumes the argv into the build, resolves the
-      # dispatch (the target's `environment:` under the host rule, the runner
+      # The stage: `before` consumes the argv into the target, resolves the
+      # dispatch (the declaration's `environment:` under the host rule, the runner
       # `--runner` names, or the container `--container` forces) and hands it the invocation a remote host
-      # would run (`package <build> [--no-build]`, with the artifact to
+      # would run (`package <target> [--no-build]`, with the artifact to
       # bring back under `--fetch`) and, for a seam that runs here, the env
       # — reading the tree's state once (the same reading decides staleness
       # and is what the stamp records); the seam is the builder when needed,
-      # then the packager, writing `<build>.<ext>` beside the stage;
+      # then the packager, writing `<target>.<ext>` beside the stage;
       # `after` hashes the archive, derives the build id and stamps the
       # manifest — last, so a directory without one reads as unpackaged —
       # reports the artifact with any deprecation the ports that ran have
@@ -45,7 +44,7 @@ module Dev
       # through the env: the template's one channel between the stages.
       #
       # Before the archive is written, the packager presents the tree as
-      # it will ship to every channel whose `targets:` names the build
+      # it will ship to every channel whose `targets:` names the target
       # (Lifecycle::Acceptance): a destination that installs the tree by
       # rules of its own refuses an incomplete one here, where the
       # producer can fix it, rather than on the host installing it after
@@ -68,8 +67,8 @@ module Dev
         class PackageEnv
           extend T::Sig
 
-          sig { returns(Lifecycle::Build) }
-          attr_reader :build
+          sig { returns(Lifecycle::Target) }
+          attr_reader :target
 
           sig { returns(Pathname) }
           attr_reader :stage
@@ -84,7 +83,7 @@ module Dev
           sig { returns(Lifecycle::Packager) }
           attr_reader :packager
 
-          # @return [Lifecycle::Acceptance] the channels receiving the build, shown the tree before it is archived
+          # @return [Lifecycle::Acceptance] the channels receiving the target, shown the tree before it is archived
           sig { returns(Lifecycle::Acceptance) }
           attr_reader :acceptance
 
@@ -102,7 +101,7 @@ module Dev
 
           sig do
             params(
-              build: Lifecycle::Build,
+              target: Lifecycle::Target,
               stage: Pathname,
               archive_stem: Pathname,
               builder: Lifecycle::Builder,
@@ -112,8 +111,8 @@ module Dev
               build_skipped: T.nilable(String),
             ).void
           end
-          def initialize(build:, stage:, archive_stem:, builder:, packager:, acceptance:, state:, build_skipped:)
-            @build = build
+          def initialize(target:, stage:, archive_stem:, builder:, packager:, acceptance:, state:, build_skipped:)
+            @target = target
             @stage = stage
             @archive_stem = archive_stem
             @builder = builder
@@ -128,27 +127,27 @@ module Dev
           # @raise [NothingPackedError]
           sig { returns(Lifecycle::PackedArchive) }
           def packed!
-            @packed || raise(NothingPackedError, "package: `after` ran before the seam packed #{@build}")
+            @packed || raise(NothingPackedError, "package: `after` ran before the seam packed #{@target}")
           end
         end
 
         Env = type_member { { fixed: PackageEnv } }
 
-        # @param selector [BuildSelector] argv → the build
-        # @param dispatcher [BuildDispatcher] the build → where it runs
-        # @param listing [BuildListing] what the usage and completion list
-        # @param ports [Lifecycle::Ports] the targets' builders and packagers, the channels' publishers
+        # @param selector [TargetSelector] argv → the target
+        # @param dispatcher [TargetDispatcher] the target → where it runs
+        # @param listing [TargetListing] what the usage and completion list
+        # @param ports [Lifecycle::Ports] the declarations' builders and packagers, the channels' publishers
         # @param store [Lifecycle::Store] where the artifact goes
         # @param channels [Array<Lifecycle::Channel>] the project's channels
-        #   with a protocol; the ones accepting a build are shown its tree
+        #   with a protocol; the ones accepting a target are shown its tree
         # @param clock [Proc] the packaging instant (injectable for tests)
         # @param step_outputs [Lifecycle::StepOutputs] the enclosing Actions step's, or none
         # @param out [IO, StringIO]
         sig do
           params(
-            selector: BuildSelector,
-            dispatcher: BuildDispatcher,
-            listing: BuildListing,
+            selector: TargetSelector,
+            dispatcher: TargetDispatcher,
+            listing: TargetListing,
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
             channels: T::Array[Lifecycle::Channel],
@@ -175,7 +174,7 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Package a build into its artifact\n" \
+          "Package a target into its artifact\n" \
             "Builds first unless the artifact is current with the tree; the archive and build-id.json land in the store " \
             "of the host that packaged (--fetch brings them back from a remote one)."
         end
@@ -187,7 +186,7 @@ module Dev
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          BuildSelector::FLAGS + [Cli::Flag.new(NO_BUILD_FLAG, desc: "package the stage as it is, without building first")] +
+          TargetSelector::FLAGS + [Cli::Flag.new(NO_BUILD_FLAG, desc: "package the stage as it is, without building first")] +
             DispatchResolver::FLAGS +
             [Cli::Flag.new(FETCH_FLAG, desc: "after a remote package, download the artifact into this machine's store")]
         end
@@ -205,23 +204,22 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[PackageEnv]) }
         def before(args:, context:)
-          build = @selector.select(args)
-          assert_packageable!(build.target)
+          target = @selector.select(args) { |candidates| packageable!(candidates) }
           no_build = args.flag?(NO_BUILD_FLAG)
           dispatch = @dispatcher.dispatch_for(
-            build, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
+            target, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
-          dispatch.dispatch(invocation(build, no_build:, fetch: args.flag?(FETCH_FLAG))) do
+          dispatch.dispatch(invocation(target, no_build:, fetch: args.flag?(FETCH_FLAG))) do
             state = Lifecycle::GitState.read(context.project!.root)
             PackageEnv.new(
-              build:,
-              stage: @store.stage_dir(build),
-              archive_stem: @store.archive_stem(build),
-              builder: @ports.builder_for(build.target),
-              packager: @ports.packager_for(build.target),
-              acceptance: acceptance_for(build),
+              target:,
+              stage: @store.stage_dir(target),
+              archive_stem: @store.archive_stem(target),
+              builder: @ports.builder_for(target.declaration),
+              packager: @ports.packager_for(target.declaration),
+              acceptance: acceptance_for(target),
               state:,
-              build_skipped: build_skipped(build, state, no_build:),
+              build_skipped: build_skipped(target, state, no_build:),
             )
           end
         end
@@ -229,8 +227,8 @@ module Dev
         sig { override.params(env: PackageEnv, context: ExecutionContext).void }
         def seam(env, context:)
           _ = context
-          env.builder.build(env.build, env.stage) if env.build_skipped.nil?
-          env.packed = env.packager.package(env.build, env.stage, env.archive_stem, acceptance: env.acceptance)
+          env.builder.build(env.target, env.stage) if env.build_skipped.nil?
+          env.packed = env.packager.package(env.target, env.stage, env.archive_stem, acceptance: env.acceptance)
         end
 
         # The build id's semver is read from the tree now, not at wiring:
@@ -244,7 +242,7 @@ module Dev
           artifact = @store.stamp(
             Lifecycle::Manifest::Artifact.new(
               stamp: Lifecycle::Manifest::Stamp.now(now:),
-              build: env.build,
+              target: env.target,
               state: env.state,
               packaged_at: now,
               builder: env.builder.name,
@@ -272,51 +270,59 @@ module Dev
           (env.build_skipped.nil? ? env.builder.deprecations : []) + env.packager.deprecations
         end
 
-        # The verb as a remote host runs it: the build fully qualified, the
-        # one flag the seam reads kept, and the artifact to bring back when
-        # `--fetch` asked — into the store directory the build has here.
+        # The verb as a remote host runs it: the target fully qualified,
+        # the one flag the seam reads kept, and the artifact to bring back
+        # when `--fetch` asked — into the store directory the target has
+        # here.
         #
-        # @param build [Lifecycle::Build]
+        # @param target [Lifecycle::Target]
         # @param no_build [Boolean]
         # @param fetch [Boolean]
         # @return [Lifecycle::VerbInvocation]
-        sig { params(build: Lifecycle::Build, no_build: T::Boolean, fetch: T::Boolean).returns(Lifecycle::VerbInvocation) }
-        def invocation(build, no_build:, fetch:)
-          words = [NAME, build.name]
+        sig { params(target: Lifecycle::Target, no_build: T::Boolean, fetch: T::Boolean).returns(Lifecycle::VerbInvocation) }
+        def invocation(target, no_build:, fetch:)
+          words = [NAME, target.name]
           words << NO_BUILD_FLAG if no_build
           Lifecycle::VerbInvocation.new(
-            words:, fetch: fetch ? Lifecycle::ArtifactFetch.new(name: build.name, into: @store.dir(build)) : nil,
+            words:, fetch: fetch ? Lifecycle::ArtifactFetch.new(name: target.name, into: @store.dir(target)) : nil,
           )
         end
 
-        # @return [Array<Lifecycle::Target>] the targets `package` acts on
-        sig { returns(T::Array[Lifecycle::Target]) }
+        # @return [Array<Lifecycle::TargetDeclaration>] the targets `package` acts on
+        sig { returns(T::Array[Lifecycle::TargetDeclaration]) }
         def packageable_targets
-          @selector.targets.select(&:packageable?)
+          @selector.declarations.select(&:packageable?)
         end
 
-        # The destinations shown the build's tree before it is archived:
-        # every channel whose accept set holds the build, with its
+        # The destinations shown the target's tree before it is archived:
+        # every channel whose accept set holds the target, with its
         # publisher, in channel order.
         #
-        # @param build [Lifecycle::Build]
+        # @param target [Lifecycle::Target]
         # @return [Lifecycle::Acceptance]
         # @raise [Lifecycle::Ports::UnknownPublisherError]
-        sig { params(build: Lifecycle::Build).returns(Lifecycle::Acceptance) }
-        def acceptance_for(build)
-          receiving = @channels.select { |channel| channel.accepts?(build) }
+        sig { params(target: Lifecycle::Target).returns(Lifecycle::Acceptance) }
+        def acceptance_for(target)
+          receiving = @channels.select { |channel| channel.accepts?(target) }
           Lifecycle::Acceptance.new(acceptors: receiving.to_h { |channel| [channel, @ports.publisher_for(channel)] })
         end
 
-        # @param target [Lifecycle::Target]
-        # @return [void]
+        # The candidates `package` can act on: those of a packageable
+        # declaration. None at all is the refusal, naming what was asked.
+        #
+        # @param candidates [Array<Lifecycle::Target>] what the name admits
+        # @return [Array<Lifecycle::Target>]
         # @raise [NotPackageableError]
-        sig { params(target: Lifecycle::Target).void }
-        def assert_packageable!(target)
-          return if target.packageable?
+        sig { params(candidates: T::Array[Lifecycle::Target]).returns(T::Array[Lifecycle::Target]) }
+        def packageable!(candidates)
+          packageable = candidates.select { |target| target.declaration.packageable? }
+          return packageable unless packageable.empty?
 
+          unshipped = candidates.map(&:declaration).uniq
           raise NotPackageableError,
-            "target '#{target}' declares `packager: none` — it is built, never packaged; `dev build #{target}` builds it"
+            "#{unshipped.one? ? "target" : "targets"} #{unshipped.map { |declaration| "'#{declaration}'" }.join(", ")} " \
+              "#{unshipped.one? ? "declares" : "declare"} `packager: none` — built, never packaged; " \
+              "`dev build #{unshipped.first}` builds it"
         end
 
         # Why the builder does not run before the packager, or nil when it
@@ -324,15 +330,15 @@ module Dev
         # manifest carries this commit and the tree it was packaged from
         # was clean).
         #
-        # @param build [Lifecycle::Build]
+        # @param target [Lifecycle::Target]
         # @param state [Lifecycle::GitState] the tree now
         # @param no_build [Boolean] the flag
         # @return [String, nil]
-        sig { params(build: Lifecycle::Build, state: Lifecycle::GitState, no_build: T::Boolean).returns(T.nilable(String)) }
-        def build_skipped(build, state, no_build:)
+        sig { params(target: Lifecycle::Target, state: Lifecycle::GitState, no_build: T::Boolean).returns(T.nilable(String)) }
+        def build_skipped(target, state, no_build:)
           return "#{NO_BUILD_FLAG} given" if no_build
 
-          artifact = @store.artifact(build)
+          artifact = @store.artifact(target)
           return nil if artifact.nil? || !artifact.current?(state)
 
           "the artifact is current (#{artifact.manifest.build_id})"

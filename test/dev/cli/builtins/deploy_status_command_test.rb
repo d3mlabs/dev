@@ -25,13 +25,13 @@ class Dev::Cli::Builtins::DeployStatusCommandTest < Minitest::Test
 
   def channel(name, *patterns)
     Dev::Lifecycle::Channel.new(
-      name:, desc: name, accepts: patterns.map { |pattern| Dev::Lifecycle::BuildPattern.parse(pattern, all_targets) },
+      name:, desc: name, accepts: patterns.map { |pattern| Dev::Lifecycle::TargetPattern.parse(pattern, all_declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/#{name}"),
     )
   end
 
   def channels
-    [channel("staging", "cellbound-3d-win64"), channel("steam", "cellbound-3d-steamworks"), channel("rubygems", "rspock")]
+    [channel("staging", "cellbound-3d-win64-dev"), channel("steam", "cellbound-3d-steamworks"), channel("rubygems", "rspock")]
   end
 
   def command

@@ -62,7 +62,7 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::CheckoutBuilder.new(project_root: @project)
 
     When
-    builder.build(build("rspock"), @stage)
+    builder.build(target("rspock"), @stage)
 
     Then "exactly the tracked paths, as files with their content and mode, the symlink as a symlink"
     staged == [".gitignore", "VERSION", "bin/tool", "lib/alias.rb", "lib/tool.rb"]
@@ -88,7 +88,7 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::CheckoutBuilder.new(project_root: @project)
 
     When
-    builder.build(build("rspock"), @stage)
+    builder.build(target("rspock"), @stage)
 
     Then
     staged == ["a.txt"]
@@ -110,7 +110,7 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::CheckoutBuilder.new(project_root: @project)
 
     When
-    builder.build(build("rspock"), @stage)
+    builder.build(target("rspock"), @stage)
 
     Then
     git("ls-files", "-s", "nested").start_with?("160000")
@@ -128,7 +128,7 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::CheckoutBuilder.new(project_root: @project)
 
     When
-    builder.build(build("rspock"), @stage)
+    builder.build(target("rspock"), @stage)
 
     Then
     staged == ["a.txt"]
@@ -139,7 +139,7 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     builder = Dev::Lifecycle::CheckoutBuilder.new(project_root: @project)
 
     When
-    builder.build(build("rspock"), @stage)
+    builder.build(target("rspock"), @stage)
 
     Then
     error = raises Dev::Lifecycle::CheckoutBuilder::NotACheckoutError

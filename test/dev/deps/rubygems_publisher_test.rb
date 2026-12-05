@@ -91,7 +91,7 @@ class Dev::Deps::RubygemsPublisherTest < Minitest::Test
     (dir / "#{build_name}.gem").write("gem bytes")
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: RELEASE_NOON),
-      build: build(build_name),
+      target: target(build_name),
       state: Dev::Lifecycle::GitState.new(sha: RELEASE_SHA[0, 12], dirty: true),
       packaged_at: RELEASE_NOON,
       builder: "script",
@@ -105,7 +105,7 @@ class Dev::Deps::RubygemsPublisherTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "rubygems", desc: "rubygems.org", accepts: [Dev::Lifecycle::BuildPattern.parse("rspock", all_targets)],
+      name: "rubygems", desc: "rubygems.org", accepts: [Dev::Lifecycle::TargetPattern.parse("rspock", all_declarations)],
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "rubygems"),
     )
   end

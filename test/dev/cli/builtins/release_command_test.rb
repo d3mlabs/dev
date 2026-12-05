@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
-require "dev/cli/build_dispatcher"
-require "dev/cli/build_listing"
-require "dev/cli/build_selector"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_selector"
 require "dev/cli/builtins/package_command"
 require "dev/cli/builtins/release_build_command"
 require "dev/cli/builtins/release_command"
@@ -127,14 +127,14 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   def client
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: [PLATFORM::Linux64], configs: [CONFIG::Development, CONFIG::Release],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
   end
 
   def server
-    Dev::Lifecycle::Target.new(
+    Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d-server", desc: "Server", platforms: [PLATFORM::Linux64],
       builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "sh ./build.sh"),
     )
@@ -145,11 +145,11 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   def build(name)
-    Dev::Lifecycle::Build.parse(name, targets)
+    Dev::Lifecycle::Target.parse(name, targets)
   end
 
   def release_builds
-    Dev::Lifecycle::ReleaseBuilds.new(builds: [build("cellbound-3d-linux64-release"), build("cellbound-3d-server-linux64")])
+    Dev::Lifecycle::ReleaseTargets.new(targets: [build("cellbound-3d-linux64-release"), build("cellbound-3d-server-linux64")])
   end
 
   def store
@@ -163,7 +163,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     host_rule = Dev::Cli::HostRule.new(host_environment: Dev::HostEnvironment.new(path: (@root / "no-marker").to_s), inside_container: false)
     placements = targets.to_h do |target|
       host = target.platforms.to_h { |platform| [platform, Dev::Cli::Placement::Host.new] }
-      [target.name, Dev::Cli::TargetPlacement.new(target: target, placements: host, host_platform: PLATFORM::Linux64)]
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: host, host_platform: PLATFORM::Linux64)]
     end
     remotes = Dev::Cli::RemoteDispatches.new(
       root: @project, ui: typed_mock(Dev::Ui), out: @out, runs: Dev::Lifecycle::WorkflowRuns.new(gh: @gh),
@@ -172,11 +172,11 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     resolver = Dev::Cli::DispatchResolver.new(
       host_rule: host_rule, remotes: remotes, enrolled: NoneEnrolled.new, settings: settings,
     )
-    Dev::Cli::BuildDispatcher.new(placements: placements, resolver: resolver)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
   end
 
   def listing
-    Dev::Cli::BuildListing.new(targets: targets, dispatcher: dispatcher)
+    Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher)
   end
 
   def releases
@@ -188,7 +188,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   def selector
-    Dev::Cli::BuildSelector.new(targets: targets)
+    Dev::Cli::TargetSelector.new(declarations: targets)
   end
 
   def package
@@ -286,23 +286,23 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   # carried from that read, only the second's read back.
   PUBLISH_SECOND_READ = ["assets", "assets", "download", "upload release.json", "publish", "facts"].freeze
 
-  def unit_log(build)
-    UNIT.map { |step| format(step, build) }
+  def unit_log(target)
+    UNIT.map { |step| format(step, target) }
   end
 
   def release_on_forge(tag)
     Dev::Lifecycle::Manifest::Release.from_json_hash(JSON.parse(@gh.attached(tag).fetch("release.json")), targets:)
   end
 
-  def fact_on_forge(tag, build)
-    Dev::Lifecycle::Manifest::ReleaseFact.from_json_hash(JSON.parse(@gh.attached(tag).fetch("#{build}-#{tag.delete_prefix("v")}.release.json")), targets:)
+  def fact_on_forge(tag, target)
+    Dev::Lifecycle::Manifest::ReleaseFact.from_json_hash(JSON.parse(@gh.attached(tag).fetch("#{target}-#{tag.delete_prefix("v")}.release.json")), targets:)
   end
 
   def gh_call(verb)
     @gh.calls.find { |call| call.argv.first(2) == ["release", verb] }
   end
 
-  test "a fresh cut: bumps VERSION, tags, pushes, drafts the release, runs the unit per release build — packaged at the tag, uploaded from there — and publishes from their facts" do
+  test "a fresh cut: bumps VERSION, tags, pushes, drafts the release, runs the unit per release target — packaged at the tag, uploaded from there — and publishes from their facts" do
     Given
     forge_for_fresh_cut
     base = head
@@ -472,7 +472,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     on_before == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip"]
     build_runs == ["cellbound-3d", "cellbound-3d-server"]
     forge_log == [*FOUND_FIRST_ON, *unit_log("cellbound-3d-server-linux64"), *PUBLISH_SECOND_READ]
-    release_on_forge("v1.2.0").archives.map(&:build) == release_builds.builds
+    release_on_forge("v1.2.0").archives.map(&:target) == release_builds.targets
     # not dispatched, so not packaged again: this host's .releases/v1.2.0/ link is still the bytes the
     # forge holds, as release.json records them
     released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")) / "cellbound-3d-linux64-release-1.2.0.zip"
@@ -627,7 +627,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     command.flags.map(&:name) == ["--yes", "--runner", "--container"]
   end
 
-  test "`dev release <version> <build>` is the unit, run as itself: the release found, the build packaged at the tag and put on it — nothing cut, nothing published" do
+  test "`dev release <version> <target>` is the unit, run as itself: the release found, the build packaged at the tag and put on it — nothing cut, nothing published" do
     Given "the tag's release exists, as the cut left it"
     git("tag", "v1.1.0")
     git("push", "-q", "origin", "refs/tags/v1.1.0")
@@ -653,7 +653,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     Then
     error = raises(Dev::Cli::Builtins::ReleaseCommand::DispatchFlagError)
-    error.message == "--container applies to one build — `dev release <version> <build> --container`; the cut runs here"
+    error.message == "--container applies to one target — `dev release <version> <target> --container`; the cut runs here"
     origin_refs == ["refs/heads/main"]
   end
 
@@ -714,7 +714,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     Then
     error = raises(Dev::Cli::Builtins::ReleaseCommand::VersionArgumentError)
     error.message == "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), " \
-      "or a version and one build (`dev release 1.2.0 <build>`), got \"1.2.0\", \"1.3.0\", \"1.4.0\""
+      "or a version and one target (`dev release 1.2.0 <target>`), got \"1.2.0\", \"1.3.0\", \"1.4.0\""
     build_runs.empty?
     origin_refs == ["refs/heads/main"]
   end
@@ -724,7 +724,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     execute(command, "1.2.0", "1.3.0")
 
     Then
-    raises(Dev::Lifecycle::BuildPattern::UnknownTargetError)
+    raises(Dev::Lifecycle::TargetPattern::UnknownTargetError)
     build_runs.empty?
     origin_refs == ["refs/heads/main"]
     @gh.calls.empty?
@@ -762,7 +762,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
       next unless records && args.positionals == ["1.2.0", "cellbound-3d-linux64-release"]
 
       entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-        build: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.zip", sha256: "x",
+        target: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.zip", sha256: "x",
         build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}"),
       )
       facts.record(tag, entry)
@@ -796,7 +796,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
         releases.upload(tag, [archive])
       end
       entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-        build: build(args.positionals.last), name:, sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.1.0+000000000000"),
+        target: build(args.positionals.last), name:, sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.1.0+000000000000"),
       )
       facts.record(tag, entry)
     end
@@ -810,12 +810,12 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     gh_call("edit").nil?
   end
 
-  test "the usage lists the release builds under their own heading, each with where it runs" do
+  test "the usage lists the release targets under their own heading, each with where it runs" do
     When
     rendered = command.listing
 
     Then
-    rendered.heading == "Release builds"
+    rendered.heading == "Release targets"
     rendered.subjects.map(&:name) == ["cellbound-3d-linux64-release", "cellbound-3d-server-linux64"]
     rendered.subjects.map(&:placement).all?(Dev::Cli::Placement::Host)
   end

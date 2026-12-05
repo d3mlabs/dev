@@ -173,7 +173,7 @@ module Dev
       def publish(shipments, channel:, track:, scratch:)
         options = SteamChannelOptions.parse(channel)
         branch = options.branch_for(track)
-        depots = shipments.to_h { |shipment| [options.depot_for(shipment.build), shipment] }
+        depots = shipments.to_h { |shipment| [options.depot_for(shipment.target), shipment] }
         scratch.mkpath
 
         content_roots = depots.to_h do |depot, shipment|

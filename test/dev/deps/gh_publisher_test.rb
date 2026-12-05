@@ -32,7 +32,7 @@ class Dev::Deps::GhPublisherTest < Minitest::Test
     @workspace = Pathname(Dir.mktmpdir("gh-publisher-"))
     @project = @workspace / "project"
     @project.mkpath
-    @targets = [Dev::Lifecycle::Target.new(name: "dev", desc: "The tool")]
+    @targets = [Dev::Lifecycle::TargetDeclaration.new(name: "dev", desc: "The tool")]
   end
 
   def teardown
@@ -42,19 +42,19 @@ class Dev::Deps::GhPublisherTest < Minitest::Test
 
   def channel
     Dev::Lifecycle::Channel.new(
-      name: "gh", desc: "The series tags", accepts: @targets.map { |target| Dev::Lifecycle::BuildPattern.new(target:) },
+      name: "gh", desc: "The series tags", accepts: @targets.map { |target| Dev::Lifecycle::TargetPattern.new(declaration: target) },
       publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "gh"),
     )
   end
 
   def release_shipment(version, sha)
-    build = Dev::Lifecycle::Build.parse("dev", @targets)
+    target = Dev::Lifecycle::Target.parse("dev", @targets)
     name = "dev-#{version}.zip"
     archive = @workspace / "store" / ".releases" / "v#{version}" / name
     archive.dirname.mkpath
     archive.write("zip")
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      build:, name:, sha256: Digest::SHA256.hexdigest("zip"), build_id: Dev::Lifecycle::BuildId.new("#{version}+#{sha[0, 12]}"),
+      target:, name:, sha256: Digest::SHA256.hexdigest("zip"), build_id: Dev::Lifecycle::BuildId.new("#{version}+#{sha[0, 12]}"),
     )
     Dev::Lifecycle::Shipment.of_release(entry, archive:, tag: Dev::Lifecycle::ReleaseTag.new(version), sha:)
   end
@@ -65,7 +65,7 @@ class Dev::Deps::GhPublisherTest < Minitest::Test
     (dir / "dev.zip").write("zip")
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.13", now: Time.utc(2026, 11, 8, 12, 0, 0)),
-      build: Dev::Lifecycle::Build.parse("dev", @targets),
+      target: Dev::Lifecycle::Target.parse("dev", @targets),
       state: Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false),
       packaged_at: Time.utc(2026, 11, 8, 12, 0, 0),
       builder: "script", builder_version: nil,

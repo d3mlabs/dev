@@ -53,7 +53,7 @@ class Dev::Lifecycle::UnpackerTest < Minitest::Test
   end
 
   def packed_with(form)
-    Dev::Lifecycle::Archive.new(form:).package(build("cellbound-3d-win64-dev"), @install, @root / "store/cellbound-3d-win64-dev").archive
+    Dev::Lifecycle::Archive.new(form:).package(target("cellbound-3d-win64-dev"), @install, @root / "store/cellbound-3d-win64-dev").archive
   end
 
   def contents(dir)

@@ -53,12 +53,12 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
 
     When "written, then read back against the same targets"
     manifest.write(dir)
-    read = Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_targets)
+    read = Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_declarations)
     document = JSON.parse((dir / "build-id.json").read)
 
     Then "the file is the flat, string-keyed shape, and the value is equal"
     read == manifest
-    read.build == build("cellbound-3d-win64-dev")
+    read.target == target("cellbound-3d-win64-dev")
     read.state == CLEAN
     read.packaged_at == NOON
     read.builder == "script"
@@ -119,11 +119,11 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
       sha: "3f2a1c9d8e7b",
       archives: [
         Dev::Lifecycle::Manifest::Release::Archive.new(
-          build: build("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
+          target: target("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
           sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
         ),
         Dev::Lifecycle::Manifest::Release::Archive.new(
-          build: build("rspock"), name: "rspock-1.2.0.gem",
+          target: target("rspock"), name: "rspock-1.2.0.gem",
           sha256: "ef" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
         ),
       ],
@@ -131,14 +131,14 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
 
     When
     manifest.write(dir)
-    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_targets)
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
     document = JSON.parse((dir / "release.json").read)
 
     Then
     read == manifest
     read.tag == "v1.2.0"
     read.archives.map(&:name) == ["cellbound-3d-win64-release-1.2.0.zip", "rspock-1.2.0.gem"]
-    read.archives.first.build == build("cellbound-3d-win64-release")
+    read.archives.first.target == target("cellbound-3d-win64-release")
     read.file_name == "release.json"
     read.current?(CLEAN)
     read.current?(Dev::Lifecycle::GitState.new(sha: "other", dirty: true))
@@ -156,7 +156,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     dir = Pathname(Dir.mktmpdir("manifest-"))
 
     When
-    Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_targets)
+    Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_declarations)
 
     Then
     error = raises(Dev::Lifecycle::Manifest::MissingManifestError)
@@ -172,7 +172,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     (dir / "build-id.json").write(content)
 
     When
-    Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_targets)
+    Dev::Lifecycle::Manifest::Artifact.read(dir, targets: all_declarations)
 
     Then
     error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
@@ -194,29 +194,29 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     "a malformed stamp"       | JSON.generate(DOCUMENT.merge("stamp" => {}))                 | "schema"
   end
 
-  test "a release fact round-trips through <build>-<version>.release.json, named for its build and tag, and is always current" do
+  test "a release fact round-trips through <target>-<version>.release.json, named for its build and tag, and is always current" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))
     fact = Dev::Lifecycle::Manifest::ReleaseFact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
       tag: "v1.2.0",
       archive: Dev::Lifecycle::Manifest::Release::Archive.new(
-        build: build("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
+        target: target("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
         sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
       ),
     )
 
     When
     fact.write(dir)
-    read = Dev::Lifecycle::Manifest::ReleaseFact.read(dir / fact.file_name, targets: all_targets)
+    read = Dev::Lifecycle::Manifest::ReleaseFact.read(dir / fact.file_name, targets: all_declarations)
     document = JSON.parse((dir / "cellbound-3d-win64-release-1.2.0.release.json").read)
 
     Then
     fact.file_name == "cellbound-3d-win64-release-1.2.0.release.json"
-    Dev::Lifecycle::Manifest::ReleaseFact.file_name_for(build("cellbound-3d-win64-release"), Dev::Lifecycle::ReleaseTag.new("1.2.0")) == fact.file_name
+    Dev::Lifecycle::Manifest::ReleaseFact.file_name_for(target("cellbound-3d-win64-release"), Dev::Lifecycle::ReleaseTag.new("1.2.0")) == fact.file_name
     read == fact
     read.tag == "v1.2.0"
-    read.archive.build == build("cellbound-3d-win64-release")
+    read.archive.target == target("cellbound-3d-win64-release")
     read.current?(CLEAN)
     read.current?(Dev::Lifecycle::GitState.new(sha: "other", dirty: true))
     document == {
@@ -239,7 +239,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     ))
 
     When
-    Dev::Lifecycle::Manifest::ReleaseFact.read(path, targets: all_targets)
+    Dev::Lifecycle::Manifest::ReleaseFact.read(path, targets: all_declarations)
 
     Then
     error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
@@ -258,7 +258,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     ))
 
     When
-    Dev::Lifecycle::Manifest::Release.read(dir, targets: all_targets)
+    Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
 
     Then
     error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
@@ -273,7 +273,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
   def artifact_manifest(state: CLEAN)
     Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-      build: build("cellbound-3d-win64-dev"),
+      target: target("cellbound-3d-win64-dev"),
       state: state,
       packaged_at: NOON,
       builder: "script",
