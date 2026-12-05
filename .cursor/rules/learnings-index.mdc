@@ -23,8 +23,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
 - [testing/rspock-bare-assertions] In rspock `transform!`-ed test classes,
   bare `Then`/`Expect` statements are assertions; outside a transformed
   class they silently assert nothing.
-  → skill: rspock (ships in the rspock gem; linked by `dev up` /
-  `dev deps install`)
+ → skill: rspock (ships in the rspock gem; linked by `dev up` /
+ `dev deps install`)
+- [testing/checkout-fixture-carries-footprint] A test's git checkout for
+ a verb that reads cleanliness or builds through the composition root
+ applies `Dev::Footprint::Gitignore` before its first commit, as `dev up`
+ leaves a real repo — the working verbs' install writes `.shadowenv.d/`.
+ → .cursor/skills/learnings/checkout-fixture-carries-footprint/
 
 ## process
 
