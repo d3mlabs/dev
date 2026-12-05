@@ -162,15 +162,6 @@ lines land where ungrouped ones do. **`build`** is the toolchain group:
 what builds the project rather than what it is made of. Every other
 group is the project's own name for a purpose.
 
-The root group's former name is `app`: a lock written by an earlier dev
-says `group: app` on every root pin. dev reads that lock, a `group :app
-do … end` block and a `--group app` / `--except app` flag as the root
-group, so nothing changes until the next `dev deps update`, which writes
-`project`. A later dev drops the alias and refuses a lock still naming
-`app`, so re-lock before then — and move any `--group app` /
-`--except app` spelling in workflows and scripts to `project` in the same
-change.
-
 ### image
 
 ```ruby

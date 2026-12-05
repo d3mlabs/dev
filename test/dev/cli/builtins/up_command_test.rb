@@ -205,11 +205,11 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     )
 
     When "running up inside"
-    command.call(args: parsed_args(command, ["--group", "app"]), context: context)
+    command.call(args: parsed_args(command, ["--group", "project"]), context: context)
 
     Then "only the install body ran, with the user's args"
     _ * install_deps.flags >> INSTALL_DEPS_FLAGS
-    1 * install_deps.call(args: parsed_args(command, ["--group", "app"]), context: context)
+    1 * install_deps.call(args: parsed_args(command, ["--group", "project"]), context: context)
     0 * host_service.converge_tooling
     0 * host_service.install_rc_hook
     0 * host_service.sync_skills
@@ -400,7 +400,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     []                      | Dev::Deps::Selection::ALL
     ["--group", "project"]  | Dev::Deps::Selection.new(groups: [:project])
     ["--except", "project"] | Dev::Deps::Selection.new(except: [:project])
-    ["--except", "app"]     | Dev::Deps::Selection.new(except: [:project])
+    ["--group", "app"]      | Dev::Deps::Selection.new(groups: [:app])
   end
 
   private

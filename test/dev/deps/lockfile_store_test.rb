@@ -75,8 +75,8 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
       { "group" => "project", "version" => "5.9.0", "hash" => "SHA256=k", "source" => "kimimaro==5.9.0" }
   end
 
-  test "read takes the root group under its former name: a lock written before `project` says `group: app` on every root pin" do
-    Given "a lock as a dev before the rename wrote it, a root pin beside a grouped one"
+  test "read takes every group as written: `app` is an ordinary group, not the root under another name" do
+    Given "a lock with a pin in `app` beside one in `build`"
     File.write(File.join(@dir, "deps.lock"), <<~YAML)
       brew:
         zlib: { group: app, version: "1.3", source: homebrew/core@0f1ba9ea }
@@ -86,11 +86,11 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     When "reading"
     lockfile = @service.read
 
-    Then "the root pin's group is the root group; every other group is read as written"
-    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "zlib")).group == Dev::Deps::Scope::ROOT_GROUP
+    Then "each pin's group is the one the file names"
+    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "zlib")).group == :app
     lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "cmake")).group == :build
     lockfile == Dev::Deps::Lockfile.new([
-      dep("zlib", :brew, version: "1.3", source: "homebrew/core@0f1ba9ea"),
+      dep("zlib", :brew, group: :app, version: "1.3", source: "homebrew/core@0f1ba9ea"),
       dep("cmake", :brew, group: :build, version: "4.4.4", source: "homebrew/core@0f1ba9ea"),
     ])
   end

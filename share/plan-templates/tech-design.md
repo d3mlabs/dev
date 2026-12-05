@@ -104,10 +104,13 @@ are written:
    4. all adopters done *(human)*;
    5. the cleanup — drops the old-shape reader and refuses the old shape at
       load, naming the remediation (`Lockfile::RetiredBuildLockError` is
-      the pattern).
+      the pattern) — unless the old shape is a legitimate new one, in which
+      case say where the un-migrated case surfaces instead.
 
    Example: the root group rename `group: app` → `project`,
-   [dev#778](https://github.com/d3mlabs/dev/issues/778), steps 1–3.
+   [dev#778](https://github.com/d3mlabs/dev/issues/778), steps 1–3; its
+   cleanup refuses nothing, because `app` is an ordinary group name again
+   and an un-relocked lock surfaces as drift naming `dev deps update`.
 
 ### Other considerations
 

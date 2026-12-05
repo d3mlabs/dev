@@ -769,7 +769,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     pins = images.map do |name, metadata|
       platform = metadata.fetch("platform", docker_platform)
       Dev::Deps::Dependency.new(
-        name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
+        name: name, integration: :image, group: :project, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
         metadata: {
           "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => platform,
           "platforms" => [platform], "registry" => "ghcr.io/d3mlabs", "apt" => [],
