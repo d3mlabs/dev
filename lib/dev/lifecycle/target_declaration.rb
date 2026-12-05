@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "builder_spec"
+require "dev/deps/scope"
 require "dev/environment_ref"
 require_relative "config"
 require_relative "launcher_spec"
@@ -28,6 +29,15 @@ module Dev
     # packager (`packager:`; `archive` unless declared, `none` for one
     # that is built and never shipped).
     #
+    # And its edges, shared by its targets as the ports are: the lock
+    # groups its targets consume (`deps:`), the groups a consumer of its
+    # artifact inherits (`exports:`), and the targets its own build on
+    # (`depends_on:`). The groups are names the lock declares and the
+    # edges names in the target grammar; both are resolved by Closure over
+    # the whole project, since an edge reaches another declaration and a
+    # group lives in the lock. What is owned here is each list's default
+    # and that nothing is named twice.
+    #
     # Owns the rule that keeps the target grammar unambiguous: a
     # declaration's name may not end in a platform or config id. Owns the
     # fit between its environment and its platforms: a per-platform
@@ -48,12 +58,47 @@ module Dev
       # A platform or config declared twice on one declaration.
       class DuplicateAxisValueError < ArgumentError; end
 
+      # A group named twice in `deps:` or `exports:`, or a target twice in
+      # `depends_on:`.
+      class DuplicateEdgeError < ArgumentError; end
+
       # A per-platform `environment:` whose platforms are not exactly the
       # declaration's — one it does not declare, one it declares left out,
       # or any at all on a declaration with no `platforms:`.
       class EnvironmentPlatformsError < ArgumentError; end
 
       NAME_PATTERN = /\A[a-z0-9]+(-[a-z0-9]+)*\z/
+
+      # What a declaration's lists hold: an axis id, a group's name, a
+      # target's name — each with one spelling in a message.
+      Id = T.type_alias { T.any(Platform, Config, Symbol, String) }
+
+      # What a declaration with a `builder:` consumes when it names no
+      # `deps:`: the toolchain and the project's own pins — what every
+      # buildable target shared before an edge could say otherwise. One
+      # without a builder consumes nothing by default: a check over the
+      # sources names what it needs.
+      DEFAULT_BUILDER_DEPS = T.let([Deps::Scope::BUILD_GROUP, Deps::Scope::ROOT_GROUP].freeze, T::Array[Symbol])
+      # What a declaration exports when it names no `exports:`: the root
+      # group, this repo's ungrouped declarations — what a consumer of its
+      # artifact inherited before the key existed.
+      DEFAULT_EXPORTS = T.let([Deps::Scope::ROOT_GROUP].freeze, T::Array[Symbol])
+
+      class << self
+        extend T::Sig
+
+        # The `deps` a declaration of this shape consumes when it names
+        # none — the one spelling of the default, read by the constructor
+        # when the key is left out and by the dev.yml boundary when it is
+        # absent there.
+        #
+        # @param builder [BuilderSpec, nil] the declaration's builder, if any
+        # @return [Array<Symbol>] DEFAULT_BUILDER_DEPS with a builder, none without
+        sig { params(builder: T.nilable(BuilderSpec)).returns(T::Array[Symbol]) }
+        def default_deps(builder)
+          builder ? DEFAULT_BUILDER_DEPS : []
+        end
+      end
 
       const :name, String
       const :desc, String, default: "(no description)"
@@ -68,6 +113,21 @@ module Dev
       # Where the targets run, as declared; nil leaves it to the project's
       # default, as a command's absent `environment:` does.
       const :environment, T.nilable(TargetEnvironment), default: nil
+      # The lock groups the targets consume — what a verb installs before
+      # acting on one; as declared, or the shape's default
+      # (DEFAULT_BUILDER_DEPS with a builder, none without). Replaces the
+      # default rather than adding to it, so `deps: []` opts out. The
+      # constructor settles the value from the shape; the prop's own
+      # default is never reached.
+      const :deps, T::Array[Symbol], default: []
+      # The lock groups a consumer of the targets' artifact inherits, and
+      # what a dependent target reaches along its `depends_on:` edge; as
+      # declared, or DEFAULT_EXPORTS.
+      const :exports, T::Array[Symbol], default: DEFAULT_EXPORTS
+      # The targets these build on, as written: names in the target
+      # grammar, each admitting one target — resolved by Closure, since a
+      # name reaches another declaration.
+      const :depends_on, T::Array[String], default: []
 
       # @param name [String] the `targets:` key
       # @param desc [String]
@@ -77,10 +137,17 @@ module Dev
       # @param launcher [LauncherSpec, nil] how a target is executed; nil when nothing executes it
       # @param packager [PackagerSpec] how the stage becomes the archive; dev's `archive` by default
       # @param environment [TargetEnvironment, nil] where the targets run; nil = the project's default
+      # @param deps [Array<Symbol>] the groups consumed; left out, the shape's default
+      # @param exports [Array<Symbol>] the groups exported; left out, DEFAULT_EXPORTS
+      # @param depends_on [Array<String>] the targets built on, as written
       # @raise [InvalidTargetNameError]
       # @raise [ReservedTargetSuffixError]
       # @raise [DuplicateAxisValueError]
+      # @raise [DuplicateEdgeError]
       # @raise [EnvironmentPlatformsError]
+      # `deps` defaults by the shape — Ruby evaluates a keyword's default
+      # after the keywords before it, so `builder` is settled here — and a
+      # caller that leaves the key out gets that default, not nil.
       sig do
         params(
           name: String,
@@ -91,14 +158,21 @@ module Dev
           launcher: T.nilable(LauncherSpec),
           packager: PackagerSpec,
           environment: T.nilable(TargetEnvironment),
+          deps: T::Array[Symbol],
+          exports: T::Array[Symbol],
+          depends_on: T::Array[String],
         ).void
       end
       def initialize(name:, desc: "(no description)", platforms: [], configs: [], builder: nil, launcher: nil,
-                     packager: PackagerSpec::Archive.new, environment: nil)
+                     packager: PackagerSpec::Archive.new, environment: nil, deps: TargetDeclaration.default_deps(builder),
+                     exports: DEFAULT_EXPORTS, depends_on: [])
         super
         validate_name!
-        validate_unique!("platforms", platforms)
-        validate_unique!("configs", configs)
+        validate_unique!("platforms", platforms, DuplicateAxisValueError)
+        validate_unique!("configs", configs, DuplicateAxisValueError)
+        validate_unique!("deps", deps, DuplicateEdgeError)
+        validate_unique!("exports", exports, DuplicateEdgeError)
+        validate_unique!("depends_on", depends_on, DuplicateEdgeError)
         validate_environment_platforms!
       end
 
@@ -204,7 +278,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [name, desc, platforms, configs, builder, launcher, packager, environment]
+        [name, desc, platforms, configs, builder, launcher, packager, environment, deps, exports, depends_on]
       end
 
       private
@@ -228,16 +302,18 @@ module Dev
             "'#{segments[0...-1]&.join("-")}' — rename the target"
       end
 
-      # @param axis [String] "platforms" or "configs", for the message
-      # @param values [Array<Platform>, Array<Config>]
+      # @param key [String] the list's dev.yml key, for the message
+      # @param values [Array<Platform>, Array<Config>, Array<Symbol>, Array<String>]
+      # @param error_class [Class] DuplicateAxisValueError for an axis, DuplicateEdgeError for an edge list
       # @return [void]
       # @raise [DuplicateAxisValueError]
-      sig { params(axis: String, values: T::Array[T.any(Platform, Config)]).void }
-      def validate_unique!(axis, values)
+      # @raise [DuplicateEdgeError]
+      sig { params(key: String, values: T::Array[Id], error_class: T.class_of(ArgumentError)).void }
+      def validate_unique!(key, values, error_class)
         duplicates = values.tally.select { |_value, count| count > 1 }.keys
         return if duplicates.empty?
 
-        raise DuplicateAxisValueError, "target '#{name}': #{axis} lists #{ids(duplicates)} more than once"
+        raise error_class, "target '#{name}': #{key} lists #{ids(duplicates)} more than once"
       end
 
       # A per-platform environment must name the declared platforms, all of
@@ -270,11 +346,12 @@ module Dev
             "(#{ids(platforms)})"
       end
 
-      # @param values [Array<Platform>, Array<Config>]
+      # @param values [Array<Platform>, Array<Config>, Array<Symbol>, Array<String>] ids, as each
+      #   spells itself (an enum's serialized value, a group's or target's name)
       # @return [String] the ids, comma-separated
-      sig { params(values: T::Array[T.any(Platform, Config)]).returns(String) }
+      sig { params(values: T::Array[Id]).returns(String) }
       def ids(values)
-        values.map(&:serialize).join(", ")
+        values.map { |value| value.is_a?(T::Enum) ? value.serialize : value.to_s }.join(", ")
       end
     end
   end

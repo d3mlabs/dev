@@ -69,6 +69,29 @@ A command spec has `run`, `commands`, or both.
 | `repl` | boolean | no | `false` | refused with `commands` | `true` for consoles and other interactive sessions: the command is exec'd directly, with no `✓ Done` footer. |
 | `environment` | image name \| `host` | no | the project's default | — | Where the command runs: an `image` name from `dependencies.rb`, or `host`. See [Where commands run](#where-commands-run). |
 | `hidden` | boolean | no | `false` | — | `true` keeps the command callable but out of listings. For plumbing other commands call. |
+| `target` | target name or pattern | no | none | `test` and `style` only; requires `targets:`; refused with `run` or `commands` | The target `dev test` / `dev style` runs instead of a script. See [Checks that run a target](#checks-that-run-a-target). |
+
+### Checks that run a target
+
+`test` and `style` may name a target instead of carrying a script:
+
+```yaml
+commands:
+  test:
+    desc: Run the tests
+    target: snappy-tests
+```
+
+With `targets:` declared, the entry is a **check** and leaves the command
+tree: `dev test` is `dev run snappy-tests` — the target's `run:` is the
+body, after its builder and what it `depends_on:` have run. The name is
+read as `dev run` reads a positional, under the one-value rule: it must
+spell a declared target with a `run:`, and may leave a platform open only
+when what is left runs on this host as one target. `run:` or `commands:`
+beside `target:` is refused: the target's `run:` is the body, and a check
+has no children. `target:` on any other command is refused, as is a
+`test` or `style` with `target:` in a project without `targets:`. A
+`test` or `style` without `target:` is the plain command it always was.
 
 ### Where commands run
 
@@ -155,6 +178,45 @@ name to its options is that **built-in**.
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
+| `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). |
+| `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
+| `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice | The targets built before these: their stage is in place and their `exports` installed. A name admitting several targets (`snappy-editor` over two platforms) is refused with the targets to pick. |
+
+### Edges between targets
+
+A declaration says what it consumes from the lock and what it needs built
+first; together these are the project's dependency graph, read against the
+lock and the declared targets when `dev.yml` loads.
+
+```yaml
+targets:
+  snappy-editor:
+    platforms: [linux64, macos]
+    builder: ./bin/build.sh
+    run: ./bin/editor.sh
+    exports: [project, runtime]
+  snappy-tests:
+    run: ./bin/test.sh
+    deps: [test]
+    depends_on: [snappy-editor-linux64]
+```
+
+`deps` is what a target's own build and run install: a declaration with a
+`builder` consumes the toolchain and the root group by default; one
+without consumes nothing. `exports` is what a dependent gets by depending
+on it — the root group by default. The groups a target installs are its
+`deps`, then for every target it `depends_on`, transitively, that target's
+`deps` and `exports`: `snappy-tests` above installs `test`, `build`,
+`project` and `runtime`, and builds `snappy-editor-linux64` first. A group
+named only under `exports` installs only when reached along an edge.
+
+The checks at load: a group the lock pins nothing in is refused listing
+the lock's groups (`project` and `build` are admitted whether or not the
+lock pins in them, since a builder's default names them); a `depends_on`
+name that spells no target, or that leaves an axis open, is refused the
+way `dev run` would refuse it; a cycle is refused naming its path. No
+verb installs or builds by the graph yet: declaring it is a statement
+the next verbs read, and a wrong one fails now, at `dev help`.
 
 ### Target names
 

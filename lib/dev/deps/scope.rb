@@ -27,6 +27,11 @@ module Dev
       # do … end` spells it out and merges with it.
       ROOT_GROUP = :project
 
+      # The toolchain group (ADR-0011): what builds the project and ships
+      # in no artifact — the one group a declaration consumes by default
+      # beside the root when it has a `builder:` (Lifecycle::TargetDeclaration).
+      BUILD_GROUP = :build
+
       # @return [Symbol] the group the dep was declared in (:project, :test, :build, …)
       sig { returns(Symbol) }
       attr_reader :group

@@ -38,8 +38,15 @@ module Dev
       # from them. Nil when the project declares none, and then `release`
       # does not exist for it.
       const :release, T.nilable(Lifecycle::ReleaseTargets), default: nil
-      # Why `targets:` — and with it the channels and the release — could
-      # not be read by this dev, when it could not: the three above are then
+      # The checks that run a target (`commands: test:` / `commands: style:`
+      # carrying `target:`), verb → the target's name as `dev run` resolves
+      # it — lifted out of `commands` once targets exist. Empty when the
+      # project declares none; a `test` or `style` without `target:` is a
+      # plain command.
+      const :checks, T::Hash[String, Lifecycle::TargetPattern], default: {}
+      # Why `targets:` — and with it the channels, the release and the
+      # checks — could not be read by this dev, when it could not: the
+      # four above are then
       # empty, and the lifecycle verbs the declaration implies refuse with
       # this when asked (LifecycleFault). Nil when the lifecycle half read,
       # or when the project declares none.

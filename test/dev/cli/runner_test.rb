@@ -847,6 +847,61 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "a target's deps: naming a group the lock does not declare fails at load, listing the lock's groups (dev#795)" do
+    Given "a lock pinning in project and shell, a target naming shel"
+    out = StringIO.new
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(name: "shellcheck", integration: :brew, group: :shell, version: "0.10.0", hash: nil, metadata: {}),
+    ]))
+    runner = build_runner(
+      out: out, root: root,
+      targets: { "snappy-tests" => { "run" => "./bin/test.sh", "deps" => ["shel"], "packager" => "none" } },
+      commands: { "up" => { "run" => "./bin/setup.rb" } },
+    )
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "anything is asked of the tree"
+    runner.run(["up"])
+
+    Then "load refused under the dev: prefix, naming the key, the group and the groups the lock declares"
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?("dev: targets.snappy-tests.deps names group 'shel', which the lock does not declare " \
+      "(the groups are: project, build, shell)")
+    out.string == ""
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "a depends_on: edge admitting several targets, or closing a cycle, fails at load: #{fault}" do
+    Given
+    out = StringIO.new
+    runner = build_runner(out: out, targets: targets, commands: { "up" => { "run" => "./bin/setup.rb" } })
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When
+    runner.run([])
+
+    Then
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?(refusal)
+
+    Cleanup
+    $stderr = old_stderr
+
+    Where
+    fault                | targets | refusal
+    "an ambiguous edge"  | { "snappy-editor" => { "platforms" => ["linux64", "macos"], "builder" => "true" }, "snappy-tests" => { "run" => "t", "depends_on" => ["snappy-editor"], "packager" => "none" } } | "dev: target 'snappy-tests': `depends_on:` 'snappy-editor' omits a declared axis"
+    "a cycle"            | { "a" => { "builder" => "true", "depends_on" => ["b"] }, "b" => { "builder" => "true", "depends_on" => ["a"] } } | "dev: `depends_on:` forms a cycle: a → b → a"
+  end
+
   # dev#689: the installed dev predates every grammar change dev's own
   # checkout makes to its dev.yml, and runs `dev up` on it before the
   # checkout's dev can; in any project an older dev `dev up`s a newer

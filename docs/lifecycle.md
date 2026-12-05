@@ -1005,6 +1005,13 @@ registered and refusing with the key named — upgrade dev (`dev up`), or
 fix the declaration — so that `dev up` itself still runs ([dev.yml is
 read by older devs](dev-yml.md#devyml-is-read-by-older-devs)).
 
+What a target needs of the lock and of other targets is declared on it —
+`deps:`, `exports:` and `depends_on:` ([Edges between
+targets](dev-yml.md#edges-between-targets)) — and checked when `dev.yml`
+loads: a group the lock pins nothing in, an edge admitting several
+targets, a cycle, each fails at `dev help`. No verb installs or builds by
+those edges yet; the table below is what each verb needs today.
+
 | Verb | Needs | When missing |
 | --- | --- | --- |
 | `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; for a target with no `builder:`, a git checkout to take the tracked files from | an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:` |

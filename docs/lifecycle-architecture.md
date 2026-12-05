@@ -13,9 +13,10 @@ One class per noun, none playing two roles.
 
 | Concept | Class | What it is |
 | --- | --- | --- |
-| Target declaration | `Lifecycle::TargetDeclaration` | One entry of `dev.yml` `targets:`: the axes it varies over (`platforms`, `configs`), a builder spec, a launcher spec, a packager spec and an environment, shared by the targets it declares. |
+| Target declaration | `Lifecycle::TargetDeclaration` | One entry of `dev.yml` `targets:`: the axes it varies over (`platforms`, `configs`), a builder spec, a launcher spec, a packager spec, an environment and its edges — the lock groups it consumes (`deps`, defaulted by shape: `[build, project]` with a builder) and exports (`exports`, `[project]`), and the target names it `depends_on` — shared by the targets it declares. |
 | Target | `Lifecycle::Target` | One point of declaration × platform × config, fully qualified, with one name: what `build`, `run` and `package` act on. |
-| Target pattern | `Lifecycle::TargetPattern` | A target name with an axis left out; names the set of targets it leaves open. What a verb's positional and a `targets:` entry parse to. |
+| Target pattern | `Lifecycle::TargetPattern` | A target name with an axis left out; names the set of targets it leaves open. What a verb's positional, a `targets:` entry and a check's `target:` parse to. |
+| Closure | `Lifecycle::Closure` | The project's dependency graph resolved at load against the lock's groups and the declared targets: for a target, the groups that install before it (its declaration's `deps`, then along every `depends_on` edge the dependency's `deps` and `exports`, transitively) and the targets built before it, in dependency order. Refuses a group the lock pins nothing in (listing the lock's groups), an edge that spells no target or admits several, and a cycle. Built by the composition root beside the placements; no verb reads it yet. |
 | Artifact | `Lifecycle::Artifact` | What `package` makes of one build: the archive beside its `build-id.json`, in the store. A directory without the manifest is not one. |
 | Manifest | `Lifecycle::Manifest` | `build-id.json`: the stamp, the build, the sha and dirtiness, the build id, the archive's name and digest. |
 | Build id | `Lifecycle::BuildId` | `<semver>+<sha>`, with `.dirty.<instant>` or `unknown.<instant>` when the tree or git cannot vouch for it. |

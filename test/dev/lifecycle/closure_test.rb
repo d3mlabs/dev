@@ -1,0 +1,187 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/lifecycle"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Lifecycle::ClosureTest < Minitest::Test
+  CLOSURE = Dev::Lifecycle::Closure
+  DECLARATION = Dev::Lifecycle::TargetDeclaration
+  PLATFORM = Dev::Lifecycle::Platform
+  BUILDER = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
+  RUN = Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/test.sh")
+  NONE = Dev::Lifecycle::PackagerSpec::None.new
+
+  # satisfactory-mod-base: a library whose own targets consume none of what
+  # it exports — the recipe is an identity over a selection, the checks
+  # name a private group, the seed check reaches the recipe's exports.
+  def recipe_declarations
+    [
+      DECLARATION.new(name: "satisfactory-mod-base", desc: "The recipe"),
+      DECLARATION.new(name: "mod-base-tests", deps: [:shell], launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "mod-base-lint", deps: [:shell], launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "mod-base-seed-check", depends_on: ["satisfactory-mod-base"], launcher: RUN, packager: NONE),
+    ]
+  end
+
+  # snappy: a builder declaration over two platforms, a test declaration
+  # building on one of its targets, a format declaration naming its own group.
+  def snappy_declarations
+    [
+      DECLARATION.new(name: "snappy-editor", platforms: [PLATFORM::Linux64, PLATFORM::Macos], builder: BUILDER, launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor-linux64"], deps: [:test], launcher: RUN, packager: NONE),
+      DECLARATION.new(name: "snappy-format", deps: [:style], launcher: RUN, packager: NONE),
+    ]
+  end
+
+  def target(name, declarations)
+    Dev::Lifecycle::Target.parse(name, declarations)
+  end
+
+  test "groups: a declaration's own deps, and along an edge the dependency's deps and exports — the recipe's INTERFACE case" do
+    Given
+    declarations = recipe_declarations
+    closure = CLOSURE.new(declarations:, lock_groups: [:project, :shell, :dev])
+
+    Expect "the recipe installs nothing of its own; the checks their group; the seed check reaches the exported root through its edge"
+    closure.groups(target("satisfactory-mod-base", declarations)) == []
+    closure.groups(target("mod-base-tests", declarations)) == [:shell]
+    closure.groups(target("mod-base-lint", declarations)) == [:shell]
+    closure.groups(target("mod-base-seed-check", declarations)) == [:project]
+    closure.dependencies(target("mod-base-seed-check", declarations)) == [target("satisfactory-mod-base", declarations)]
+    closure.dependencies(target("mod-base-tests", declarations)) == []
+  end
+
+  test "groups: a builder's default deps flow to the test declaration along the edge, beside the test declaration's own" do
+    Given
+    declarations = snappy_declarations
+    closure = CLOSURE.new(declarations:, lock_groups: [:project, :build, :test, :style])
+
+    Expect
+    closure.groups(target("snappy-editor-linux64", declarations)) == [:build, :project]
+    closure.groups(target("snappy-tests", declarations)) == [:test, :build, :project]
+    closure.groups(target("snappy-format", declarations)) == [:style]
+    closure.dependencies(target("snappy-tests", declarations)) == [target("snappy-editor-linux64", declarations)]
+  end
+
+  test "dependencies are transitive and in dependency order, each once; a group reached twice is listed once" do
+    Given "app builds on lib; tests build on both, naming lib's target first"
+    declarations = [
+      DECLARATION.new(name: "lib", builder: BUILDER, exports: [:runtime]),
+      DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
+      DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], deps: [:test], launcher: RUN, packager: NONE),
+    ]
+    closure = CLOSURE.new(declarations:, lock_groups: [:runtime, :test])
+
+    Expect
+    closure.dependencies(target("tests", declarations)) == [target("lib", declarations), target("app-linux64", declarations)]
+    closure.groups(target("tests", declarations)) == [:test, :build, :project, :runtime]
+    closure.groups(target("app-linux64", declarations)) == [:build, :project, :runtime]
+  end
+
+  test "the root and toolchain groups are admitted whether or not the lock pins anything in them: a builder's default always binds" do
+    Given
+    declarations = [DECLARATION.new(name: "app", builder: BUILDER)]
+
+    Expect
+    CLOSURE.new(declarations:, lock_groups: []).groups(target("app", declarations)) == [:build, :project]
+  end
+
+  test "a #{key} naming a group the lock does not declare is refused at construction, listing the groups and the fix" do
+    When
+    CLOSURE.new(declarations: [DECLARATION.new(name: "mod-base-tests", **{ key => [:shel] })], lock_groups: [:shell, :dev])
+
+    Then
+    error = raises(CLOSURE::UnknownGroupError)
+    error.message.include?("targets.mod-base-tests.#{key} names group 'shel', which the lock does not declare")
+    error.message.include?("(the groups are: project, build, shell, dev)")
+    error.message.include?("`dev deps update`")
+
+    Where
+    key
+    :deps
+    :exports
+  end
+
+  test "several unknown groups are listed together, in the plural" do
+    When
+    CLOSURE.new(declarations: [DECLARATION.new(name: "app", deps: [:a, :shell, :b])], lock_groups: [:shell])
+
+    Then
+    error = raises(CLOSURE::UnknownGroupError)
+    error.message.include?("targets.app.deps names groups 'a', 'b', which the lock does not declare")
+  end
+
+  test "a depends_on: entry that admits several targets is refused naming them: an edge names one target (dev#816)" do
+    Given "snappy-tests naming the editor's declaration, which spans two platforms"
+    declarations = snappy_declarations.map do |declaration|
+      declaration.name == "snappy-tests" ? DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor"], launcher: RUN, packager: NONE) : declaration
+    end
+
+    When
+    CLOSURE.new(declarations:, lock_groups: [:project, :build])
+
+    Then
+    error = raises(CLOSURE::AmbiguousDependencyError)
+    error.message.include?("target 'snappy-tests': `depends_on:` 'snappy-editor' omits a declared axis")
+    error.message.include?("snappy-editor-linux64, snappy-editor-macos")
+    error.message.include?("name one fully")
+  end
+
+  test "a depends_on: entry the grammar refuses is refused under the declaration's name: #{entry}" do
+    Given
+    declarations = snappy_declarations + [DECLARATION.new(name: "tests", depends_on: [entry], launcher: RUN, packager: NONE)]
+
+    When
+    CLOSURE.new(declarations:, lock_groups: [:project, :build, :test, :style])
+
+    Then
+    error = raises(CLOSURE::InvalidDependencyError)
+    error.message.include?("target 'tests': `depends_on:`")
+    error.message.include?(clause)
+
+    Where
+    entry                        | clause
+    "snappy"                     | "'snappy' names no declared target"
+    "snappy-editor-win64"        | "does not declare platform 'win64'"
+    "snappy-editor-linux64-dev"  | "declares no configs"
+    "snappy-format-extra"        | "'extra' follows the target's segments"
+  end
+
+  test "a depends_on: cycle is refused naming the path: #{fault}" do
+    When
+    CLOSURE.new(declarations:, lock_groups: [:project, :build])
+
+    Then
+    error = raises(CLOSURE::DependencyCycleError)
+    error.message.include?("`depends_on:` forms a cycle: #{path}")
+
+    Where
+    fault              | declarations                                                                                                                                                                         | path
+    "two declarations" | [DECLARATION.new(name: "a", depends_on: ["b"]), DECLARATION.new(name: "b", depends_on: ["a"])]                                                                                       | "a → b → a"
+    "a self edge"      | [DECLARATION.new(name: "a", platforms: [PLATFORM::Linux64, PLATFORM::Macos], depends_on: ["a-linux64"])]                                                                             | "a → a"
+    "three, closing on the second" | [DECLARATION.new(name: "a", depends_on: ["b"]), DECLARATION.new(name: "b", depends_on: ["c"]), DECLARATION.new(name: "c", depends_on: ["b"])] | "b → c → b"
+  end
+
+  test "a target of a declaration the closure was not built over is refused" do
+    Given
+    closure = CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell])
+    foreign = Dev::Lifecycle::Target.new(declaration: DECLARATION.new(name: "snappy"))
+
+    When
+    closure.groups(foreign)
+
+    Then
+    error = raises(CLOSURE::ForeignTargetError)
+    error.message.include?("target 'snappy' is not among the declarations this closure was built over")
+    error.message.include?("satisfactory-mod-base, mod-base-tests, mod-base-lint, mod-base-seed-check")
+  end
+
+  test "closures are values: the declarations and the groups they were resolved against" do
+    Expect
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]) == CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell])
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]) != CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell, :dev])
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]).hash == CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]).hash
+  end
+end

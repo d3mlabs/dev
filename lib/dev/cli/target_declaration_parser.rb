@@ -25,6 +25,14 @@ module Dev
     # surface from its constructor; the rules that span targets and
     # commands are ProjectManifestLoader's.
     #
+    # The edges — `deps:` and `exports:` as lists of group names, `depends_on:`
+    # as a list of target names — are read as declared and left unresolved:
+    # a group is the lock's to admit and a target name resolves only over
+    # every declaration, so both are Lifecycle::Closure's, built by the
+    # composition root. `deps:` and `exports:` absent take the declaration's
+    # own defaults (TargetDeclaration.default_deps, DEFAULT_EXPORTS); declared
+    # empty they are empty.
+    #
     # Stateless: reusable across manifests, inputs arrive as method arguments.
     class TargetDeclarationParser
       extend T::Sig
@@ -56,9 +64,18 @@ module Dev
       # are not the built-in's.
       class InvalidPackagerError < ArgumentError; end
 
+      # `deps:` or `exports:` that is not a list of group names.
+      class InvalidGroupsError < ArgumentError; end
+
+      # `depends_on:` that is not a list of target names.
+      class InvalidDependsOnError < ArgumentError; end
+
       PLATFORMS_KEY = "platforms"
       CONFIGS_KEY = "configs"
       ENVIRONMENT_KEY = "environment"
+      DEPS_KEY = "deps"
+      EXPORTS_KEY = "exports"
+      DEPENDS_ON_KEY = "depends_on"
       BUILDER_KEY = "builder"
       RUN_KEY = "run"
       PACKAGER_KEY = "packager"
@@ -87,9 +104,12 @@ module Dev
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
       # @raise [Lifecycle::TargetDeclaration::InvalidTargetNameError]
       # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
+      # @raise [Lifecycle::TargetDeclaration::DuplicateEdgeError]
       # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
       sig { params(raw: T.untyped).returns(T::Hash[String, Lifecycle::TargetDeclaration]) }
       def parse_all(raw)
@@ -100,7 +120,8 @@ module Dev
           name = name.to_s
           unless entry.is_a?(Hash)
             raise InvalidTargetError,
-              "target '#{name}': expected a mapping (desc, platforms, configs, environment, builder, run, packager)"
+              "target '#{name}': expected a mapping " \
+                "(desc, platforms, configs, environment, builder, run, packager, deps, exports, depends_on)"
           end
 
           [name, parse(name, entry)]
@@ -117,27 +138,72 @@ module Dev
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
       # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
       # @raise [Lifecycle::TargetDeclaration::InvalidTargetNameError]
       # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
+      # @raise [Lifecycle::TargetDeclaration::DuplicateEdgeError]
       # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
       sig { params(name: String, target_hash: TargetHash).returns(Lifecycle::TargetDeclaration) }
       def parse(name, target_hash)
         # Coerces NilClass, TrueClass and FalseClass to String, as CommandParser does.
         desc = target_hash["desc"].to_s
+        builder = parse_builder(name, target_hash)
         Lifecycle::TargetDeclaration.new(
           name:,
           desc: desc.empty? ? "(no description)" : desc,
           platforms: axis_ids(name, PLATFORMS_KEY, target_hash[PLATFORMS_KEY]).map { |id| parse_platform(name, id) },
           configs: axis_ids(name, CONFIGS_KEY, target_hash[CONFIGS_KEY]).map { |id| parse_config(name, id) },
-          builder: parse_builder(name, target_hash),
+          builder:,
           launcher: parse_launcher(name, target_hash),
           packager: parse_packager(name, target_hash),
           environment: parse_environment(name, target_hash),
+          deps: parse_groups(name, DEPS_KEY, target_hash) || Lifecycle::TargetDeclaration.default_deps(builder),
+          exports: parse_groups(name, EXPORTS_KEY, target_hash) || Lifecycle::TargetDeclaration::DEFAULT_EXPORTS,
+          depends_on: parse_depends_on(name, target_hash),
         )
       end
 
       private
+
+      # A list of group names under +key+ (`deps:` or `exports:`), as
+      # Deps::Scope names groups; absent is nil, for the caller to fill
+      # with the declaration's default, and `[]` is the empty list.
+      #
+      # @param name [String] the target, for messages
+      # @param key [String] DEPS_KEY or EXPORTS_KEY
+      # @param target_hash [TargetHash]
+      # @return [Array<Symbol>, nil]
+      # @raise [InvalidGroupsError]
+      sig { params(name: String, key: String, target_hash: TargetHash).returns(T.nilable(T::Array[Symbol])) }
+      def parse_groups(name, key, target_hash)
+        return nil unless target_hash.key?(key)
+
+        raw = target_hash[key]
+        return raw.map(&:to_sym) if raw.is_a?(Array) && raw.all? { |group| group.is_a?(String) && !group.empty? }
+
+        raise InvalidGroupsError,
+          "target '#{name}': `#{key}:` is a list of group names from dependencies.rb (`[build, project]`), got #{raw.inspect}"
+      end
+
+      # The `depends_on:` list of target names, as declared; absent is none.
+      # Whether each names one declared target is Lifecycle::Closure's to say.
+      #
+      # @param name [String] the target, for messages
+      # @param target_hash [TargetHash]
+      # @return [Array<String>]
+      # @raise [InvalidDependsOnError]
+      sig { params(name: String, target_hash: TargetHash).returns(T::Array[String]) }
+      def parse_depends_on(name, target_hash)
+        return [] unless target_hash.key?(DEPENDS_ON_KEY)
+
+        raw = target_hash[DEPENDS_ON_KEY]
+        return raw if raw.is_a?(Array) && raw.all? { |target| target.is_a?(String) && !target.empty? }
+
+        raise InvalidDependsOnError,
+          "target '#{name}': `#{DEPENDS_ON_KEY}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
+      end
 
       # The builder declaration: `builder: <command>`, or none. A mapping is
       # the built-in form, and dev has no built-in builder to name yet.
