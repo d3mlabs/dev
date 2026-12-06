@@ -941,8 +941,8 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
-  test "a target's deps: naming a group the lock does not declare fails at load, listing the lock's groups (dev#795)" do
-    Given "a lock pinning in project and shell, a target naming shel"
+  test "a target's deps: naming a group the lock does not declare is reported at load and left unbound, so dev deps update stays reachable (dev#795, dev#824)" do
+    Given "a lock pinning in project and shell, a target naming style — the group dependencies.rb just grew"
     out = StringIO.new
     root = Pathname.new(Dir.mktmpdir("runner-test-"))
     (@tmp_roots ||= []).push(root)
@@ -952,21 +952,56 @@ class RunnerTest < Minitest::Test
     ]))
     runner = build_runner(
       out: out, root: root,
-      targets: { "snappy-tests" => { "run" => "./bin/test.sh", "deps" => ["shel"], "packager" => "none" } },
+      targets: { "snappy-tests" => { "run" => "./bin/test.sh", "deps" => ["style"], "packager" => "none" } },
       commands: { "up" => { "run" => "./bin/setup.rb" } },
     )
     old_stderr = $stderr
     $stderr = StringIO.new
 
-    When "anything is asked of the tree"
-    runner.run(["up"])
+    When "deps update's usage is asked for, then the target is named"
+    runner.run(["deps", "update", "--help"])
+    runner.run(["deps", "install", "--target", "snappy-tests"])
 
-    Then "load refused under the dev: prefix, naming the key, the group and the groups the lock declares"
+    Then "the group is named on stderr with the lock's groups, the relock is served, and the target is refused through the unbound graph"
     e = raises SystemExit
     e.status == 1
-    $stderr.string.include?("dev: targets.snappy-tests.deps names group 'shel', which the lock does not declare " \
+    $stderr.string.include?("dev: targets.snappy-tests.deps names group 'style', which the lock does not declare " \
       "(the groups are: project, build, shell)")
-    out.string == ""
+    out.string.include?("Usage: dev deps update")
+    $stderr.string.include?("dev: the targets' dependency graph is unbound: the lock could not be read against dev.yml — run `dev deps update`")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "a closure whose pip pins have no python is reported at load and left unbound, so dev deps update stays reachable (dev#824)" do
+    Given "a lock with the python in project and clang-format in style, a target naming style alone"
+    out = StringIO.new
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "python", integration: :python, group: :project, version: "3.12.4", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(name: "clang-format", integration: :pip, group: :style, version: "19.1.0", hash: nil, metadata: {}),
+    ]))
+    runner = build_runner(
+      out: out, root: root,
+      targets: { "snappy-format" => { "run" => "./bin/format.sh", "deps" => ["style"], "packager" => "none" } },
+      commands: { "up" => { "run" => "./bin/setup.rb" } },
+    )
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "deps update's usage is asked for, then the target is named"
+    runner.run(["deps", "update", "--help"])
+    runner.run(["deps", "install", "--target", "snappy-format"])
+
+    Then "the missing interpreter is named on stderr with the remedy, the relock is served, and the target is refused through the unbound graph"
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?("dev: targets.snappy-format consumes group 'style', whose pip pins install under a `python` pin")
+    $stderr.string.include?("the lock's python is in 'project': declare the python in 'style', or add 'project' to `deps:`")
+    out.string.include?("Usage: dev deps update")
+    $stderr.string.include?("dev: the targets' dependency graph is unbound: the lock could not be read against dev.yml — run `dev deps update`")
 
     Cleanup
     $stderr = old_stderr

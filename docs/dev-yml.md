@@ -288,7 +288,14 @@ lock pins in them, since a builder's default names them); a `depends_on`
 name that spells no target, or that leaves an axis open, is refused the
 way `dev run` would refuse it; a cycle is refused naming its path; a
 closure whose pip pins or gems have no interpreter in it is refused
-naming the group that pins one.
+naming the group that pins one. The two that read the lock — the group
+it does not pin, the interpreter it does not hold — are the lock out of
+step with `dev.yml`, and are reported rather than exited on: the message
+goes to stderr once, the targets stay unbound (`dev build`, `dev up
+--target` refuse naming the relock), and `dev deps update` is served, so
+`dependencies.rb` and `dev.yml` are edited in one sitting and the lock
+catches up after. The others are `dev.yml`'s own faults and fail the
+load.
 
 What reads the graph: `dev build <target>` installs the groups the
 target's closure names (and the image its build is placed in) before

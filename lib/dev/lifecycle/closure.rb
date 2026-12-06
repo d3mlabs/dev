@@ -29,7 +29,12 @@ module Dev
     # (dev never picks between two values), a cycle, and a closure whose
     # tool pins want an interpreter no group in it pins — pip pins install
     # under a python, gems under a ruby, and a group is what it declares:
-    # dev reaches into no other group for the interpreter.
+    # dev reaches into no other group for the interpreter. The first and
+    # last read the lock, so they are the lock out of step with dev.yml
+    # (dependencies.rb grew the group and the relock has not run yet): the
+    # composition root reports them and leaves the graph unbound rather
+    # than exit, so `dev deps update` stays served. The others are the
+    # manifest's own faults and fail the load.
     class Closure
       extend T::Sig
       include Dev::ValueEquality::Derived

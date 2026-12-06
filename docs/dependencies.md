@@ -170,6 +170,8 @@ consuming a group whose pip pins have no `python` in its closure, or
 whose gems have no `ruby`, is refused at load naming where the lock's
 interpreter is — declare it in that group, or name its group beside it
 in `deps:` ([Edges between targets](dev-yml.md#edges-between-targets)).
+The refusal reads the lock, so it leaves `dev deps update` served: edit
+`dependencies.rb` and `dev.yml` together, relock, and the targets bind.
 Grouped or not, the interpreters are never exports: a library does not
 pick its consumer's Ruby.
 
