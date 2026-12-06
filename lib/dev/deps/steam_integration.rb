@@ -18,7 +18,7 @@ module Dev
     # is the cache.
     #
     # The depot lands in <base>/<buildid>/install; consumers find the locked
-    # buildid through `dev deps path steam <name>`. SteamCMD runs host-OS but forces the
+    # buildid through `dev deps path <target>`. SteamCMD runs host-OS but forces the
     # depot platform (e.g. "linux") with +@sSteamCmdForcePlatformType, so a macOS
     # host can still provision the Linux server build. Which platform is
     # the pin's one target's (`SatisfactoryServer-linux64`, in dev's target

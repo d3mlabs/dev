@@ -61,7 +61,7 @@ module Dev
     # published tree plus its marker file is the cache.
     #
     # Nothing else is written under the tree base: consumers locate the
-    # version dir through `dev deps path gh <name>`, so an install is a
+    # version dir through `dev deps path <name>`, so an install is a
     # pure read once the marker matches, and a read-only shared tree stays
     # usable.
     #

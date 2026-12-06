@@ -528,21 +528,41 @@ run at every command start. It also names each pin the lock cannot keep
 across updates (a steam branch tip), so a lock that moves on every
 `dev deps update` is no surprise.
 
-### `dev deps path <integration> <name> [<target>]`
+### `dev deps path <target>`
 
-Prints a locked artifact's absolute path: `dev deps path gh
-UnrealEngineMac`, `dev deps path xcode`, `dev deps path ficsit SML
-SML-server-linux64`, `dev deps path wwise Wwise`. Scripts use this instead
-of reconstructing the store layout. A ficsit mod's target is named in
-dev's target grammar, as the lock keys it; ficsit.app's spelling
-(`LinuxServer`) is still read for scripts written before dev#837. A
-target the install left in the lock is refused naming the install that
-fetches it: where its platform executes, or for a dev.yml target that
-builds for it (`dev up --target <target>`;
-[Dependency targets](#dependency-targets)). A `gh`
-tree keyed by platform (`assets:` with `{os}`/`{arch}`) answers the tree
-of the platform the command runs on: a Mac and its container each get
+Prints a locked target's absolute path: `dev deps path UnrealEngineMac`,
+`dev deps path xcode`, `dev deps path SML-server-linux64`, `dev deps path
+Wwise`. Scripts use this instead of reconstructing the store layout. The
+operand is a target in dev's target grammar
+(`<dependency>[-<role>][-<platform>]`), looked up across the lock's pins
+under the one-value rule `dev build` follows: a name admitting one target
+answers it, and a partial name admitting several is refused naming them
+(`dev deps path SML` over a mod locking three targets: `'SML' admits 3
+targets: SML-win64, SML-server-win64, SML-server-linux64 — name one`). A
+dependency with one universal artifact (Xcode, a gh source tree, a steam
+depot, a wwise cache) has one target named by the dependency. A script
+that needs the target for its own platform writes `dev deps path
+DepotDownloader-$DEV_PLATFORM`. A target the install left in the lock is
+refused naming the install that fetches it: where its platform executes,
+or for a dev.yml target that builds for it (`dev up --target <target>`;
+[Dependency targets](#dependency-targets)).
+
+Two pins may publish one target name — snappy's gh `SML` (the source
+tree) beside its ficsit `SML` (the zips). The bare name is refused listing
+each with its integration, and the integration qualifies it: `dev deps
+path ficsit SML-win64`, `dev deps path gh SML`. The qualifier is needed
+only then; the pins `dev deps path` answers are `ficsit`, `xcode`, `gh`,
+`steam`, `egs` and `wwise`.
+
+A `gh` tree keyed by platform (`assets:` with `{os}`/`{arch}`) answers the
+tree of the platform the command runs on: a Mac and its container each get
 their own.
+
+`dev deps path ficsit <mod> <target>` — the form scripts wrote before
+dev#845, the target in dev's grammar or in ficsit.app's spelling
+(`LinuxServer`) — still answers for one release, with a note on stderr
+naming the target form; the path stays alone on stdout, where `$(…)` reads
+it. The next release drops the alias.
 
 ## What `dev up` does per directive
 

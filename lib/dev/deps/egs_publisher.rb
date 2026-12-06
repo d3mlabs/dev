@@ -37,7 +37,7 @@ module Dev
     #
     # The tool is the lock's: the one `egs` pin, read from the project's
     # lock and found in the store where `dev up` installed it (the same
-    # lookup `dev deps path egs BuildPatchTool` answers). EGS serves
+    # lookup `dev deps path BuildPatchTool` answers). EGS serves
     # Windows and Mac players, so a linux64 or a platform-less build is
     # refused with the platforms Epic labels.
     #
