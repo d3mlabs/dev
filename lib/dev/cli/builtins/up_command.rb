@@ -133,8 +133,8 @@ module Dev
             # (project-linked); the projectless bootstrap syncs the machine
             # artifacts here or a fresh box would have none.
             @host_service.sync_learnings(project_root: nil)
-            puts host_layer_summary(tooling)
-            puts "dev: no dev.yml here — run dev up inside a project to provision it too."
+            context.ui.note(host_layer_summary(tooling))
+            context.ui.note("dev: no dev.yml here — run dev up inside a project to provision it too.")
             return
           end
 
@@ -188,12 +188,12 @@ module Dev
         def call_cold(args:, context:)
           project = context.project
           if project.nil?
-            puts "dev: dev up --no-cache needs a project — it provisions one from nothing."
+            context.ui.note("dev: dev up --no-cache needs a project — it provisions one from nothing.")
             return
           end
 
           Dev::ColdRoot.with do |root|
-            puts "dev: cold run — data root #{root} (removed afterwards)"
+            context.ui.note("dev: cold run — data root #{root} (removed afterwards)")
             @install_deps_command.call(args:, context:)
             selection = @install_deps_command.selection_of(args)
             @service_dependencies.each { |service| service.cold_up(project:, selection:) }
@@ -215,11 +215,11 @@ module Dev
         sig { params(args: Cli::ParsedArgs, context: ExecutionContext, no_cache: T::Boolean).void }
         def call_inside(args:, context:, no_cache:)
           if context.project.nil?
-            puts "dev: inside a container with no dev.yml — nothing to provision."
+            context.ui.note("dev: inside a container with no dev.yml — nothing to provision.")
             return
           end
 
-          puts "dev: #{NO_CACHE_FLAG} runs from the host (a throwaway data root and a one-shot container) — ignored inside." if no_cache
+          context.ui.note("dev: #{NO_CACHE_FLAG} runs from the host (a throwaway data root and a one-shot container) — ignored inside.") if no_cache
           # A container made from an older recipe cannot replace itself: say
           # so here, before anything installs into it, rather than at the
           # first command.
