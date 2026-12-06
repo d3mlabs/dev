@@ -532,12 +532,13 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all calls post_install hook after fetching" do
+  test "install_all still calls a retired post_install hook after fetching, noting where the step belongs" do
     Given "a dependency with a post_install hook"
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
+    ui = RecordingUi.new
+    integration = Dev::Deps::CmakeIntegration.new(ui:, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "mylib")
     hook_calls = []
     hook = ->(dep, root) { hook_calls << [dep.name, root.to_s] }
@@ -553,10 +554,14 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     When "installing all"
     integration.install_all(deps)
 
-    Then
+    Then "the hook ran, and the one note names the pin and the dev.yml builder: target"
     hook_calls.size == 1
     hook_calls[0][0] == "mylib"
     hook_calls[0][1] == dir
+    ui.events.select { |event| event.text.start_with?("deprecated:") }.map(&:text) == [
+      "deprecated: mylib@sha1 runs a post_install: hook — move the step to a dev.yml target " \
+        "with a `builder:` whose `deps:` names the pin's group, and drop post_install: from the row",
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -637,12 +642,13 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all skips post_install when nil" do
+  test "install_all skips post_install when nil, and notes nothing retired" do
     Given "a dependency without a post_install hook"
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
+    ui = RecordingUi.new
+    integration = Dev::Deps::CmakeIntegration.new(ui:, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "boost")
     deps = [
       Dev::Deps::Dependency.new(
@@ -658,6 +664,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
 
     Then "no error, deps.cmake still generated"
     cmake_content.include?('set(dep_boost_repo')
+    ui.events.none? { |event| event.text.start_with?("deprecated:") }
 
     Cleanup
     FileUtils.rm_rf(dir)

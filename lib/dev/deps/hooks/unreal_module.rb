@@ -14,10 +14,13 @@ module Dev
       # Post-install hook that generates a thin UnrealBuildTool .Build.cs wrapper
       # around fetched source, making it compilable as a UE module.
       #
-      # Usage in dependencies.rb:
+      # The `post_install:` keyword that ran it is retired (dev#841): the
+      # DSL still reads it one release with a deprecation note, and a
+      # project writes the wrapper from a dev.yml target's `builder:`
+      # instead — the hook stays callable from such a script:
       #   cmake "googletest", github: "google/googletest",
-      #         tag: "v1.17.0", targets: ["gtest", "gmock"],
-      #         post_install: Dev::Deps::Hooks::UnrealModule
+      #         tag: "v1.17.0", cmake_targets: ["gtest", "gmock"],
+      #         post_install: Dev::Deps::Hooks::UnrealModule   # retired spelling
       module UnrealModule
         class << self
           extend T::Sig

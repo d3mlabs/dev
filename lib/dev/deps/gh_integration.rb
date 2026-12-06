@@ -41,17 +41,20 @@ module Dev
     # root into each hold the build that runs on them. The platform is the
     # installing process's (Dev::Platform.current), injectable for a test.
     #
-    # Build from source (declared with build:, e.g. stock UE which Epic ships as
-    # source only) — the only shape a commit pin (sha:) can take, since a bare
-    # commit publishes no release to download assets from:
+    # A source tree (declared with no assets:) — the only shape a commit
+    # pin (sha:) can take, since a bare commit publishes no release to
+    # download assets from:
     #   1. Skip when the marker file already records the locked version (idempotent)
     #   2. Fetch the version's source tarball via `gh api .../tarball/<tag-or-sha>`
     #      (auth'd, follows the codeload redirect so private/Epic-gated repos work)
-    #   3. Extract, then run the build recipe with the cwd set to the source tree
-    #      and $DEV_SOURCE_DIR / $DEV_INSTALL_DIR / $DEV_VERSION in the environment.
-    #      The recipe must leave the final artifact in $DEV_INSTALL_DIR (dev creates
-    #      it empty); build: :none skips the build and publishes the source as-is.
-    #   4. Publish $DEV_INSTALL_DIR (or the source tree for :none)
+    #   3. Extract and publish the tree as-is. Anything that transforms it
+    #      is a dev.yml target with a `builder:` whose `deps:` names the pin.
+    #
+    # A pin still carrying the retired `build:` (RETIRED_BUILD_KEY) installs
+    # as it did, one release more, with a note naming the replacement: a
+    # recipe runs with the cwd set to the source tree and $DEV_SOURCE_DIR /
+    # $DEV_INSTALL_DIR / $DEV_VERSION in the environment, and $DEV_INSTALL_DIR
+    # publishes; `none` is the source tree the bare row already is.
     #
     # A tree, never a blob: artifacts here are multi-gigabyte, so a second
     # copy as a cached archive would double disk usage. The store's
@@ -88,6 +91,12 @@ module Dev
       MARKER_FILE = ".dev-gh-release"
       # Same rank as brew's: tools, after the project Ruby, before llvm/xcode.
       LISP_FILENAME = "515_gh.lisp"
+
+      # The pin metadata key of the retired `build:` recipe, as the DSL
+      # wrote it; read one release more, then refused (dev#852).
+      RETIRED_BUILD_KEY = "build"
+      # The recipe value that never built: the tree as-is.
+      RETIRED_NO_BUILD = "none"
 
       class << self
         extend T::Sig
@@ -219,9 +228,9 @@ module Dev
       end
 
       # Dispatch on the declared materialization: an asset pattern means the
-      # prebuilt shape, a build recipe means build-from-source. The pin's
-      # "assets" fact list can be present either way (the tag's release
-      # publishes what it publishes); what the declaration MEANT is the pattern.
+      # prebuilt shape, none means the source tree. The pin's "assets" fact
+      # list can be present either way (the tag's release publishes what it
+      # publishes); what the declaration MEANT is the pattern.
       #
       # @param dep [Dependency]
       sig { params(dep: Dependency).void }
@@ -264,12 +273,15 @@ module Dev
       end
 
       # An installed tree is a fact. A missing one: a step for the fetch
-      # (`gh api` and tar run with the terminal), then the build's
-      # ({build_source}), then the fact of where it landed.
+      # (`gh api` and tar run with the terminal), then the tree to publish
+      # ({build_source}), then the fact of where it landed. A pin still
+      # carrying the retired `build:` is noted first, installed or not: the
+      # manifest is what to change, and every install says so until it is.
       #
       # @param dep [Dependency]
       sig { params(dep: Dependency).void }
       def install_from_source(dep)
+        note_retired_build(dep) if dep.metadata.key?(RETIRED_BUILD_KEY)
         key = tree_key(dep)
         label = "#{dep.name}@#{dep.version}"
         if (installed = store!.tree(key))
@@ -373,9 +385,9 @@ module Dev
         raise ExtractionError, "source extraction failed for #{archive_path}"
       end
 
-      # Produce the directory to publish: the build output for a real recipe
-      # (a step — the recipe owns the terminal), or the source tree itself for
-      # header-only deps (build: :none; a fact).
+      # The directory to publish: the source tree itself (a fact), or — for
+      # a pin still carrying a retired recipe — its output (a step: the
+      # recipe owns the terminal).
       #
       # @param dep [Dependency]
       # @param source_dir [Pathname] extracted source ($DEV_SOURCE_DIR)
@@ -383,24 +395,57 @@ module Dev
       # @return [Pathname] the staging dir to publish as the version dir
       sig { params(dep: Dependency, source_dir: Pathname, install_dir: Pathname).returns(Pathname) }
       def build_source(dep, source_dir, install_dir)
-        if dep.metadata["build"] == "none"
-          @ui.note("#{dep.name}@#{dep.version}: header-only, publishing source as-is")
+        recipe = retired_recipe(dep)
+        if recipe.nil?
+          @ui.note("#{dep.name}@#{dep.version}: publishing the source tree as-is")
           return source_dir
         end
 
-        @ui.step("Building #{dep.name}@#{dep.version} (#{dep.metadata["build"]})") { run_build(dep, source_dir, install_dir) }
+        @ui.step("Building #{dep.name}@#{dep.version} (#{recipe})") { run_build(dep, recipe, source_dir, install_dir) }
         install_dir
       end
 
-      # Run the build recipe with cwd at the source tree and the dev build
-      # contract in the environment. Isolated so tests can stub it.
+      # The retired recipe a pin still carries, when it is one that builds:
+      # no `build` key and `none` are both the tree as-is.
       #
       # @param dep [Dependency]
+      # @return [String, nil] the recipe, as the DSL wrote it
+      sig { params(dep: Dependency).returns(T.nilable(String)) }
+      def retired_recipe(dep)
+        recipe = dep.metadata[RETIRED_BUILD_KEY]
+        recipe == RETIRED_NO_BUILD ? nil : recipe
+      end
+
+      # The one-release note for a pin still carrying `build:`: what to
+      # change in the manifest, by the shape the key took.
+      #
+      # @param dep [Dependency]
+      # @return [void]
+      sig { params(dep: Dependency).void }
+      def note_retired_build(dep)
+        recipe = retired_recipe(dep)
+        @ui.note(
+          if recipe.nil?
+            "deprecated: #{dep.name}@#{dep.version}'s pin says build: none — a gh row with neither assets: nor build: " \
+              "is the source tree; drop build: from the gh row and relock"
+          else
+            "deprecated: #{dep.name}@#{dep.version}'s pin builds its source with build: #{recipe.inspect} — " \
+              "move the recipe to a dev.yml target with a `builder:` whose `deps:` names the pin's group, " \
+              "drop build: from the gh row and relock"
+          end,
+        )
+      end
+
+      # Run a retired build recipe with cwd at the source tree and the dev
+      # build contract in the environment. Isolated so tests can stub it.
+      #
+      # @param dep [Dependency]
+      # @param recipe [String] the recipe, as the DSL wrote it
       # @param source_dir [Pathname]
       # @param install_dir [Pathname]
       # @raise [BuildError] if the recipe exits non-zero
-      sig { params(dep: Dependency, source_dir: Pathname, install_dir: Pathname).void }
-      def run_build(dep, source_dir, install_dir)
+      sig { params(dep: Dependency, recipe: String, source_dir: Pathname, install_dir: Pathname).void }
+      def run_build(dep, recipe, source_dir, install_dir)
         env = {
           "DEV_SOURCE_DIR" => source_dir.to_s,
           "DEV_INSTALL_DIR" => install_dir.to_s,
@@ -409,26 +454,26 @@ module Dev
         # T.unsafe: Sorbet cannot check a runtime-sized argv splat. The call
         # stays receiverless because Kernel#system is private (and tests stub
         # it on the instance).
-        argv = [env, *build_command(dep.metadata["build"])]
+        argv = [env, *build_command(recipe)]
         success = system(*T.unsafe(argv), chdir: source_dir.to_s)
         return if success
 
         raise BuildError,
-          "build failed for #{dep.name}@#{dep.version} (#{dep.metadata["build"]})"
+          "build failed for #{dep.name}@#{dep.version} (#{recipe})"
       end
 
-      # Resolve a build: value to a command. A project-relative path to an existing
-      # file is run as a script (via bash, so it needs no +x bit); anything else is
-      # treated as an inline shell snippet.
+      # Resolve a retired recipe to a command. A project-relative path to an
+      # existing file is run as a script (via bash, so it needs no +x bit);
+      # anything else is treated as an inline shell snippet.
       #
-      # @param build [String] script path or inline shell
+      # @param recipe [String] script path or inline shell
       # @return [Array<String>] argv for system
-      sig { params(build: String).returns(T::Array[String]) }
-      def build_command(build)
-        script = project_root&.join(build)
+      sig { params(recipe: String).returns(T::Array[String]) }
+      def build_command(recipe)
+        script = project_root&.join(recipe)
         return ["bash", script.to_s] if script&.file?
 
-        ["sh", "-c", build]
+        ["sh", "-c", recipe]
       end
 
       # Download the release assets a glob selects. Isolated so tests can

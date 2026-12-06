@@ -26,6 +26,8 @@ module Dev
     # - dependencies: transitive dependencies discovered during fetch ([{name:, requirement:}, …])
     # - post_install: callable or array of callables to run after the dep is fetched.
     #                 Each callable receives (dep, project_root). Not serialized to lockfile.
+    #                 Retired (dev#841): the DSL still reads the keyword one release with a
+    #                 deprecation note; a step over fetched bytes is a dev.yml `builder:` target's.
     # - rule:         the SelectionRule the Resolver chose the version by; nil on an addressed
     #                 pin (the author chose) and on a pin the lock carried rather than resolved.
     #                 What the lock report says; not serialized to lockfile.

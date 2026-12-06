@@ -190,13 +190,14 @@ class Dev::Deps::ConfigTest < Minitest::Test
     decl.options == {}
   end
 
-  test "an empty definition declares nothing" do
+  test "an empty definition declares nothing, and spells nothing retired" do
     When
     config = Dev::Deps.define {}
 
     Then
     config.declarations == []
     config.taps == []
+    config.deprecations == []
   end
 
   test "declarations are the only dependency surface: no per-group table" do

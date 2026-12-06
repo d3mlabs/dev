@@ -27,9 +27,11 @@ module Dev
       attr_reader :exports
 
       # @return [Array<String>] one `deprecated:` line per retired keyword
-      #   the manifest still uses, each naming its replacement; what the
-      #   verb that loaded the manifest prints, as a lifecycle verb prints
-      #   its ports' (Builder#deprecations). Empty for a current manifest.
+      #   the manifest still uses (a group's `platform:`, ficsit's `target:`,
+      #   `gh build:`, `post_install:`), each naming the row and its
+      #   replacement; what the verb that loaded the manifest prints, as a
+      #   lifecycle verb prints its ports' (Builder#deprecations). Empty for
+      #   a manifest on the current grammar.
       sig { returns(T::Array[String]) }
       attr_reader :deprecations
 
@@ -46,7 +48,8 @@ module Dev
       #   (gems are :bundler declarations, brew formulae are :brew declarations, etc.)
       # @param exports [Array<ScopedDeclaration>] the ungrouped subset of
       #   declarations
-      # @param deprecations [Array<String>] the retired keywords used, as lines
+      # @param deprecations [Array<String>] the retired keywords still spelled,
+      #   one line each
       # @param lua_version [String, nil] Lua version for LuaRocks
       # @param registered_integrations [Hash{Symbol => Class}] custom integration registrations
       sig do

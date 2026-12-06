@@ -190,6 +190,30 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     assert_raises(Dev::Deps::ManifestNotFoundError) { service(lockfile_service: lock_service).lock_all }.message.include?("dependencies.rb")
   end
 
+  test "lock_all notes a gh row still saying build: :none on the same channel, once, beside a row on the current grammar" do
+    Given "a manifest with a gh row still saying build: :none beside one on the current grammar, and the lock service"
+    declare(<<~RUBY)
+      Dev::Deps.define do
+        group :build do
+          gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
+          gh "fmt", github: "fmtlib/fmt", tag: "11.0.0"
+        end
+      end
+    RUBY
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+    ui = RecordingUi.new
+
+    When "locking all"
+    service(lockfile_service: lock_service, ui:).lock_all
+
+    Then "the one row is named with its replacement, through the Ui"
+    1 * lock_service.lock_all(anything) >> outcome
+    ui.rows.size == 1
+    ui.rows[0][0] == :note
+    ui.rows[0][1].start_with?('deprecated: gh "json" says build: :none')
+    ui.rows[0][1].include?("drop build:")
+  end
+
   test "a project whose lock answers its manifest and was installed has no messages, and guard! is silent" do
     Given
     declare

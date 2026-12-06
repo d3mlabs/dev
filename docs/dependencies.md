@@ -119,7 +119,7 @@ takes none or that version.
 | `gem "name" [, "req"]` | A gem. The requirement is written into the generated `Gemfile` as the comparators it means (`"^1.17"` → `">= 1.17.0", "< 2.0.0"`); dev generates `Gemfile.lock`. A group becomes a bundler group. Other keywords (`require:`, `git:`) are gem options. | `bundle install` |
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |
 | `tap "owner/repo" [, url:]` | A tap formulae may come from. | `brew tap` |
-| `gh "name" [, "req"], github: "owner/repo", tag: \| sha:, assets:` or `build:` | A GitHub release by `tag:` (the tag as spelled), by a requirement over the repo's version tags (`"^3.11"`, a leading `v` read past), or a commit by full 40-hex `sha:`. One of the three is required; a gh pin never floats to the latest release. A requirement resolves among the repo's **deployed** releases where it keeps series heads — a release at or before the version its series tag `v<major>` points at, what `dev deploy gh` moves and an adopter's `@v1` resolves — and to the greatest satisfying tag where it keeps none; `tag:` names a release, deployed or not ([Series heads](#series-heads)). `assets:` selects prebuilt release assets by glob — a zip, a `.tar.gz`, or a `.tar.zst` (whole or split); for a release that ships one archive per platform, the glob names the installing host with `{os}` and `{arch}` (dev's spelling: `darwin`/`linux`/`windows`, `x86_64`/`arm64`) and `os:`/`arch:` map dev's spelling to the upstream's (`assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }`) — each host installs its own asset into a tree keyed by its platform, while the lock records every asset of the tag; `build:` builds from the source archive. A `sha:` pin has no release, so it takes `build:` only. A tree carrying its own `dependencies.rb` and `deps.lock` is installed self-contained ([below](#self-contained-trees)). | download into the store |
+| `gh "name" [, "req"], github: "owner/repo", tag: \| sha: [, assets:]` | A GitHub release by `tag:` (the tag as spelled), by a requirement over the repo's version tags (`"^3.11"`, a leading `v` read past), or a commit by full 40-hex `sha:`. One of the three is required; a gh pin never floats to the latest release. A requirement resolves among the repo's **deployed** releases where it keeps series heads — a release at or before the version its series tag `v<major>` points at, what `dev deploy gh` moves and an adopter's `@v1` resolves — and to the greatest satisfying tag where it keeps none; `tag:` names a release, deployed or not ([Series heads](#series-heads)). The row is one of two shapes. With `assets:`, the upstream's published archives, selected by glob — a zip, a `.tar.gz`, or a `.tar.zst` (whole or split); for a release that ships one archive per platform, the glob names the installing host with `{os}` and `{arch}` (dev's spelling: `darwin`/`linux`/`windows`, `x86_64`/`arm64`) and `os:`/`arch:` map dev's spelling to the upstream's (`assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }`) — each host installs its own asset into a tree keyed by its platform, while the lock records every asset of the tag. Without `assets:`, the source tree at the tag or commit, published as-is ([Materialization leaves the manifest](#materialization-leaves-the-manifest)); a `sha:` pin has no release, so it is always a source tree. A tree carrying its own `dependencies.rb` and `deps.lock` is installed self-contained ([below](#self-contained-trees)). | download into the store |
 | `cmake "name" [, "req"], github:/url:, tag:/branch:/commit: [, cmake_targets:, cmake_namespace:]` | A CMake source dependency, linked at `build/_deps/<name>-src`. `tag:` and `branch:` name a ref; a requirement ranges over the repo's version tags; `commit:` is a full 40-hex SHA. `cmake_targets:` and `cmake_namespace:` shape the generated `deps.targets.cmake`. | checkout into the store |
 | `luarocks "name" [, "req"]` | A rock. Transitive deps resolved by luarocks at install. | `luarocks install` |
 | `pip "name" [, "req"]` | A package in the project venv, chosen among the releases pip can install (yanked and file-less releases are not candidates); `~2.0.3` reads as pip's `~=2.0.3`, and a pre-release is picked only where the requirement names one (`">=0.22"` never locks `0.27.0rc1`; `">=0.27.0rc1"` does). Transitive deps resolved by pip at install. Needs `python`. | `pip install` |
@@ -136,6 +136,29 @@ the dependency name as the repo.
 
 Which directive a new dependency should use, and when something is
 repackaged into the org tap instead: [deps-channels.md](deps-channels.md).
+
+### Materialization leaves the manifest
+
+A directive says what the project depends on, never how the fetched
+bytes are transformed: an integration fetches, verifies and places
+(unpacking an archive is placing), and the manifest holds no recipe. A
+`gh` row is the upstream's published archives or its source tree as-is;
+anything that builds the tree — an engine compiled from source, a
+`.Build.cs` wrapper written beside a fetched library — is a `dev.yml`
+target with a `builder:` whose `deps:` names the row's group
+([dev-yml.md](dev-yml.md)). The builder runs where a build runs, in an
+environment, with edges to what it needs; a recipe in the manifest had
+none of those.
+
+Two keywords said how, and are retired: `gh … build:` (a script dev ran
+over the source, or `:none` for the tree as-is — which a row with no
+`build:` already is) and `post_install:` on any row (a callable run after
+the fetch). Both are still read as written for one release: the recipe
+runs and the hook fires as before, and one `deprecated:` line per row
+still spelling either — naming the row and the `builder:` target that
+replaces it — prints whenever the manifest is loaded, before a command
+and on `dev deps update`; an install of such a pin says the same through
+its integration. A coming release refuses the keywords at manifest load.
 
 ### Scoping a declaration
 
