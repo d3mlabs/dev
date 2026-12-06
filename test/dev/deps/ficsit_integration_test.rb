@@ -32,6 +32,9 @@ end unless defined?(FixtureFicsitIntegration)
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::FicsitIntegrationTest < Minitest::Test
+  WIN_LINK = "https://api.ficsit.app/v1/version/ver1/Windows/download"
+  LIN_LINK = "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
+
   # Write a fixture zip with deterministic bytes and return [path, "SHA256=…"].
   def build_fixture(dir, name, payload)
     path = File.join(dir, name)
@@ -39,7 +42,17 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     [path, "SHA256=#{Digest::SHA256.hexdigest(payload)}"]
   end
 
-  def build_dependency(platforms)
+  # An SML pin as the resolver mints it: a `targets:` block keyed in dev's grammar.
+  def build_dependency(targets)
+    Dev::Deps::Dependency.new(
+      name: "SML", integration: :ficsit, group: :app,
+      version: "3.12.0", hash: nil,
+      metadata: { "targets" => targets },
+    )
+  end
+
+  # An SML pin as a lock written before dev#837 carries it: `platforms:` keyed by SMR's names.
+  def build_retired_dependency(platforms)
     Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
       version: "3.12.0", hash: nil,
@@ -47,87 +60,127 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     )
   end
 
-  test "install_all downloads, verifies, and caches every locked platform" do
-    Given "an SML dep resolved for Windows and LinuxServer"
+  def build_integration(dir, fixtures:, ui: RecordingUi.new)
+    FixtureFicsitIntegration.new(
+      ui: ui, fixtures: fixtures,
+      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: Dev::Deps::LocalStore.new(data_root: dir),
+    )
+  end
+
+  def cache_key(target, hash)
+    Dev::Deps::FicsitIntegration.cache_key(name: "SML", version: "3.12.0", target: target, hash: hash)
+  end
+
+  test "install_all downloads, verifies, and caches every locked target" do
+    Given "an SML dep locked for the client and the Linux server"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
-    win_link = "https://api.ficsit.app/v1/version/ver1/Windows/download"
-    lin_link = "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
     dep = build_dependency(
-      "Windows" => { "hash" => win_hash, "link" => win_link },
-      "LinuxServer" => { "hash" => lin_hash, "link" => lin_link },
+      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
+      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
     )
-    store = Dev::Deps::LocalStore.new(data_root: dir)
-    integration = FixtureFicsitIntegration.new(
-      ui: RecordingUi.new, fixtures: { win_link => win_path, lin_link => lin_path },
-      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
-    )
+    integration = build_integration(dir, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path })
 
     When "installing"
     integration.install_all([dep])
 
-    Then "both platform zips are cached under the shared key scheme"
-    win_key = Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "Windows", hash: win_hash,
-    )
-    lin_key = Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "LinuxServer", hash: lin_hash,
-    )
-    !store.blob(win_key).nil?
-    !store.blob(lin_key).nil?
+    Then "both zips are cached under the shared key scheme, keyed by SMR's spelling as every cached zip has been"
+    store = Dev::Deps::LocalStore.new(data_root: dir)
+    !store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
+    !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
     integration.download_count == 2
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "the install speaks through the Ui (dev#573): a cached platform is a fact, a missing one a step (curl owns the terminal)" do
-    Given "an SML dep for two platforms, the Windows zip already cached, over a recording Ui"
+  test "the install speaks through the Ui (dev#573): a cached target is a fact, a missing one a step (curl owns the terminal), each named in dev's grammar" do
+    Given "an SML dep for two targets, the client zip already cached, over a recording Ui"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
-    win_link = "https://api.ficsit.app/v1/version/ver1/Windows/download"
-    lin_link = "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
     dep = build_dependency(
-      "Windows" => { "hash" => win_hash, "link" => win_link },
-      "LinuxServer" => { "hash" => lin_hash, "link" => lin_link },
+      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
+      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
     )
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    win_key = Dev::Deps::FicsitIntegration.cache_key(name: "SML", version: "3.12.0", platform: "Windows", hash: win_hash)
-    File.open(win_path, "rb") { |f| store.put_blob(win_key, f) }
+    File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
     ui = RecordingUi.new
-    integration = FixtureFicsitIntegration.new(
-      fixtures: { lin_link => lin_path }, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store, ui: ui,
-    )
+    integration = build_integration(dir, fixtures: { LIN_LINK => lin_path }, ui: ui)
 
     When "installing"
     integration.install_all([dep])
 
     Then
     ui.rows == [
-      [:note, "{{v}} SML@3.12.0 (Windows) is cached", 0],
-      [:step, "Downloading SML@3.12.0 (LinuxServer)", 0],
+      [:note, "{{v}} SML@3.12.0 (SML-win64) is cached", 0],
+      [:step, "Downloading SML@3.12.0 (SML-server-linux64)", 0],
     ]
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all skips a platform already present in the cache" do
-    Given "a cache already holding the Windows zip"
+  test "a lock written before dev#837 still installs: its platforms block is read by SMR's names, with a note naming dev deps update" do
+    Given "an SML pin keyed by SMR's target names, over a recording Ui"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    win_link = "https://api.ficsit.app/v1/version/ver1/Windows/download"
-    dep = build_dependency("Windows" => { "hash" => win_hash, "link" => win_link })
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    dep = build_retired_dependency(
+      "Windows" => { "hash" => win_hash, "link" => WIN_LINK },
+      "LinuxServer" => { "hash" => lin_hash, "link" => LIN_LINK },
+    )
+    ui = RecordingUi.new
+    integration = build_integration(dir, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path }, ui: ui)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "both zips land under the same keys a relock would use; the deprecation goes through the Ui, once per pin, naming the new keys"
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    key = Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "Windows", hash: win_hash,
-    )
-    File.open(win_path, "rb") { |f| store.put_blob(key, f) }
-    integration = FixtureFicsitIntegration.new(
-      ui: RecordingUi.new, fixtures: {}, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
-    )
+    !store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
+    !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
+    ui.rows.first == [
+      :note,
+      "deprecated: SML's pin locks its targets under `platforms:`, keyed by ficsit.app's names — " \
+        "run dev deps update to relock them under `targets:` as SML-win64, SML-server-linux64",
+      0,
+    ]
+    ui.rows.count { |row| row[1].start_with?("deprecated:") } == 1
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a pin in the targets shape gets no deprecation note" do
+    Given "an SML pin keyed in dev's grammar, its zip cached"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    dep = build_dependency("SML-win64" => { "hash" => win_hash, "link" => WIN_LINK })
+    store = Dev::Deps::LocalStore.new(data_root: dir)
+    File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
+    ui = RecordingUi.new
+    integration = build_integration(dir, fixtures: {}, ui: ui)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then
+    ui.rows.none? { |row| row[1].start_with?("deprecated:") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "install_all skips a target already present in the cache" do
+    Given "a cache already holding the client zip"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    dep = build_dependency("SML-win64" => { "hash" => win_hash, "link" => WIN_LINK })
+    store = Dev::Deps::LocalStore.new(data_root: dir)
+    File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
+    integration = build_integration(dir, fixtures: {})
 
     When "installing again"
     integration.install_all([dep])
@@ -143,58 +196,61 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     Given "a locked hash that does not match the downloaded bytes"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    win_link = "https://api.ficsit.app/v1/version/ver1/Windows/download"
     bad_hash = "SHA256=#{"0" * 64}"
-    dep = build_dependency("Windows" => { "hash" => bad_hash, "link" => win_link })
-    store = Dev::Deps::LocalStore.new(data_root: dir)
-    integration = FixtureFicsitIntegration.new(
-      ui: RecordingUi.new, fixtures: { win_link => win_path },
-      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
-    )
+    dep = build_dependency("SML-win64" => { "hash" => bad_hash, "link" => WIN_LINK })
+    integration = build_integration(dir, fixtures: { WIN_LINK => win_path })
 
     When "installing tampered bytes"
     error = assert_raises(Dev::Deps::FicsitIntegration::IntegrityError) do
       integration.install_all([dep])
     end
 
-    Then
-    error.message.include?("SML")
-    key = Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "Windows", hash: bad_hash,
-    )
-    store.blob(key).nil?
+    Then "the error names the target as dev does"
+    error.message.include?("SML@3.12.0 (SML-win64)")
+    Dev::Deps::LocalStore.new(data_root: dir).blob(cache_key(Dev::Deps::FicsitTarget::Windows, bad_hash)).nil?
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all raises MissingPlatformsError when the dep has no platforms" do
-    Given "a ficsit dep resolved without platform info"
+  test "install_all raises MissingTargetsError when the dep locks no target" do
+    Given "a ficsit dep resolved without a targets block"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     dep = Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
       version: "3.12.0", hash: "SHA256=abc", metadata: { "target" => "Windows" },
     )
-    integration = FixtureFicsitIntegration.new(
-      ui: RecordingUi.new, fixtures: {}, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new),
-      store: Dev::Deps::LocalStore.new(data_root: dir),
-    )
+    integration = build_integration(dir, fixtures: {})
 
     When "installing"
     integration.install_all([dep])
 
     Then
-    raises Dev::Deps::FicsitIntegration::MissingPlatformsError
+    raises Dev::Deps::FicsitIntegration::MissingTargetsError
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "cache_key strips the SHA256 prefix and embeds name, version, platform" do
+  test "a targets key that is not the mod's is refused — the lock was written for another pin" do
+    Given "an SML pin whose block carries another mod's target"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    dep = build_dependency("Snappy-win64" => { "hash" => "SHA256=#{"a" * 64}", "link" => WIN_LINK })
+    integration = build_integration(dir, fixtures: {})
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then
+    raises Dev::Deps::DependencyTarget::NotOfDependencyError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "cache_key strips the SHA256 prefix and embeds name, version and SMR's target name" do
     When "building a cache key"
-    key = Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "LinuxServer", hash: "SHA256=deadbeef",
-    )
+    key = cache_key(Dev::Deps::FicsitTarget::LinuxServer, "SHA256=deadbeef")
 
     Then
     key == "ficsit/SML-3.12.0-LinuxServer-deadbeef.zip"

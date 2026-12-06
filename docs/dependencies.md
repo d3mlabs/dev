@@ -247,12 +247,42 @@ A lock records what a dependency publishes, not the machine that wrote it
 and nothing about the manifest it was resolved from: whether it still
 answers `dependencies.rb` is checked at every command start, never stored.
 A pin with one published file carries that file's hash; a pin with several
-platform builds carries a `platforms:` block with every published target
-(brew bottle tags, ficsit targets). A pin also carries its `source`: the
-fully qualified reference its service installs exactly this version from
-(a commit, a digest, `tap@commit`, `name==version`), which is what lets
-a host converge to the pin rather than to its own index. The same `dev
-deps update` on a Mac and a Linux box writes the same bytes.
+published variants carries a block of them, one entry with a `hash` each.
+A pin also carries its `source`: the fully qualified reference its service
+installs exactly this version from (a commit, a digest, `tap@commit`,
+`name==version`), which is what lets a host converge to the pin rather
+than to its own index. The same `dev deps update` on a Mac and a Linux box
+writes the same bytes.
+
+A dependency's variants are its **targets**, named in the grammar dev.yml's
+own targets use — `<dependency>[-<role>][-<platform>]` — under a `targets:`
+block. A ficsit mod's three are the client and the two dedicated servers:
+
+```yaml
+ficsit:
+  SML:
+    group: project
+    version: 3.12.1
+    targets:
+      SML-win64:          { hash: SHA256=…, link: … }
+      SML-server-win64:   { hash: SHA256=…, link: … }
+      SML-server-linux64: { hash: SHA256=…, link: … }
+```
+
+The forge's own spelling of each variant (ficsit.app's `Windows`,
+`WindowsServer`, `LinuxServer`; steamcmd's `linux`) is the integration's
+to map and appears nowhere outside it, so a script, a `dev deps path`
+operand and a dev.yml target all speak one grammar. A steam pin's one depot
+is one target (`SatisfactoryServer-linux64`). A gh release's assets need
+no table: those of a dev-released upstream are target names already, and a
+foreign release's `assets:` glob with `{os}`/`{arch}` is its mapping. A
+publisher whose variants are not dev targets — brew's bottle tags
+(`arm64_tahoe`, `x86_64_linux`) — keeps a `platforms:` block keyed by its
+own names.
+
+A ficsit pin written before dev#837 carries the same block as `platforms:`
+keyed by ficsit.app's names; it still installs, and `dev up` notes the
+relock that moves it, until the shape is refused.
 
 An `image` pin carries the floor's tag and digest, the platform, the sorted
 `apt` set, `target_platforms` when declared, and the generated Dockerfile's
@@ -260,10 +290,11 @@ digest. A dev that computes a different digest for the lock on disk refuses
 to run and names `dev deps update`.
 
 Platform words mean different things in different places: a dependency's
-`platforms:` block is keyed by the publisher's names (`arm64_tahoe`,
-`x86_64_linux`, `LinuxServer`); an image's `platform:` is docker's
-(`linux/amd64`); `group host:` is `:darwin` / `:linux`; `target_platforms`
-is dev's build set (`win64`, `linux64`, `macos`).
+`targets:` block is keyed in dev's target grammar (`SML-server-linux64`);
+a brew pin's `platforms:` block by the publisher's names (`arm64_tahoe`,
+`x86_64_linux`); an image's `platform:` is docker's (`linux/amd64`);
+`group host:` is `:darwin` / `:linux`; `target_platforms` is dev's build
+set (`win64`, `linux64`, `macos`).
 
 ## Commands
 
@@ -414,14 +445,17 @@ run at every command start. It also names each pin the lock cannot keep
 across updates (a steam branch tip), so a lock that moves on every
 `dev deps update` is no surprise.
 
-### `dev deps path <integration> <name> [<platform>]`
+### `dev deps path <integration> <name> [<target>]`
 
 Prints a locked artifact's absolute path: `dev deps path gh
 UnrealEngineMac`, `dev deps path xcode`, `dev deps path ficsit SML
-LinuxServer`, `dev deps path wwise Wwise`. Scripts use this instead of
-reconstructing the store layout. A `gh` tree keyed by platform (`assets:`
-with `{os}`/`{arch}`) answers the tree of the platform the command runs
-on: a Mac and its container each get their own.
+SML-server-linux64`, `dev deps path wwise Wwise`. Scripts use this instead
+of reconstructing the store layout. A ficsit mod's target is named in
+dev's target grammar, as the lock keys it; ficsit.app's spelling
+(`LinuxServer`) is still read for scripts written before dev#837. A `gh`
+tree keyed by platform (`assets:` with `{os}`/`{arch}`) answers the tree
+of the platform the command runs on: a Mac and its container each get
+their own.
 
 ## What `dev up` does per directive
 

@@ -155,6 +155,40 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     !version.metadata.key?("target")
   end
 
+  test "find names each SMR target in dev's target grammar, for the mod as the project names it (dev#837)" do
+    Given "a mod with every SMR target, declared under its mod reference"
+    client = FakeFicsitClient.new(mod([{
+      "id" => "ver1", "version" => "3.12.0", "game_version" => ">=491125",
+      "targets" => [
+        { "targetName" => "Windows", "hash" => "w", "size" => 1, "link" => "/v1/version/ver1/Windows/download" },
+        { "targetName" => "WindowsServer", "hash" => "ws", "size" => 1, "link" => "/v1/version/ver1/WindowsServer/download" },
+        { "targetName" => "LinuxServer", "hash" => "ls", "size" => 1, "link" => "/v1/version/ver1/LinuxServer/download" },
+      ],
+      "dependencies" => [],
+    }]))
+
+    When "finding"
+    version = find(client, "SML").version("3.12.0")
+
+    Then "the targets are the lock's keys; SMR's spelling stays the artifacts' and goes no further"
+    version.targets == { "SML-win64" => "Windows", "SML-server-win64" => "WindowsServer", "SML-server-linux64" => "LinuxServer" }
+  end
+
+  test "find refuses a target outside SMR's own set: the table has no row for it" do
+    Given "a version SMR reports with a target it does not allow"
+    client = FakeFicsitClient.new(mod([{
+      "id" => "ver1", "version" => "3.12.0", "game_version" => ">=491125",
+      "targets" => [{ "targetName" => "Mac", "hash" => "m", "size" => 1, "link" => "/v1/version/ver1/Mac/download" }],
+      "dependencies" => [],
+    }]))
+
+    When "finding"
+    find(client, "SML")
+
+    Then
+    raises Dev::Deps::UnknownFicsitTargetError
+  end
+
   test "find raises ModNotFoundError, a PackageNotFoundError, for unknown mods" do
     Given "a repository returning null mod data"
     client = FakeFicsitClient.new({ "GetMod" => { "getModByReference" => nil } })

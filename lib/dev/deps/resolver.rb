@@ -451,8 +451,8 @@ module Dev
 
       # Project the chosen version's per-platform artifacts (universe facts)
       # into the pin's install facts. A version that publishes named
-      # platforms gets a metadata["platforms"] block, which is what its
-      # integration installs from (dev#832); the block covers:
+      # platforms gets a block of them, which is what its integration
+      # installs from (dev#832); the block covers:
       #
       # - the declared platforms, when a declaring group names one (a nil
       #   entry — a group without one — falls back to the materialization's
@@ -462,6 +462,14 @@ module Dev
       # - else every platform the version publishes — the lock describes the
       #   universe, not the machine that wrote it, so a brew formula's pin is
       #   the same whether a Mac or a Linux box ran `dev deps update`.
+      #
+      # The block is keyed as the version names its variants: a version
+      # whose variants are dev targets (`PackageVersion#targets`: a ficsit
+      # mod's `SML-win64`, `SML-server-linux64`) gets a `targets` block
+      # keyed by those names, so the lock speaks dev's target grammar and
+      # the publisher's spelling stays inside its integration; a version
+      # whose variants are the publisher's own names (brew's bottle tags)
+      # gets a `platforms` block keyed by those.
       #
       # A version without named platforms (url-style) takes the single-target
       # shape: its one default artifact's digest is the pin's hash.
@@ -494,9 +502,16 @@ module Dev
           else
             chosen.platforms
           end
-          metadata["platforms"] = names.each_with_object({}) do |name, acc|
+          by_platform = names.each_with_object({}) do |name, acc|
             artifact = chosen.artifacts[name]
             acc[name] = { "hash" => artifact.digest, "link" => artifact.uri } if artifact
+          end
+          if chosen.targets.any?
+            metadata[Dependency::TARGETS] = chosen.targets.filter_map do |target, platform|
+              [target, by_platform.fetch(platform)] if by_platform.key?(platform)
+            end.to_h
+          else
+            metadata["platforms"] = by_platform
           end
           # The block replaces the single-target shape; no one target is THE pin.
           metadata.delete("target")

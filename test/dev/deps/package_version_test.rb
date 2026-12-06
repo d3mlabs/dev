@@ -18,8 +18,39 @@ class Dev::Deps::PackageVersionTest < Minitest::Test
     version.platforms == []
     version.digest.nil?
     version.artifacts == {}
+    version.targets == {}
     version.declarations == Dev::Deps::Declarations::Resolved.new([])
     version.metadata == {}
+  end
+
+  test "carries its targets in dev's grammar, each naming the platform it is published as (dev#837)" do
+    Given "a mod version whose two SMR targets are dev targets"
+    artifacts = {
+      "Windows" => Dev::Deps::Artifact.new(uri: "https://example.com/win.zip", digest: "SHA256=w"),
+      "LinuxServer" => Dev::Deps::Artifact.new(uri: "https://example.com/linux.zip", digest: "SHA256=l"),
+    }
+    version = Dev::Deps::PackageVersion.new(
+      version: "3.12.0", platforms: ["Windows", "LinuxServer"], artifacts: artifacts,
+      targets: { "SML-win64" => "Windows", "SML-server-linux64" => "LinuxServer" },
+    )
+
+    Expect "the fact reads back, frozen, and is part of identity"
+    version.targets == { "SML-win64" => "Windows", "SML-server-linux64" => "LinuxServer" }
+    version.targets.frozen?
+    version != Dev::Deps::PackageVersion.new(version: "3.12.0", platforms: ["Windows", "LinuxServer"], artifacts: artifacts)
+  end
+
+  test "a target naming a platform the version publishes no artifact for is refused: a target stands for bytes" do
+    When
+    Dev::Deps::PackageVersion.new(
+      version: "3.12.0", platforms: ["Windows"],
+      artifacts: { "Windows" => Dev::Deps::Artifact.new(uri: "https://example.com/win.zip") },
+      targets: { "SML-win64" => "Windows", "SML-server-linux64" => "LinuxServer" },
+    )
+
+    Then
+    e = raises Dev::Deps::PackageVersion::TargetWithoutArtifactError
+    e.message == "3.12.0: SML-server-linux64 (LinuxServer) name no published artifact (artifacts: Windows)"
   end
 
   test "carries a ToolOwned claim when stated explicitly" do

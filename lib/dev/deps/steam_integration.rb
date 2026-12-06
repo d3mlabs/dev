@@ -3,6 +3,8 @@
 
 require "fileutils"
 require "pathname"
+require "dev/lifecycle/platform"
+require_relative "dependency_target"
 require_relative "integration"
 require_relative "steam_cmd"
 
@@ -18,15 +20,37 @@ module Dev
     # The depot lands in <base>/<buildid>/install; consumers find the locked
     # buildid through `dev deps path steam <name>`. SteamCMD runs host-OS but forces the
     # depot platform (e.g. "linux") with +@sSteamCmdForcePlatformType, so a macOS
-    # host can still provision the Linux server build.
+    # host can still provision the Linux server build. Which platform is
+    # the pin's one target's (`SatisfactoryServer-linux64`, in dev's target
+    # grammar); the spelling SteamCMD takes for it is this integration's
+    # table ({PLATFORM_TYPES}) and leaves it nowhere.
     class SteamIntegration < Integration
       extend T::Sig
 
       class ProvisionError < StandardError; end
       class BuildMismatchError < StandardError; end
 
+      # A steam pin is one depot in one tree; a `targets:` block naming
+      # several describes nothing SteamCMD installs at once.
+      class SeveralTargetsError < StandardError; end
+
       MARKER_FILE = ".dev-steam-build"
       SERVER_SUBDIR = "install"
+
+      # SteamCMD's `@sSteamCmdForcePlatformType` value for each of dev's
+      # platforms: the one place Steam's spelling of a platform lives.
+      PLATFORM_TYPES = T.let(
+        {
+          Lifecycle::Platform::Linux64 => "linux",
+          Lifecycle::Platform::Win64 => "windows",
+          Lifecycle::Platform::Macos => "macos",
+        }.freeze,
+        T::Hash[Lifecycle::Platform, String],
+      )
+
+      # What a depot is provisioned for when its pin names no platform: the
+      # dedicated server is Linux-only in our pipeline.
+      DEFAULT_PLATFORM_TYPE = "linux"
 
       class << self
         extend T::Sig
@@ -88,7 +112,7 @@ module Dev
       sig { params(dep: Dependency, server_dir: Pathname).void }
       def provision(dep, server_dir)
         _out, err, status = SteamCmd.run(
-          "+@sSteamCmdForcePlatformType", steam_platform_for(dep.metadata["platform"]),
+          "+@sSteamCmdForcePlatformType", platform_type(dep),
           "+force_install_dir", server_dir.to_s,
           "+login", "anonymous",
           "+app_update", dep.metadata["app"], "validate",
@@ -99,20 +123,39 @@ module Dev
         raise ProvisionError, "steamcmd app_update #{dep.metadata["app"]} failed: #{err.strip}"
       end
 
-      # Map the declared platform (a dev platform name, riding the pin via the
-      # declaration's materialization) to a SteamCMD ForcePlatformType value.
-      # The mapping is this integration's vocabulary — the resolver and the
-      # lockfile carry the declared name untranslated. The dedicated server is
-      # Linux-only in our pipeline, so a missing platform defaults to "linux".
+      # The SteamCMD ForcePlatformType value the pin's depot is provisioned
+      # for: the platform segment of its one target (`targets:` keyed by a
+      # DependencyTarget, `SatisfactoryServer-linux64`), through
+      # {PLATFORM_TYPES}. A pin written before dev#837 carries the group's
+      # platform under `platform` instead, in whatever spelling the group
+      # wrote (ficsit's `LinuxServer`); it is read as before
+      # ({#retired_platform_type}). Neither means the default.
       #
-      # @param platform [String, nil] declared platform (e.g. "LinuxServer")
-      # @return [String] steam platform type ("linux" / "windows")
+      # @param dep [Dependency] a locked steam depot
+      # @return [String] steam platform type ("linux" / "windows" / "macos")
+      # @raise [SeveralTargetsError] if the pin's `targets:` block names more than one
+      sig { params(dep: Dependency).returns(String) }
+      def platform_type(dep)
+        targets = dep.metadata[Dependency::TARGETS]
+        return retired_platform_type(dep.metadata["platform"]) if targets.nil?
+        raise SeveralTargetsError, "#{dep.name}: a steam pin is one depot, and its lock names #{targets.keys.join(", ")}" unless targets.one?
+
+        platform = DependencyTarget.parse(targets.keys.fetch(0), dependency: dep.name).platform
+        platform ? PLATFORM_TYPES.fetch(platform) : DEFAULT_PLATFORM_TYPE
+      end
+
+      # The platform type for a pre-dev#837 pin's `platform`: the names
+      # ficsit groups wrote (the only groups that named one), and any other
+      # word as SteamCMD's own, lowercased.
+      #
+      # @param platform [String, nil] the group's platform as the pin carries it
+      # @return [String] steam platform type
       sig { params(platform: T.nilable(String)).returns(String) }
-      def steam_platform_for(platform)
+      def retired_platform_type(platform)
         case platform
         when "LinuxServer" then "linux"
         when "WindowsServer", "Windows" then "windows"
-        when nil then "linux"
+        when nil then DEFAULT_PLATFORM_TYPE
         else platform.downcase
         end
       end

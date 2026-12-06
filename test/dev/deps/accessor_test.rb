@@ -17,32 +17,47 @@ require "stringio"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::AccessorTest < Minitest::Test
-  # Lock an SML dep with the given platforms and seed the cache for each.
-  def setup_locked_sml(dir, platforms:, cache_platforms: platforms.keys)
-    dep = Dev::Deps::Dependency.new(
-      name: "SML", integration: :ficsit, group: :app,
-      version: "3.12.0", hash: nil, metadata: { "platforms" => platforms },
-    )
+  WIN_HASH = "SHA256=#{"a" * 64}".freeze
+  LIN_HASH = "SHA256=#{"b" * 64}".freeze
+
+  # Lock an SML dep under the given block (`targets:` as the resolver
+  # writes it, or `platforms:` as a lock before dev#837 did) and seed the
+  # cache for each of the given SMR targets.
+  def setup_locked_sml(dir, metadata: sml_targets, cached: { Dev::Deps::FicsitTarget::Windows => WIN_HASH, Dev::Deps::FicsitTarget::LinuxServer => LIN_HASH })
+    dep = Dev::Deps::Dependency.new(name: "SML", integration: :ficsit, group: :app, version: "3.12.0", hash: nil, metadata: metadata)
     lockfile = Dev::Deps::Lockfile.new([dep])
 
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    cache_platforms.each do |platform|
-      key = Dev::Deps::FicsitIntegration.cache_key(
-        name: "SML", version: "3.12.0", platform: platform, hash: platforms[platform]["hash"],
-      )
-      artifact = File.join(dir, "#{platform}.zip")
-      File.binwrite(artifact, "#{platform}-bytes")
+    cached.each do |target, hash|
+      key = Dev::Deps::FicsitIntegration.cache_key(name: "SML", version: "3.12.0", target: target, hash: hash)
+      artifact = File.join(dir, "#{target}.zip")
+      File.binwrite(artifact, "#{target}-bytes")
       File.open(artifact, "rb") { |f| store.put_blob(key, f) }
     end
 
     [Dev::Deps::Accessor.new(lockfile: lockfile, store: store), store]
   end
 
-  def linux_platforms
+  def sml_targets
     {
-      "Windows" => { "hash" => "SHA256=#{"a" * 64}", "link" => "https://example/win" },
-      "LinuxServer" => { "hash" => "SHA256=#{"b" * 64}", "link" => "https://example/lin" },
+      "targets" => {
+        "SML-win64" => { "hash" => WIN_HASH, "link" => "https://example/win" },
+        "SML-server-linux64" => { "hash" => LIN_HASH, "link" => "https://example/lin" },
+      },
     }
+  end
+
+  def sml_retired_platforms
+    {
+      "platforms" => {
+        "Windows" => { "hash" => WIN_HASH, "link" => "https://example/win" },
+        "LinuxServer" => { "hash" => LIN_HASH, "link" => "https://example/lin" },
+      },
+    }
+  end
+
+  def linux_server_key
+    Dev::Deps::FicsitIntegration.cache_key(name: "SML", version: "3.12.0", target: Dev::Deps::FicsitTarget::LinuxServer, hash: LIN_HASH)
   end
 
   # Lock an xcode pin and return an accessor whose install root is inside dir.
@@ -384,7 +399,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   test "path gh raises NotLockedError without the dep in the lockfile" do
     Given "a lockfile without any gh dep"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir, platforms: linux_platforms)
+    accessor, = setup_locked_sml(dir)
 
     When "asking for an engine path"
     error = assert_raises(Dev::Deps::Accessor::NotLockedError) do
@@ -464,7 +479,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   test "path xcode raises NotLockedError without an xcode pin in the lockfile" do
     Given "a lockfile without any xcode dep"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir, platforms: linux_platforms)
+    accessor, = setup_locked_sml(dir)
 
     When "asking for the xcode path"
     error = assert_raises(Dev::Deps::Accessor::NotLockedError) do
@@ -478,33 +493,58 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "path returns the cached zip path for a locked dep platform" do
-    Given "a locked SML with cached Windows and LinuxServer zips"
+  test "path ficsit answers a target named in dev's grammar from the pin's targets block (dev#837)" do
+    Given "a locked SML with cached client and Linux server zips"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, store = setup_locked_sml(dir, platforms: linux_platforms)
+    accessor, store = setup_locked_sml(dir)
 
-    When "asking for the LinuxServer path"
-    result = accessor.path("ficsit", "SML", "LinuxServer")
+    When "asking for the Linux server's path"
+    result = accessor.path("ficsit", "SML", "SML-server-linux64")
 
     Then "it matches the store's blob path and the file exists"
-    expected = store.blob_path(Dev::Deps::FicsitIntegration.cache_key(
-      name: "SML", version: "3.12.0", platform: "LinuxServer", hash: linux_platforms["LinuxServer"]["hash"],
-    ))
-    result == expected
+    result == store.blob_path(linux_server_key)
     File.exist?(result)
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "print_path prints the cached path to the output stream" do
-    Given "a locked SML with a cached Windows zip"
+  test "path ficsit still answers the operand a script wrote before dev#837 — ficsit.app's spelling — against the targets block" do
+    Given "a locked SML in the targets shape"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir, platforms: linux_platforms)
+    accessor, store = setup_locked_sml(dir)
+
+    When "asking with SMR's name, as snappy's scripts do until they follow"
+    result = accessor.path("ficsit", "SML", "LinuxServer")
+
+    Then "the same zip"
+    result == store.blob_path(linux_server_key)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "path ficsit reads a lock written before dev#837 — a platforms block keyed by ficsit.app's names — under either operand" do
+    Given "a locked SML in the retired shape"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    accessor, store = setup_locked_sml(dir, metadata: sml_retired_platforms)
+
+    Expect "the dev name and SMR's both find the zip"
+    accessor.path("ficsit", "SML", "SML-server-linux64") == store.blob_path(linux_server_key)
+    accessor.path("ficsit", "SML", "LinuxServer") == store.blob_path(linux_server_key)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "print_path prints the cached path to the output stream" do
+    Given "a locked SML with a cached client zip"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    accessor, = setup_locked_sml(dir)
     out = StringIO.new
 
-    When "running deps path ficsit SML Windows"
-    accessor.print_path(["ficsit", "SML", "Windows"], out: out)
+    When "running deps path ficsit SML SML-win64"
+    accessor.print_path(["ficsit", "SML", "SML-win64"], out: out)
 
     Then
     out.string.strip.end_with?("Windows-#{"a" * 64}.zip")
@@ -531,31 +571,38 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "path raises PlatformNotLockedError when the platform is absent" do
-    Given "a locked SML without a WindowsServer platform"
+  test "path raises TargetNotLockedError for #{operand.inspect}, naming the locked targets in dev's grammar" do
+    Given "a locked SML without a Windows server target"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir, platforms: linux_platforms)
+    accessor, = setup_locked_sml(dir)
 
-    When "asking for an unlocked platform"
-    accessor.path("ficsit", "SML", "WindowsServer")
+    When "asking for an unlocked target"
+    accessor.path("ficsit", "SML", operand)
 
     Then
-    raises Dev::Deps::Accessor::PlatformNotLockedError
+    e = raises Dev::Deps::Accessor::TargetNotLockedError
+    e.message == "SML has no locked #{operand} target (locked: SML-win64, SML-server-linux64)"
 
     Cleanup
     FileUtils.rm_rf(dir)
+
+    Where
+    operand
+    "SML-server-win64"
+    "WindowsServer"
+    "bogus"
   end
 
   test "path raises NotCachedError when the zip is locked but missing from the cache" do
-    Given "a locked LinuxServer platform whose zip was never cached"
+    Given "a locked Linux server target whose zip was never cached"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir, platforms: linux_platforms, cache_platforms: ["Windows"])
+    accessor, = setup_locked_sml(dir, cached: { Dev::Deps::FicsitTarget::Windows => WIN_HASH })
 
-    When "asking for the uncached LinuxServer path"
-    accessor.path("ficsit", "SML", "LinuxServer")
+    When "asking for the uncached path"
+    e = assert_raises(Dev::Deps::Accessor::NotCachedError) { accessor.path("ficsit", "SML", "SML-server-linux64") }
 
-    Then
-    raises Dev::Deps::Accessor::NotCachedError
+    Then "the target is named as dev does"
+    e.message == "SML (SML-server-linux64) is not cached — run dev up to download it"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -593,7 +640,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     error | parent
     Dev::Deps::Accessor::UsageError | RuntimeError
     Dev::Deps::Accessor::NotLockedError | ArgumentError
-    Dev::Deps::Accessor::PlatformNotLockedError | ArgumentError
+    Dev::Deps::Accessor::TargetNotLockedError | ArgumentError
     Dev::Deps::Accessor::NotCachedError | RuntimeError
     Dev::Deps::Accessor::NotInstalledError | RuntimeError
   end

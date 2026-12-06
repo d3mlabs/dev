@@ -79,11 +79,25 @@ class Dev::Deps::ResolverTest < Minitest::Test
   # Shorthand: a PackageVersion universe entry. dependencies: takes the
   # Declaration list of a Resolved claim; pass declarations: for ToolOwned.
   def version(v, digest: nil, source: nil, platforms: [], dependencies: [], metadata: {},
-              artifacts: {}, declarations: nil)
+              artifacts: {}, targets: {}, declarations: nil)
     Dev::Deps::PackageVersion.new(
-      version: v, digest: digest, source: source, platforms: platforms, artifacts: artifacts,
+      version: v, digest: digest, source: source, platforms: platforms, artifacts: artifacts, targets: targets,
       declarations: declarations || Dev::Deps::Declarations::Resolved.new(dependencies),
       metadata: metadata,
+    )
+  end
+
+  # A ficsit-shaped universe entry: SMR's two targets as artifacts, each
+  # named in dev's grammar as the repository reports them.
+  def sml_version(v = "3.12.0")
+    version(
+      v,
+      platforms: ["Windows", "LinuxServer"],
+      artifacts: {
+        "Windows" => Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w"),
+        "LinuxServer" => Dev::Deps::Artifact.new(uri: "https://x/linux.zip", digest: "SHA256=l"),
+      },
+      targets: { "SML-win64" => "Windows", "SML-server-linux64" => "LinuxServer" },
     )
   end
 
@@ -551,15 +565,9 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo.finds.size == 1
   end
 
-  test "unions platforms across groups into the pin's projected install facts" do
+  test "unions platforms across groups into the pin's projected install facts, keyed by dev target name (dev#837)" do
     Given "SML declared in :app (no platform) and :integration (LinuxServer)"
-    artifacts = {
-      "Windows" => Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w"),
-      "LinuxServer" => Dev::Deps::Artifact.new(uri: "https://x/linux.zip", digest: "SHA256=l"),
-    }
-    repo = StubRepository.new(universes: {
-      "SML" => [version("3.12.0", platforms: ["Windows", "LinuxServer"], artifacts: artifacts)],
-    })
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
     declarations = [
       declaration(name: "SML", integration: :ficsit, group: :app, materialization: { "target" => "Windows" }),
       declaration(name: "SML", integration: :ficsit, group: :integration, platform: "LinuxServer",
@@ -569,29 +577,24 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
-    Then "found once; the pin's platforms block covers both groups' targets, no single target"
+    Then "found once; the pin's targets block covers both groups' targets in dev's grammar, SMR's spelling nowhere; no single target"
     result.size == 1
     repo.finds.size == 1
-    result[0].metadata["platforms"] == {
-      "LinuxServer" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" },
-      "Windows" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" },
+    result[0].metadata["targets"] == {
+      "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" },
+      "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" },
     }
+    !result[0].metadata.key?("platforms")
     !result[0].metadata.key?("target")
     result[0].hash.nil?
   end
 
   # dev#832: a version that publishes named platforms is installed from its
-  # platforms block; the materialization's target narrows the block to the
-  # one artifact, it does not change the pin's shape.
-  test "projects the materialization's target, with no group platform, into a one-entry platforms block" do
+  # block; the materialization's target narrows the block to the one
+  # artifact, it does not change the pin's shape.
+  test "projects the materialization's target, with no group platform, into a one-entry targets block" do
     Given "a mod publishing two targets, declared with no group platform and the default target"
-    artifacts = {
-      "Windows" => Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w"),
-      "LinuxServer" => Dev::Deps::Artifact.new(uri: "https://x/linux.zip", digest: "SHA256=l"),
-    }
-    repo = StubRepository.new(universes: {
-      "SML" => [version("3.12.0", platforms: ["Windows", "LinuxServer"], artifacts: artifacts)],
-    })
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
     declarations = [
       declaration(name: "SML", integration: :ficsit, group: :app, materialization: { "target" => "Windows" }),
     ]
@@ -599,10 +602,23 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
-    Then "the pin's platforms block holds the target's artifact alone; no single hash, no target"
-    result[0].metadata["platforms"] == { "Windows" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" } }
+    Then "the pin's targets block holds the target's artifact alone; no single hash, no target"
+    result[0].metadata["targets"] == { "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" } }
     !result[0].metadata.key?("target")
     result[0].hash.nil?
+  end
+
+  test "a version naming its targets and declared with no platform and no target locks every target under its dev name" do
+    Given "a mod publishing two targets, declared bare"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [declaration(name: "SML", integration: :ficsit, group: :app)]
+
+    When "resolving"
+    result = resolver_for(:ficsit, repo).resolve(declarations)
+
+    Then "the targets block carries both, in the publisher's order"
+    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
+    !result[0].metadata.key?("platforms")
   end
 
   test "merges the declaration's materialization into the pin's metadata" do
@@ -881,11 +897,12 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:brew, repo).resolve(declarations)
 
-    Then "the pin's platforms block carries every bottle; no single hash, no target"
+    Then "the pin's platforms block carries every bottle, keyed by brew's tags — a bottle tag is no dev target; no single hash, no target"
     result[0].metadata["platforms"] == {
       "arm64_tahoe" => { "hash" => "SHA256=m", "link" => "https://ghcr.io/v2/homebrew/core/cmake/blobs/sha256:m" },
       "x86_64_linux" => { "hash" => "SHA256=l", "link" => "https://ghcr.io/v2/homebrew/core/cmake/blobs/sha256:l" },
     }
+    !result[0].metadata.key?("targets")
     result[0].hash.nil?
     !result[0].metadata.key?("target")
   end
