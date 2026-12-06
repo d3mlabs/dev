@@ -127,6 +127,8 @@ module Dev
       #   ("darwin" / "linux" / "windows"): the platform seams the builtins
       #   default on (`for_host`) and the placement binder read it from
       #   here, so a test through the root pins the host once.
+      # @param host_service [Dev::HostService] the machine's side of `up` and
+      #   the installs; the real one by default, a fake under test
       sig do
         params(
           ui: Dev::Ui,
@@ -136,6 +138,7 @@ module Dev
           command_service: T.nilable(CommandService),
           host_rule: HostRule,
           host_os: String,
+          host_service: Dev::HostService,
           hosts_factory: HostsFactory,
           deployments_factory: DeploymentsFactory,
           releases_factory: ReleasesFactory,
@@ -149,6 +152,7 @@ module Dev
         command_service: nil,
         host_rule: HostRule.new,
         host_os: Platform.os,
+        host_service: Dev::HostService.new,
         hosts_factory: lambda { |project|
           RemoteHosts.new(
             containers: ProjectContainer.new(project_root: project.root, engine_hint: project.engine),
@@ -167,6 +171,11 @@ module Dev
         # runner, the container bring-up and `dev up`'s inside check alike.
         @host_rule = host_rule
         @host_os = host_os
+        # The machine's side of `up` and the installs (brew tooling, the RC
+        # hook, the skills and learnings links), one instance for every
+        # builtin that reaches it; injected so a test through the root hands
+        # in a fake and converges nothing.
+        @host_service = host_service
         @hosts_factory = hosts_factory
         @deployments_factory = deployments_factory
         @releases_factory = releases_factory
@@ -421,7 +430,9 @@ module Dev
           {
             "help" => Builtins::HelpCommand.new(usage_printer:, out: @out, root_provider:),
             "complete" => Builtins::CompleteCommand.new(out: @out, root_provider:),
-            "up" => Builtins::UpCommand.new(install_deps_command: Builtins::InstallDepsCommand.new, data_root_provisioner:),
+            "up" => Builtins::UpCommand.new(
+              install_deps_command: Builtins::InstallDepsCommand.new(host_service: @host_service), host_service: @host_service, data_root_provisioner:,
+            ),
           },
           T::Hash[String, Command],
         )
@@ -504,7 +515,7 @@ module Dev
         # and the verbs alike.
         lock_installer = LockInstaller.new
         demand = TargetDemand.new(declarations: manifest.targets.values, closure: bindings.closure, placements: bindings.targets)
-        install_deps = Builtins::InstallDepsCommand.new(lock_installer:, demand:)
+        install_deps = Builtins::InstallDepsCommand.new(lock_installer:, demand:, host_service: @host_service)
         # One store under the data root for the lifecycle verbs and `cache
         # gc` alike, so they agree on every name; a project declaring no
         # targets has none.
@@ -536,6 +547,7 @@ module Dev
           # intent, extended — it receives the args), then the services.
           "up" => Builtins::UpCommand.new(
             install_deps_command: install_deps, service_dependencies: services_up, host_rule: @host_rule, data_root_provisioner:,
+            host_service: @host_service,
           ),
           # Bundler's verbs: update ≈ bundle update, install ≈ bundle install,
           # check ≈ bundle check (inspect and exit non-zero when unsatisfied).

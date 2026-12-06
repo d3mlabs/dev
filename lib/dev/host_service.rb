@@ -7,6 +7,7 @@ require "pathname"
 require_relative "cd/hook_installer"
 require_relative "deps/gem_skills"
 require_relative "learnings/synchronizer"
+require_relative "provisioning_guard"
 require_relative "runner_user"
 require_relative "settings"
 require_relative "shell_rc_hook"
@@ -115,10 +116,18 @@ module Dev
     class BrewExecutor
       extend T::Sig
 
+      # The boundary a test should have replaced when the guard fires.
+      STUB_HINT = "HostService.new(brew_executor: …) with a recording executor"
+
+      # A brew mutation (`update`, `upgrade`, `reinstall`, `bundle install`):
+      # a provisioning seam, so the kill-switch gates it like `brew install`.
+      #
       # @param cmd [Array<String>] argv, never a shell string
       # @return [Boolean]
+      # @raise [ProvisioningGuard::ForbiddenError] while the test harness arms the guard
       sig { params(cmd: String).returns(T::Boolean) }
       def run(*cmd)
+        ProvisioningGuard.check!("run #{cmd.join(" ")}", stub_hint: STUB_HINT)
         !!T.unsafe(Kernel).system(*cmd)
       end
 
