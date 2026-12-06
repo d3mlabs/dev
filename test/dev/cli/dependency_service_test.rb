@@ -249,6 +249,34 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     raises Dev::Cli::DependencyService::StaleDependencyStateError
   end
 
+  # dev#831: `dev up` on a lock behind the manifest installed the stale lock
+  # and failed later at the target bind, with a remedy aimed at dev.yml.
+  test "guard! for the install itself skips the stale-install question — that is what the install fixes — and still asks whether the lock answers the manifest" do
+    Given "a lock that answers another manifest, never installed, in CI"
+    declare
+    lock("jq")
+
+    When "guarding before the install"
+    service(env: "ci").guard!(installing: true)
+
+    Then "the lock's drift is the error; the install's is not mentioned"
+    error = raises Dev::Cli::DependencyService::StaleDependencyStateError
+    error.message.include?("deps.lock no longer answers dependencies.rb (not locked: cmake; no longer declared: jq) — run dev deps update")
+    !error.message.include?("never been installed")
+  end
+
+  test "guard! for the install itself is silent when the lock answers the manifest, installed or not" do
+    Given "a locked project that was never installed on this machine"
+    declare
+    lock("cmake")
+
+    When "guarding before the install, in CI"
+    service(env: "ci").guard!(installing: true)
+
+    Then
+    $stderr.string.empty?
+  end
+
   test "installed! records the installed stamp and sweeps the stamps of checkouts that are gone (dev#529)" do
     Given "a locked project, and the stamp of a checkout that is gone"
     declare

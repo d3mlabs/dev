@@ -18,12 +18,12 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
   SELECTION = Dev::Deps::Selection
   DEMAND = Dev::Deps::Demand
 
-  test "traits: staleness-exempt (it IS the remediation) and stamps on success" do
+  test "traits: guarded (a lock behind the manifest is told before it installs, dev#831) and stamps on success (the stale install is what it fixes)" do
     Given "the builtin"
     command = build_command
 
     Expect "the declarative traits"
-    command.staleness_exempt? == true
+    command.staleness_exempt? == false
     command.stamps? == true
     !command.hidden?
   end

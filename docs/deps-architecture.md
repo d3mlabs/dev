@@ -180,12 +180,14 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      `materialization` (install instructions meet version facts exactly
      here — a url dep's `version_label` is promoted into the pin's
      version slot when the universe reports none), projects the version's
-     artifacts into the pin's install facts — a `platforms` block over the
-     declared platforms when the declaration names them (ficsit targets),
-     over *every* platform the version publishes when it names none and
-     the version has several (brew bottles: the lock describes the
-     universe, not the machine that wrote it), else the single-target
-     digest as the pin's hash — and projects the declaration's `Scope`
+     artifacts into the pin's install facts — a version publishing named
+     platforms gets a `platforms` block, over the declared platforms when
+     a declaring group names one, else over the materialization's
+     `target` alone (a ficsit mod's default Windows build), else over
+     *every* platform the version publishes (brew bottles: the lock
+     describes the universe, not the machine that wrote it); a version
+     without named platforms takes the single-target digest as the pin's
+     hash — and projects the declaration's `Scope`
      onto the pin's metadata (host/env keys, present only when pinned);
    - cases on the chosen version's `declarations` claim: a `Resolved`
      claim's declarations are queued as synthetic `ScopedDeclaration`s

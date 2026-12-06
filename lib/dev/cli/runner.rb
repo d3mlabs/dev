@@ -21,6 +21,7 @@ require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
+require "dev/deps/installer"
 require "dev/deps/integration_needs"
 require "dev/deps/local_store"
 require "dev/deps/lockfile_service"
@@ -269,9 +270,12 @@ module Dev
           # caller (`test: run: dev run X -- <arg>…`) reads.
           $stderr.puts "dev: #{error}"
           Kernel.exit(error.exit_status)
-        when ArgumentError, RuntimeError, RunnerRegistry::QueryError, RunnerRegistry::AmendError, RunnerSetup::Error
-          # The last three are GitHub's (or gh's) answer at the runner
-          # boundary, reported in GitHub's words rather than as a dev bug.
+        when ArgumentError, RuntimeError, RunnerRegistry::QueryError, RunnerRegistry::AmendError, RunnerSetup::Error,
+             Deps::Installer::InstallFailedError
+          # The GitHub ones are its (or gh's) answer at the runner boundary,
+          # reported in GitHub's words rather than as a dev bug; the install's
+          # failures are the operator's, each cause already worded with its
+          # remedy (dev#833).
           $stderr.puts "dev: #{error}"
           Kernel.exit(1)
         else

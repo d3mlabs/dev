@@ -783,8 +783,8 @@ class RunnerTest < Minitest::Test
     out.truncate(0)
     out.rewind
 
-    When
-    runner.run(["deploy", "staging"])
+    When "deploying; the channel's script runs on the process's streams, captured here"
+    capture_subprocess_io { runner.run(["deploy", "staging"]) }
 
     Then "the one stored config shipped on the testing track; the script saw the channel, the build and the archive file; the deploy was recorded on the forge"
     archive = data_root / "artifacts" / "testproject" / "site-release" / "site-release.zip"
@@ -833,8 +833,8 @@ class RunnerTest < Minitest::Test
       } },
     })
 
-    When
-    runner.run(["deploy", "--release", "1.2.0"])
+    When "deploying; the channels' scripts run on the process's streams, captured here"
+    capture_subprocess_io { runner.run(["deploy", "--release", "1.2.0"]) }
 
     Then "nothing was packaged here; each channel shipped its archive from .releases/v1.2.0/ live; both records name the tag"
     releases = data_root / "artifacts" / "testproject" / ".releases" / "v1.2.0"
@@ -1569,8 +1569,8 @@ class RunnerTest < Minitest::Test
     # process into the project root, which teardown deletes: restore it.
     original_cwd = Dir.pwd
 
-    When "running up --except project"
-    runner.run(["up", "--except", "project"])
+    When "running up --except project; the project's up: script runs on the process's streams, captured here"
+    capture_subprocess_io { runner.run(["up", "--except", "project"]) }
 
     Then "the install framed the shell group's pin alone (the frame is not entered: the mock yields nothing), then the project tail ran with the words"
     1 * ui.frame("brew: 1 pin")
@@ -1696,6 +1696,27 @@ class RunnerTest < Minitest::Test
     e = raises SystemExit
     e.status == 1
     $stderr.string.include?("dev: gh api orgs/d3mlabs/actions/runner-groups failed (HTTP 403)")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "an install with failures is the operator's error: its causes under the dev: prefix, exit 1, no backtrace (dev#833)" do
+    Given "a Runner whose service surfaces the installer's failures"
+    command_service = typed_mock(Dev::Cli::CommandService)
+    runner = build_runner(commands: {}, command_service: command_service)
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "we run the command"
+    runner.run(["up"])
+
+    Then "the summary and each cause reach stderr"
+    _ * command_service.execute >> raises(Dev::Deps::Installer::InstallFailedError.new(["ficsit: SML@3.12.1 has no resolved platforms"]))
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.start_with?("dev: 1 dependency install failure(s) — installs are idempotent, fix the causes and rerun:\n")
+    $stderr.string.include?("  ficsit: SML@3.12.1 has no resolved platforms")
 
     Cleanup
     $stderr = old_stderr

@@ -580,13 +580,17 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result[0].hash.nil?
   end
 
-  test "projects the materialization's target into the single-target pin shape" do
-    Given "a mod declared with no group platform"
+  # dev#832: a version that publishes named platforms is installed from its
+  # platforms block; the materialization's target narrows the block to the
+  # one artifact, it does not change the pin's shape.
+  test "projects the materialization's target, with no group platform, into a one-entry platforms block" do
+    Given "a mod publishing two targets, declared with no group platform and the default target"
     artifacts = {
       "Windows" => Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w"),
+      "LinuxServer" => Dev::Deps::Artifact.new(uri: "https://x/linux.zip", digest: "SHA256=l"),
     }
     repo = StubRepository.new(universes: {
-      "SML" => [version("3.12.0", platforms: ["Windows"], artifacts: artifacts)],
+      "SML" => [version("3.12.0", platforms: ["Windows", "LinuxServer"], artifacts: artifacts)],
     })
     declarations = [
       declaration(name: "SML", integration: :ficsit, group: :app, materialization: { "target" => "Windows" }),
@@ -595,9 +599,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
-    Then "the pin carries the target and its artifact's digest as the hash"
-    result[0].metadata["target"] == "Windows"
-    result[0].hash == "SHA256=w"
+    Then "the pin's platforms block holds the target's artifact alone; no single hash, no target"
+    result[0].metadata["platforms"] == { "Windows" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" } }
+    !result[0].metadata.key?("target")
+    result[0].hash.nil?
   end
 
   test "merges the declaration's materialization into the pin's metadata" do
