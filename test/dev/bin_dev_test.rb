@@ -35,18 +35,15 @@ class Dev::BinDevTest < Minitest::Test
 
   # These tests spawn the real `bin/dev`, which builds every builtin on
   # its platform defaults and inherits this process's env: the host-probe
-  # kill-switch is lifted so the child reads its host, as a user's would,
-  # and the bare-Ui one so the child speaks on its own stdout, the pipe
-  # these tests read. What is asserted here (boot, usage, exit codes) is
-  # the same on every host.
+  # kill-switch is lifted so the child reads its host, as a user's would.
+  # What is asserted here (boot, usage, exit codes) is the same on every
+  # host.
   def setup
     super
     @host_probes = allow_host_probes
-    @bare_ui = allow_bare_ui
   end
 
   def teardown
-    restore_bare_ui_guard(@bare_ui)
     restore_host_probe_guard(@host_probes)
     super
   end

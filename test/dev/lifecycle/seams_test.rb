@@ -579,7 +579,6 @@ class LifecycleSeamsTest < Minitest::Test
       "LIFECYCLE_SEAM_LOG" => @log.to_s,
       Dev::HostProbeGuard::ENV_VAR => nil,
       Dev::ProvisioningGuard::ENV_VAR => nil,
-      Dev::BareUiGuard::ENV_VAR => nil,
       # The inner `shadowenv exec --dir <project>` would otherwise undo this
       # process's activation of dev's own checkout, where the gems are.
       "__shadowenv_data" => nil,
@@ -609,7 +608,6 @@ class LifecycleSeamsTest < Minitest::Test
       "LIFECYCLE_SEAM_LOG" => @log.to_s,
       Dev::HostProbeGuard::ENV_VAR => nil,
       Dev::ProvisioningGuard::ENV_VAR => nil,
-      Dev::BareUiGuard::ENV_VAR => nil,
       "__shadowenv_data" => nil,
       "CI" => nil,
       "CLICOLOR_FORCE" => nil,

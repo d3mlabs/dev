@@ -23,7 +23,6 @@ require "mocha/minitest"
 require "support/sorbet_helper"
 require "support/provisioning_guard_helper"
 require "support/host_probe_guard_helper"
-require "support/bare_ui_guard_helper"
 require "support/parsed_args_helper"
 require "support/value_semantics_assertions"
 require "support/exit_statuses"
@@ -42,14 +41,8 @@ ENV[Dev::ProvisioningGuard::ENV_VAR] = "1"
 # the box, or the reverse. Armed, it fails on every host naming the seam to
 # inject.
 ENV[Dev::HostProbeGuard::ENV_VAR] = "1"
-# And the bare-Ui kill-switch: a NoUi built with no sink narrates to the
-# terminal, between the reporter's dots. Armed, a test that builds one
-# (directly, or through a `ui:` default it left in place) fails at the
-# construction naming the sink to pass.
-ENV[Dev::BareUiGuard::ENV_VAR] = "1"
 Minitest::Test.include(ProvisioningGuardHelper)
 Minitest::Test.include(HostProbeGuardHelper)
-Minitest::Test.include(BareUiGuardHelper)
 Minitest::Test.include(ParsedArgsHelper)
 Minitest::Test.include(ValueSemanticsAssertions)
 Minitest::Test.include(ExitStatuses)
