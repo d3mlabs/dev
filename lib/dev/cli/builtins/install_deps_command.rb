@@ -85,13 +85,6 @@ module Dev
           ]
         end
 
-        # dev deps install IS the remediation for a stale install — never nag
-        # before it.
-        sig { override.returns(T::Boolean) }
-        def staleness_exempt?
-          true
-        end
-
         # A fully-successful install records the installed stamp (the CI-side
         # install path of the staleness check).
         sig { override.returns(T::Boolean) }

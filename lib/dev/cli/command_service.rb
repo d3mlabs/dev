@@ -65,7 +65,7 @@ module Dev
         resolution = @repository.resolve([HELP_COMMAND, *resolution.path]) if help_requested?(resolution)
         command = resolution.command
         args = @flag_vocabulary.parse(command, path: resolution.path, args: resolution.args)
-        @dependency_service.guard! unless command.staleness_exempt?
+        @dependency_service.guard!(installing: command.stamps?) unless command.staleness_exempt?
         @executor.execute(command, args:, context:)
         @dependency_service.installed! if command.stamps?
       end

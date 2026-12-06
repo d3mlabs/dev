@@ -94,18 +94,22 @@ module Dev
         false
       end
 
-      # Whether the staleness guard skips this command. Exempt commands ARE
-      # the staleness remediation (or its explicit check) — nagging before
-      # them would block the very fix being run.
+      # Whether the staleness guard skips this command entirely. Exempt
+      # commands read nothing of the project's dependency state, or ARE the
+      # lock remediation (`dev deps update`) or its explicit check — nagging
+      # before them would block the very fix being run.
       sig { overridable.returns(T::Boolean) }
       def staleness_exempt?
         false
       end
 
       # Whether a fully-successful run records the installed stamp
-      # (DependencyService#installed!). Stamping commands must run their process
-      # halves spawn-and-wait — exec-replace would make the stamp
-      # unreachable; CommandExecutor derives wait-vs-exec from this.
+      # (DependencyService#installed!). A stamping command is the install
+      # remediation: the guard asks it only whether the lock answers the
+      # manifest, never whether the lock was installed (dev#831). Stamping
+      # commands must run their process halves spawn-and-wait — exec-replace
+      # would make the stamp unreachable; CommandExecutor derives wait-vs-exec
+      # from this.
       sig { overridable.returns(T::Boolean) }
       def stamps?
         false

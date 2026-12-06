@@ -97,14 +97,10 @@ module Dev
           ]
         end
 
-        # up IS the staleness remediation — never nag before it.
-        sig { override.returns(T::Boolean) }
-        def staleness_exempt?
-          true
-        end
-
         # `dev up` treats a stale stamp as its expected precondition and
-        # rewrites it after a fully-successful run.
+        # rewrites it after a fully-successful run. It is guarded for the
+        # other question — a lock behind the manifest is told before it
+        # installs that lock (dev#831).
         sig { override.returns(T::Boolean) }
         def stamps?
           true

@@ -31,14 +31,14 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     Dev::Cli::Flag.new(Dev::Cli::Builtins::InstallDepsCommand::PINNED_TAPS_FLAG),
   ].freeze
 
-  test "traits: staleness-exempt (it IS the remediation) and stamps on success" do
+  test "traits: guarded (a lock behind the manifest is told before it installs, dev#831) and stamps on success (the stale install is what it fixes)" do
     Given "the builtin"
     command = Dev::Cli::Builtins::UpCommand.new(
       install_deps_command: install_deps_mock, host_service: typed_mock(Dev::HostService), service_dependencies: [], data_root_provisioner: nil,
     )
 
     Expect "the declarative traits"
-    command.staleness_exempt? == true
+    command.staleness_exempt? == false
     command.stamps? == true
     !command.hidden?
   end

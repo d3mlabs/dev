@@ -219,5 +219,8 @@ a warning on a workstation and an error in CI, naming the verb that fixes
 it: `dev deps update` for the lock, `dev up` for the install. A
 `dependencies.rb` dev cannot read is reported the same way. A project
 without a `dependencies.rb` declares nothing and is not checked against a
-lock. `dev deps check` runs the same checks on demand; `dev deps path` is
-exempt.
+lock. `dev up` and `dev deps install` are asked the first question only: a
+lock behind the manifest is told before they install it; the stale install
+is what they fix. `dev deps check` runs the same checks on demand; `dev
+deps update`, `dev deps path`, help, completion and the host-global verbs
+are exempt.

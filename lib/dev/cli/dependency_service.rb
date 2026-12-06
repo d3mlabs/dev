@@ -94,11 +94,18 @@ module Dev
 
       # The guard at every command start. Warn on workstations; error in CI.
       #
+      # Before the install itself (`installing: true` — the command that
+      # writes the stamp) only the lock question is asked: a stale install
+      # is what that command fixes, and a lock behind the manifest is what
+      # it cannot — it would install the stale lock, and the target bind
+      # would refuse later with a remedy aimed at dev.yml (dev#831).
+      #
+      # @param installing [Boolean] whether the command is the install remediation
       # @return [void]
-      # @raise [StaleDependencyStateError] in CI, when any project layer is stale
-      sig { void }
-      def guard!
-        stale_messages = messages
+      # @raise [StaleDependencyStateError] in CI, when a layer asked about is stale
+      sig { params(installing: T::Boolean).void }
+      def guard!(installing: false)
+        stale_messages = installing ? [lock_message].compact : messages
         return if stale_messages.empty?
 
         if @env == "ci"
@@ -182,9 +189,10 @@ module Dev
         []
       end
 
+      # @param installing [Boolean]
       # @return [void]
-      sig { void }
-      def guard!; end
+      sig { params(installing: T::Boolean).void }
+      def guard!(installing: false); end
 
       # @return [void]
       sig { void }

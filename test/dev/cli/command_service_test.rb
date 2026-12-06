@@ -137,8 +137,26 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     When "executing"
     service.execute(["build"], context: fake_context)
 
-    Then "the guard was consulted once"
-    1 * dependency_service.guard!
+    Then "the guard was consulted once, with both of its questions"
+    1 * dependency_service.guard!(installing: false)
+  end
+
+  # dev#831: a stamping command is the install remediation, so the guard
+  # skips the stale-install question before it — and asks the other.
+  test "execute guards a stamping, non-exempt command as the install itself: the lock question only" do
+    Given "a stamping builtin and an expecting dependency service"
+    dependency_service = typed_mock(Dev::Cli::DependencyService)
+    service = build_service(
+      builtins: { "up" => FakeBuiltin.new(staleness_exempt: false, stamps: true) },
+      dependency_service: dependency_service,
+    )
+
+    When "executing"
+    service.execute(["up"], context: fake_context)
+
+    Then "the guard was consulted as the install's"
+    1 * dependency_service.guard!(installing: true)
+    _ * dependency_service.installed!
   end
 
   test "execute skips the guard for a staleness-exempt command" do
@@ -161,7 +179,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     Given "a stamping builtin and an expecting dependency service"
     dependency_service = typed_mock(Dev::Cli::DependencyService)
     service = build_service(
-      builtins: { "install-deps" => FakeBuiltin.new(staleness_exempt: true, stamps: true) },
+      builtins: { "install-deps" => FakeBuiltin.new(stamps: true) },
       dependency_service: dependency_service,
     )
 
@@ -169,7 +187,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     service.execute(["install-deps"], context: fake_context)
 
     Then "the stamp was recorded"
-    _ * dependency_service.guard!
+    _ * dependency_service.guard!(installing: true)
     1 * dependency_service.installed!
   end
 
@@ -194,7 +212,7 @@ class Dev::Cli::CommandServiceTest < Minitest::Test
     dependency_service = typed_mock(Dev::Cli::DependencyService)
     executor = typed_mock(Dev::Cli::CommandExecutor)
     service = build_service(
-      builtins: { "up" => FakeBuiltin.new(staleness_exempt: true, stamps: true) },
+      builtins: { "up" => FakeBuiltin.new(stamps: true) },
       dependency_service: dependency_service,
       executor: executor,
     )
