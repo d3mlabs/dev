@@ -80,10 +80,9 @@ module Dev
       # @param tap [Dev::TapTrust::Tap, nil] the deployment's tap; nil for none
       sig do
         params(
-          user: String,
+          user: String, ui: Ui,
           runner_user: String,
           executor: T.untyped,
-          ui: Ui,
           data_root: String,
           systemd_dir: String,
           brew_executable: T.nilable(String),
@@ -91,8 +90,8 @@ module Dev
           tap: T.nilable(TapTrust::Tap),
         ).void
       end
-      def initialize(user:, runner_user: RunnerUser::DEFAULT_NAME,
-                     executor: Executor.new, ui: NoUi.new,
+      def initialize(user:, ui:, runner_user: RunnerUser::DEFAULT_NAME,
+                     executor: Executor.new,
                      data_root: DataRoot::LINUX_ROOT, systemd_dir: SYSTEMD_DIR,
                      brew_executable: RunnerUser.brew_path,
                      owner_of: ->(path) { RunnerUser.owner_of(path) },

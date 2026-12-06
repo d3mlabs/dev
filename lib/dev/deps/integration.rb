@@ -62,7 +62,7 @@ module Dev
       # @param ui         [Ui] what the install says, and where a child that
       #   owns the terminal is announced (the plain tier when nothing listens)
       sig { params(repository: T.nilable(Repository), store: T.nilable(ArtifactStore), ui: Ui).void }
-      def initialize(repository:, store:, ui: NoUi.new)
+      def initialize(repository:, store:, ui:)
         @repository = repository
         @store = store
         @ui = ui

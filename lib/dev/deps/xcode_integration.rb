@@ -81,13 +81,12 @@ module Dev
       sig do
         params(
           repository: T.nilable(Repository),
-          store: T.nilable(ArtifactStore),
+          store: T.nilable(ArtifactStore), ui: Ui,
           project_root: T.nilable(T.any(String, Pathname)),
           install_root: String,
-          ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root: nil, install_root: INSTALL_ROOT, ui: NoUi.new)
+      def initialize(repository:, store:, ui:, project_root: nil, install_root: INSTALL_ROOT)
         super(repository:, store:, ui:)
         @project_root = T.let(project_root && Pathname(project_root), T.nilable(Pathname))
         @install_root = install_root

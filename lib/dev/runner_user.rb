@@ -127,15 +127,15 @@ module Dev
       # @return [RunnerUser, nil]
       sig do
         params(
-          name: T.nilable(String),
           ui: Ui,
+          name: T.nilable(String),
           host_os: T.nilable(String),
           prefix: T.nilable(String),
           owner_of: T.nilable(OwnerOf),
           operator: String,
         ).returns(T.nilable(RunnerUser))
       end
-      def for_host(name: nil, ui: NoUi.new, host_os: nil, prefix: Settings.brew_prefix, owner_of: nil,
+      def for_host(ui:, name: nil, host_os: nil, prefix: Settings.brew_prefix, owner_of: nil,
                    operator: T.must(Etc.getpwuid(Process.uid)).name)
         host_os ||= HostProbeGuard.probe("Platform.os", inject: "host_os:") { Platform.os }
         return nil unless host_os == "linux"
@@ -251,9 +251,9 @@ module Dev
     sig do
       params(
         name: String,
+        ui: Ui,
         steps: PrivilegedSteps,
         executor: T.untyped,
-        ui: Ui,
         home_of: HomeOf,
         brew: T.nilable(String),
         path: String,
@@ -262,8 +262,8 @@ module Dev
         operator: String,
       ).void
     end
-    def initialize(name:, steps: PrivilegedSteps.new(purpose: "create the runner user #{name}"),
-                   executor: RunnerSetup::Executor.new, ui: NoUi.new,
+    def initialize(name:, ui:, steps: PrivilegedSteps.new(purpose: "create the runner user #{name}"),
+                   executor: RunnerSetup::Executor.new,
                    home_of: ->(user) { RunnerUser.passwd_home(user) },
                    brew: RunnerUser.brew_path, path: RunnerUser.host_path(brew: brew),
                    owner_of: ->(path_to_own) { RunnerUser.owner_of(path_to_own) },

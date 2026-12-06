@@ -136,9 +136,9 @@ module Dev
     #   facts; nil off WSL
     sig do
       params(
+        ui: Dev::Ui,
         discovery: Dev::RunnerDiscovery,
         registry: T.untyped,
-        ui: Dev::Ui,
         executor: T.untyped,
         operator: String,
         host: String,
@@ -154,14 +154,14 @@ module Dev
         wsl_runner_host: T.nilable(WslRunnerHost),
       ).void
     end
-    def initialize(discovery: Dev::RunnerDiscovery.new, registry: Dev::RunnerRegistry.new,
-                   ui: Dev::NoUi.new, executor: JobIdentity::Executor.new,
+    def initialize(ui:, discovery: Dev::RunnerDiscovery.new, registry: Dev::RunnerRegistry.new,
+                   executor: JobIdentity::Executor.new,
                    operator: T.must(Etc.getpwuid(Process.uid)).name,
                    host: Socket.gethostname,
                    host_os: Platform.os,
-                   host_identity: Dev::RunnerUser.for_host,
+                   host_identity: Dev::RunnerUser.for_host(ui:),
                    roles: {},
-                   identity_factory: ->(user) { JobIdentity.for_host(user: user, runner_user: host_identity&.name, executor: executor) },
+                   identity_factory: ->(user) { JobIdentity.for_host(user: user, ui:, runner_user: host_identity&.name, executor: executor) },
                    brewfile_path: self.class.default_brewfile_path,
                    container_required: false,
                    pins: [],

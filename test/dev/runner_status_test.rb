@@ -1066,7 +1066,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     out.string.include?("✓ svc-runner can read d3mlabs/unreal-engine (this checkout's lock)")
   end
 
-  test "the default identity factory is JobIdentity.for_host over the runner user and the executor" do
+  test "the default identity factory is JobIdentity.for_host over the runner user, the executor and the status's own Ui" do
     Given "a status with no identity factory injected, a declared job identity on the host, JobIdentity intercepted at its platform seam"
     ui = RecordingUi.new
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ue-builder"] => true })
@@ -1079,7 +1079,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the identity's facts are the one for_host built"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: "svc-runner", executor: executor) >> built
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: "svc-runner", executor: executor) >> built
     ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
   end
 

@@ -41,7 +41,7 @@ module Dev
       # @param store [Store] the project's store, whose directories are reclaimed
       # @param ui [Dev::Ui] what gc says its work through
       sig { params(store: Store, ui: Dev::Ui).void }
-      def initialize(store:, ui: Dev::NoUi.new)
+      def initialize(store:, ui:)
         @store = store
         @ui = ui
       end

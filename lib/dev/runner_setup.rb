@@ -121,18 +121,17 @@ module Dev
     #   every job. nil leaves sudo's.
     sig do
       params(
-        config: Dev::RunnerSetupConfig,
+        config: Dev::RunnerSetupConfig, ui: Ui,
         repo: T.nilable(String),
         org: T::Boolean,
         executor: T.untyped,
-        ui: Ui,
         host_platform: String,
         as_user: T.nilable(String),
         home: T.nilable(String),
         path: T.nilable(String),
       ).void
     end
-    def initialize(config:, repo: nil, org: false, executor: Executor.new, ui: NoUi.new,
+    def initialize(config:, ui:, repo: nil, org: false, executor: Executor.new,
                    host_platform: self.class.detect_host_platform, as_user: nil, home: nil, path: nil)
       @config = config
       @repo_override = repo
@@ -221,10 +220,10 @@ module Dev
       # @raise [Error] when the token can't be minted or config.sh fails
       #   for another reason; the files are left as they were
       sig do
-        params(dir: String, scope: String, executor: T.untyped, ui: Ui, as_user: T.nilable(String))
+        params(dir: String, scope: String, ui: Ui, executor: T.untyped, as_user: T.nilable(String))
           .returns(String)
       end
-      def remove_registration(dir, scope, executor: Executor.new, ui: NoUi.new, as_user: nil)
+      def remove_registration(dir, scope, ui:, executor: Executor.new, as_user: nil)
         ui.spin("Deregistering at #{scope}") do
           token = mint_token(scope, "remove-token", executor: executor)
           stdout, stderr, ok = executor.capture(*as_user_argv(as_user, ["./config.sh", "remove", "--token", token]), chdir: dir)

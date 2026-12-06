@@ -52,13 +52,13 @@ module Dev
       #   request among the args (the Runner's to answer)
       sig do
         params(
-          catalog: Dev::Cli::GlobalCatalog,
           ui: Dev::Ui,
+          catalog: Dev::Cli::GlobalCatalog,
           out: T.any(IO, StringIO),
           flag_vocabulary: Dev::Cli::FlagVocabulary,
         ).void
       end
-      def initialize(catalog: Dev::Cli::GlobalCatalog.new, ui: Dev::NoUi.new, out: $stdout,
+      def initialize(ui:, catalog: Dev::Cli::GlobalCatalog.new, out: $stdout,
                      flag_vocabulary: Dev::Cli::FlagVocabulary.new)
         @catalog = catalog
         @ui = ui

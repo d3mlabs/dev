@@ -48,13 +48,13 @@ module Dev
           repository: T.nilable(Repository),
           store: T.nilable(ArtifactStore),
           project_root: T.any(String, Pathname),
+          ui: Ui,
           shadowenv_exec: ShadowenvExec,
           compiler_shims: CompilerShims,
-          ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root:, shadowenv_exec: ShadowenvExec.new(project_root: project_root),
-        compiler_shims: CompilerShims.new(brew_prefix: Settings.brew_prefix, store: T.must(store)), ui: NoUi.new)
+      def initialize(repository:, store:, project_root:, ui:, shadowenv_exec: ShadowenvExec.new(project_root: project_root),
+        compiler_shims: CompilerShims.new(brew_prefix: Settings.brew_prefix, store: T.must(store)))
         super(repository:, store:, ui:)
         @project_root = T.let(Pathname(project_root), Pathname)
         @shadowenv_exec = shadowenv_exec

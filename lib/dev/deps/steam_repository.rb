@@ -94,8 +94,8 @@ module Dev
       # @param ui [Ui] the terminal a first-time build account is onboarded at
       # @param credentials [T.class_of(Credentials)] where the build account is kept
       # @param steam_cmd [T.class_of(SteamCmd)] the steamcmd boundary: branch tips and the build run
-      sig { params(unpacker: Lifecycle::Unpacker, ui: Ui, credentials: T.class_of(Credentials), steam_cmd: T.class_of(SteamCmd)).void }
-      def initialize(unpacker: Lifecycle::Unpacker.new, ui: NoUi.new, credentials: Credentials, steam_cmd: SteamCmd)
+      sig { params(ui: Ui, unpacker: Lifecycle::Unpacker, credentials: T.class_of(Credentials), steam_cmd: T.class_of(SteamCmd)).void }
+      def initialize(ui:, unpacker: Lifecycle::Unpacker.new, credentials: Credentials, steam_cmd: SteamCmd)
         super()
         @unpacker = unpacker
         @ui = ui

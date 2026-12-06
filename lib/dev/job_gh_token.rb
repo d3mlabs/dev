@@ -70,8 +70,8 @@ module Dev
     # @param executor [#system, #capture] runs svc.sh and gh
     # @param host_platform [String] actions-runner platform slug; drives the svc.sh sudo split
     # @param ui [Ui] asks for the token, speaks the step
-    sig { params(executor: T.untyped, host_platform: String, ui: Ui).void }
-    def initialize(executor: RunnerSetup::Executor.new, host_platform: RunnerSetup.detect_host_platform, ui: NoUi.new)
+    sig { params(ui: Ui, executor: T.untyped, host_platform: String).void }
+    def initialize(ui:, executor: RunnerSetup::Executor.new, host_platform: RunnerSetup.detect_host_platform)
       @exec = executor
       @host_platform = host_platform
       @ui = ui

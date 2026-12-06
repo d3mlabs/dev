@@ -140,7 +140,7 @@ module Dev
           ui: Dev::Ui,
         ).void
       end
-      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, ui: NoUi.new)
+      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, ui:)
         @store = store
         @pin_service = pin_service
         @resolver = resolver

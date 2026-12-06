@@ -150,14 +150,13 @@ module Dev
       sig do
         params(
           repository: T.nilable(Repository),
-          store: T.nilable(ArtifactStore),
+          store: T.nilable(ArtifactStore), ui: Ui,
           project_root: T.nilable(T.any(String, Pathname)),
           brew: T.nilable(BrewIntegration),
           platform: String,
-          ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root: nil, brew: nil, platform: Platform.current, ui: NoUi.new)
+      def initialize(repository:, store:, ui:, project_root: nil, brew: nil, platform: Platform.current)
         super(repository: repository, store: store, ui: ui)
         @project_root = T.let(project_root && Pathname(project_root), T.nilable(Pathname))
         @brew = T.let(brew || BrewIntegration.new(repository: nil, store:, ui:), BrewIntegration)
