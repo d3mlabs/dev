@@ -1701,6 +1701,27 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "an install with failures is the operator's error: its causes under the dev: prefix, exit 1, no backtrace (dev#833)" do
+    Given "a Runner whose service surfaces the installer's failures"
+    command_service = typed_mock(Dev::Cli::CommandService)
+    runner = build_runner(commands: {}, command_service: command_service)
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "we run the command"
+    runner.run(["up"])
+
+    Then "the summary and each cause reach stderr"
+    _ * command_service.execute >> raises(Dev::Deps::Installer::InstallFailedError.new(["ficsit: SML@3.12.1 has no resolved platforms"]))
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.start_with?("dev: 1 dependency install failure(s) — installs are idempotent, fix the causes and rerun:\n")
+    $stderr.string.include?("  ficsit: SML@3.12.1 has no resolved platforms")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "an unmapped error is a dev bug and re-raises with its backtrace" do
     Given "a Runner whose service raises an unmapped error class"
     command_service = typed_mock(Dev::Cli::CommandService)
