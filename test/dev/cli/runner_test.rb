@@ -1517,6 +1517,38 @@ class RunnerTest < Minitest::Test
     1 * host_service.sync_learnings(project_root: root)
   end
 
+  test "dev up --except project over a project up: override still narrows the install: the builtin stage reads its flags from the forwarded words (dev#826)" do
+    Given "a lock with the ruby in project and shellcheck in shell, a project up: on the slot, and a Ui watching the install's frames"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    ENV["DEV_DATA_ROOT"] = (root / "data").to_s
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(name: "shellcheck", integration: :brew, group: :shell, version: "0.10.0", hash: nil, metadata: {}),
+    ]))
+    ui = typed_mock(Dev::Ui)
+    host_service = typed_mock(Dev::HostService)
+    runner = build_runner(root: root, ui: ui, host_service: host_service, commands: { "up" => { "run" => "true", "desc" => "Setup" } })
+    # The project tail runs for real, and CommandRunner#run chdirs the
+    # process into the project root, which teardown deletes: restore it.
+    original_cwd = Dir.pwd
+
+    When "running up --except project"
+    runner.run(["up", "--except", "project"])
+
+    Then "the install framed the shell group's pin alone (the frame is not entered: the mock yields nothing), then the project tail ran with the words"
+    1 * ui.frame("brew: 1 pin")
+    0 * ui.frame("ruby+brew: 2 pins")
+    1 * ui.print_header("true --except project")
+    _ * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
+    _ * host_service.install_rc_hook
+    _ * host_service.sync_skills
+    _ * host_service.sync_learnings
+
+    Cleanup
+    Dir.chdir(original_cwd)
+  end
+
   test "a dev.yml with the removed ruby: key maps to a clean error inside run" do
     Given "a Runner over a dev.yml that still carries ruby:"
     tmp = Tempfile.new(["dev", ".yml"])

@@ -234,4 +234,45 @@ class Dev::Cli::FlagVocabularyTest < Minitest::Test
     Expect
     vocabulary.parse(overridden, path: ["up"], args: ["--anything"]).words == ["--anything"]
   end
+
+  test "parse reads an overridden builtin's own flags out of the words it forwards: #{words.inspect} (dev#826)" do
+    Given "a project run on the slot of a builtin declaring a value flag and a switch"
+    vocabulary = Dev::Cli::FlagVocabulary.new
+    builtin = VocabularyFakeBuiltin.new(flags: [
+      Dev::Cli::Flag.new("--target", takes_value: true), Dev::Cli::Flag.new("--no-cache"),
+    ])
+    overridden = Dev::Cli::OverriddenCommand.new(builtin:, project: Dev::Cli::ProjectCommand.new(run: "./bin/up.sh"))
+
+    When
+    parsed = vocabulary.parse(overridden, path: ["up"], args: words)
+
+    Then "the words and positionals are verbatim — the script's — and the builtin stage reads its flags; foreign flags, help and anything after -- are not its"
+    parsed.words == words
+    parsed.positionals == words
+    parsed.values("--target") == targets
+    parsed.flag?("--no-cache") == no_cache
+    parsed.trailing == []
+
+    Where
+    words                                               | targets             | no_cache
+    ["--target", "tests"]                               | ["tests"]           | false
+    ["--target=tests", "--target", "format", "--fast"]  | ["tests", "format"] | false
+    ["--no-cache", "--help", "-x"]                      | []                  | true
+    ["--fast", "--", "--target", "tests", "--no-cache"] | []                  | false
+    []                                                  | []                  | false
+  end
+
+  test "parse refuses an overridden builtin's value flag with nothing after it: the builtin named it, so the value is owed" do
+    Given "the slot and `--target` as the last word"
+    vocabulary = Dev::Cli::FlagVocabulary.new
+    builtin = VocabularyFakeBuiltin.new(flags: [Dev::Cli::Flag.new("--target", takes_value: true)])
+    overridden = Dev::Cli::OverriddenCommand.new(builtin:, project: Dev::Cli::ProjectCommand.new(run: "./bin/up.sh"))
+
+    When
+    vocabulary.parse(overridden, path: ["up"], args: ["--target"])
+
+    Then
+    error = raises Dev::Cli::FlagVocabulary::MissingFlagValueError
+    error.message == "flag '--target' needs a value for 'dev up'"
+  end
 end

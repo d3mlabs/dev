@@ -144,10 +144,13 @@ natively; see [the host rule](containers.md#the-host-rule).
 ### Commands on a builtin's name
 
 A project spec on a builtin's name merges with it. `run:` runs after the
-builtin's body (the usual case is `up:`). Subcommands merge child by child:
-new children are added, same-named children replace the builtin's. `up:`
-with only `commands:` keeps bare `dev up` as the builtin and adds the
-children.
+builtin's body (the usual case is `up:`), and both receive the words as
+typed: the builtin reads the flags it declares (`dev up --except project`
+still leaves the project group out), the script gets every word, and a
+flag the builtin does not declare is the script's. Subcommands merge child
+by child: new children are added, same-named children replace the
+builtin's. `up:` with only `commands:` keeps bare `dev up` as the builtin
+and adds the children.
 
 ## Targets
 
