@@ -298,6 +298,7 @@ module Dev
 
         project_root = context.project!.root
         dependency_service = DependencyService.new(
+          ui: context.ui,
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
           lockfile_service: build_lockfile_service(context.project!, ui: context.ui),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),

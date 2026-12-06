@@ -127,9 +127,11 @@ module Dev
       # for: the platform segment of its one target (`targets:` keyed by a
       # DependencyTarget, `SatisfactoryServer-linux64`), through
       # {PLATFORM_TYPES}. A pin written before dev#837 carries the group's
-      # platform under `platform` instead, in whatever spelling the group
-      # wrote (ficsit's `LinuxServer`); it is read as before
-      # ({#retired_platform_type}). Neither means the default.
+      # retired `platform:` under `platform` instead, in whatever spelling
+      # the group wrote (ficsit's `LinuxServer`); it is read as before
+      # ({#retired_platform_type}) until the relock the manifest's
+      # deprecation note asks for writes the target. Neither means the
+      # default.
       #
       # @param dep [Dependency] a locked steam depot
       # @return [String] steam platform type ("linux" / "windows" / "macos")

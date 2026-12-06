@@ -21,12 +21,11 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
   test "marries a declaration to the context it resolves under" do
     Given "an atom and an explicit scope"
     scope = Dev::Deps::Scope.new(group: :build, host: :darwin, env: "ci")
-    scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom, scope: scope, platform: "LinuxServer")
+    scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom, scope: scope)
 
     Expect "both halves are reachable and distinct"
     scoped.declaration == atom
     scoped.scope == scope
-    scoped.platform == "LinuxServer"
   end
 
   test "delegates the atom's facts for call-site ergonomics" do
@@ -44,13 +43,12 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped.options == { "target" => "Windows" }
   end
 
-  test "defaults to the default scope, no platform, every published target, no hook, no materialization" do
+  test "defaults to the default scope, every published target, no hook, no materialization" do
     Given "a scoped declaration with only an atom"
     scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom)
 
     Expect
     scoped.scope == Dev::Deps::Scope.new
-    scoped.platform.nil?
     scoped.targets == []
     scoped.post_install.nil?
     scoped.materialization == {}
@@ -155,8 +153,8 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     hook = -> {}
     linux = Dev::Deps::DependencyTarget.parse("boost-linux64", dependency: "boost")
     original = Dev::Deps::ScopedDeclaration.new(
-      declaration: atom, scope: Dev::Deps::Scope.new(group: :app), platform: "x86_64-linux", targets: [linux],
-      post_install: hook, materialization: { "target" => "Linux" },
+      declaration: atom, scope: Dev::Deps::Scope.new(group: :app), targets: [linux],
+      post_install: hook, materialization: { "asset_pattern" => "boost-*.zip" },
     )
     target_scope = Dev::Deps::Scope.new(group: :editor, host: :darwin)
 
@@ -166,10 +164,9 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     Then "only the scope changed; the original is untouched"
     rescoped.scope == target_scope
     rescoped.declaration == atom
-    rescoped.platform == "x86_64-linux"
     rescoped.targets == [linux]
     rescoped.post_install.equal?(hook)
-    rescoped.materialization == { "target" => "Linux" }
+    rescoped.materialization == { "asset_pattern" => "boost-*.zip" }
     original.scope == Dev::Deps::Scope.new(group: :app)
   end
 
