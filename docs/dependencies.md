@@ -67,7 +67,7 @@ Dev::Deps.define do
   cmake "cereal", github: "USCiLab/cereal", tag: "v1.3.2"
 
   group :test do
-    cmake "googletest", github: "google", tag: "v1.17.0", targets: ["gtest", "gmock"]
+    cmake "googletest", github: "google", tag: "v1.17.0", cmake_targets: ["gtest", "gmock"]
     luarocks "luaunit", ">= 3.5"
   end
 
@@ -120,11 +120,11 @@ takes none or that version.
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |
 | `tap "owner/repo" [, url:]` | A tap formulae may come from. | `brew tap` |
 | `gh "name" [, "req"], github: "owner/repo", tag: \| sha:, assets:` or `build:` | A GitHub release by `tag:` (the tag as spelled), by a requirement over the repo's version tags (`"^3.11"`, a leading `v` read past), or a commit by full 40-hex `sha:`. One of the three is required; a gh pin never floats to the latest release. A requirement resolves among the repo's **deployed** releases where it keeps series heads — a release at or before the version its series tag `v<major>` points at, what `dev deploy gh` moves and an adopter's `@v1` resolves — and to the greatest satisfying tag where it keeps none; `tag:` names a release, deployed or not ([Series heads](#series-heads)). `assets:` selects prebuilt release assets by glob — a zip, a `.tar.gz`, or a `.tar.zst` (whole or split); for a release that ships one archive per platform, the glob names the installing host with `{os}` and `{arch}` (dev's spelling: `darwin`/`linux`/`windows`, `x86_64`/`arm64`) and `os:`/`arch:` map dev's spelling to the upstream's (`assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }`) — each host installs its own asset into a tree keyed by its platform, while the lock records every asset of the tag; `build:` builds from the source archive. A `sha:` pin has no release, so it takes `build:` only. A tree carrying its own `dependencies.rb` and `deps.lock` is installed self-contained ([below](#self-contained-trees)). | download into the store |
-| `cmake "name" [, "req"], github:/url:, tag:/branch:/commit: [, targets:]` | A CMake source dependency, linked at `build/_deps/<name>-src`. `tag:` and `branch:` name a ref; a requirement ranges over the repo's version tags; `commit:` is a full 40-hex SHA. | checkout into the store |
+| `cmake "name" [, "req"], github:/url:, tag:/branch:/commit: [, cmake_targets:, cmake_namespace:]` | A CMake source dependency, linked at `build/_deps/<name>-src`. `tag:` and `branch:` name a ref; a requirement ranges over the repo's version tags; `commit:` is a full 40-hex SHA. `cmake_targets:` and `cmake_namespace:` shape the generated `deps.targets.cmake`. | checkout into the store |
 | `luarocks "name" [, "req"]` | A rock. Transitive deps resolved by luarocks at install. | `luarocks install` |
 | `pip "name" [, "req"]` | A package in the project venv, chosen among the releases pip can install (yanked and file-less releases are not candidates); `~2.0.3` reads as pip's `~=2.0.3`, and a pre-release is picked only where the requirement names one (`">=0.22"` never locks `0.27.0rc1`; `">=0.27.0rc1"` does). Transitive deps resolved by pip at install. Needs `python`. | `pip install` |
-| `ficsit "ModRef" [, "req"] [, version:]` | A Satisfactory mod from SMR. `version:` is the same requirement under the keyword SMR writes it as (`version: "^3.12.0"`). | download |
-| `steam "name" [, "= buildid"], app: [, branch:, buildid:]` | A Steam app or depot via SteamCMD, following `branch:` (default `public`). `buildid:` asserts the branch is still at that build. | `steamcmd` |
+| `ficsit "ModRef" [, "req"] [, version:] [, targets:]` | A Satisfactory mod from SMR. `version:` is the same requirement under the keyword SMR writes it as (`version: "^3.12.0"`). Bare, the pin locks every target the mod publishes — the client and the two dedicated servers; `targets:` narrows it ([Dependency targets](#dependency-targets)). | download |
+| `steam "name" [, "= buildid"], app: [, branch:, buildid:, targets:]` | A Steam app or depot via SteamCMD, following `branch:` (default `public`). `buildid:` asserts the branch is still at that build. The pin is one depot under one target name: the one `targets:` names, else the dependency on `linux64` (`SatisfactoryServer-linux64`) — Steam publishes no list of depot platforms to lock every one of. | `steamcmd` |
 | `egs` | Epic's BuildPatchTool. Pinning it gives the project a `deploy egs` channel. | download |
 | `xcode "26.1.1"` | The Xcode toolchain. macOS only. | `xcodes install`; publishes `DEVELOPER_DIR` |
 | `wwise "Wwise", sdk:, integration:, ue: [, packages:, deployment_platforms:]` | The Wwise SDK with its Unreal integration. | `wwise-cli` |
@@ -146,10 +146,42 @@ Four independent axes:
 | `group` | any symbol (`:project`, `:test`, `:build`, …) | Purpose. Selected at install with `--group` / `--except`. |
 | `env` | `:ci`, `:dev` | The execution context. `env :ci do … end` inside a group. Detected from the `CI` variable. |
 | `host` | `:darwin`, `:linux` | The OS the dependency installs on. Per group (`group :editor, host: :darwin`) or per declaration (`gh …, host: :linux`). Dependencies for other hosts are still locked. |
-| `platform` | integration-specific (`"LinuxServer"`) | The artifact variant, for integrations like ficsit and steam. |
+| `targets` | target names (`["SML-server-linux64"]`) | Which of the dependency's published variants the pin locks. Per declaration; unspecified is every one ([Dependency targets](#dependency-targets)). |
 
 Nothing installs first because of its group's name; install order follows
 the lock's dependency graph.
+
+### Dependency targets
+
+What a dependency publishes are its **targets**, named as `dev.yml` names
+the project's own: `<dependency>[-<role>][-<platform>]`. A ficsit mod
+publishes three — `SML-win64` (the client), `SML-server-win64` and
+`SML-server-linux64` (the dedicated servers); a dependency with one
+universal artifact (a gem, a source tree) has one target, named by the
+dependency alone.
+
+A row with no `targets:` locks every target the dependency publishes, as
+a row with no `host:` installs on every host. `targets:` is a list of
+names that narrows it:
+
+```ruby
+ficsit "SML", version: "^3.12.0"                                    # every published target
+ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]   # the Linux server alone
+```
+
+A name that is not the row's dependency (`targets: ["AreaActions-win64"]`
+on `ficsit "SML"`) is refused at load. A named target no version
+publishes is refused when the lock is written, naming what each version
+does publish; a version that has dropped a named target is not a
+candidate, so the newest version still publishing it is the one locked.
+The same dependency declared in several groups locks the union of their
+`targets:`, and a bare row among them widens the union to every target.
+
+The lock stays universal: every locked target carries its own hash, and
+which of them a host fetches is decided at install. A `steam` depot is one
+target decided by its row ([Directives](#directives)). A group's
+`platform:` and ficsit's `target:` — the publisher's spelling of one
+variant — no longer shape the lock; `targets:` says it in dev's grammar.
 
 ### Groups
 
@@ -256,7 +288,9 @@ writes the same bytes.
 
 A dependency's variants are its **targets**, named in the grammar dev.yml's
 own targets use — `<dependency>[-<role>][-<platform>]` — under a `targets:`
-block. A ficsit mod's three are the client and the two dedicated servers:
+block: every target the version publishes, or the ones the declaring rows
+name ([Dependency targets](#dependency-targets)). A ficsit mod declared
+bare locks its three, the client and the two dedicated servers:
 
 ```yaml
 ficsit:
@@ -273,7 +307,9 @@ The forge's own spelling of each variant (ficsit.app's `Windows`,
 `WindowsServer`, `LinuxServer`; steamcmd's `linux`) is the integration's
 to map and appears nowhere outside it, so a script, a `dev deps path`
 operand and a dev.yml target all speak one grammar. A steam pin's one depot
-is one target (`SatisfactoryServer-linux64`). A gh release's assets need
+is one target with no facts beside its name (`SatisfactoryServer-linux64:
+{}` — Steam publishes no hash; `steamcmd … validate` is the integrity
+check). A gh release's assets need
 no table: those of a dev-released upstream are target names already, and a
 foreign release's `assets:` glob with `{os}`/`{arch}` is its mapping. A
 publisher whose variants are not dev targets — brew's bottle tags

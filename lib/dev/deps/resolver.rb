@@ -5,6 +5,7 @@ require_relative "selection_rule"
 require_relative "declaration"
 require_relative "declarations"
 require_relative "dependency"
+require_relative "dependency_target"
 require_relative "package"
 require_relative "scoped_declaration"
 require_relative "package_address"
@@ -151,7 +152,7 @@ module Dev
       def resolve(declarations)
         asks = reject_conflicts(declarations)
 
-        platforms = declared_platforms(declarations)
+        targets = declared_targets(declarations)
         pins = T.let({}, T::Hash[PackageId, Dependency])
         needed_by = T.let({}, T::Hash[PackageId, T::Array[Symbol]])
         queue = declarations.dup
@@ -160,9 +161,9 @@ module Dev
           id = decl.id
           next if pins.key?(id)
 
-          declared = platforms[id] || []
-          picked = decl.revision ? Pick.new(version: address(decl)) : choose(decl, declared)
-          pins[id] = mint(picked, decl, declared)
+          named = targets[id] || []
+          picked = decl.revision ? Pick.new(version: address(decl)) : choose(decl, named)
+          pins[id] = mint(picked, decl, named)
           queue.concat(universe_edges(picked.version, decl))
           queue.concat(needs_under(decl, asks, needed_by))
         end
@@ -282,8 +283,8 @@ module Dev
 
       # Ask the declaration's repository for the package universe, keep the
       # versions that satisfy the requirement (per the integration's
-      # scheme) and publish every explicitly requested platform, and let
-      # the SelectionRule choose among them: the greatest the universe's
+      # scheme) and publish every target the rows name, and let the
+      # SelectionRule choose among them: the greatest the universe's
       # series heads admit — a range resolves among deployed releases, an
       # exact ask names its release.
       #
@@ -299,8 +300,8 @@ module Dev
       # propagates as the repository raised it.
       #
       # @param decl [ScopedDeclaration] the declaration to satisfy
-      # @param platforms [Array<String, nil>] union of the declaring groups'
-      #   platforms; nil entries mean "the integration's default"
+      # @param targets [Array<DependencyTarget>] union of the declaring
+      #   rows' targets; empty means every target the version publishes
       # @return [Pick] the chosen version with the rule that chose it
       # @raise [UnknownIntegrationError] if the repository is unwired
       # @raise [UnsupportedRequirementError] if the channel cannot evaluate the requirement
@@ -309,10 +310,10 @@ module Dev
       sig do
         params(
           decl: ScopedDeclaration,
-          platforms: T::Array[T.nilable(String)],
+          targets: T::Array[DependencyTarget],
         ).returns(Pick)
       end
-      def choose(decl, platforms)
+      def choose(decl, targets)
         repository = @repositories[decl.integration]
         raise UnknownIntegrationError, "no repository registered for #{decl.integration.inspect}" unless repository
 
@@ -324,12 +325,11 @@ module Dev
           raise UnsupportedRequirementError, reason
         end
 
-        explicit = platforms.compact
         candidates = package.versions.select do |version|
           (scheme.nil? || satisfies?(scheme, version, decl.requirement)) &&
-            publishes_platforms?(version, explicit)
+            unpublished_targets(version, targets).empty?
         end
-        raise NoSatisfyingVersionError, no_satisfying_message(decl, package, explicit, scheme) if candidates.empty?
+        raise NoSatisfyingVersionError, no_satisfying_message(decl, package, targets, scheme) if candidates.empty?
 
         # A universe can list one version string several times (e.g. per-arch
         # rows); selection is over distinct version strings, first fact wins.
@@ -390,16 +390,17 @@ module Dev
         false
       end
 
-      # Does the version publish every explicitly requested platform? Versions
-      # that declare no platforms at all are platform-agnostic and always
-      # qualify.
+      # The named targets the version does not publish. A row that names
+      # none asks for every published target, so nothing is missing; a row
+      # that names one asks for bytes, and a version whose variants are not
+      # dev targets at all (brew's bottle tags) publishes none of them.
       #
       # @param version [PackageVersion] the candidate
-      # @param explicit [Array<String>] explicitly requested platform names
-      # @return [Boolean]
-      sig { params(version: PackageVersion, explicit: T::Array[String]).returns(T::Boolean) }
-      def publishes_platforms?(version, explicit)
-        explicit.empty? || version.platforms.empty? || (explicit - version.platforms).empty?
+      # @param targets [Array<DependencyTarget>] the targets the rows name
+      # @return [Array<DependencyTarget>] those the version has no artifact for
+      sig { params(version: PackageVersion, targets: T::Array[DependencyTarget]).returns(T::Array[DependencyTarget]) }
+      def unpublished_targets(version, targets)
+        targets.reject { |target| version.targets.key?(target.name) }
       end
 
       # Mint the pin: the chosen version's facts become the Dependency, the
@@ -413,27 +414,35 @@ module Dev
       # version, unless the author named a display label (a url tag:), which
       # is promoted out of the materialization into the version slot.
       # Versions carrying per-platform artifacts get them projected into
-      # install facts against the declared platforms.
+      # install facts, narrowed to the targets the rows name.
       #
       # @param picked [Pick] the version the resolver picked, and the rule that picked it
       # @param decl [ScopedDeclaration] the declaration it satisfies
-      # @param platforms [Array<String, nil>] union of the declaring groups' platforms
+      # @param targets [Array<DependencyTarget>] union of the declaring rows' targets
       # @return [Dependency]
+      # @raise [NoSatisfyingVersionError] if an addressed version does not publish a named target
       sig do
         params(
           picked: Pick,
           decl: ScopedDeclaration,
-          platforms: T::Array[T.nilable(String)],
+          targets: T::Array[DependencyTarget],
         ).returns(Dependency)
       end
-      def mint(picked, decl, platforms)
+      def mint(picked, decl, targets)
         chosen = picked.version
+        # Redundant after #choose, which admits no such candidate; an
+        # addressed version (#address) met no filter, and the author's
+        # address does not skip the row's targets.
+        missing = unpublished_targets(chosen, targets)
+        unless missing.empty?
+          published = chosen.targets.empty? ? "no targets" : chosen.targets.keys.join(", ")
+          raise NoSatisfyingVersionError,
+            "#{decl.name} #{chosen.version} publishes no #{missing.join(", ")} (it publishes #{published})"
+        end
+
         metadata = chosen.metadata.merge(decl.materialization)
         pin_version = chosen.version.empty? ? metadata.delete("version_label") : chosen.version
-        hash = chosen.digest
-        if chosen.artifacts.any? && (platforms.any? { |p| !p.nil? } || metadata.key?("target") || chosen.platforms.any?)
-          hash = project_artifacts(metadata, chosen, platforms)
-        end
+        hash = chosen.platforms.any? && chosen.artifacts.any? ? project_artifacts(metadata, chosen, targets) : chosen.digest
 
         dependency = Dependency.new(
           name: decl.name,
@@ -450,76 +459,51 @@ module Dev
       end
 
       # Project the chosen version's per-platform artifacts (universe facts)
-      # into the pin's install facts. A version that publishes named
-      # platforms gets a block of them, which is what its integration
-      # installs from (dev#832); the block covers:
+      # into the pin's install facts: a block of them, which is what its
+      # integration installs from (dev#832). The block replaces the
+      # single-target shape — no one variant is THE pin, so the pin's hash
+      # is nil and each entry carries its own.
       #
-      # - the declared platforms, when a declaring group names one (a nil
-      #   entry — a group without one — falls back to the materialization's
-      #   "target");
-      # - else the materialization's "target" alone — the artifact the
-      #   declaration asked for when no group platform says otherwise;
-      # - else every platform the version publishes — the lock describes the
-      #   universe, not the machine that wrote it, so a brew formula's pin is
-      #   the same whether a Mac or a Linux box ran `dev deps update`.
-      #
-      # The block is keyed as the version names its variants: a version
+      # The block is keyed as the version names its variants. A version
       # whose variants are dev targets (`PackageVersion#targets`: a ficsit
       # mod's `SML-win64`, `SML-server-linux64`) gets a `targets` block
       # keyed by those names, so the lock speaks dev's target grammar and
-      # the publisher's spelling stays inside its integration; a version
-      # whose variants are the publisher's own names (brew's bottle tags)
-      # gets a `platforms` block keyed by those.
-      #
-      # A version without named platforms (url-style) takes the single-target
-      # shape: its one default artifact's digest is the pin's hash.
+      # the publisher's spelling stays inside its integration; it covers
+      # the targets the rows name, else every target the version publishes
+      # — unspecified is universal, a `targets:` narrows, as `host:` works
+      # (dev#838) — in the publisher's order either way. A version whose
+      # variants are the publisher's own names (brew's bottle tags) gets a
+      # `platforms` block keyed by those, covering every one: the lock
+      # describes the universe, not the machine that wrote it, so a brew
+      # formula's pin is the same whether a Mac or a Linux box ran
+      # `dev deps update`.
       #
       # Lives here, not in a Repository: which targets a pin describes is a
       # property of the declarations meeting the version, and a repository
       # never sees declarations.
       #
       # @param metadata [Hash] the pin metadata under construction (mutated)
-      # @param chosen [PackageVersion] the chosen version
-      # @param platforms [Array<String, nil>] declared platforms; nil entries
-      #   fall back to the materialization's "target"
-      # @return [String, nil] the pin's integrity hash
+      # @param chosen [PackageVersion] the chosen version, publishing named platforms
+      # @param targets [Array<DependencyTarget>] the targets the rows name,
+      #   each published by the version; empty means every one
+      # @return [nil] the pin's integrity hash: none, the block carries them
       sig do
         params(
           metadata: T::Hash[String, T.untyped],
           chosen: PackageVersion,
-          platforms: T::Array[T.nilable(String)],
-        ).returns(T.nilable(String))
+          targets: T::Array[DependencyTarget],
+        ).returns(NilClass)
       end
-      def project_artifacts(metadata, chosen, platforms)
-        default_target = metadata["target"]
-        explicit = platforms.any? { |p| !p.nil? }
-
-        if chosen.platforms.any?
-          names = if explicit
-            platforms.map { |p| p.nil? ? default_target : p }.compact.uniq
-          elsif default_target
-            [default_target]
-          else
-            chosen.platforms
-          end
-          by_platform = names.each_with_object({}) do |name, acc|
-            artifact = chosen.artifacts[name]
-            acc[name] = { "hash" => artifact.digest, "link" => artifact.uri } if artifact
-          end
-          if chosen.targets.any?
-            metadata[Dependency::TARGETS] = chosen.targets.filter_map do |target, platform|
-              [target, by_platform.fetch(platform)] if by_platform.key?(platform)
-            end.to_h
-          else
-            metadata["platforms"] = by_platform
-          end
-          # The block replaces the single-target shape; no one target is THE pin.
-          metadata.delete("target")
-          nil
+      def project_artifacts(metadata, chosen, targets)
+        facts = chosen.artifacts.transform_values { |artifact| { "hash" => artifact.digest, "link" => artifact.uri } }
+        if chosen.targets.any?
+          named = targets.map(&:name)
+          locked = named.empty? ? chosen.targets : chosen.targets.select { |target, _| named.include?(target) }
+          metadata[Dependency::TARGETS] = locked.transform_values { |platform| facts.fetch(platform) }
         else
-          artifact = chosen.artifacts[default_target] || chosen.artifacts.values.first
-          artifact&.digest
+          metadata["platforms"] = facts.select { |platform, _| chosen.platforms.include?(platform) }
         end
+        nil
       end
 
       # Reject sets where one package is declared with disagreeing asks —
@@ -528,7 +512,7 @@ module Dev
       # resolution being right for everyone; disagreeing asset globs would
       # otherwise let one row's materialization win silently. Grouping is per
       # (integration, name): the same name under two integrations is two
-      # packages, free to carry different asks. (Platform, group, host, and
+      # packages, free to carry different asks. (Targets, group, host, and
       # env may differ — they are axes, not asks.)
       #
       # @param declarations [Array<ScopedDeclaration>]
@@ -604,55 +588,63 @@ module Dev
         dependency.with(metadata: dependency.metadata.merge(extra))
       end
 
-      # Collect, per package (integration + name), the platforms of every group
-      # that declares it (preserving nils, which mean "integration default").
-      # This is how the same dep declared in two groups gets resolved for the
-      # union of their platforms without per-dep platform lists — scoped per
-      # integration so one ecosystem's platform pins never leak into another's.
+      # Collect, per package (integration + name), the targets of every row
+      # that declares it: the rows' union, so the same dep declared in two
+      # groups resolves once for both — a row naming none widens the union
+      # to every published target, since unspecified is universal. Scoped
+      # per integration, so one ecosystem's targets never leak into
+      # another's.
       #
       # @param declarations [Array<ScopedDeclaration>]
-      # @return [Hash{Array(Symbol, String) => Array<String, nil>}]
-      #   (integration, name) → de-duped platform list
+      # @return [Hash{PackageId => Array<DependencyTarget>}] package → the
+      #   targets named for it, de-duped; empty when any row names none
       sig do
         params(
           declarations: T::Array[ScopedDeclaration],
-        ).returns(T::Hash[PackageId, T::Array[T.nilable(String)]])
+        ).returns(T::Hash[PackageId, T::Array[DependencyTarget]])
       end
-      def declared_platforms(declarations)
-        result = Hash.new { |h, k| h[k] = [] }
-        declarations.each { |decl| result[decl.id] << decl.platform }
-        result.transform_values(&:uniq)
+      def declared_targets(declarations)
+        declarations.group_by(&:id).transform_values do |rows|
+          rows.any? { |row| row.targets.empty? } ? [] : rows.flat_map(&:targets).uniq
+        end
       end
 
       # A NoSatisfyingVersionError message that says why: what was asked,
       # what the universe held. When the requirement alone rules out every
-      # version (not the platform filter), the scheme gets first say
+      # version (not the target filter), the scheme gets first say
       # (VersionScheme#unsatisfied) — a fact-matching ecosystem can name
-      # the fact that moved where a count cannot.
+      # the fact that moved where a count cannot. When a named target is
+      # what no version publishes, each version's targets are listed.
       #
       # @param decl [ScopedDeclaration]
       # @param package [Package]
-      # @param explicit [Array<String>] explicitly requested platforms
+      # @param targets [Array<DependencyTarget>] the targets the rows name
       # @param scheme [VersionScheme, nil] the integration's semantics, if any
       # @return [String]
       sig do
         params(
           decl: ScopedDeclaration,
           package: Package,
-          explicit: T::Array[String],
+          targets: T::Array[DependencyTarget],
           scheme: T.nilable(VersionScheme),
         ).returns(String)
       end
-      def no_satisfying_message(decl, package, explicit, scheme)
+      def no_satisfying_message(decl, package, targets, scheme)
         if scheme && package.versions.none? { |version| satisfies?(scheme, version, decl.requirement) }
           explained = scheme.unsatisfied(name: decl.name, requirement: decl.requirement, versions: package.versions)
           return explained if explained
         end
 
         wanted = decl.requirement.any? ? "any version" : "`#{decl.requirement}`"
-        wanted += " on #{explicit.join(", ")}" unless explicit.empty?
-        "no version of #{decl.name} satisfies #{wanted} " \
-          "(universe: #{package.versions.size} version(s))"
+        universe = "#{package.versions.size} version(s)"
+        unless targets.empty?
+          wanted += " publishing #{targets.join(", ")}"
+          published = package.versions.map do |version|
+            "#{version.version} publishes #{version.targets.empty? ? "no targets" : version.targets.keys.join(", ")}"
+          end
+          universe += "; #{published.join("; ")}"
+        end
+        "no version of #{decl.name} satisfies #{wanted} (universe: #{universe})"
       end
     end
   end

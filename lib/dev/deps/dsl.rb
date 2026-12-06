@@ -9,6 +9,8 @@ require_relative "asset_pattern"
 require_relative "build_patch_tool"
 require_relative "coordinate"
 require_relative "declaration"
+require_relative "dependency"
+require_relative "dependency_target"
 require_relative "formula_spec"
 require_relative "requirement"
 require_relative "scope"
@@ -142,11 +144,13 @@ module Dev
       # of its own.
       #
       # @param name [String, Symbol] group name (e.g. :test, :integration)
-      # @param platform [String, nil] platform the group's deps target (e.g. "LinuxServer").
-      #   Stamped onto every declaration in the group so the resolver can union platforms
-      #   across groups for multi-arch integrations. nil lets each integration pick its default.
+      # @param platform [String, nil] the publisher's spelling of one variant
+      #   (e.g. "LinuxServer"), stamped onto every declaration in the group. No
+      #   longer read by the Resolver: a row's `targets:` says which published
+      #   targets its pin locks, in dev's grammar, and a bare row locks every
+      #   one (dev#838); a steam row under it keeps the pre-dev#837 pin shape.
       # @param host [Symbol, nil] host OS the group's deps install on (:darwin / :linux).
-      #   Sugar that stamps every member declaration, exactly as platform: does; install
+      #   Sugar that stamps every member declaration; install
       #   filters against the detected host OS (the lockfile stays universal — all hosts'
       #   deps are resolved and locked, filtering happens at install, never at resolve).
       # @return [void]
@@ -626,12 +630,21 @@ module Dev
       # the block that produces it.
       class AptOutsideImageError < StandardError; end
 
+      # A `targets:` entry that is not a target of the row's dependency: a
+      # target name's first segment is the dependency's name
+      # (DependencyTarget), so `SML`'s targets are `SML` or `SML-…`.
+      class TargetNotOfDependencyError < StandardError; end
+
+      # `targets:` on a steam row naming more than one: a steam pin is one
+      # depot in one tree, and SteamCMD provisions it for one platform.
+      class SeveralDepotTargetsError < StandardError; end
+
       # The canonical git address: a full 40-char lowercase hex SHA.
       FULL_SHA = /\A[0-9a-f]{40}\z/
 
-      # The artifact target a ficsit mod materializes when no group platform
-      # says otherwise: the Windows game build, which every mod publishes.
-      FICSIT_DEFAULT_TARGET = "Windows"
+      # The platform a steam depot is locked for when its row names no
+      # target: the dedicated server is Linux-only in our pipeline.
+      STEAM_DEFAULT_PLATFORM = Lifecycle::Platform::Linux64
 
       # What a wwise declaration downloads unless told otherwise: the SDK
       # package alone (Authoring is the Wwise application bundle, which the
@@ -766,18 +779,21 @@ module Dev
       # own pages write a mod's constraint under — the same semver range
       # syntax, so the keyword is the positional under ficsit.app's name.
       #
-      # target: is an install instruction — which of the mod's artifacts to
-      # fetch when no group platform says otherwise — so it rides the
-      # declaration's materialization, defaulting to the Windows game build
-      # (the target every ficsit mod publishes for players).
+      # A bare row locks every target the mod publishes (the client and
+      # the two dedicated servers); `targets:` narrows it to the named
+      # ones, in dev's grammar (`targets: ["SML-server-linux64"]`). The
+      # `target:` keyword — SMR's spelling of one of them — rides the
+      # materialization as written for dev#840 to read as a target with a
+      # note; nothing defaults it any more.
       #
       # @param mod_reference [String, Symbol] mod reference (e.g. "SML", "AreaActions")
       # @param requirement [String, nil] requirement (e.g. "^3.12", ">=1.0")
       # @param version [String, nil] the same requirement, as SMR writes it (e.g. "^3.12.0")
-      # @param spec [Hash] additional options (target:, etc.)
+      # @param spec [Hash] additional options (targets:, target:, etc.)
       # @return [void]
       # @raise [TwoRequirementsError] if both the positional and version: are given
       # @raise [Requirement::ParseError] if either is not a requirement
+      # @raise [TargetNotOfDependencyError] if a targets: entry is not the mod's
       sig do
         params(
           mod_reference: T.any(String, Symbol),
@@ -788,8 +804,9 @@ module Dev
       end
       def ficsit(mod_reference, requirement = nil, version: nil, **spec)
         asked = one_requirement("ficsit", mod_reference.to_s, requirement, "version:", version && Requirement.parse(version))
-        target = spec.delete(:target) || FICSIT_DEFAULT_TARGET
-        add_declaration(mod_reference, :ficsit, spec, requirement: asked, materialization: { "target" => target.to_s })
+        target = spec.delete(:target)
+        materialization = target.nil? ? {} : { "target" => target.to_s }
+        add_declaration(mod_reference, :ficsit, spec, requirement: asked, materialization:)
       end
 
       # Declare a GitHub dependency, materialized one of two ways:
@@ -907,20 +924,28 @@ module Dev
       # Declare a Steam application dependency (e.g. the Satisfactory Dedicated
       # Server), provisioned via SteamCMD into the store (~/.dev/steam/<app>/<buildid>).
       #
-      # The depot platform comes from the consuming group's platform:, so this
-      # method takes no platform of its own. Pass buildid: (or the positional
-      # `"= <buildid>"`) to assert an exact build; otherwise the resolver
-      # floats to the branch's current build. A range is nothing Steam can
-      # answer (SteamScheme) until a build history exists (dev#631).
+      # A steam pin is one depot, locked under one target name in dev's
+      # grammar (`SatisfactoryServer-linux64`): the one `targets:` names,
+      # or the dependency on the dedicated server's default platform
+      # ({STEAM_DEFAULT_PLATFORM}) when the row names none. Steam publishes
+      # no enumerable set of depot platforms for the Resolver to lock every
+      # one of, so the row's target is the pin's, and `targets:` takes one.
+      # Pass buildid: (or the positional `"= <buildid>"`) to assert an exact
+      # build; otherwise the resolver floats to the branch's current build.
+      # A range is nothing Steam can answer (SteamScheme) until a build
+      # history exists (dev#631).
       #
       # @param name [String, Symbol] dependency name (e.g. "SatisfactoryServer")
       # @param requirement [String, nil] an exact buildid, as a requirement
       # @param app [Integer, String] Steam app id (e.g. 1690800)
       # @param branch [String] Steam branch (default "public")
       # @param buildid [Integer, String, nil] the exact build asserted
+      # @param targets [Array<String>, String, nil] the one target the depot is locked under
       # @param spec [Hash] additional options
       # @return [void]
       # @raise [TwoRequirementsError] if both the positional and buildid: are given
+      # @raise [TargetNotOfDependencyError] if the target is not the dependency's
+      # @raise [SeveralDepotTargetsError] if targets: names more than one
       sig do
         params(
           name: T.any(String, Symbol),
@@ -928,21 +953,19 @@ module Dev
           app: T.any(Integer, String),
           branch: String,
           buildid: T.nilable(T.any(Integer, String)),
+          targets: T.nilable(T.any(String, Symbol, T::Array[T.any(String, Symbol)])),
           spec: T.untyped,
         ).void
       end
-      def steam(name, requirement = nil, app:, branch: SteamBranch::DEFAULT_BRANCH, buildid: nil, **spec)
+      def steam(name, requirement = nil, app:, branch: SteamBranch::DEFAULT_BRANCH, buildid: nil, targets: nil, **spec)
         reject_install_dir!("steam", name.to_s, spec, place: "steam/#{app}")
         # Sorted into fields: the app id and branch are the coordinate
         # (which branch's universe — SteamBranch), the buildid is the
-        # requirement, and the group's platform (which depot build SteamCMD
-        # provisions — an install instruction, not a version fact) is
-        # materialization.
+        # requirement, and the depot SteamCMD provisions (an install
+        # instruction, not a version fact) is materialization.
         asked = one_requirement("steam", name.to_s, requirement, "buildid:", buildid && Requirement::Exact.new(version: buildid.to_s))
-        materialization = {}
-        materialization["platform"] = @platform if @platform
         add_declaration(name, :steam, spec, requirement: asked, coordinate: SteamBranch.new(app: app.to_s, branch: branch),
-          materialization: materialization)
+          materialization: depot_materialization(name.to_s, targets))
       end
 
       # Declare the Epic Games Store's BuildPatchTool, provisioned from the
@@ -1289,13 +1312,68 @@ module Dev
         sugar || Requirement.parse(positional)
       end
 
+      # The one depot a steam row locks, as the pin's `targets:` block: the
+      # target `targets:` names, or the dependency on the default platform.
+      # No facts beside the name — Steam publishes no per-build hash, so
+      # integrity is SteamCMD's `validate` at install.
+      #
+      # A row under a group that still says `platform:` keeps the shape
+      # that knob always wrote (`platform`, in the group's spelling), read
+      # as before by the integration, until dev#840 reads the knob as a
+      # target; writing both would let the two disagree in one pin.
+      #
+      # @param name [String] the dependency name
+      # @param targets [Array<String, Symbol>, String, Symbol, nil] the `targets:` argument as written
+      # @return [Hash{String => Object}] the materialization
+      # @raise [TargetNotOfDependencyError] if the target is not the dependency's
+      # @raise [SeveralDepotTargetsError] if more than one target is named
+      sig do
+        params(
+          name: String,
+          targets: T.nilable(T.any(String, Symbol, T::Array[T.any(String, Symbol)])),
+        ).returns(T::Hash[String, T.untyped])
+      end
+      def depot_materialization(name, targets)
+        named = parse_targets("steam", name, targets)
+        if named.size > 1
+          raise SeveralDepotTargetsError,
+            "steam #{name.inspect}: targets: names #{named.join(", ")} — a steam pin is one depot, so name one target"
+        end
+        return { "platform" => @platform } if named.empty? && @platform
+
+        target = named.first || DependencyTarget.new(dependency: name, platform: STEAM_DEFAULT_PLATFORM)
+        { Dependency::TARGETS => { target.name => {} } }
+      end
+
+      # The targets a row's `targets:` names, each read against the row's
+      # dependency: a lone name is a one-element list, nothing is none
+      # (every published target).
+      #
+      # @param verb [String] the DSL verb, for the message
+      # @param name [String] the dependency name the targets are of
+      # @param targets [Array<String, Symbol>, String, Symbol, nil] the argument as written
+      # @return [Array<DependencyTarget>]
+      # @raise [TargetNotOfDependencyError] if a name is not a target of the dependency
+      sig { params(verb: String, name: String, targets: T.untyped).returns(T::Array[DependencyTarget]) }
+      def parse_targets(verb, name, targets)
+        Array(targets).map do |written|
+          DependencyTarget.parse(written.to_s, dependency: name)
+        rescue DependencyTarget::NotOfDependencyError
+          raise TargetNotOfDependencyError,
+            "#{verb} #{name.inspect}: targets: names #{written.to_s.inspect}, which is not a target of #{name} — " \
+              "a target of #{name} is #{name}, or #{name}-<role>[-<platform>] (#{name}-server-linux64)"
+        end
+      end
+
       # Create a ScopedDeclaration and store it.
       #
       # host: is peeled off the spec into the Scope — a per-declaration
       # override of the group's host (e.g. `gh ..., host: :darwin` outside a
-      # host-gated group). It never reaches the declaration, which describes
-      # what the dep is, not where it installs. What remains of the spec is
-      # the declaration's options, in the integration's vocabulary.
+      # host-gated group), and targets: into the row's targets — which of
+      # the package's published targets the pin locks. Neither reaches the
+      # declaration, which describes what the dep is, not where it installs
+      # or which of its variants this project wants. What remains of the
+      # spec is the declaration's options, in the integration's vocabulary.
       #
       # @param name [String, Symbol] dependency name
       # @param integration [Symbol] integration type
@@ -1305,6 +1383,7 @@ module Dev
       # @param revision [String, nil] addressable revision for the Declaration
       # @param materialization [Hash{String => Object}] install instructions
       # @return [void]
+      # @raise [TargetNotOfDependencyError] if a targets: entry is not the dependency's
       sig do
         params(
           name: T.any(String, Symbol),
@@ -1323,6 +1402,7 @@ module Dev
 
         post_install = spec.delete(:post_install)
         host = spec.delete(:host) || @host
+        targets = parse_targets(integration.to_s, name_str, spec.delete(:targets))
         spec = expand_github(name_str, spec) if spec.key?(:github)
         options = stringify_keys(spec)
 
@@ -1330,6 +1410,7 @@ module Dev
           declaration: Declaration.new(name: name_str, integration:, requirement:, options:, coordinate:, revision:),
           scope: Scope.new(group: @group, host:),
           platform: @platform,
+          targets:,
           post_install:,
           materialization: materialization,
         )
