@@ -362,27 +362,31 @@ module Dev
       #
       # A lock out of step with the manifest (a pin locked by another dev's
       # template, a build-deps.lock, an image pinned before its block
-      # declared `target_platforms`) is a different failure: its remediation
+      # declared `target_platforms`, a group `deps:` names that the lock
+      # does not pin yet, a closure whose pip pins or gems have no
+      # interpreter in the lock) is a different failure: its remediation
       # (`dev deps update`) is a project builtin served by this very tree,
-      # so it must not make the tree unbuildable. The commands stay in the
-      # tree unbound and no target or channel is placed: the error's message
-      # goes to stderr once, help lists the commands, builds and the
-      # declared channels without their environments, and a project
-      # command, build or deploy asked to run refuses rather than guess.
+      # so it must not make the tree unbuildable — dependencies.rb and
+      # dev.yml are edited in one sitting, and the lock catches up after.
+      # The commands stay in the tree unbound and no target or channel is
+      # placed: the error's message goes to stderr once, help lists the
+      # commands, builds and the declared channels without their
+      # environments, and a project command, build or deploy asked to run
+      # refuses rather than guess.
       #
       # @param manifest [ProjectManifest]
       # @param project [ProjectContext]
       # @return [Bindings]
       # @raise [ProjectImages::UnknownImageError, ProjectImages::AmbiguousEnvironmentImageError]
-      # @raise [Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::InvalidDependencyError,
-      #   Lifecycle::Closure::AmbiguousDependencyError, Lifecycle::Closure::DependencyCycleError]
+      # @raise [Lifecycle::Closure::InvalidDependencyError, Lifecycle::Closure::AmbiguousDependencyError,
+      #   Lifecycle::Closure::DependencyCycleError] the manifest's own faults, which no relock mends
       sig { params(manifest: ProjectManifest, project: ProjectContext).returns(Bindings) }
       def bind_placements(manifest, project)
         binder = PlacementBinder.new(images: project.project_images, host_os: @host_os)
         targets = binder.bind_targets(manifest.targets)
         closure = Lifecycle::Closure.new(
           declarations: manifest.targets.values,
-          lock_groups: Deps::LockfileStore.new(dir: project.root).read.groups,
+          lock_groups: Deps::LockfileStore.new(dir: project.root).read.integrations_by_group,
         )
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed
@@ -396,7 +400,8 @@ module Dev
         end
         Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:, closure:)
       rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
-             PlacementBinder::ImageDoesNotProduceError => e
+             PlacementBinder::ImageDoesNotProduceError,
+             Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::MissingInterpreterError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }
         Bindings.new(commands: manifest.commands, targets: {}, channels: unbound, publishers: {}, closure: nil)

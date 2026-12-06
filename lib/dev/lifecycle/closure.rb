@@ -26,7 +26,15 @@ module Dev
     # declare (the root and toolchain groups are always admitted — a
     # builder's default names them whether or not the lock pins anything
     # in them), an edge the grammar refuses or that admits several targets
-    # (dev never picks between two values), and a cycle.
+    # (dev never picks between two values), a cycle, and a closure whose
+    # tool pins want an interpreter no group in it pins — pip pins install
+    # under a python, gems under a ruby, and a group is what it declares:
+    # dev reaches into no other group for the interpreter. The first and
+    # last read the lock, so they are the lock out of step with dev.yml
+    # (dependencies.rb grew the group and the relock has not run yet): the
+    # composition root reports them and leaves the graph unbound rather
+    # than exit, so `dev deps update` stays served. The others are the
+    # manifest's own faults and fail the load.
     class Closure
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -48,24 +56,37 @@ module Dev
       # A target of a declaration this closure was not built over.
       class ForeignTargetError < ArgumentError; end
 
+      # A closure holding pins that install under an interpreter — pip
+      # under python, gems under ruby — with no group in it pinning that
+      # interpreter.
+      class MissingInterpreterError < ArgumentError; end
+
+      # The pins that install under an interpreter, to the interpreter's
+      # integration.
+      INTERPRETER_OF = T.let({ pip: :python, bundler: :ruby }.freeze, T::Hash[Symbol, Symbol])
+
       # The groups every project may name whether or not its lock pins
       # anything in them: dev's own two names, which a builder's default
       # `deps` carries.
       NAMED_GROUPS = T.let([Deps::Scope::ROOT_GROUP, Deps::Scope::BUILD_GROUP].freeze, T::Array[Symbol])
 
       # @param declarations [Array<TargetDeclaration>] the project's, in declaration order
-      # @param lock_groups [Array<Symbol>] the groups the lock pins anything in (Deps::Lockfile#groups)
+      # @param lock_groups [Hash{Symbol => Array<Symbol>}] the groups the lock pins anything in, each to the
+      #   integrations of its pins (Deps::Lockfile#integrations_by_group)
       # @raise [UnknownGroupError]
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
       # @raise [DependencyCycleError]
-      sig { params(declarations: T::Array[TargetDeclaration], lock_groups: T::Array[Symbol]).void }
+      # @raise [MissingInterpreterError]
+      sig { params(declarations: T::Array[TargetDeclaration], lock_groups: T::Hash[Symbol, T::Array[Symbol]]).void }
       def initialize(declarations:, lock_groups:)
         @declarations = T.let(declarations.freeze, T::Array[TargetDeclaration])
-        @admitted = T.let((NAMED_GROUPS + lock_groups).uniq.freeze, T::Array[Symbol])
+        @lock_groups = T.let(lock_groups.freeze, T::Hash[Symbol, T::Array[Symbol]])
+        @admitted = T.let((NAMED_GROUPS + lock_groups.keys).uniq.freeze, T::Array[Symbol])
         @edges = T.let(resolve_edges.freeze, T::Hash[TargetDeclaration, T::Array[Target]])
         validate_groups!
         validate_acyclic!
+        validate_interpreters!
         freeze
       end
 
@@ -78,8 +99,7 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Symbol]) }
       def groups(target)
-        reached = dependencies(target).flat_map { |dependency| dependency.declaration.deps + dependency.declaration.exports }
-        (target.declaration.deps + reached).uniq
+        groups_of(target.declaration)
       end
 
       # The targets built before +target+: its declaration's `depends_on`,
@@ -111,10 +131,25 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@declarations, @admitted]
+        [@declarations, @lock_groups]
       end
 
       private
+
+      # The groups a declaration's targets install — the closure is the
+      # declaration's: edges are declared per declaration, so every target
+      # of one has the same.
+      #
+      # @param declaration [TargetDeclaration]
+      # @return [Array<Symbol>]
+      # @raise [ForeignTargetError]
+      sig { params(declaration: TargetDeclaration).returns(T::Array[Symbol]) }
+      def groups_of(declaration)
+        ordered = T.let([], T::Array[Target])
+        collect(declaration, ordered)
+        reached = ordered.flat_map { |dependency| dependency.declaration.deps + dependency.declaration.exports }
+        (declaration.deps + reached).uniq
+      end
 
       # Every declaration's edges, each entry resolved to the one target it
       # names.
@@ -188,6 +223,41 @@ module Dev
                 "(the groups are: #{@admitted.join(", ")}) — declare it in dependencies.rb and `dev deps update`, " \
                 "or name one of these"
           end
+        end
+      end
+
+      # Every closure holding pins that install under an interpreter has a
+      # group pinning that interpreter — the one the tools' own group
+      # declares, one named beside it, or one reached along an edge.
+      #
+      # @return [void]
+      # @raise [MissingInterpreterError]
+      sig { void }
+      def validate_interpreters!
+        @declarations.each do |declaration|
+          groups = groups_of(declaration)
+          kinds = groups.flat_map { |group| @lock_groups.fetch(group, []) }
+          INTERPRETER_OF.each do |tool, interpreter|
+            next if !kinds.include?(tool) || kinds.include?(interpreter)
+
+            tool_group = T.must(groups.find { |group| @lock_groups.fetch(group, []).include?(tool) })
+            raise MissingInterpreterError,
+              "targets.#{declaration} consumes group '#{tool_group}', whose #{tool} pins install under a `#{interpreter}` pin, " \
+                "and no group in its closure (#{groups.join(", ")}) pins one — #{interpreter_remedy(interpreter, tool_group)}"
+          end
+        end
+      end
+
+      # @param interpreter [Symbol] the interpreter integration wanted
+      # @param tool_group [Symbol] the group whose pins want it
+      # @return [String] where the lock's interpreter is and the two fixes, or the declaration to add
+      sig { params(interpreter: Symbol, tool_group: Symbol).returns(String) }
+      def interpreter_remedy(interpreter, tool_group)
+        home = @lock_groups.find { |_group, kinds| kinds.include?(interpreter) }&.first
+        if home
+          "the lock's #{interpreter} is in '#{home}': declare the #{interpreter} in '#{tool_group}', or add '#{home}' to `deps:`"
+        else
+          "the lock pins no #{interpreter}: declare `#{interpreter} \"<minor>\"` in '#{tool_group}' and `dev deps update`"
         end
       end
 

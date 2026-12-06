@@ -58,6 +58,11 @@ module Dev
       # as the edges it orders batches by.
       NEEDED_BY = "needed_by"
 
+      # The integration whose pins are environment images: where a target
+      # runs, never something it consumes (Demand), and the lock's images
+      # (Lockfile#images).
+      IMAGE_INTEGRATION = :image
+
       # The pin's identity in the lock: the package, in its integration's
       # universe. What a merge replaces by, what drift pairs by.
       #

@@ -125,7 +125,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   def demand(placements: host_placements)
     Dev::Cli::TargetDemand.new(
       declarations: targets,
-      closure: Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: [:project, :build, :test, :runtime]),
+      closure: Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: { project: [], build: [], test: [], runtime: [] }),
       placements:,
     )
   end

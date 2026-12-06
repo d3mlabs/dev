@@ -268,7 +268,15 @@ closure(T) = deps(T) ∪ ⋃ over D in depends_on(T): closure(D) ∪ exports(D)
 ```
 
 A verb acting on `T` installs the pins of `closure(T)` and the image
-`T` is placed in. `deps:` replaces the default rather than adding to it:
+`T` is placed in — that image and no other: an `image` block is pinned
+in the root group, and a closure naming `project` for the Python or the
+Ruby in it does not pull the container beside them. A group is what it
+declares, and dev reaches into no other group on a target's behalf: a
+closure whose pip pins have no `python`, or whose gems have no `ruby`,
+is refused at load naming where the lock's interpreter is — declare it
+in the tools' group (`group :style do python "3.12"; pip "clang-format"
+end`), or name the group that holds it in `deps:`. `deps:` replaces the
+default rather than adding to it:
 a builder target wanting the project's pins plus a private group writes
 `deps: [project, extra]`; one wanting neither writes `deps: []`. A target
 without a `builder:` has no default and names what it needs, so a lint
@@ -278,7 +286,16 @@ The checks at load: a group the lock pins nothing in is refused listing
 the lock's groups (`project` and `build` are admitted whether or not the
 lock pins in them, since a builder's default names them); a `depends_on`
 name that spells no target, or that leaves an axis open, is refused the
-way `dev run` would refuse it; a cycle is refused naming its path.
+way `dev run` would refuse it; a cycle is refused naming its path; a
+closure whose pip pins or gems have no interpreter in it is refused
+naming the group that pins one. The two that read the lock — the group
+it does not pin, the interpreter it does not hold — are the lock out of
+step with `dev.yml`, and are reported rather than exited on: the message
+goes to stderr once, the targets stay unbound (`dev build`, `dev up
+--target` refuse naming the relock), and `dev deps update` is served, so
+`dependencies.rb` and `dev.yml` are edited in one sitting and the lock
+catches up after. The others are `dev.yml`'s own faults and fail the
+load.
 
 What reads the graph: `dev build <target>` installs the groups the
 target's closure names (and the image its build is placed in) before

@@ -1167,6 +1167,35 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.taps.empty?
   end
 
+  test "ruby and python declare inside a group: the group's scope and host, the ruby tap registered, still never exported (dev#823)" do
+    When "a manifest puts the Python with the pip pins that need it, and a Ruby in a host-pinned group"
+    config = Dev::Deps.define do
+      group :style do
+        python "3.12"
+        pip "clang-format", "18.1.8"
+      end
+      group :tooling, host: :linux do
+        ruby "4.0.6"
+      end
+      brew "jq"
+    end
+
+    Then "each interpreter is a declaration of its group"
+    python, clang_format, ruby, jq = config.declarations
+    python.name == "python"
+    python.integration == :python
+    python.scope.group == :style
+    clang_format.scope.group == :style
+    ruby.integration == :ruby
+    ruby.scope.group == :tooling
+    ruby.scope.host == :linux
+    ruby.requirement == Requirement.parse("4.0.6")
+    jq.scope.group == Dev::Deps::Scope::ROOT_GROUP
+    # The tap a grouped ruby resolves against is registered as an ungrouped one's is; the interpreters stay out of the exports.
+    config.taps.map(&:name) == ["d3mlabs/d3mlabs"]
+    config.exports.map(&:name) == ["jq"]
+  end
+
   test "an unknown top-level verb is still a NoMethodError" do
     When "calling nonsense at the top level"
     Dev::Deps.define { frobnicate "x" }
