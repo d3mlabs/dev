@@ -347,10 +347,12 @@ module Dev
           # The write side is the read side's class: one API, one client,
           # one credential. A project pinning a mod gets `deploy ficsit`,
           # which merges its per-target Alpakit zips into SMR's multi-target
-          # zip and uploads a version.
+          # zip and uploads a version. The class takes the terminal a
+          # first-time key is onboarded at, so both sides are built with it.
           Entry.new(
             symbol: :ficsit,
             repository: FicsitRepository,
+            repository_needs: %i[ui],
             scheme: SemverScheme,
             integration: FicsitIntegration,
             publisher: FicsitRepository,
@@ -373,10 +375,12 @@ module Dev
             reached_by: Reach::Declaration,
           ),
           # The write side is the repository class: one client (steamcmd)
-          # reads a depot and uploads a build.
+          # reads a depot and uploads a build. Both sides are built with
+          # the terminal the build account is onboarded at.
           Entry.new(
             symbol: :steam,
             repository: SteamRepository,
+            repository_needs: %i[ui],
             scheme: SteamScheme,
             integration: SteamIntegration,
             publisher: SteamRepository,
@@ -444,10 +448,12 @@ module Dev
         # Build the integration-type -> Repository hash the Resolver consumes.
         #
         # @param project_root [Pathname] project root (threaded to repositories that need it)
+        # @param ui [Dev::Ui] the terminal a repository that is also a
+        #   publisher onboards a first-time credential at (threaded likewise)
         # @return [Hash{Symbol => Repository}]
-        sig { params(project_root: Pathname).returns(T::Hash[Symbol, Repository]) }
-        def repositories(project_root:)
-          context = { project_root: }
+        sig { params(project_root: Pathname, ui: Dev::Ui).returns(T::Hash[Symbol, Repository]) }
+        def repositories(project_root:, ui:)
+          context = { project_root:, ui: }
           INTEGRATIONS.to_h { |entry| [entry.symbol, build_repository(entry, context)] }
         end
 
@@ -656,6 +662,7 @@ module Dev
             project_name:,
             taps:,
             pin_taps:,
+            ui:,
             brew_env: BrewEnv.new(path: BrewEnv.user_file),
           }
           integrations = entries.to_h do |entry|

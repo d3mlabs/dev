@@ -253,9 +253,13 @@ module Dev
         # prefix's owner after a hand-over), so what `--help` prints on a
         # host registered `--as ci` is what to type there; off Linux the
         # rule's default stands in, since the text describes the Linux rule.
+        # The user is named here, never converged: its Ui is spoken to by
+        # nothing, and is the usage's own sink, stdout.
         sig { override.returns(String) }
         def desc
-          runner_user = @runner_user_factory.call(nil, NoUi.new) || Dev::RunnerUser.new(name: Dev::RunnerUser::DEFAULT_NAME)
+          usage_ui = NoUi.new(out: $stdout)
+          runner_user = @runner_user_factory.call(nil, usage_ui) ||
+            Dev::RunnerUser.new(name: Dev::RunnerUser::DEFAULT_NAME, ui: usage_ui)
           <<~DESC
             Enroll this host as a self-hosted runner in a role, converging its contracts
 
