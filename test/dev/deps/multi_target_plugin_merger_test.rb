@@ -119,8 +119,8 @@ class Dev::Deps::MultiTargetPluginMergerTest < Minitest::Test
     not_a_zip = @root / "snappy-steam-win64.zip"
     not_a_zip.write("not a zip")
 
-    When
-    new_merger.merge([not_a_zip], scratch: @scratch)
+    When "merging; unzip's complaint goes to the process's streams, captured here"
+    capture_subprocess_io { new_merger.merge([not_a_zip], scratch: @scratch) }
 
     Then
     e = raises Dev::Deps::MultiTargetPluginMerger::UnpackFailedError

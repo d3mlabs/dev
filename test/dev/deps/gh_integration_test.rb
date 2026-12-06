@@ -381,8 +381,11 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dep = build_dependency([tarball], asset_pattern: "*.tar.gz")
     integration = build_integration([tarball], dir)
 
-    When "installing"
-    error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
+    When "installing; tar's complaint goes to the process's streams, captured here"
+    error = nil
+    capture_subprocess_io do
+      error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
+    end
 
     Then
     error.failures[0][1].is_a?(Dev::Deps::GhIntegration::ExtractionError)
@@ -608,9 +611,10 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dep = build_dependency([zip_path], asset_pattern: "*.zip")
     integration = build_integration([zip_path], dir)
 
-    When "installing"
-    error = assert_raises(Dev::Deps::Integration::PartialInstallError) do
-      integration.install_all([dep])
+    When "installing; unzip's complaint goes to the process's streams, captured here"
+    error = nil
+    capture_subprocess_io do
+      error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([dep]) }
     end
 
     Then "the per-dep failure is the extraction, naming the archive"
