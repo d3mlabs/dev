@@ -114,8 +114,8 @@ takes none or that version.
 
 | Directive | Declares | Installed by |
 |---|---|---|
-| `ruby "X.Y.Z"` | The project Ruby. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. | brew, from the d3mlabs tap's `ruby@X.Y.Z` formulae |
-| `python "3.12"` | The project Python and a `.venv` built on it. | brew (`python@3.12`), then `venv` |
+| `ruby "X.Y.Z"` | The project Ruby. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. Ungrouped or inside a group ([Groups](#groups)). | brew, from the d3mlabs tap's `ruby@X.Y.Z` formulae |
+| `python "3.12"` | The project Python and a `.venv` built on it. Ungrouped or inside the group whose `pip` pins need it. | brew (`python@3.12`), then `venv` |
 | `gem "name" [, "req"]` | A gem. The requirement is written into the generated `Gemfile` as the comparators it means (`"^1.17"` → `">= 1.17.0", "< 2.0.0"`); dev generates `Gemfile.lock`. A group becomes a bundler group. Other keywords (`require:`, `git:`) are gem options. | `bundle install` |
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |
 | `tap "owner/repo" [, url:]` | A tap formulae may come from. | `brew tap` |
@@ -154,13 +154,29 @@ the lock's dependency graph.
 ### Groups
 
 Two groups are named by dev. **`project`** is the root group: an
-ungrouped declaration lands in it, as do `ruby`, `python` and `image`.
-It holds the project's own declarations — what the manifest exports when
-read as a library — and the lock writes it as `group: project` on every
-such pin. `group :project do … end` is the same group spelled out; its
-lines land where ungrouped ones do. **`build`** is the toolchain group:
-what builds the project rather than what it is made of. Every other
-group is the project's own name for a purpose.
+ungrouped declaration lands in it, as does an `image` block. It holds the
+project's own declarations — what the manifest exports when read as a
+library — and the lock writes it as `group: project` on every such pin.
+`group :project do … end` is the same group spelled out; its lines land
+where ungrouped ones do. **`build`** is the toolchain group: what builds
+the project rather than what it is made of. Every other group is the
+project's own name for a purpose.
+
+`ruby` and `python` are tools and go where their users are: ungrouped
+when the project runs on them, inside a group when that group's gems or
+pip pins are what needs them (`group :style do python "3.12"; pip
+"clang-format", "18.1.8" end`). A group is what it declares: a target
+consuming a group whose pip pins have no `python` in its closure, or
+whose gems have no `ruby`, is refused at load naming where the lock's
+interpreter is — declare it in that group, or name its group beside it
+in `deps:` ([Edges between targets](dev-yml.md#edges-between-targets)).
+Grouped or not, the interpreters are never exports: a library does not
+pick its consumer's Ruby.
+
+An image is neither: it is where a target runs, named by `environment:`,
+and a target's closure never carries it. `dev up --target X` pulls the
+image X is placed in and no other, whichever groups the closure names
+([Installing for a target](#installing-for-a-target)).
 
 A group's name says what the declarations are for; which targets consume
 them is said in `dev.yml`, where a target names groups under `deps:` and
@@ -345,7 +361,10 @@ lock: the groups its dependency closure names — its own `deps:`, and
 along every `depends_on:` edge the dependency's `deps:` and `exports:`
 ([Edges between targets](dev-yml.md#edges-between-targets)) — and the
 image its build is placed in, whatever group that image's block put it
-in. Repeat the flag and the asks join: `dev up --target snappy-tests
+in. The image enters that way only: a group in the closure never
+carries the image pinned in it, so a host-placed check naming the root
+group for its Python pulls no container. Repeat the flag and the asks
+join: `dev up --target snappy-tests
 --target snappy-format` installs the union. A name is read as the verbs
 read one — `snappy-editor` admits every build of the declaration, so its
 ask is all of theirs; a name that spells no target is refused as `dev
@@ -378,7 +397,8 @@ left down — outside this up's selection (--except project)` says so. A
 selection that keeps the image is what the container's own `dev deps
 install` is run with: `dev up --except integration` on a Mac leaves the
 Steam depot out inside as well as outside. `dev up --target X` keeps the
-image X's build is placed in by identity, whatever its group, and is
+image X's build is placed in by identity, whatever its group — and no
+image X is not placed in, whatever groups its closure names — and is
 restated to the container as `--target X`: the container resolves the
 target against the same dev.yml and lock ([Installing for a
 target](#installing-for-a-target)). In a workflow, `d3mlabs/dev/up`

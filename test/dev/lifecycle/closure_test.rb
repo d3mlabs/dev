@@ -42,7 +42,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "groups: a declaration's own deps, and along an edge the dependency's deps and exports — the recipe's INTERFACE case" do
     Given
     declarations = recipe_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: [:project, :shell, :dev])
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], shell: [], dev: [] })
 
     Expect "the recipe installs nothing of its own; the checks their group; the seed check reaches the exported root through its edge"
     closure.groups(target("satisfactory-mod-base", declarations)) == []
@@ -56,7 +56,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "groups: a builder's default deps flow to the test declaration along the edge, beside the test declaration's own" do
     Given
     declarations = snappy_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: [:project, :build, :test, :style])
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Expect
     closure.groups(target("snappy-editor-linux64", declarations)) == [:build, :project]
@@ -72,7 +72,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
       DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], deps: [:test], launcher: RUN, packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: [:runtime, :test])
+    closure = CLOSURE.new(declarations:, lock_groups: { runtime: [], test: [] })
 
     Expect
     closure.dependencies(target("tests", declarations)) == [target("lib", declarations), target("app-linux64", declarations)]
@@ -87,7 +87,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
       DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], launcher: RUN, packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: [])
+    closure = CLOSURE.new(declarations:, lock_groups: {})
 
     Expect
     closure.edges(target("tests", declarations)) == [target("app-linux64", declarations), target("lib", declarations)]
@@ -100,12 +100,12 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = [DECLARATION.new(name: "app", builder: BUILDER)]
 
     Expect
-    CLOSURE.new(declarations:, lock_groups: []).groups(target("app", declarations)) == [:build, :project]
+    CLOSURE.new(declarations:, lock_groups: {}).groups(target("app", declarations)) == [:build, :project]
   end
 
   test "a #{key} naming a group the lock does not declare is refused at construction, listing the groups and the fix" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "mod-base-tests", **{ key => [:shel] })], lock_groups: [:shell, :dev])
+    CLOSURE.new(declarations: [DECLARATION.new(name: "mod-base-tests", **{ key => [:shel] })], lock_groups: { shell: [], dev: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
@@ -121,11 +121,53 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "several unknown groups are listed together, in the plural" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "app", deps: [:a, :shell, :b])], lock_groups: [:shell])
+    CLOSURE.new(declarations: [DECLARATION.new(name: "app", deps: [:a, :shell, :b])], lock_groups: { shell: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
     error.message.include?("targets.app.deps names groups 'a', 'b', which the lock does not declare")
+  end
+
+  test "a closure holding #{tool} pins and no #{interpreter} is refused at construction, naming where the lock's #{interpreter} is (dev#823)" do
+    Given "the formatter's group holds the tool pins; the interpreter sits in the root group the declaration did not name"
+    declarations = [DECLARATION.new(name: "snappy-format", deps: [:style], launcher: RUN, packager: NONE)]
+
+    When
+    CLOSURE.new(declarations:, lock_groups: { project: [:ruby, :python, :image], style: [tool] })
+
+    Then
+    error = raises(CLOSURE::MissingInterpreterError)
+    error.message.include?("targets.snappy-format consumes group 'style', whose #{tool} pins install under a `#{interpreter}` pin")
+    error.message.include?("no group in its closure (style) pins one")
+    error.message.include?("the lock's #{interpreter} is in 'project'")
+    error.message.include?("declare the #{interpreter} in 'style', or add 'project' to `deps:`")
+
+    Where
+    tool     | interpreter
+    :pip     | :python
+    :bundler | :ruby
+  end
+
+  test "a closure holding pip pins when the lock has no python at all is refused naming the declaration to add" do
+    When
+    CLOSURE.new(declarations: [DECLARATION.new(name: "lint", deps: [:style], launcher: RUN, packager: NONE)], lock_groups: { style: [:pip] })
+
+    Then
+    error = raises(CLOSURE::MissingInterpreterError)
+    error.message.include?("the lock pins no python")
+    error.message.include?("declare `python \"<minor>\"` in 'style'")
+  end
+
+  test "the interpreter satisfies the rule from any group in the closure: #{description}" do
+    Expect "construction succeeds"
+    CLOSURE.new(declarations:, lock_groups:).groups(target(name, declarations)) == groups
+
+    Where
+    description | declarations | lock_groups | name | groups
+    "declared in the tool's own group" | [DECLARATION.new(name: "snappy-format", deps: [:style], launcher: RUN, packager: NONE)] | { project: [:ruby], style: [:python, :pip] } | "snappy-format" | [:style]
+    "named beside it in deps" | [DECLARATION.new(name: "snappy-format", deps: [:project, :style], launcher: RUN, packager: NONE)] | { project: [:ruby, :python], style: [:pip] } | "snappy-format" | [:project, :style]
+    "reached along an edge" | [DECLARATION.new(name: "app", builder: BUILDER), DECLARATION.new(name: "tests", depends_on: ["app"], deps: [:test], launcher: RUN, packager: NONE)] | { project: [:python], test: [:pip] } | "tests" | [:test, :build, :project]
+    "no tool pins: nothing to satisfy" | [DECLARATION.new(name: "mod-base-lint", deps: [:shell], launcher: RUN, packager: NONE)] | { project: [:python], shell: [:brew] } | "mod-base-lint" | [:shell]
   end
 
   test "a depends_on: entry that admits several targets is refused naming them: an edge names one target (dev#816)" do
@@ -135,7 +177,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     end
 
     When
-    CLOSURE.new(declarations:, lock_groups: [:project, :build])
+    CLOSURE.new(declarations:, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::AmbiguousDependencyError)
@@ -149,7 +191,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = snappy_declarations + [DECLARATION.new(name: "tests", depends_on: [entry], launcher: RUN, packager: NONE)]
 
     When
-    CLOSURE.new(declarations:, lock_groups: [:project, :build, :test, :style])
+    CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Then
     error = raises(CLOSURE::InvalidDependencyError)
@@ -166,7 +208,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a depends_on: cycle is refused naming the path: #{fault}" do
     When
-    CLOSURE.new(declarations:, lock_groups: [:project, :build])
+    CLOSURE.new(declarations:, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::DependencyCycleError)
@@ -181,7 +223,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a target of a declaration the closure was not built over is refused" do
     Given
-    closure = CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell])
+    closure = CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] })
     foreign = Dev::Lifecycle::Target.new(declaration: DECLARATION.new(name: "snappy"))
 
     When
@@ -195,8 +237,8 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "closures are values: the declarations and the groups they were resolved against" do
     Expect
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]) == CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell])
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]) != CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell, :dev])
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]).hash == CLOSURE.new(declarations: recipe_declarations, lock_groups: [:shell]).hash
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }) == CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] })
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }) != CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [], dev: [] })
+    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }).hash == CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }).hash
   end
 end

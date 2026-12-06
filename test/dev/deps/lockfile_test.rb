@@ -51,18 +51,20 @@ class Dev::Deps::LockfileTest < Minitest::Test
     lockfile.of(:ruby) == []
   end
 
-  test "groups names every group the lock pins in, once each, in first-pinned order" do
-    Given "pins over three groups, the root twice"
+  test "integrations_by_group: the kinds of pin each group holds, groups and kinds each once in first-pinned order" do
+    Given
     lockfile = Dev::Deps::Lockfile.new([
+      pin("ruby", :ruby, group: :project),
+      pin("python", :python, group: :project),
+      pin("snappy-linux", :image, group: :project, from: "ghcr.io/d3mlabs/base"),
+      pin("clang-format", :pip, group: :style),
+      pin("black", :pip, group: :style),
       pin("zlib", :brew, group: :project),
-      pin("cmake", :brew, group: :build),
-      pin("shellcheck", :brew, group: :shell),
-      pin("boost", :cmake, group: :project),
     ])
 
     Expect
-    lockfile.groups == [:project, :build, :shell]
-    Dev::Deps::Lockfile::EMPTY.groups == []
+    lockfile.integrations_by_group == { project: [:ruby, :python, :image, :brew], style: [:pip] }
+    Dev::Deps::Lockfile::EMPTY.integrations_by_group == {}
   end
 
   test "pin finds by identity — integration and name — so the same name under two integrations is two pins" do

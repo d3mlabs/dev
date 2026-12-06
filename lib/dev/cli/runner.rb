@@ -382,7 +382,7 @@ module Dev
         targets = binder.bind_targets(manifest.targets)
         closure = Lifecycle::Closure.new(
           declarations: manifest.targets.values,
-          lock_groups: Deps::LockfileStore.new(dir: project.root).read.groups,
+          lock_groups: Deps::LockfileStore.new(dir: project.root).read.integrations_by_group,
         )
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed

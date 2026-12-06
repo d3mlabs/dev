@@ -77,32 +77,16 @@ module Dev
         @registered_methods = T.let([], T::Array[Symbol])
       end
 
-      # The tap publishing one immutable `ruby@X.Y.Z` formula per Ruby patch,
-      # the universe `ruby` resolves over.
-      RUBY_TAP = "d3mlabs/d3mlabs"
-
-      # Declare the project's Ruby: a dependency like any other, minted as a
-      # :ruby declaration the Resolver ranges over the tap's `ruby@X.Y.Z`
-      # family with rubygems ordering (GemScheme), locked to one exact
-      # patch, and installed through brew as a keg-only bottle that dev
-      # activates in the project shadowenv. The locked version is also the
-      # generated Gemfile's `ruby` directive.
-      #
-      # `"4.0.5"` pins that patch; `"~4.0"` takes the highest 4.0.x the tap
-      # has at `dev deps update` (a patch upgrade is a re-lock); a bare minor
-      # `"4.0"` means any patch of it, as `python "3.12"` does.
+      # Declare the project's Ruby, ungrouped: GroupDSL#ruby in the root
+      # group. A declaration of the project, never an export — a library
+      # does not pick its consumer's Ruby.
       #
       # @param version [String, Symbol] a requirement, exact or ranged
       # @return [void]
       # @raise [Requirement::ParseError] if the argument is not a requirement
       sig { params(version: T.any(String, Symbol)).void }
       def ruby(version)
-        requirement = ruby_requirement(version.to_s.strip)
-        @taps[RUBY_TAP] ||= { "name" => RUBY_TAP, "url" => nil }
-        @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate: TapName.new(name: RUBY_TAP)),
-          scope: Scope.new(group: Scope::ROOT_GROUP),
-        )
+        interpreter(:ruby, version)
       end
 
       # Declare the Lua version for LuaRocks integration.
@@ -114,25 +98,15 @@ module Dev
         @lua_version_value = version.to_s.strip
       end
 
-      # Declare the project's Python: a :python declaration ranging over
-      # homebrew/core's `python@<minor>` family — the minor is a formula
-      # family suffix, `"3.12"` meaning `~3.12` exactly as `brew "llvm",
-      # version: "18"` means `~18` — locked and installed through brew
-      # like any formula; dev builds the project's venv on the locked keg
-      # in the store (one per side of the build container, linked as
-      # `.venv` on the host and `.venv-container` inside), and pip deps
-      # (declared with `pip` inside a group) install into that venv.
+      # Declare the project's Python, ungrouped: GroupDSL#python in the
+      # root group. A declaration of the project, never an export.
       #
       # @param version [String, Symbol] Python minor version (e.g. "3.12")
       # @return [void]
       # @raise [FormulaSpec::InvalidSpecError] if the minor is not dotted digits
       sig { params(version: T.any(String, Symbol)).void }
       def python(version)
-        spec = FormulaSpec.parse("python@#{version.to_s.strip}")
-        @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: spec.name, integration: :python, requirement: spec.requirement),
-          scope: Scope.new(group: Scope::ROOT_GROUP),
-        )
+        interpreter(:python, version)
       end
 
       # Declare a Homebrew tap.
@@ -187,7 +161,7 @@ module Dev
       def group(name, platform: nil, host: nil, &block)
         group_dsl = GroupDSL.new(group: name.to_sym, platform:, host:, registered_methods: @registered_methods)
         group_dsl.instance_eval(&block) if block
-        @declarations.concat(group_dsl.declarations)
+        adopt(group_dsl.declarations)
       end
 
       # Declare an environment image: the floor it derives from (a
@@ -261,20 +235,36 @@ module Dev
       def ungrouped(verb, args, kwargs, block)
         group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
         T.unsafe(group_dsl).public_send(verb, *args, **kwargs, &block)
-        @declarations.concat(group_dsl.declarations)
+        adopt(group_dsl.declarations)
         @exports.concat(group_dsl.declarations)
       end
 
-      # The requirement a `ruby` argument means: a bare minor ("4.0") is any
-      # patch of it (`~4.0`); anything else — an exact patch, an explicit
-      # requirement — is taken as written.
+      # Run an interpreter verb in the root group and record the result as
+      # a declaration only: the toolchain never exports.
       #
-      # @param version [String] the argument, stripped
-      # @return [Requirement]
-      # @raise [Requirement::ParseError] if the argument is not a requirement
-      sig { params(version: String).returns(Requirement) }
-      def ruby_requirement(version)
-        Requirement.parse(version.match?(/\A\d+\.\d+\z/) ? "#{Requirement::TILDE}#{version}" : version)
+      # @param verb [Symbol] :ruby or :python
+      # @param version [String, Symbol] the verb's argument
+      # @return [void]
+      sig { params(verb: Symbol, version: T.any(String, Symbol)).void }
+      def interpreter(verb, version)
+        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
+        group_dsl.public_send(verb, version)
+        adopt(group_dsl.declarations)
+      end
+
+      # Take a GroupDSL's declarations into the manifest, registering the
+      # tap a ruby among them resolves against — a `ruby` line needs no
+      # `tap` line, grouped or not; one the manifest declares itself (with
+      # its own URL) is left alone.
+      #
+      # @param declarations [Array<ScopedDeclaration>]
+      # @return [void]
+      sig { params(declarations: T::Array[ScopedDeclaration]).void }
+      def adopt(declarations)
+        if declarations.any? { |decl| decl.integration == :ruby }
+          @taps[GroupDSL::RUBY_TAP] ||= { "name" => GroupDSL::RUBY_TAP, "url" => nil }
+        end
+        @declarations.concat(declarations)
       end
     end
 
@@ -593,6 +583,9 @@ module Dev
     # DSL for group-scoped deps: declarations (project/test), brew + nested env (build).
     class GroupDSL
       extend T::Sig
+
+      # The tap `ruby` resolves against: the d3mlabs tap's immutable ruby@X.Y.Z family.
+      RUBY_TAP = "d3mlabs/d3mlabs"
 
       class EmptyNameError < StandardError; end
 
@@ -1112,6 +1105,52 @@ module Dev
         )
       end
 
+      # Declare a Ruby: a dependency like any other, minted as a :ruby
+      # declaration the Resolver ranges over the tap's `ruby@X.Y.Z` family
+      # with rubygems ordering (GemScheme), locked to one exact patch, and
+      # installed through brew as a keg-only bottle that dev activates in
+      # the project shadowenv. The locked version is also the generated
+      # Gemfile's `ruby` directive. In this group, with its host: a tool
+      # like the formatter it serves, so a target consuming the group gets
+      # the Ruby the group's gems install under.
+      #
+      # `"4.0.5"` pins that patch; `"~4.0"` takes the highest 4.0.x the tap
+      # has at `dev deps update` (a patch upgrade is a re-lock); a bare minor
+      # `"4.0"` means any patch of it, as `python "3.12"` does.
+      #
+      # @param version [String, Symbol] a requirement, exact or ranged
+      # @return [void]
+      # @raise [Requirement::ParseError] if the argument is not a requirement
+      sig { params(version: T.any(String, Symbol)).void }
+      def ruby(version)
+        requirement = ruby_requirement(version.to_s.strip)
+        @declarations << ScopedDeclaration.new(
+          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate: TapName.new(name: RUBY_TAP)),
+          scope: Scope.new(group: @group, host: @host),
+        )
+      end
+
+      # Declare a Python: a :python declaration ranging over homebrew/core's
+      # `python@<minor>` family — the minor is a formula family suffix,
+      # `"3.12"` meaning `~3.12` exactly as `brew "llvm", version: "18"`
+      # means `~18` — locked and installed through brew like any formula;
+      # dev builds the project's venv on the locked keg in the store (one
+      # per side of the build container, linked as `.venv` on the host and
+      # `.venv-container` inside), and this group's pip pins install into
+      # it. In this group, with its host.
+      #
+      # @param version [String, Symbol] Python minor version (e.g. "3.12")
+      # @return [void]
+      # @raise [FormulaSpec::InvalidSpecError] if the minor is not dotted digits
+      sig { params(version: T.any(String, Symbol)).void }
+      def python(version)
+        spec = FormulaSpec.parse("python@#{version.to_s.strip}")
+        @declarations << ScopedDeclaration.new(
+          declaration: Declaration.new(name: spec.name, integration: :python, requirement: spec.requirement),
+          scope: Scope.new(group: @group, host: @host),
+        )
+      end
+
       # Refuse `apt` here: packages are image content, not pins.
       #
       # @param names [Array<String>] what the author tried to declare
@@ -1163,6 +1202,18 @@ module Dev
       end
 
       private
+
+      # The requirement a `ruby` argument means: a bare minor ("4.0") is any
+      # patch of it (`~4.0`); anything else — an exact patch, an explicit
+      # requirement — is taken as written.
+      #
+      # @param version [String] the argument, stripped
+      # @return [Requirement]
+      # @raise [Requirement::ParseError] if the argument is not a requirement
+      sig { params(version: String).returns(Requirement) }
+      def ruby_requirement(version)
+        Requirement.parse(version.match?(/\A\d+\.\d+\z/) ? "#{Requirement::TILDE}#{version}" : version)
+      end
 
       # Refuse `install_dir:` on a tree verb, telling the author where the
       # store places the tree and how to move one already on disk. Mutates

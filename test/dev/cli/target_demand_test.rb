@@ -33,7 +33,7 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
   end
 
   def closure(declarations)
-    Dev::Lifecycle::Closure.new(declarations:, lock_groups: [:project, :build, :test, :style])
+    Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
   end
 
   def placements(declarations)
