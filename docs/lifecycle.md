@@ -1044,8 +1044,10 @@ through `build`; `dev up --target` and `dev deps install --target`
 install the closure alone ([Installing for a
 target](dependencies.md#installing-for-a-target)). A `--no-build`, or a
 current artifact, skips the whole make. The image a target is placed in
-is part of what it demands — `dev up --target X` pulls it — but the
-build's placement, not the closure, decides where the verb runs.
+is part of what it demands — `dev up --target X` pulls it — and the only
+image that is: the closure's groups carry no image, so a host-placed
+check naming the root group pulls no container. The build's placement,
+not the closure, decides where the verb runs.
 
 | Verb | Needs | When missing |
 | --- | --- | --- |

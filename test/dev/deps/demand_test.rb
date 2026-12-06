@@ -32,6 +32,16 @@ class Dev::Deps::DemandTest < Minitest::Test
     !DEMAND::NONE.covers?(dep("rake", group: :project))
   end
 
+  test "an image pin is covered by identity only — never through its group: the image a target runs in is its placement (dev#823)" do
+    Given "a demand over the root group, where the lock pins the image, with no image placed"
+    demand = DEMAND.new(groups: [:project, :style])
+
+    Expect
+    demand.covers?(dep("python@3.12", group: :project, integration: :python))
+    !demand.covers?(dep("snappy-linux", group: :project, integration: :image))
+    DEMAND.new(groups: [:project], pins: [ID.new(integration: :image, name: "snappy-linux")]).covers?(dep("snappy-linux", group: :project, integration: :image))
+  end
+
   test "the union keeps each group and pin once, in first-seen order" do
     Given
     image = ID.new(integration: :image, name: "snappy-linux")

@@ -12,10 +12,14 @@ module Dev
     # before a verb acts on one of them, and the pins admitted by identity
     # beside those groups — the environment images the targets are placed
     # in, which a `dev up` for the targets must pull whatever group their
-    # block put them in. The lock knows no target: a demand is resolved
-    # from the project's dependency graph and placements by the shell
-    # (Cli::TargetDemand) and arrives here as the two lists, which is all
-    # a Selection needs to answer whether a pin is inside the ask.
+    # block put them in. An image enters a demand that way only: it is
+    # where a target runs, not something a target consumes, so a group in
+    # the closure never carries the image pinned beside its tools — a
+    # host-placed check naming the root group for its Python does not pull
+    # the project's container. The lock knows no target: a demand is
+    # resolved from the project's dependency graph and placements by the
+    # shell (Cli::TargetDemand) and arrives here as the two lists, which is
+    # all a Selection needs to answer whether a pin is inside the ask.
     class Demand
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -37,13 +41,17 @@ module Dev
         freeze
       end
 
-      # Whether the pin is demanded: its group is, or it is named by identity.
+      # Whether the pin is demanded: named by identity, or — for any pin
+      # but an image — of a demanded group.
       #
       # @param dep [Dependency] a lock pin
       # @return [Boolean]
       sig { params(dep: Dependency).returns(T::Boolean) }
       def covers?(dep)
-        @groups.include?(dep.group) || @pins.include?(dep.id)
+        return true if @pins.include?(dep.id)
+        return false if dep.integration == Dependency::IMAGE_INTEGRATION
+
+        @groups.include?(dep.group)
       end
 
       # Whether nothing is demanded.
