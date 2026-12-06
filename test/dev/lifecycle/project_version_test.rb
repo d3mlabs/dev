@@ -82,7 +82,8 @@ class Dev::Lifecycle::ProjectVersionTest < Minitest::Test
 
   test "Part reads the bump words of `dev release`: #{word.inspect} → #{part.inspect}" do
     Expect
-    Dev::Lifecycle::ProjectVersion::Part.try_deserialize(word) == part
+    read = Dev::Lifecycle::ProjectVersion::Part.try_deserialize(word)
+    part.nil? ? read.nil? : read == part
 
     Where
     word    | part

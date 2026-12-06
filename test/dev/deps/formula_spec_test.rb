@@ -14,8 +14,7 @@ class Dev::Deps::FormulaSpecTest < Minitest::Test
     parsed = FormulaSpec.parse(spec)
 
     Then "the suffix is read as the version line it names"
-    parsed.name == name
-    parsed.suffix == suffix
+    [parsed.name, parsed.suffix] == [name, suffix]
     parsed.versioned? == !suffix.nil?
     parsed.requirement.to_s == requirement
     parsed.to_s == spec

@@ -35,8 +35,8 @@ class Dev::GemfileLockTest < Minitest::Test
 
   test "the own gem is the one under PATH / remote: . — its name and version; a lock without one has none" do
     Expect
-    Dev::GemfileLock.new(text).own_gem == gem
-    Dev::GemfileLock.new(text).own_version == version
+    lock = Dev::GemfileLock.new(text)
+    [lock.own_gem, lock.own_version] == [gem, version]
 
     Where
     text            | gem   | version

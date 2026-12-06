@@ -115,8 +115,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     needs = table.fetch(symbol)
     needs.map(&:name) == [formula]
     needs[0].integration == :brew
-    needs[0].coordinate == (tap && Dev::Deps::TapName.new(name: tap))
-    needs[0].scope.host == host
+    [needs[0].coordinate, needs[0].scope.host] == [tap && Dev::Deps::TapName.new(name: tap), host]
 
     Where
     symbol | formula     | tap               | host

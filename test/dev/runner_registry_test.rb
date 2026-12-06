@@ -117,7 +117,7 @@ class Dev::RunnerRegistryTest < Minitest::Test
 
     Then "the repo endpoint is paginated, and the answer is GitHub's: label present, listener connected"
     exec.captures == [["gh", "api", "--paginate", "repos/d3mlabs/cellbound-3d/actions/runners", "--jq", ".runners[]"]]
-    runner&.id == id
+    id.nil? ? runner.nil? : runner.id == id
 
     Where
     what                                             | lines                                                                                                                              | id

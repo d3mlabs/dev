@@ -285,7 +285,7 @@ class Dev::RunnerUserTest < Minitest::Test
     brew = Dev::RunnerUser.brew_path(prefix: resolved ? prefix : nil)
 
     Expect "the link itself, and a PATH built on the prefix it lives in"
-    brew == (found ? File.join(prefix, "bin", "brew") : nil)
+    found ? brew == File.join(prefix, "bin", "brew") : brew.nil?
     Dev::RunnerUser.host_path(brew: brew) == (found ? "#{prefix}/bin:#{prefix}/sbin:#{Dev::RunnerUser::SYSTEM_PATH}" : Dev::RunnerUser::SYSTEM_PATH)
 
     Cleanup

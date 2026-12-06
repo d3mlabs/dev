@@ -1047,8 +1047,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then "the pin carries the intersection, or does not exist"
     xcodes = result.find { |d| d.name == "xcodes" }
-    xcodes&.metadata&.fetch("host", nil) == expected_host
-    xcodes.nil? == dropped
+    [xcodes&.metadata&.fetch("host", nil), xcodes.nil?] == [expected_host, dropped]
 
     Where
     need_host | using_host | expected_host | dropped
