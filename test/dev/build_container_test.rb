@@ -7,6 +7,7 @@ require "fileutils"
 require "pathname"
 require "support/fake_container_engine"
 require "support/fake_registry_login"
+require "support/recording_ui"
 require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
@@ -27,8 +28,8 @@ class BuildContainerTest < Minitest::Test
   # so the fake engine records argv instead of tests stubbing Kernel#system.
   # A Mac unless said otherwise: the data root's shape is the host OS's,
   # and these tests run on either.
-  def build_container(engine: FakeContainerEngine.new, host_os: "darwin", host_user: "jp")
-    Dev::BuildContainer.new(engine: engine, host_os: host_os, host_user: host_user)
+  def build_container(engine: FakeContainerEngine.new, host_os: "darwin", host_user: "jp", ui: RecordingUi.new)
+    Dev::BuildContainer.new(engine: engine, host_os: host_os, host_user: host_user, ui: ui)
   end
 
   test "the Linuxbrew prefix volume is per host user on Linux and per VM on a Mac: one owner per prefix" do
@@ -400,41 +401,50 @@ class BuildContainerTest < Minitest::Test
 
   test "publish! is a no-op when the registry already advertises the tag" do
     Given "the instance under test"
-    bc = build_container
+    ui = RecordingUi.new
+    bc = build_container(ui:)
 
     When "publishing a tag the registry already has"
     result = bc.publish!("img:tag")
 
-    Then "the manifest check short-circuits and nothing is pushed"
+    Then "the manifest check short-circuits and nothing is pushed; the Ui is told"
     result == true
     1 * bc.registry_has?("img:tag") >> true
     0 * bc.push!("img:tag")
+    ui.events.map(&:kind) == [:note]
+    ui.events.first.text.include?("already published")
   end
 
   test "publish! pushes when the registry lacks the tag" do
     Given "the instance under test"
-    bc = build_container
+    ui = RecordingUi.new
+    bc = build_container(ui:)
 
     When "publishing a tag the registry lacks"
     result = bc.publish!("img:tag")
 
-    Then "it pushes the local image"
+    Then "it pushes the local image, saying so on the Ui"
     result == true
     1 * bc.registry_has?("img:tag") >> false
     1 * bc.push!("img:tag") >> true
+    ui.events.map(&:kind) == [:note]
+    ui.events.first.text.include?("publishing")
   end
 
   test "publish! warns but does not raise when the push fails" do
     Given "the instance under test"
-    bc = build_container
+    ui = RecordingUi.new
+    bc = build_container(ui:)
 
     When "the registry lacks the tag and the push fails"
     result = bc.publish!("img:tag")
 
-    Then "the failure is surfaced as a falsey return, not an exception"
+    Then "the failure is surfaced as a falsey return and a note, not an exception, and never on the process's stderr"
     result == false
     1 * bc.registry_has?("img:tag") >> false
     1 * bc.push!("img:tag") >> false
+    ui.events.map(&:kind) == [:note, :note]
+    ui.events.last.text.include?("could not publish")
   end
 
   test "service_container_name keys the name by image, workspace, and tag" do
@@ -712,7 +722,7 @@ class BuildContainerTest < Minitest::Test
     root = @checkout
     current = service(Dev::BuildContainer.service_container_name(tag, root), running: true)
     stale = service(Dev::BuildContainer.service_container_name("jpduchesne89/snappy-linux:content-old", root), running: false)
-    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: FakeRegistryLogin.new)
+    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: FakeRegistryLogin.new, ui: RecordingUi.new)
 
     When "reporting"
     status = bc.service_status(tag, root, registry: "docker.io")
@@ -736,7 +746,7 @@ class BuildContainerTest < Minitest::Test
     linux_current = service(Dev::BuildContainer.service_container_name(linux, root), running: true)
     linux_stale = service(Dev::BuildContainer.service_container_name("ghcr.io/d3mlabs/snappy-linux:0000", root), running: false)
     server_current = service(Dev::BuildContainer.service_container_name(server, root), running: true)
-    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: FakeRegistryLogin.new)
+    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: FakeRegistryLogin.new, ui: RecordingUi.new)
 
     When "reaping for the first image, and reporting on it"
     bc.reap_stale_services!(linux, root)
@@ -756,7 +766,7 @@ class BuildContainerTest < Minitest::Test
     tag = "ghcr.io/d3mlabs/snappy-linux:aaaa"
     root = @checkout
     login = FakeRegistryLogin.new
-    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: login)
+    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: login, ui: RecordingUi.new)
 
     When
     status = bc.service_status(tag, root, registry: "ghcr.io")
@@ -774,7 +784,7 @@ class BuildContainerTest < Minitest::Test
     tag = "ghcr.io/d3mlabs/snappy-linux:aaaa"
     root = @checkout
     login = FakeRegistryLogin.new
-    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: login)
+    bc = Dev::BuildContainer.new(engine: FakeContainerEngine.new, registry_login: login, ui: RecordingUi.new)
 
     When
     status = bc.service_status(tag, root, registry: "ghcr.io")

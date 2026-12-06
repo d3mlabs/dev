@@ -145,7 +145,7 @@ module Dev
     # @raise [NotWritableError] the root exists and is another identity's
     # @raise [PrivilegedSteps::StepFailedError, PrivilegedSteps::SudoRequiredError]
     sig { params(ui: Ui).void }
-    def provision!(ui: NoUi.new)
+    def provision!(ui:)
       current = status
       return if current.writable && current.shared
 

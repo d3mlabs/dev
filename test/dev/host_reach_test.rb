@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/dependency"
 require "dev/host_reach"
 require "dev/runner_user"
@@ -119,7 +120,7 @@ class Dev::HostReachTest < Minitest::Test
   end
 
   def identity
-    Dev::RunnerUser.new(name: "runner", home_of: ->(_user) { "/home/runner" }, brew: nil, path: "/opt/brew/bin:/usr/bin")
+    Dev::RunnerUser.new(ui: RecordingUi.new, name: "runner", home_of: ->(_user) { "/home/runner" }, brew: nil, path: "/opt/brew/bin:/usr/bin")
   end
 
   def dep(name, integration, metadata)

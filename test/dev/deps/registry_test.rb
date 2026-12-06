@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/registry"
 require "dev/deps/integration"
 require "dev/deps/brew_integration"
@@ -38,14 +39,14 @@ class Dev::Deps::RegistryTest < Minitest::Test
     Then "ruby ranges with rubygems requirements over the tap's ruby@ family; python selects a core suffix"
     schemes.fetch(:ruby).is_a?(Dev::Deps::GemScheme)
     schemes.fetch(:python).is_a?(Dev::Deps::BrewScheme)
-    Dev::Deps::Registry.repositories(project_root: Pathname("/tmp")).fetch(:ruby).is_a?(Dev::Deps::BrewRepository)
-    Dev::Deps::Registry.repositories(project_root: Pathname("/tmp")).fetch(:python).is_a?(Dev::Deps::BrewRepository)
+    Dev::Deps::Registry.repositories(ui: RecordingUi.new, project_root: Pathname("/tmp")).fetch(:ruby).is_a?(Dev::Deps::BrewRepository)
+    Dev::Deps::Registry.repositories(ui: RecordingUi.new, project_root: Pathname("/tmp")).fetch(:python).is_a?(Dev::Deps::BrewRepository)
   end
 
   test "the image entry resolves a floor over the registry and installs nothing: its integration has a say in the lock and no install batch" do
     Given
     entry = Dev::Deps::Registry::INTEGRATIONS.find { |candidate| candidate.symbol == :image }
-    arguments = { project_root: Pathname("/tmp"), project_name: "proj", store: Dev::Deps::LocalStore.new, ui: Dev::NoUi.new }
+    arguments = { project_root: Pathname("/tmp"), project_name: "proj", store: Dev::Deps::LocalStore.new, ui: RecordingUi.new }
 
     Expect "OciRepository, no scheme (the tag is the whole ask), ImageIntegration, no alias — among the integrations, not the host's"
     entry.repository == Dev::Deps::OciRepository
@@ -80,7 +81,7 @@ class Dev::Deps::RegistryTest < Minitest::Test
     ficsit.publisher == Dev::Deps::FicsitRepository
     ficsit.publisher_needs == %i[ui]
     ficsit.channel_name == "ficsit"
-    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:ficsit], ui: Dev::NoUi.new)
+    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:ficsit], ui: RecordingUi.new)
     publishers.keys == ["ficsit"]
     publishers.fetch("ficsit").is_a?(Dev::Deps::FicsitRepository)
   end
@@ -142,9 +143,9 @@ class Dev::Deps::RegistryTest < Minitest::Test
     gh.publisher_needs == %i[project_root]
     gh.channel_name == "gh"
     gh.reached_by == Dev::Deps::Registry::Reach::Declaration
-    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:gh], ui: Dev::NoUi.new) == {}
-    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: ["gh"], ui: Dev::NoUi.new).keys == ["gh"]
-    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: ["gh"], ui: Dev::NoUi.new).fetch("gh").is_a?(Dev::Deps::GhPublisher)
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:gh], ui: RecordingUi.new) == {}
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: ["gh"], ui: RecordingUi.new).keys == ["gh"]
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: ["gh"], ui: RecordingUi.new).fetch("gh").is_a?(Dev::Deps::GhPublisher)
     !Dev::Deps::Registry.publisher_reach.key?("gh")
   end
 
@@ -161,7 +162,7 @@ class Dev::Deps::RegistryTest < Minitest::Test
 
   test "publishers over the built-in table: #{pinned.inspect} contributes #{channels.inspect}" do
     When
-    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/project"), pinned:, ui: Dev::NoUi.new, taps: [Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs")])
+    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/project"), pinned:, ui: RecordingUi.new, taps: [Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs")])
 
     Then
     publishers.keys == channels
@@ -187,12 +188,12 @@ class Dev::Deps::RegistryTest < Minitest::Test
     taps = [Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs")]
 
     When
-    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:ruby], ui: Dev::NoUi.new, taps:)
+    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:ruby], ui: RecordingUi.new, taps:)
 
     Then
     publishers.keys == ["brew"]
     publishers["brew"].is_a?(Dev::Deps::BrewPublisher)
-    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:cmake, :git], ui: Dev::NoUi.new, taps:) == {}
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [:cmake, :git], ui: RecordingUi.new, taps:) == {}
   end
 
   test "publisher_reach maps each channel a table ships to by a pin onto the types whose pin reaches it, directly or through an alias (dev#509); a declaration-reached channel has no pin to name" do
@@ -226,7 +227,7 @@ class Dev::Deps::RegistryTest < Minitest::Test
     ]
 
     When
-    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/project"), pinned: pinned, declared: declared, ui: Dev::NoUi.new, taps:, entries:)
+    publishers = Dev::Deps::Registry.publishers(project_root: Pathname("/project"), pinned: pinned, declared: declared, ui: RecordingUi.new, taps:, entries:)
 
     Then
     publishers.keys == channels
@@ -249,7 +250,7 @@ class Dev::Deps::RegistryTest < Minitest::Test
 
   test "publishers hands the Ui to the write sides that onboard a credential, and only to those (dev#573)" do
     Given "a table where steam asks for the Ui and brew does not"
-    ui = Dev::NoUi.new
+    ui = RecordingUi.new
     entries = [
       Dev::Deps::Registry::Entry.new(symbol: :brew, repository: Dev::Deps::BrewRepository, scheme: nil, integration: nil,
         publisher: RecordingPublisher, publisher_needs: %i[project_root]),

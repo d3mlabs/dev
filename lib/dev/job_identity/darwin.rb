@@ -53,10 +53,9 @@ module Dev
       # @param tap [Dev::TapTrust::Tap, nil] the deployment's tap; nil for none
       sig do
         params(
-          user: String,
+          user: String, ui: Ui,
           runner_user: String,
           executor: T.untyped,
-          ui: Ui,
           data_root: String,
           home_dev: String,
           launch_agents_dir: String,
@@ -65,8 +64,8 @@ module Dev
           tap: T.nilable(TapTrust::Tap),
         ).void
       end
-      def initialize(user:, runner_user: T.must(Etc.getpwuid(Process.uid)).name,
-                     executor: Executor.new, ui: NoUi.new,
+      def initialize(user:, ui:, runner_user: T.must(Etc.getpwuid(Process.uid)).name,
+                     executor: Executor.new,
                      data_root: DataRoot::SHARED_ROOT, home_dev: File.expand_path(DataRoot::HOME_ROOT),
                      launch_agents_dir: File.join(Dir.home, "Library", "LaunchAgents"),
                      brew_executable: RunnerUser.brew_path,

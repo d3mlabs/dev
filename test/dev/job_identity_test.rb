@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
 require "dev/job_identity/linux"
@@ -25,14 +26,14 @@ class Dev::JobIdentityTest < Minitest::Test
     def darwin(**kwargs)
       Dev::JobIdentity::Darwin.new(
         user: "ai-agent", runner_user: "human", executor: RecordedBootstrapExecutor.new, tap: nil,
-        data_root: Dir.mktmpdir, home_dev: File.join(Dir.mktmpdir, "absent"), brew_executable: nil, **kwargs
+        data_root: Dir.mktmpdir, home_dev: File.join(Dir.mktmpdir, "absent"), brew_executable: nil, ui: RecordingUi.new, **kwargs
       )
     end
 
     def linux(**kwargs)
       Dev::JobIdentity::Linux.new(
         user: "ai-agent", executor: RecordedBootstrapExecutor.new, tap: nil,
-        data_root: Dir.mktmpdir, systemd_dir: Dir.mktmpdir, brew_executable: nil, **kwargs
+        data_root: Dir.mktmpdir, systemd_dir: Dir.mktmpdir, brew_executable: nil, ui: RecordingUi.new, **kwargs
       )
     end
   end
@@ -41,7 +42,7 @@ class Dev::JobIdentityTest < Minitest::Test
 
   test "for_host builds the #{host_os} adapter for the user, spawned from the runner user given" do
     When
-    identity = Dev::JobIdentity.for_host(user: "ci", runner_user: "runner", executor: RecordedBootstrapExecutor.new, host_os: host_os)
+    identity = Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", runner_user: "runner", executor: RecordedBootstrapExecutor.new, host_os: host_os)
 
     Then
     identity.is_a?(adapter)
@@ -56,13 +57,13 @@ class Dev::JobIdentityTest < Minitest::Test
 
   test "for_host without a runner user takes the platform's: the rule's default on Linux, the operator on a Mac" do
     Expect
-    Dev::JobIdentity.for_host(user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "linux").runner_user == Dev::RunnerUser::DEFAULT_NAME
-    Dev::JobIdentity.for_host(user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "darwin").runner_user == Etc.getpwuid(Process.uid).name
+    Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "linux").runner_user == Dev::RunnerUser::DEFAULT_NAME
+    Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "darwin").runner_user == Etc.getpwuid(Process.uid).name
   end
 
   test "for_host refuses a platform with no job identity to converge" do
     When
-    Dev::JobIdentity.for_host(user: "ci", host_os: "windows")
+    Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", host_os: "windows")
 
     Then
     error = raises(Dev::JobIdentity::UnsupportedPlatformError)

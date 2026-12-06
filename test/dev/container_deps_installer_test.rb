@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/build_container"
 require "dev/container_deps_installer"
 require "dev/container_github_token"
@@ -75,8 +76,8 @@ class ContainerDepsInstallerTest < Minitest::Test
 
   def installer(engine, token:)
     containers = Dev::ProjectContainer.new(
-      project_root: ROOT,
-      client: Dev::BuildContainer.new(engine:, host_os: "darwin"),
+      ui: RecordingUi.new, project_root: ROOT,
+      client: Dev::BuildContainer.new(ui: RecordingUi.new, engine:, host_os: "darwin"),
       github_token: Dev::ContainerGithubToken.new(source: -> { token }),
     )
     Dev::ContainerDepsInstaller.new(containers:)

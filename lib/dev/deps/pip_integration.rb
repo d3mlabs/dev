@@ -43,11 +43,11 @@ module Dev
           repository: T.nilable(Repository),
           store: T.nilable(ArtifactStore),
           project_root: T.any(String, Pathname),
-          inside_container: T::Boolean,
           ui: Ui,
+          inside_container: T::Boolean,
         ).void
       end
-      def initialize(repository:, store:, project_root:, inside_container: ContainerContext.inside?, ui: NoUi.new)
+      def initialize(repository:, store:, project_root:, ui:, inside_container: ContainerContext.inside?)
         super(repository:, store:, ui:)
         @venv_link = T.let(ShadowenvPython.venv_path(Pathname(project_root), inside: inside_container), Pathname)
       end

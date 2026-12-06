@@ -166,11 +166,11 @@ module Dev
       # @param part_size [Integer] bytes per upload part (tests lower it to exercise the chunking)
       # @param ui [Ui] the terminal a first-time API key is onboarded at
       sig do
-        params(client: FicsitClient, merger: MultiTargetPluginMerger, api_key: T.nilable(ApiKeySource), sleeper: Sleeper,
-          part_size: Integer, ui: Ui).void
+        params(ui: Ui, client: FicsitClient, merger: MultiTargetPluginMerger, api_key: T.nilable(ApiKeySource), sleeper: Sleeper,
+          part_size: Integer).void
       end
-      def initialize(client: FicsitClient.new, merger: MultiTargetPluginMerger.new, api_key: nil,
-                     sleeper: DEFAULT_SLEEPER, part_size: PART_SIZE, ui: NoUi.new)
+      def initialize(ui:, client: FicsitClient.new, merger: MultiTargetPluginMerger.new, api_key: nil,
+                     sleeper: DEFAULT_SLEEPER, part_size: PART_SIZE)
         super()
         @client = client
         @merger = merger

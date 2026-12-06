@@ -100,7 +100,7 @@ class Dev::RunnerSetupTest < Minitest::Test
   test "config_argv builds the config.sh registration contract — without --replace: a name nothing holds enrolls plainly, and a held one is never taken over unless the config says it is this family's own (dev#565)" do
     Given "a runner config with labels"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine", "x64"]))
-    setup = Dev::RunnerSetup.new(config: config)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config)
 
     When "building the config argv"
     argv = setup.config_argv(url: "https://github.com/owner/repo", token: "T", name: "box")
@@ -142,7 +142,7 @@ class Dev::RunnerSetupTest < Minitest::Test
   test "config_argv names the runner group when the enrollment joins one (dev#470); unnamed, config.sh lands it in Default" do
     Given "a config for an org host in a named group"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ai-ask", "ai-build"], group: Dev::RunnerGroupContract.new(name: "agents")))
-    setup = Dev::RunnerSetup.new(config: config, org: true)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config, org: true)
 
     When "building the config argv"
     argv = setup.config_argv(url: "https://github.com/d3mlabs", token: "T", name: "mac1-2")
@@ -162,17 +162,17 @@ class Dev::RunnerSetupTest < Minitest::Test
   test "resolve_dir defaults to the role's suffix under HOME (a build host: its first label)" do
     Given "a config without an explicit dir"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine", "x64"]))
-    setup = Dev::RunnerSetup.new(config: config)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config)
 
     Expect "the dir derives from the role"
     setup.resolve_dir == File.expand_path("~/actions-runner-ue-engine")
-    Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.declared(name: "agent", labels: ["ai-build"]))).resolve_dir == File.expand_path("~/actions-runner-agent")
+    Dev::RunnerSetup.new(ui: RecordingUi.new, config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.declared(name: "agent", labels: ["ai-build"]))).resolve_dir == File.expand_path("~/actions-runner-agent")
   end
 
   test "resolve_dir expands an explicit dir" do
     Given "a config with an explicit dir"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), dir: "~/actions-runner")
-    setup = Dev::RunnerSetup.new(config: config)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config)
 
     Expect
     setup.resolve_dir == File.expand_path("~/actions-runner")
@@ -181,7 +181,7 @@ class Dev::RunnerSetupTest < Minitest::Test
   test "resolve_name and resolve_version fall back to host defaults" do
     Given "a config without name or version"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]))
-    setup = Dev::RunnerSetup.new(config: config)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config)
 
     Expect
     setup.resolve_name == Socket.gethostname
@@ -258,7 +258,7 @@ class Dev::RunnerSetupTest < Minitest::Test
   test "as another user, the dir defaults under that user's home" do
     Given
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]))
-    setup = Dev::RunnerSetup.new(config: config, as_user: "runner", home: "/home/runner")
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config, as_user: "runner", home: "/home/runner")
 
     Expect
     setup.resolve_dir == "/home/runner/actions-runner-snappy"

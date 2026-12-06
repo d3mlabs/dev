@@ -20,10 +20,12 @@ module Dev
         abstract!
 
         # @param container_client [Dev::BuildContainer, nil] the docker seam; resolved on first use when nil
-        # @param out [IO, StringIO]
-        sig { params(container_client: T.nilable(Dev::BuildContainer), out: T.any(IO, StringIO)).void }
-        def initialize(container_client: nil, out: $stdout)
+        # @param ui [Dev::Ui] where a client resolved here tells the image's resolution
+        # @param out [IO, StringIO] where the verb's own lines go
+        sig { params(ui: Dev::Ui, container_client: T.nilable(Dev::BuildContainer), out: T.any(IO, StringIO)).void }
+        def initialize(ui:, container_client: nil, out: $stdout)
           super()
+          @ui = ui
           @container_client = container_client
           @out = out
         end
@@ -45,7 +47,7 @@ module Dev
         # @return [Dev::BuildContainer]
         sig { returns(Dev::BuildContainer) }
         def client
-          @container_client ||= BuildContainer.new(engine: Dev::ContainerEngine.resolve)
+          @container_client ||= BuildContainer.new(engine: Dev::ContainerEngine.resolve, ui: @ui)
         end
       end
     end

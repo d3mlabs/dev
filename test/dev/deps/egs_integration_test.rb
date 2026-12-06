@@ -154,8 +154,8 @@ class Dev::Deps::EgsIntegrationTest < Minitest::Test
     bogus.write("not a zip")
     dep = dependency(digest_of(bogus))
 
-    When
-    integration(bogus).install_all([dep])
+    When "installing; unzip's complaint goes to the process's streams, captured here"
+    capture_subprocess_io { integration(bogus).install_all([dep]) }
 
     Then
     error = raises Dev::Deps::Integration::PartialInstallError
@@ -168,10 +168,10 @@ class Dev::Deps::EgsIntegrationTest < Minitest::Test
       name: "BuildPatchTool", integration: :egs, group: :default, version: nil, hash: "SHA256=abc",
       metadata: { "url" => "file://#{@root}/absent.zip" },
     )
-    integration = Dev::Deps::EgsIntegration.new(repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s))
+    integration = Dev::Deps::EgsIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s))
 
-    When
-    integration.install_all([dep])
+    When "installing; curl's complaint goes to the process's streams, captured here"
+    capture_subprocess_io { integration.install_all([dep]) }
 
     Then
     error = raises Dev::Deps::Integration::PartialInstallError

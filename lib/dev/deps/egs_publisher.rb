@@ -86,10 +86,10 @@ module Dev
       # @param ui [Ui] the terminal a first-time credential is onboarded at
       # @param credentials [T.class_of(Credentials)] where the client id and secret are kept
       sig do
-        params(project_root: Pathname, store: ArtifactStore, host: String, unpacker: Lifecycle::Unpacker, ui: Ui,
+        params(project_root: Pathname, ui: Ui, store: ArtifactStore, host: String, unpacker: Lifecycle::Unpacker,
           credentials: T.class_of(Credentials)).void
       end
-      def initialize(project_root:, store: LocalStore.new, host: Dev::Platform.os, unpacker: Lifecycle::Unpacker.new, ui: NoUi.new,
+      def initialize(project_root:, ui:, store: LocalStore.new, host: Dev::Platform.os, unpacker: Lifecycle::Unpacker.new,
         credentials: Credentials)
         @lockfile = T.let(LockfileStore.new(dir: project_root), LockfileStore)
         @store = store

@@ -155,7 +155,7 @@ module Dev
         host_service: Dev::HostService.new,
         hosts_factory: lambda { |project|
           RemoteHosts.new(
-            containers: ProjectContainer.new(project_root: project.root, engine_hint: project.engine),
+            containers: ProjectContainer.new(project_root: project.root, engine_hint: project.engine, ui:),
             sync_for: Transport::DEFAULT_SYNC_FOR,
           )
         },
@@ -341,7 +341,7 @@ module Dev
       def build_lockfile_service(project, ui:)
         registry = Dev::Deps::Registry
         project_root = project.root
-        repositories = registry.repositories(project_root:)
+        repositories = registry.repositories(project_root:, ui:)
         Dev::Deps::LockfileService.new(
           store: Dev::Deps::LockfileStore.new(dir: project_root),
           pin_service: Dev::Deps::PinService.new(repositories:, schemes: registry.schemes),
@@ -538,8 +538,8 @@ module Dev
         services_down = T.let([], T::Array[Builtins::ServiceDown])
         container_group = T.let(nil, T.nilable(Command))
         if project.project_images.containerized?
-          container_up = Builtins::ContainerUpCommand.new(out: @out, host_rule: @host_rule)
-          container_down = Builtins::ContainerDownCommand.new(out: @out)
+          container_up = Builtins::ContainerUpCommand.new(out: @out, ui: @ui, host_rule: @host_rule)
+          container_down = Builtins::ContainerDownCommand.new(out: @out, ui: @ui)
           services_up << container_up
           services_down << container_down
           container_group = container_builtins(up: container_up, down: container_down)
@@ -622,8 +622,8 @@ module Dev
           children: {
             "up" => up,
             "down" => down,
-            "reset" => Builtins::ContainerResetCommand.new(out: @out),
-            "status" => Builtins::ContainerStatusCommand.new(out: @out),
+            "reset" => Builtins::ContainerResetCommand.new(out: @out, ui: @ui),
+            "status" => Builtins::ContainerStatusCommand.new(out: @out, ui: @ui),
           },
         )
       end

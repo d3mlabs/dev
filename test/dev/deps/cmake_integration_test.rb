@@ -291,7 +291,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     store = Dev::Deps::LocalStore.new(data_root: data_root)
     dep = url_dependency(hash: "SHA256=cafef00d")
     store.put_blob(dep.hash, File.open(build_tarball(File.join(dir, "fixture"))))
-    integration = Dev::Deps::CmakeIntegration.new(repository: Dev::Deps::UrlRepository.new, store: store, project_root: root)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::UrlRepository.new, store: store, project_root: root)
     published = Pathname(data_root) / "cmake" / "example.com" / "boost-1.90.0.tar.gz" / "SHA256=cafef00d"
 
     When "installing"
@@ -312,7 +312,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "cereal")
     deps = [
       Dev::Deps::Dependency.new(
@@ -340,7 +340,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     url_repo = Dev::Deps::UrlRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: url_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: url_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "boost")
     deps = [
       Dev::Deps::Dependency.new(
@@ -367,7 +367,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "boost")
     prepopulate_dep(dir, "gtest")
     deps = [
@@ -396,7 +396,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     deps = [
       Dev::Deps::Dependency.new(
         name: "bad_repo", integration: :cmake, group: :app,
@@ -423,7 +423,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     deps = [
       Dev::Deps::Dependency.new(
         name: "bad_checkout", integration: :cmake, group: :app,
@@ -451,7 +451,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     url_repo = Dev::Deps::UrlRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: url_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: url_repo, store: store, project_root: dir)
     deps = [
       Dev::Deps::Dependency.new(
         name: "bad_url", integration: :cmake, group: :app,
@@ -478,7 +478,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     url_repo = Dev::Deps::UrlRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: url_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: url_repo, store: store, project_root: dir)
     deps = [
       Dev::Deps::Dependency.new(
         name: "bad_tar", integration: :cmake, group: :app,
@@ -506,7 +506,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "googletest")
     deps = [
       Dev::Deps::Dependency.new(
@@ -537,7 +537,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "mylib")
     hook_calls = []
     hook = ->(dep, root) { hook_calls << [dep.name, root.to_s] }
@@ -567,7 +567,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "mylib")
     order = []
     hook_a = ->(_dep, _root) { order << :a }
@@ -596,7 +596,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "googletest")
 
     hook_calls = []
@@ -642,7 +642,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     git_repo = Dev::Deps::GitRepository.new
-    integration = Dev::Deps::CmakeIntegration.new(repository: git_repo, store: store, project_root: dir)
+    integration = Dev::Deps::CmakeIntegration.new(ui: RecordingUi.new, repository: git_repo, store: store, project_root: dir)
     prepopulate_dep(dir, "boost")
     deps = [
       Dev::Deps::Dependency.new(
@@ -667,7 +667,7 @@ class Dev::Deps::CmakeIntegrationTest < Minitest::Test
     Given "a source dir without .git or CMakeLists.txt"
     dir = Dir.mktmpdir("dev-cmake-int-test-")
     integration = Dev::Deps::CmakeIntegration.new(
-      repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: dir,
     )
     dest = Pathname(dir) / "boost-src"
     FileUtils.mkdir_p(dest)

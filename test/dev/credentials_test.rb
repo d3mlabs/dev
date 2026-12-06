@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/credentials"
 require "support/answering_ui"
 require "tmpdir"
@@ -20,7 +21,7 @@ class Dev::CredentialsTest < Minitest::Test
       env_var: env_key,
       prompt_label: "Test token",
       create_url: "https://example.com",
-      ui: Dev::NoUi.new,
+      ui: RecordingUi.new,
     )
 
     Then "it returns the ENV value without touching storage"
@@ -45,7 +46,7 @@ class Dev::CredentialsTest < Minitest::Test
       env_var: env_key,
       prompt_label: "Test token",
       create_url: "https://example.com",
-      ui: Dev::NoUi.new,
+      ui: RecordingUi.new,
     )
 
     Then "ENV takes precedence"

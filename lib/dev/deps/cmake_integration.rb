@@ -119,7 +119,7 @@ module Dev
           ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, project_root:, ui: NoUi.new)
+      def initialize(repository:, store:, project_root:, ui:)
         super(repository:, store:, ui:)
         @project_root = T.let(Pathname(project_root), Pathname)
       end

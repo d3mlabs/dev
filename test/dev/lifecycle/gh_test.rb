@@ -105,12 +105,14 @@ class Dev::Lifecycle::GhTest < Minitest::Test
 
   test "stream runs gh in the checkout on this process's stdout and stderr, with nothing on its stdin: the argv and cwd are gh's, nothing is captured" do
     Given
-    stub_gh(out: "✓ run 42 completed with 'success'\n")
+    stub_gh(out: "✓ run 42 completed with success\n")
 
-    When
-    Dev::Lifecycle::Gh.new(root: @root).stream(["run", "watch", "42"])
+    When "streaming, with this process's streams captured so the test reads what gh wrote to them"
+    out, err = capture_subprocess_io { Dev::Lifecycle::Gh.new(root: @root).stream(["run", "watch", "42"]) }
 
-    Then "the stub's `cat` of stdin read nothing and returned, rather than waiting on dev's own"
+    Then "gh's output landed on this process's stdout; the stub's `cat` of stdin read nothing and returned, rather than waiting on dev's own"
+    out == "✓ run 42 completed with success\n"
+    err == ""
     (@dir / "argv").read.lines(chomp: true) == ["run", "watch", "42"]
     (@dir / "stdin").read == ""
     Pathname((@dir / "cwd").read.strip).realpath == @root.realpath

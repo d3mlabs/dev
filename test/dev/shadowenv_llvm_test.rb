@@ -120,15 +120,17 @@ class ShadowenvLlvmTest < Minitest::Test
     FileUtils.rm_rf(tmpdir)
   end
 
-  test "setup! returns false when no prefix is available" do
+  test "setup! returns false when no prefix is available, and says nothing on the process's streams: the answer is the caller's to report (dev#828)" do
     Given "no LLVM prefix"
 
     When "we call setup! without a prefix"
-    result = Dev::ShadowenvLlvm.setup!(project_root: Dir.mktmpdir("shadowenv-llvm-none-"), llvm_prefix: nil)
+    result = nil
+    out, err = capture_io { result = Dev::ShadowenvLlvm.setup!(project_root: Dir.mktmpdir("shadowenv-llvm-none-"), llvm_prefix: nil) }
 
     Then "it returns false"
     _ * Dev::ShadowenvLlvm.detect_llvm_prefix >> nil
     result == false
+    out.empty? && err.empty?
   end
 
   # --- detect_llvm_prefix / brew_prefix_for ---

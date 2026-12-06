@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/integration"
 require "dev/deps/lockfile"
 require "dev/deps/repository"
@@ -14,7 +15,7 @@ class Dev::Deps::IntegrationTest < Minitest::Test
   test "base class install_all raises NotImplementedError" do
     Given "an Integration with injected dependencies"
     repo = Dev::Deps::Repository.new
-    integration = Dev::Deps::Integration.new(repository: repo, store: nil)
+    integration = Dev::Deps::Integration.new(ui: RecordingUi.new, repository: repo, store: nil)
 
     When "calling install_all"
     integration.install_all([])
@@ -25,7 +26,7 @@ class Dev::Deps::IntegrationTest < Minitest::Test
 
   test "base class installs its pins and has no say in the lock: lock returns the lock as given" do
     Given "the base Integration and a lock"
-    integration = Dev::Deps::Integration.new(repository: Dev::Deps::Repository.new, store: nil)
+    integration = Dev::Deps::Integration.new(ui: RecordingUi.new, repository: Dev::Deps::Repository.new, store: nil)
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "x", integration: :none, group: :app, version: "1", hash: nil, metadata: {}),
     ])

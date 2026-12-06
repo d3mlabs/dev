@@ -132,16 +132,17 @@ class ShadowenvUnrealTest < Minitest::Test
     FileUtils.rm_rf(tmpdir)
   end
 
-  test "setup! returns false when no UE root is available" do
+  test "setup! returns false when no UE root is available, and says nothing on the process's streams: the answer is the caller's to report (dev#828)" do
     When "calling setup! without a root"
-    result = Dev::ShadowenvUnreal.setup!(
-      project_root: Dir.mktmpdir("shadowenv-unreal-none-"),
-      ue_root: nil,
-    )
+    result = nil
+    out, err = capture_io do
+      result = Dev::ShadowenvUnreal.setup!(project_root: Dir.mktmpdir("shadowenv-unreal-none-"), ue_root: nil)
+    end
 
     Then
     _ * Dev::ShadowenvUnreal.method(:detect_ue_root) >> nil
     result == false
+    out.empty? && err.empty?
   end
 
   test "setup! includes UE_PROJECT in lisp when specified" do

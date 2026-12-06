@@ -76,8 +76,8 @@ module Dev
     # @param host_platform [String] actions-runner platform slug; drives the svc.sh sudo split
     # @param as_user [String, nil] the enrollment's owner when not the operator
     # @param ui [Ui]
-    sig { params(executor: T.untyped, host_platform: String, as_user: T.nilable(String), ui: Ui).void }
-    def initialize(executor: RunnerSetup::Executor.new, host_platform: RunnerSetup.detect_host_platform, as_user: nil, ui: NoUi.new)
+    sig { params(ui: Ui, executor: T.untyped, host_platform: String, as_user: T.nilable(String)).void }
+    def initialize(ui:, executor: RunnerSetup::Executor.new, host_platform: RunnerSetup.detect_host_platform, as_user: nil)
       @exec = executor
       @host_platform = host_platform
       @as_user = as_user

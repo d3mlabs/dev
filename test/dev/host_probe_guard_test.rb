@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/host_probe_guard"
 require "dev/runner_user"
 require "dev/wsl_runner_host"
@@ -61,7 +62,7 @@ class HostProbeGuardTest < Minitest::Test
 
     Where
     seam                           | default
-    "RunnerUser.for_host"          | -> { Dev::RunnerUser.for_host }
+    "RunnerUser.for_host"          | -> { Dev::RunnerUser.for_host(ui: RecordingUi.new) }
     "WslRunnerHost.for_host"       | -> { Dev::WslRunnerHost.for_host }
     "LinuxDataRootProvisioner.for_host" | -> { Dev::LinuxDataRootProvisioner.for_host }
   end

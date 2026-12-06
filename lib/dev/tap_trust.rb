@@ -87,13 +87,12 @@ module Dev
       params(
         user: String,
         run_as_user: RunAsUser,
-        brew: T.nilable(String),
+        brew: T.nilable(String), ui: Ui,
         tap: T.nilable(Tap),
         as_self: T::Boolean,
-        ui: Ui,
       ).void
     end
-    def initialize(user:, run_as_user:, brew:, tap: TapTrust.deployment_tap, as_self: false, ui: NoUi.new)
+    def initialize(user:, run_as_user:, brew:, ui:, tap: TapTrust.deployment_tap, as_self: false)
       @user = user
       @run_as_user = run_as_user
       @brew = brew

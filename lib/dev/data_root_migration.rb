@@ -24,7 +24,7 @@ module Dev
     # @param to [String] the machine root, already present and writable
     # @param ui [Ui] each move is a spin on it; a skipped entry is noted
     sig { params(from: String, to: String, ui: Ui).void }
-    def initialize(from:, to:, ui: NoUi.new)
+    def initialize(from:, to:, ui:)
       @from = from
       @to = to
       @ui = ui

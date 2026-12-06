@@ -153,7 +153,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # The runner user a host handed to `ci` resolves (RunnerUser.for_host),
     # as register's usage reads it: a name, no host probed.
     def ci_identity
-      Dev::RunnerUser.new(name: "ci", home_of: ->(_user) { nil }, brew: nil, path: "/usr/bin", tap: nil, operator: "human")
+      Dev::RunnerUser.new(name: "ci", home_of: ->(_user) { nil }, brew: nil, path: "/usr/bin", tap: nil, operator: "human", ui: RecordingUi.new)
     end
   end
 
@@ -2383,7 +2383,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # either scripts it on the instance.
   class FakeRunnerUser < Dev::RunnerUser
     def initialize(name:, home:)
-      super(name: name, home_of: ->(_user) { home }, brew: nil, path: "/opt/brew/bin:/usr/bin", tap: nil, operator: "human")
+      super(name: name, home_of: ->(_user) { home }, brew: nil, path: "/opt/brew/bin:/usr/bin", tap: nil, operator: "human", ui: RecordingUi.new)
     end
 
     def converge!; end
@@ -2482,7 +2482,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     root
   end
 

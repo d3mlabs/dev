@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/command_runner"
 require "dev/credentials"
 require "dev/build_container"
@@ -67,8 +68,8 @@ class CommandRunnerTest < Minitest::Test
   # about the gate hand in a sized engine (`engine:`).
   def container_runner(engine_hint: nil, engine: FakeContainerEngine.new, resources_check: real_check,
     inside_container: false, marker: nil, github_token: no_github_token)
-    client = Dev::BuildContainer.new(engine:)
-    containers = Dev::ProjectContainer.new(project_root: @project_root, client:, engine_hint:, resources_check:, github_token:)
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine:)
+    containers = Dev::ProjectContainer.new(ui: RecordingUi.new, project_root: @project_root, client:, engine_hint:, resources_check:, github_token:)
     runner = Dev::Cli::CommandRunner.new(
       ui: @ui, project_root: @project_root, host_rule: host_rule(marker:, inside_container:), containers:, llvm: no_llvm_host,
     )
@@ -149,7 +150,7 @@ class CommandRunnerTest < Minitest::Test
         name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: metadata,
       )
     end
-    Dev::Deps::LockfileStore.new(dir: @project_root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
+    Dev::Deps::LockfileStore.new(dir: @project_root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
   end
 
   # --- Child env ---

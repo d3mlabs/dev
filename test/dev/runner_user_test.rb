@@ -63,10 +63,10 @@ class Dev::RunnerUserTest < Minitest::Test
 
   test "for_host is the host rule: a runner user on Linux (runner by default, --as overrides the name), none elsewhere" do
     Expect
-    Dev::RunnerUser.for_host(host_os: "linux", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "runner"
-    Dev::RunnerUser.for_host(host_os: "linux", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "ci"
-    Dev::RunnerUser.for_host(host_os: "darwin", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
-    Dev::RunnerUser.for_host(host_os: "darwin", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
+    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "runner"
+    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "ci"
+    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "darwin", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
+    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "darwin", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
   end
 
   # dev#613: nothing records what `--as` named — the prefix's owner is the
@@ -80,7 +80,7 @@ class Dev::RunnerUserTest < Minitest::Test
 
     Expect "the resolved name, and the same through for_host"
     Dev::RunnerUser.host_name(prefix: prefix, owner_of: owner_of, operator: "jpduchesne") == resolved
-    Dev::RunnerUser.for_host(host_os: "linux", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")&.name == resolved
+    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")&.name == resolved
 
     Where
     what                                       | prefix                       | owner        | resolved
@@ -98,8 +98,8 @@ class Dev::RunnerUserTest < Minitest::Test
     prefix = File.join(dir, ".linuxbrew")
     executable(File.join(prefix, "bin", "brew"))
     owner_of = ->(_path) { "ci" }
-    resolved = Dev::RunnerUser.for_host(host_os: "linux", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
-    overridden = Dev::RunnerUser.for_host(host_os: "linux", name: "svc", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
+    resolved = Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
+    overridden = Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", name: "svc", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
 
     Expect
     resolved.name == "ci"
@@ -117,7 +117,7 @@ class Dev::RunnerUserTest < Minitest::Test
 
   test "for_host's owner lookup is a host probe: under the harness it refuses unless injected, naming the seam" do
     When
-    error = assert_raises(Dev::HostProbeGuard::ProbedError) { Dev::RunnerUser.for_host(host_os: "linux", prefix: nil, operator: "jpduchesne") }
+    error = assert_raises(Dev::HostProbeGuard::ProbedError) { Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: nil, operator: "jpduchesne") }
 
     Then
     error.message.include?("owner_of:")
@@ -134,7 +134,7 @@ class Dev::RunnerUserTest < Minitest::Test
     operator = Etc.getpwuid(Process.uid).name
 
     When
-    user = Dev::RunnerUser.for_host(host_os: "linux", prefix: dir, operator: operator)
+    user = Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: dir, operator: operator)
 
     Then
     user.name == "runner"
@@ -255,7 +255,7 @@ class Dev::RunnerUserTest < Minitest::Test
 
   test "by default the operator whose trust is converged is the user running register" do
     Expect
-    Dev::RunnerUser.new(name: "runner").operator == Etc.getpwuid(Process.uid).name
+    Dev::RunnerUser.new(ui: RecordingUi.new, name: "runner").operator == Etc.getpwuid(Process.uid).name
   end
 
   test "no tap to trust without a deployment tap, or without brew" do
@@ -285,7 +285,7 @@ class Dev::RunnerUserTest < Minitest::Test
     brew = Dev::RunnerUser.brew_path(prefix: resolved ? prefix : nil)
 
     Expect "the link itself, and a PATH built on the prefix it lives in"
-    brew == (found ? File.join(prefix, "bin", "brew") : nil)
+    found ? brew == File.join(prefix, "bin", "brew") : brew.nil?
     Dev::RunnerUser.host_path(brew: brew) == (found ? "#{prefix}/bin:#{prefix}/sbin:#{Dev::RunnerUser::SYSTEM_PATH}" : Dev::RunnerUser::SYSTEM_PATH)
 
     Cleanup
@@ -359,9 +359,9 @@ class Dev::RunnerUserTest < Minitest::Test
     unknown = "no-such-user-#{Process.pid}"
 
     Expect
-    Dev::RunnerUser.new(name: own.name).home == own.dir
-    Dev::RunnerUser.new(name: own.name).exists?
-    !Dev::RunnerUser.new(name: unknown).exists?
+    Dev::RunnerUser.new(ui: RecordingUi.new, name: own.name).home == own.dir
+    Dev::RunnerUser.new(ui: RecordingUi.new, name: own.name).exists?
+    !Dev::RunnerUser.new(ui: RecordingUi.new, name: unknown).exists?
     Dev::RunnerUser.passwd_home(unknown).nil?
   end
 
@@ -493,7 +493,7 @@ class Dev::RunnerUserTest < Minitest::Test
     Expect
     Dev::RunnerUser.owner_of(dir) == Etc.getpwuid(Process.uid).name
     Dev::RunnerUser.owner_of(File.join(dir, "missing")).nil?
-    Dev::RunnerUser.new(name: "runner", home_of: ->(_user) { nil }, brew: File.join(dir, "bin", "brew"), path: "/usr/bin").toolchain_owner == Etc.getpwuid(Process.uid).name
+    Dev::RunnerUser.new(ui: RecordingUi.new, name: "runner", home_of: ->(_user) { nil }, brew: File.join(dir, "bin", "brew"), path: "/usr/bin").toolchain_owner == Etc.getpwuid(Process.uid).name
 
     Cleanup
     FileUtils.rm_rf(dir)

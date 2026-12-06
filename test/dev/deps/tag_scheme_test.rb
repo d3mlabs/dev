@@ -53,7 +53,7 @@ class Dev::Deps::TagSchemeTest < Minitest::Test
     result = scheme.series_of(tag)
 
     Then "the v prefix is read past; a pre-release is of its release's series"
-    result&.to_s == series
+    series.nil? ? result.nil? : result.to_s == series
 
     Where
     tag              | series

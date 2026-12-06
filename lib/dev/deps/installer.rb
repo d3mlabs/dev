@@ -52,7 +52,7 @@ module Dev
       # @param integrations [Hash{Symbol => Integration}] integration type → integration
       # @param ui [Ui] where each batch's frame opens
       sig { params(lockfile: Lockfile, integrations: T::Hash[Symbol, T.untyped], ui: Ui).void }
-      def initialize(lockfile:, integrations:, ui: NoUi.new)
+      def initialize(lockfile:, integrations:, ui:)
         @lockfile = lockfile
         @integrations = integrations
         @ui = ui

@@ -122,7 +122,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     repository = Dev::Deps::BrewRepository.new
-    integration = Dev::Deps::BrewIntegration.new(repository: repository, store: store, brew_prefix: dir)
+    integration = Dev::Deps::BrewIntegration.new(ui: RecordingUi.new, repository: repository, store: store, brew_prefix: dir)
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31.4", hash: "SHA256=abc", metadata: {}),
@@ -145,7 +145,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "an unversioned brew dependency (resolved version recorded, no suffix)"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    integration = Dev::Deps::BrewIntegration.new(repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
+    integration = Dev::Deps::BrewIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "4.3.4", hash: "SHA256=abc", metadata: {}),
@@ -168,7 +168,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "a versioned brew dependency (resolved 18.1.8, suffix 18)"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    integration = Dev::Deps::BrewIntegration.new(repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
+    integration = Dev::Deps::BrewIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
     deps = [
       Dev::Deps::Dependency.new(name: "llvm", integration: :brew, group: :build,
         version: "18.1.8", hash: "SHA256=abc",
@@ -193,7 +193,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     repository = Dev::Deps::BrewRepository.new
-    integration = Dev::Deps::BrewIntegration.new(repository: repository, store: store, brew_prefix: dir)
+    integration = Dev::Deps::BrewIntegration.new(ui: RecordingUi.new, repository: repository, store: store, brew_prefix: dir)
     deps = [
       Dev::Deps::Dependency.new(name: "bad_formula", integration: :brew, group: :build,
         version: "1.0.0", hash: nil, metadata: { "version_suffix" => "1" }),
@@ -217,7 +217,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "two brew dependencies, the first of which fails to install"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
-    integration = Dev::Deps::BrewIntegration.new(repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
+    integration = Dev::Deps::BrewIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store, brew_prefix: dir)
     deps = [
       Dev::Deps::Dependency.new(name: "bad_formula", integration: :brew, group: :build,
         version: "1.0.0", hash: nil, metadata: {}),
@@ -253,7 +253,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "two locked formulae and a cask, all installed"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "3.31.4", hash: nil, metadata: {}),
@@ -285,7 +285,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "cmake absent on the first look, present once the lock is ours"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       lock: Dev::HostLock.new(name: "brew", root: dir),
     )
     deps = [
@@ -311,7 +311,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     lock = HoldingLock.new(name: "brew", root: dir)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       lock: lock,
     )
     deps = [
@@ -344,7 +344,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "cmake absent and llvm@18 installed, which brew lists with exit status 1"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "3.31.4", hash: nil, metadata: {}),
@@ -370,7 +370,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "no brew on PATH"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     dep = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "3.31.4", hash: nil, metadata: {})
 
@@ -393,7 +393,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "a locked formula and what brew reports installed after the install step"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     dep = Dev::Deps::Dependency.new(name: "llvm", integration: :brew, group: :build,
       version: "18.1.8", hash: nil, metadata: { "version_suffix" => "18" })
@@ -432,7 +432,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "a formula not yet installed, whose install lands a newer version than the lock pins"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     dep = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
       version: "4.4.3", hash: nil, metadata: {})
@@ -735,7 +735,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true, tap_pinner: pinner,
     )
 
@@ -764,7 +764,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
       tap_pinner: pinner, tty: false,
     )
 
@@ -789,7 +789,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "a versionless brew dep"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
     )
     dep = Dev::Deps::Dependency.new(name: "wwise-cli", integration: :brew, group: :build,
       version: nil, hash: nil, metadata: { "tap" => "d3mlabs/d3mlabs" })
@@ -814,7 +814,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true, tap_pinner: pinner,
     )
     deps = [
@@ -846,7 +846,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true, tap_pinner: pinner,
     )
     deps = [
@@ -873,7 +873,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true, tap_pinner: pinner,
     )
     deps = [
@@ -903,7 +903,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true, tap_pinner: pinner,
     )
     deps = [
@@ -927,7 +927,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     tap = Dev::Deps::Tap.new(name: "org/tap", url: "https://github.com/org/homebrew-tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       taps: [tap], pin_taps: true,
     )
 
@@ -948,7 +948,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "pinned mode and brew --repository failing"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: dir,
       pin_taps: true,
     )
 
@@ -969,7 +969,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     store = Dev::Deps::LocalStore.new(data_root: dir)
     tap = Dev::Deps::Tap.new(name: "local/tap", url: "file://#{dir}/brew-tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: store, taps: [tap], project_dir: dir, brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store, taps: [tap], project_dir: dir, brew_prefix: dir,
     )
 
     When "installing all (no deps, taps only)"
@@ -992,7 +992,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     store = Dev::Deps::LocalStore.new(data_root: dir)
     tap = Dev::Deps::Tap.new(name: "org/tap", url: "https://github.com/org/homebrew-tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: store, taps: [tap], project_dir: dir, brew_prefix: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store, taps: [tap], project_dir: dir, brew_prefix: dir,
     )
 
     When "installing all (no deps, taps only)"
@@ -1011,7 +1011,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     prefix = File.join(dir, "homebrew")
     FileUtils.mkdir_p(prefix)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       brew_prefix: prefix,
     )
@@ -1041,7 +1041,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     FileUtils.chmod(0o555, prefix)
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       brew_prefix: prefix, tty: false,
     )
@@ -1106,7 +1106,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     FileUtils.chmod(0o555, prefix)
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
       tty: true,
     )
 
@@ -1143,7 +1143,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     pinner = typed_mock(Dev::Deps::TapPinner)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
       pin_taps: true, tap_pinner: pinner, tty: false,
     )
 
@@ -1170,7 +1170,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     FileUtils.chmod(0o555, prefix)
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
       tty: false,
     )
     refusal = "sudo: sorry, you are not allowed to set the following environment variables: HOMEBREW_CACHE\n"
@@ -1203,7 +1203,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     FileUtils.chmod(0o555, prefix)
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       brew_prefix: prefix, tty: false,
     )
@@ -1245,7 +1245,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     tap = Dev::Deps::Tap.new(name: "org/tap", url: "https://github.com/org/homebrew-tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       taps: [tap], project_dir: dir, brew_prefix: prefix, tty: tty,
     )
@@ -1271,7 +1271,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-brew-int-test-")
     tap = Dev::Deps::Tap.new(name: "org/tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       taps: [tap], project_dir: dir, brew_prefix: dir,
     )
@@ -1299,7 +1299,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     tap = Dev::Deps::Tap.new(name: "org/tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       taps: [tap], project_dir: dir, brew_prefix: prefix, tty: false,
     )
@@ -1329,7 +1329,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     owner = Etc.getpwuid(File.stat(prefix).uid).name
     tap = Dev::Deps::Tap.new(name: "org/tap")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       taps: [tap], project_dir: dir, brew_prefix: prefix, tty: true,
     )
@@ -1360,7 +1360,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     saved = ENV["HOMEBREW_PREFIX"]
     ENV["HOMEBREW_PREFIX"] = dir
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 
     Expect "the resolved prefix, with no brew called for it"
@@ -1375,7 +1375,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "an integration on a machine whose brew prefix resolves to nothing"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: nil,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: nil,
     )
 
     Expect "the prefix is nil and escalation is empty"
@@ -1411,7 +1411,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     prefix = File.join(dir, "homebrew")
     lay_cellar(prefix, "cmake" => ["4.4.3_1", "4.5.0"])
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix,
     )
     deps = [
@@ -1440,7 +1440,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     lay_cellar(prefix, "llvm@18" => ["18.1.8"])
     FileUtils.mkdir_p(File.join(prefix, "Cellar", "libyaml", "0.2.5", "lib"))
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix,
     )
     deps = [
@@ -1470,7 +1470,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     prefix = File.join(dir, "homebrew")
     lay_cellar(prefix, "wwise-cli" => ["0.3.0"])
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix,
     )
     deps = [
@@ -1501,7 +1501,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     ruby_activation = typed_mock(Module)
     store = Dev::Deps::LocalStore.new(data_root: dir)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: store,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: store,
       project_dir: dir, project_name: "snappy", brew_prefix: prefix, interpreters: { ruby: ruby_activation },
     )
     deps = [
@@ -1532,7 +1532,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     prefix = File.join(dir, "homebrew")
     lay_cellar(prefix, "ruby@4.0.6" => ["4.0.6_1"])
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), brew_prefix: prefix,
     )
     ruby = Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :app,
       version: "4.0.6", hash: nil, metadata: { "version_suffix" => "4.0.6", "tap" => "d3mlabs/d3mlabs" })
@@ -1557,7 +1557,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     prefix = File.join(dir, "homebrew")
     python_activation = typed_mock(Module)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, project_name: "snappy", brew_prefix: prefix, interpreters: { python: python_activation },
     )
     deps = [
@@ -1587,7 +1587,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     lay_cellar(prefix, "python@3.12" => ["3.12.8"])
     python_activation = typed_mock(Module)
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix, interpreters: { python: python_activation },
     )
     deps = [
@@ -1617,7 +1617,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     lay_cellar(prefix, "cmake" => ["4.4.3"])
     brew_env = Dev::BrewEnv.new(path: Pathname(dir) / "brew.env")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       brew_prefix: prefix, brew_env: brew_env,
     )
     deps = [
@@ -1644,7 +1644,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     lay_cellar(prefix, "cmake" => ["4.4.3"], "llvm@18" => ["18.1.8"])
     brew_env = Dev::BrewEnv.new(path: Pathname(dir) / "brew.env")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix, brew_env: brew_env,
     )
     deps = [
@@ -1712,7 +1712,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     lay_cellar(prefix, "cmake" => ["4.4.3"])
     brew_env = Dev::BrewEnv.new(path: Pathname(dir) / "brew.env")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
       project_dir: dir, brew_prefix: prefix, brew_env: brew_env,
     )
     deps = [
@@ -1747,7 +1747,7 @@ class Dev::Deps::BrewIntegrationTest < Minitest::Test
     Given "an integration with a project dir and a project-relative file URI"
     dir = Dir.mktmpdir("dev-brew-int-test-")
     integration = Dev::Deps::BrewIntegration.new(
-      repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_dir: dir,
+      ui: RecordingUi.new, repository: Dev::Deps::BrewRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_dir: dir,
     )
     relative_uri = URI::Generic.new("file", nil, nil, nil, nil, "./brew-tap", nil, nil, nil)
 

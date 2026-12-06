@@ -316,9 +316,7 @@ class Dev::ColimaProvisionerTest < Minitest::Test
     status = Dev::ColimaProvisioner.new(executor: executor).status
 
     Then
-    status&.running == running
-    status&.cpus == cpus
-    status&.memory_gib == memory_gib
+    [status&.running, status&.cpus, status&.memory_gib] == [running, cpus, memory_gib]
 
     Where
     description | vm | running | cpus | memory_gib

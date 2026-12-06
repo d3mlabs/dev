@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/build_container"
 require "dev/ui"
 require "dev/container_github_token"
@@ -58,7 +59,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
       .answers(["run", "watch"], with: "")
       .answers(["run", "view"], with: GREEN)
     out = StringIO.new
-    ui = Dev::NoUi.new
+    ui = RecordingUi.new
     remote = Dev::Cli::Dispatch::Remote.new(transport: transport(gh, root:, out:), root:, ui:)
     resolved = false
     heads_at_dispatch = nil
@@ -143,7 +144,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
       .answers(["run", "list"], with: [RUN])
       .answers(["run", "watch"], with: "")
       .answers(["run", "view"], with: RUN.merge("status" => "completed", "conclusion" => "failure"))
-    remote = Dev::Cli::Dispatch::Remote.new(transport: transport(gh, root:, out: StringIO.new), root:, ui: Dev::NoUi.new)
+    remote = Dev::Cli::Dispatch::Remote.new(transport: transport(gh, root:, out: StringIO.new), root:, ui: RecordingUi.new)
 
     When
     capture_stdout { remote.dispatch(Dev::Lifecycle::VerbInvocation.new(words: ["package", "x"])) { nil } }
@@ -199,7 +200,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
     engine = recording_engine
     remote = Dev::Cli::Dispatch::Remote.new(
       transport: local_container(engine, root:, image: image(persist: false), token: nil),
-      root:, ui: Dev::NoUi.new,
+      root:, ui: RecordingUi.new,
     )
 
     When
@@ -226,7 +227,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
     engine = recording_engine(&->(args) { args.fetch(0) == "exec" ? 3 : true })
     remote = Dev::Cli::Dispatch::Remote.new(
       transport: local_container(engine, root:, image: image(persist: true), token: nil),
-      root:, ui: Dev::NoUi.new,
+      root:, ui: RecordingUi.new,
     )
 
     When
@@ -252,7 +253,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
     out = StringIO.new
     remote = Dev::Cli::Dispatch::Remote.new(
       transport: local_container(engine, root:, image: image(persist: true), token: nil, host_os:, out:),
-      root:, ui: Dev::NoUi.new,
+      root:, ui: RecordingUi.new,
     )
     invocation = Dev::Lifecycle::VerbInvocation.new(
       words: ["package", "cellbound-3d-win64-dev"], fetch: Dev::Lifecycle::ArtifactFetch.new(name: "cellbound-3d-win64-dev", into:),
@@ -388,8 +389,8 @@ class Dev::Cli::DispatchTest < Minitest::Test
   # given host OS, the floor passing.
   def local_container(engine, root:, image:, token:, host_os: "darwin", out: StringIO.new)
     containers = Dev::ProjectContainer.new(
-      project_root: root,
-      client: Dev::BuildContainer.new(engine:, host_os:),
+      ui: RecordingUi.new, project_root: root,
+      client: Dev::BuildContainer.new(ui: RecordingUi.new, engine:, host_os:),
       github_token: Dev::ContainerGithubToken.new(source: -> { token }),
     )
     Dev::Cli::Transport::LocalContainer.new(image:, containers:, out:)

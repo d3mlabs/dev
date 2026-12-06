@@ -197,14 +197,13 @@ module Dev
       # @raise [UnsupportedPlatformError] on a host no adapter converges
       sig do
         params(
-          user: String,
+          user: String, ui: Ui,
           runner_user: T.nilable(String),
           executor: T.untyped,
-          ui: Ui,
           host_os: String,
         ).returns(JobIdentity)
       end
-      def for_host(user:, runner_user: nil, executor: Executor.new, ui: NoUi.new, host_os: Platform.os)
+      def for_host(user:, ui:, runner_user: nil, executor: Executor.new, host_os: Platform.os)
         case host_os
         when "darwin"
           Darwin.new(user: user, executor: executor, ui: ui,

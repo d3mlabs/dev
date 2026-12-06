@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev"
 require "dev/build_container"
 require "dev/container_github_token"
@@ -334,7 +335,7 @@ class EnvironmentIntegrationTest < Minitest::Test
   # A Runner over a dev.yml written into the fixture root, composed for a
   # bare Mac (neither image's platform, no marker: nothing is native here,
   # so both commands reach their container).
-  def runner(commands, build: nil, targets: nil, ui: Dev::NoUi.new, out: StringIO.new)
+  def runner(commands, build: nil, targets: nil, ui: RecordingUi.new, out: StringIO.new)
     yaml = { "name" => "fixture", "commands" => commands }
     yaml["build"] = build if build
     yaml["targets"] = targets if targets
@@ -350,7 +351,7 @@ class EnvironmentIntegrationTest < Minitest::Test
   def remote_hosts(project)
     Dev::Cli::Runner::RemoteHosts.new(
       containers: Dev::ProjectContainer.new(
-        project_root: project.root, engine_hint: project.engine, client: Dev::BuildContainer.new(engine: @engine),
+        ui: RecordingUi.new, project_root: project.root, engine_hint: project.engine, client: Dev::BuildContainer.new(engine: @engine, ui: RecordingUi.new),
         github_token: Dev::ContainerGithubToken.new(source: -> { nil }),
       ),
       sync_for: ->(_root) { ScriptedRemote::CannedSync.new },
@@ -359,7 +360,7 @@ class EnvironmentIntegrationTest < Minitest::Test
 
   # Lock the pins and return their images.
   def lock(*pins)
-    stamped = Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins))
+    stamped = Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins))
     Dev::Deps::LockfileStore.new(dir: @root).write(stamped)
     Dev::Deps::LockfileStore.new(dir: @root).read.images
       .map { |pin| Dev::EnvironmentImage.from_pin(pin) }

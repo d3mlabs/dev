@@ -1066,7 +1066,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     out.string.include?("✓ svc-runner can read d3mlabs/unreal-engine (this checkout's lock)")
   end
 
-  test "the default identity factory is JobIdentity.for_host over the runner user and the executor" do
+  test "the default identity factory is JobIdentity.for_host over the runner user, the executor and the status's own Ui" do
     Given "a status with no identity factory injected, a declared job identity on the host, JobIdentity intercepted at its platform seam"
     ui = RecordingUi.new
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ue-builder"] => true })
@@ -1079,7 +1079,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the identity's facts are the one for_host built"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: "svc-runner", executor: executor) >> built
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: "svc-runner", executor: executor) >> built
     ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
   end
 
@@ -1305,7 +1305,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       },
     )
     identity = Dev::JobIdentity::Linux.new(
-      user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil,
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil,
       brew_executable: "/home/linuxbrew/.linuxbrew/bin/brew", owner_of: ->(_path) { "runner" },
     )
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
@@ -1490,7 +1490,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       },
     )
     identity = Dev::JobIdentity::Linux.new(
-      user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil, brew_executable: nil,
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil, brew_executable: nil,
       owner_of: ->(_path) { "runner" },
     )
     status = build_status(ui: ui, home: home, registry: registry, executor: executor, identity: identity, host: "box", host_os: "linux")
@@ -1710,7 +1710,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
   # The host rule's user as status sees it: a name and a home.
   def host_identity(name, home: Dir.mktmpdir, brew: nil, owner_of: ->(_path) { name })
-    Dev::RunnerUser.new(name: name, home_of: ->(_user) { home }, brew: brew, path: HOST_PATH, owner_of: owner_of)
+    Dev::RunnerUser.new(name: name, home_of: ->(_user) { home }, brew: brew, path: HOST_PATH, owner_of: owner_of, ui: RecordingUi.new)
   end
 
   # A probe as the runner user, the way status runs them: never prompting
@@ -1743,7 +1743,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # — a brew (if any) whose prefix is that user's, and no tap.
   def darwin_identity(user, executor, shared_root:, brew:, runner_user:)
     Dev::JobIdentity::Darwin.new(
-      user: user, runner_user: runner_user, executor: executor, data_root: shared_root,
+      ui: RecordingUi.new, user: user, runner_user: runner_user, executor: executor, data_root: shared_root,
       home_dev: File.join(Dir.mktmpdir, "absent"), launch_agents_dir: Dir.mktmpdir,
       brew_executable: brew, owner_of: ->(_path) { runner_user }, tap: nil,
     )

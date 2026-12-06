@@ -135,7 +135,7 @@ module Dev
         ).void
       end
       def initialize(ui:, project_root:, host_rule: Dev::Cli::HostRule.new,
-                     containers: Dev::ProjectContainer.new(project_root:), llvm: Dev::ShadowenvLlvm)
+                     containers: Dev::ProjectContainer.new(project_root:, ui:), llvm: Dev::ShadowenvLlvm)
         @ui = ui
         @project_root = project_root
         @host_rule = host_rule

@@ -731,27 +731,39 @@ class LifecycleSeamsTest < Minitest::Test
     end
   end
 
-  # Run one verb through the entrypoint's composition root.
+  # Run one verb through the entrypoint's composition root. The scripts
+  # it spawns write to the process's own streams — the operator's terminal,
+  # in use — so those are captured for the run: what the fixture's scripts
+  # print is the verb's output, not the suite's (dev#828).
   #
   # @param argv [Array<String>]
   # @return [void]
   def dev(*argv)
-    runner.run(argv)
+    capture_subprocess_io { runner.run(argv) }
   end
 
-  # Run one verb that must fail at the CLI boundary.
+  # Run one verb that must fail at the CLI boundary. dev's own refusal is
+  # written through `$stderr`, read here off a StringIO; the scripts' fd 2
+  # is captured around it, so the two never mix.
   #
   # @param argv [Array<String>]
-  # @return [[Integer, String]] the exit status and what went to stderr
+  # @return [[Integer, String]] the exit status and what dev wrote to stderr
   def refusal(*argv)
-    original = $stderr
-    $stderr = StringIO.new
-    dev(*argv)
-    flunk "dev #{argv.join(" ")} succeeded; a refusal was expected"
-  rescue SystemExit => e
-    [e.status, $stderr.string]
-  ensure
-    $stderr = original
+    dev_stderr = StringIO.new
+    status = nil
+    capture_subprocess_io do
+      original = $stderr
+      $stderr = dev_stderr
+      begin
+        runner.run(argv)
+        flunk "dev #{argv.join(" ")} succeeded; a refusal was expected"
+      rescue SystemExit => e
+        status = e.status
+      ensure
+        $stderr = original
+      end
+    end
+    [status, dev_stderr.string]
   end
 
   # A second, empty store: what a machine that never built the release has.

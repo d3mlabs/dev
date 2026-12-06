@@ -6,6 +6,7 @@ require "dev/build_container"
 require "dev/environment_image"
 require "support/fake_container_engine"
 require "support/fake_registry_login"
+require "support/recording_ui"
 require "tmpdir"
 
 # BuildContainer#ensure_environment_image!: the generated image (dev#277)
@@ -120,6 +121,28 @@ class Dev::BuildContainerEnvironmentTest < Minitest::Test
     error.message.include?(image.ref)
   end
 
+  test "each outcome is told through the Ui the client was built with — #{outcome} — and nothing reaches the process's streams (dev#828)" do
+    Given
+    engine = engine_where(local:, pull:)
+    ui = RecordingUi.new
+    bc = Dev::BuildContainer.new(engine:, registry_login: FakeRegistryLogin.new, ui:)
+
+    When
+    out, err = capture_io { bc.ensure_environment_image!(image) }
+
+    Then "one note naming the ref and the outcome, on the Ui alone"
+    ui.events.map(&:kind) == [:note]
+    ui.events.first.text.include?(image.ref)
+    ui.events.first.text.include?(said)
+    out.empty? && err.empty?
+
+    Where
+    outcome          | local | pull  | said
+    "found locally"  | true  | true  | "found locally"
+    "pulled"         | false | true  | "pulled"
+    "built"          | false | false | "building"
+  end
+
   # The engine-floor gate has one owner per path (the provisioner on `dev
   # up`, the command runner otherwise — dev#400); the image step measures
   # nothing itself, so a path never reads `docker info` twice.
@@ -146,7 +169,7 @@ class Dev::BuildContainerEnvironmentTest < Minitest::Test
   end
 
   def build_container(engine:, login:)
-    Dev::BuildContainer.new(engine: engine, registry_login: login)
+    Dev::BuildContainer.new(engine: engine, registry_login: login, ui: RecordingUi.new)
   end
 
   # Scripts the engine's answers per docker verb; the block sees each build's argv

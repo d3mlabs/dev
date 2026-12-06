@@ -59,7 +59,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     lockfile = Dev::Deps::Lockfile.new(deps)
     cmake_integration = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { cmake: cmake_integration },
+      ui: RecordingUi.new, lockfile:, integrations: { cmake: cmake_integration },
     )
 
     When "running install"
@@ -91,7 +91,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       @installed_deps.concat(dependencies)
     end
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { cmake: shared, url: shared },
+      ui: RecordingUi.new, lockfile:, integrations: { cmake: shared, url: shared },
     )
 
     When "running install"
@@ -112,7 +112,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       pin("xcodes", :brew, group: :editor, needed_by: ["xcode"]),
     ])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :xcode, :brew))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
 
     When "running install"
     installer.install
@@ -129,7 +129,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake), pin("ccache", :brew, group: :build)])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :cmake, :brew, prerequisite: [:brew]))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :brew, prerequisite: [:brew]))
 
     When "running install"
     installer.install
@@ -146,7 +146,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake, group: :app), pin("UnrealEngine", :gh, group: :build)])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :cmake, :gh))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :gh))
 
     When "running install"
     installer.install
@@ -167,7 +167,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       pin("xcodes", :brew, needed_by: ["xcode"]),
     ])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :custom, :xcode, :brew))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :custom, :xcode, :brew))
 
     When "running install"
     installer.install
@@ -184,7 +184,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :xcode, :brew))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
 
     When "installing brew pins only"
     installer.install(selection: Dev::Deps::Selection.new(integration_types: [:brew]))
@@ -201,7 +201,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("a-tool", :alpha, needed_by: ["beta"]), pin("b-tool", :beta, needed_by: ["alpha"])])
     order = []
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording(order, :alpha, :beta))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :alpha, :beta))
 
     When "running install"
     error = assert_raises(Dev::Deps::Installer::DependencyCycleError) { installer.install }
@@ -219,7 +219,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     Given "a brew pin the lock says brew needs"
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("git", :brew, needed_by: ["brew"])])
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: recording([], :brew))
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording([], :brew))
 
     When "running install"
     installer.install
@@ -247,7 +247,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { brew: brew_int },
+      ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int },
     )
 
     When "installing for ci env"
@@ -278,7 +278,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     brew_int = RecordingIntegration.new
     gh_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { brew: brew_int, gh: gh_int },
+      ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int, gh: gh_int },
     )
 
     When "installing for a darwin host"
@@ -308,7 +308,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     luarocks_int = RecordingIntegration.new
     brew_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { bundler: bundler_int, luarocks: luarocks_int, brew: brew_int },
+      ui: RecordingUi.new, lockfile:, integrations: { bundler: bundler_int, luarocks: luarocks_int, brew: brew_int },
     )
 
     When "running install"
@@ -339,7 +339,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     end
     cmake_int = RecordingIntegration.new
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { brew: brew_int, cmake: cmake_int },
+      ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int, cmake: cmake_int },
     )
 
     When "running install and capturing the aggregate error"
@@ -375,7 +375,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         [["wwise-cli", RuntimeError.new("no bottle available")]],
       )
     end
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew: brew_int })
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int })
 
     When "running install and capturing the aggregate error"
     error = nil
@@ -406,7 +406,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       raise "xcodes missing"
     end
     installer = Dev::Deps::Installer.new(
-      lockfile:, integrations: { xcode: xcode_int, brew: brew_int },
+      ui: RecordingUi.new, lockfile:, integrations: { xcode: xcode_int, brew: brew_int },
     )
 
     When "running install and capturing the aggregate error"
@@ -436,7 +436,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     cmake = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, cmake: })
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
 
     When "installing only the build group"
     installer.install(selection: Dev::Deps::Selection.new(groups: [:build]))
@@ -460,7 +460,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     cmake = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, cmake: })
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
 
     When "installing everything except the build group"
     installer.install(selection: Dev::Deps::Selection.new(except: [:build]))
@@ -484,7 +484,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     gh = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew:, gh: })
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, gh: })
 
     When "installing the build group through brew only"
     installer.install(selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]))
@@ -505,7 +505,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         version: "1.0", hash: "SHA256=aaa", metadata: {}),
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: {})
+    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: {})
 
     When "running install with no matching integration"
     installer.install

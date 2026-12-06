@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/dependency_service"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
@@ -67,7 +68,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
   # guard asks of it; nothing here resolves.
   def lockfile_service
     Dev::Deps::LockfileService.new(
-      store: lockfile_store,
+      ui: RecordingUi.new, store: lockfile_store,
       pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
       resolver: typed_mock(Dev::Deps::Resolver),
       lockers: {},

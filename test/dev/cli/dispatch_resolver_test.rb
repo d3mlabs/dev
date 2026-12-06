@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/ui"
 require "dev/deps/dependency"
 require "dev/cli/dispatch"
@@ -96,7 +97,7 @@ class Dev::Cli::DispatchResolverTest < Minitest::Test
     remotes = Dev::Cli::RemoteDispatches.new(
       root: @dir, ui: typed_mock(Dev::Ui), out: StringIO.new,
       runs: Dev::Lifecycle::WorkflowRuns.new(gh: FakeGh.new(root: @dir)),
-      containers: Dev::ProjectContainer.new(project_root: @dir),
+      containers: Dev::ProjectContainer.new(ui: RecordingUi.new, project_root: @dir),
       inside_job: inside_job,
     )
     Dev::Cli::DispatchResolver.new(host_rule: host_rule, remotes: remotes, enrolled: enrolled, settings: settings, inside_job: inside_job)

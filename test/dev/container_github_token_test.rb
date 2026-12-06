@@ -44,7 +44,7 @@ class Dev::ContainerGithubTokenTest < Minitest::Test
     token = Dev::ContainerGithubToken::HOST.call
 
     Then
-    token == expected
+    expected.nil? ? token.nil? : token == expected
 
     Cleanup
     ENV["PATH"] = original_path

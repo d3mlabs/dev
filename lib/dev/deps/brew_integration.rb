@@ -261,7 +261,7 @@ module Dev
       sig do
         params(
           repository: T.nilable(Repository),
-          store: T.nilable(ArtifactStore),
+          store: T.nilable(ArtifactStore), ui: Ui,
           taps: T::Array[Tap],
           project_dir: T.nilable(T.any(String, Pathname)),
           project_name: T.nilable(String),
@@ -272,12 +272,10 @@ module Dev
           interpreters: T::Hash[Symbol, T::Module[T.anything]],
           lock: T.nilable(HostLock),
           tty: T::Boolean,
-          ui: Ui,
         ).void
       end
-      def initialize(repository:, store:, taps: [], project_dir: nil, project_name: nil, brew_prefix: Settings.brew_prefix,
-        pin_taps: false, tap_pinner: nil, brew_env: nil, interpreters: INTERPRETERS, lock: nil, tty: $stdin.tty?,
-        ui: NoUi.new)
+      def initialize(repository:, store:, ui:, taps: [], project_dir: nil, project_name: nil, brew_prefix: Settings.brew_prefix,
+        pin_taps: false, tap_pinner: nil, brew_env: nil, interpreters: INTERPRETERS, lock: nil, tty: $stdin.tty?)
         super(repository:, store:, ui:)
         @lock = T.let(lock || HostLock.new(name: TOOL), HostLock)
         @taps = taps

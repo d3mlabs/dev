@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/bundler_integration"
 require "dev/deps/bundler_repository"
 require "dev/deps/compiler_shims"
@@ -20,7 +21,7 @@ class Dev::Deps::BundlerIntegrationTest < Minitest::Test
   # test injects its own, so the env asserted is the integration's alone.
   def build_integration(dir, shadowenv_exec, compiler_shims: no_shims(dir))
     Dev::Deps::BundlerIntegration.new(
-      repository: Dev::Deps::BundlerRepository.new(project_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BundlerRepository.new(project_root: dir),
       store: Dev::Deps::LocalStore.new(data_root: dir),
       project_root: dir,
       shadowenv_exec: shadowenv_exec,
@@ -184,7 +185,7 @@ class Dev::Deps::BundlerIntegrationTest < Minitest::Test
 
     When "constructing the way the registry does, with only a project root, and installing all dependencies"
     integration = Dev::Deps::BundlerIntegration.new(
-      repository: Dev::Deps::BundlerRepository.new(project_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::BundlerRepository.new(project_root: dir),
       store: Dev::Deps::LocalStore.new(data_root: dir),
       project_root: dir,
     )

@@ -58,13 +58,12 @@ module Dev
       sig do
         params(
           lockfile: Lockfile,
-          engine: Dev::ContainerEngine,
+          engine: Dev::ContainerEngine, ui: Dev::Ui,
           store: ArtifactStore,
-          ui: Dev::Ui,
           prefix_volumes: Dev::PrefixVolumes,
         ).void
       end
-      def initialize(lockfile:, engine:, store: LocalStore.new, ui: Dev::NoUi.new, prefix_volumes: Dev::PrefixVolumes.new(engine:))
+      def initialize(lockfile:, engine:, ui:, store: LocalStore.new, prefix_volumes: Dev::PrefixVolumes.new(engine:))
         @lockfile = lockfile
         @engine = engine
         @store = store

@@ -145,7 +145,10 @@ module Dev
     include Ui
 
     # @param out [IO, StringIO, nil] where the plain lines go; nil is
-    #   stdout as it stands at each write
+    #   stdout as it stands at each write — the user's terminal. The
+    #   composition root (bin/dev) is the one place that builds a NoUi with
+    #   no sink; a class that speaks takes its `ui:` without a default, and
+    #   a test hands it a sink it can read.
     sig { params(out: T.nilable(T.any(IO, StringIO))).void }
     def initialize(out: nil)
       @out = out

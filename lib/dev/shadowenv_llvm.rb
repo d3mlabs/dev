@@ -41,14 +41,12 @@ module Dev
     end
 
     # Full provisioning: write .shadowenv.d/520_llvm.lisp, trust shadowenv.
-    # Idempotent. Returns true on success, false if LLVM prefix is nil.
+    # Idempotent. Returns true on success, false if LLVM prefix is nil —
+    # the caller's to report; nothing is written to the terminal here.
     sig { params(project_root: T.any(String, Pathname), llvm_prefix: T.nilable(String)).returns(T::Boolean) }
     def setup!(project_root:, llvm_prefix: nil)
       prefix = llvm_prefix || detect_llvm_prefix
-      unless prefix
-        $stderr.puts "dev: LLVM not found via Homebrew. Run: brew install llvm"
-        return false
-      end
+      return false unless prefix
 
       shadowenv = ProjectShadowenv.new(project_root)
       shadowenv_d = shadowenv.dir

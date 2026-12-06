@@ -10,8 +10,10 @@ require "stringio"
 
 transform!(RSpock::AST::Transformation)
 class Dev::NoUiTest < Minitest::Test
+  # These three exercise the terminal default itself: no sink, stdout as it
+  # stands at each write.
   test "#print_header writes command name to stdout" do
-    Given "a NoUi instance"
+    Given "a NoUi instance over the terminal default"
     ui = Dev::NoUi.new
 
     Expect "print_header writes the command name to stdout"

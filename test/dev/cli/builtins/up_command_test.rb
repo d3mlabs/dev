@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/builtins/container_up_command"
 require "dev/cli/builtins/install_deps_command"
 require "dev/cli/builtins/up_command"
@@ -108,7 +109,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     )
 
     When
-    capture_stdout { command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui))) }
+    command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: RecordingUi.new))
 
     Then
     _ * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
@@ -123,19 +124,21 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     host_service = typed_mock(Dev::HostService)
     install_deps = install_deps_mock
     command = Dev::Cli::Builtins::UpCommand.new(install_deps_command: install_deps, host_service: host_service, data_root_provisioner: nil)
-    context = Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui))
+    ui = RecordingUi.new
+    context = Dev::Cli::ExecutionContext.new(ui:)
 
     When "running up outside any project"
-    stdout = capture_stdout { command.call(args: no_args, context: context) }
+    command.call(args: no_args, context: context)
 
-    Then "deps install never runs, and the bootstrap message points at projects"
+    Then "deps install never runs, and the bootstrap message points at projects, both told through the Ui"
     1 * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
     1 * host_service.install_rc_hook
     1 * host_service.sync_skills(project_root: nil)
     1 * host_service.sync_learnings(project_root: nil)
     0 * install_deps.call(args: anything, context: anything)
-    stdout.include?("dev: host layer converged.\n")
-    stdout.include?("no dev.yml here — run dev up inside a project to provision it too")
+    ui.events.map(&:kind) == [:note, :note]
+    ui.events.fetch(0).text == "dev: host layer converged."
+    ui.events.fetch(1).text.include?("no dev.yml here — run dev up inside a project to provision it too")
   end
 
   # dev#622: the operator's projectless `dev up` on the box read "host
@@ -149,17 +152,19 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     host_service = typed_mock(Dev::HostService)
     command = Dev::Cli::Builtins::UpCommand.new(install_deps_command: install_deps_mock, host_service: host_service, data_root_provisioner: nil)
 
+    ui = RecordingUi.new
+
     When "running up outside any project"
-    stdout = capture_stdout { command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui))) }
+    command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui:))
 
     Then "the summary carries the skip and the remedy, and still points at projects"
     _ * host_service.converge_tooling >> Dev::HostService::ToolingOutcome.new(skipped: true, prefix_owner: owner)
     _ * host_service.install_rc_hook
     _ * host_service.sync_skills
     _ * host_service.sync_learnings
-    stdout.include?(summary)
-    !stdout.include?("dev: host layer converged.\n")
-    stdout.include?("no dev.yml here — run dev up inside a project to provision it too")
+    ui.events.map(&:kind) == [:note, :note]
+    ui.events.fetch(0).text == summary
+    ui.events.fetch(1).text.include?("no dev.yml here — run dev up inside a project to provision it too")
 
     Where
     what            | owner    | summary
@@ -261,15 +266,16 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     command = Dev::Cli::Builtins::UpCommand.new(
       install_deps_command: install_deps, host_service: host_service, inside_container: true, data_root_provisioner: nil,
     )
-    context = Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui))
+    ui = RecordingUi.new
+    context = Dev::Cli::ExecutionContext.new(ui:)
 
     When "running up"
-    stdout = capture_stdout { command.call(args: no_args, context: context) }
+    command.call(args: no_args, context: context)
 
     Then "neither half runs and the message says why"
     0 * install_deps.call(args: anything, context: anything)
     0 * host_service.converge_tooling
-    stdout.include?("dev: inside a container with no dev.yml — nothing to provision.")
+    ui.events.map(&:text) == ["dev: inside a container with no dev.yml — nothing to provision."]
   end
 
   test "--no-cache runs the install and the services' cold bring-up inside a throwaway data root, host layer untouched" do
@@ -293,15 +299,18 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     )
 
     When "running dev up --no-cache --group project"
-    command.call(args: parsed_args(command, ["--no-cache", "--group", "project"]), context: context)
+    out, err = capture_io { command.call(args: parsed_args(command, ["--no-cache", "--group", "project"]), context: context) }
 
-    Then "both halves ran under one throwaway sibling of the warm root, which is gone and restored afterwards"
+    Then "both halves ran under one throwaway sibling of the warm root, which is gone and restored afterwards; the cold root is named through the Ui, not the process's streams (dev#828)"
     _ * install_deps.flags >> INSTALL_DEPS_FLAGS
     0 * service.up
     installs.length == 1
     cold_ups.length == 1
     install_args, install_root, installed_project = installs.fetch(0)
     cold_root, cold_project, cold_selection = cold_ups.fetch(0)
+    out.empty? && err.empty?
+    context.ui.events.map(&:kind) == [:note]
+    context.ui.events.fetch(0).text == "dev: cold run — data root #{cold_root} (removed afterwards)"
     install_args == parsed_args(command, ["--no-cache", "--group", "project"])
     cold_selection == Dev::Deps::Selection.new(groups: [:project])
     installed_project == context.project
@@ -328,16 +337,18 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     install_deps = install_deps_mock
     host_service = typed_mock(Dev::HostService)
     command = Dev::Cli::Builtins::UpCommand.new(install_deps_command: install_deps, host_service: host_service, data_root_provisioner: nil)
-    context = Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui))
+    ui = RecordingUi.new
+    context = Dev::Cli::ExecutionContext.new(ui:)
 
     When "running dev up --no-cache"
-    stdout = capture_stdout { command.call(args: parsed_args(command, ["--no-cache"]), context: context) }
+    command.call(args: parsed_args(command, ["--no-cache"]), context: context)
 
     Then "nothing ran and the message says why"
     _ * install_deps.flags >> INSTALL_DEPS_FLAGS
     0 * install_deps.call(args: anything, context: anything)
     0 * host_service.converge_tooling
-    stdout.include?("dev up --no-cache needs a project")
+    ui.events.map(&:kind) == [:note]
+    ui.events.fetch(0).text.include?("dev up --no-cache needs a project")
   end
 
   test "inside the container, --no-cache is a host-side topology: it is reported and the plain install runs" do
@@ -349,12 +360,13 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     context = build_context
 
     When "running dev up --no-cache inside"
-    stdout = capture_stdout { command.call(args: parsed_args(command, ["--no-cache"]), context: context) }
+    command.call(args: parsed_args(command, ["--no-cache"]), context: context)
 
-    Then "the install ran with the same args (the flag is not one it reads) and the output explains"
+    Then "the install ran with the same args (the flag is not one it reads) and the Ui explains"
     _ * install_deps.flags >> INSTALL_DEPS_FLAGS
     1 * install_deps.call(args: parsed_args(command, ["--no-cache"]), context: context)
-    stdout.include?("--no-cache runs from the host")
+    context.ui.events.map(&:kind) == [:note]
+    context.ui.events.fetch(0).text.include?("--no-cache runs from the host")
   end
 
   test "call with no service dependencies is the deps install alone" do
@@ -416,15 +428,6 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
     install_deps
   end
 
-  def capture_stdout
-    old_stdout = $stdout
-    $stdout = StringIO.new
-    yield
-    $stdout.string
-  ensure
-    $stdout = old_stdout
-  end
-
   # A checkout pinning one image; returns [root, the lock's image, an older recipe of it].
   def inside_fixture
     root = Pathname(Dir.mktmpdir("up-inside"))
@@ -435,7 +438,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     current = Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: root).read.pins.first)
     older = Dev::EnvironmentImage.new(
       name: current.name, from: current.from, from_digest: current.from_digest, platform: current.platform,
@@ -454,12 +457,12 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
   end
 
   def inside_context(root)
-    Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui), project: Dev::Cli::ProjectContext.new(name: "snappy", root: root))
+    Dev::Cli::ExecutionContext.new(ui: RecordingUi.new, project: Dev::Cli::ProjectContext.new(name: "snappy", root: root))
   end
 
   def build_context
     Dev::Cli::ExecutionContext.new(
-      ui: typed_mock(Dev::Ui),
+      ui: RecordingUi.new,
       project: Dev::Cli::ProjectContext.new(name: "TestProject", root: Pathname.new("/tmp/up-test")),
     )
   end
