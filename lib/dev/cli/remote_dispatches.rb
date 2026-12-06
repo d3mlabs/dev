@@ -52,7 +52,7 @@ module Dev
         sync_for: Transport::DEFAULT_SYNC_FOR,
         runs: Lifecycle::WorkflowRuns.new(gh: Lifecycle::Gh.new(root:)),
         workflow: Lifecycle::LifecycleWorkflow.new(root:),
-        containers: ProjectContainer.new(project_root: root),
+        containers: ProjectContainer.new(project_root: root, ui:),
         inside_job: ActionsJobContext.inside?
       )
         @root = root

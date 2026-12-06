@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/build_container"
 require "dev/container_github_token"
 require "dev/engine_resources"
@@ -162,7 +163,7 @@ class Dev::ProjectContainerTest < Minitest::Test
     root = checkout_root
     ENV["DEV_PUBLISH_IMAGE"] = publish ? "1" : nil
     engine = FakeContainerEngine.new
-    client = Dev::BuildContainer.new(engine:, host_os: "darwin")
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine:, host_os: "darwin")
     check = typed_mock(Dev::EngineResourcesCheck)
     subject = containers(engine, root:, client:, check:)
 
@@ -255,9 +256,9 @@ class Dev::ProjectContainerTest < Minitest::Test
   end
 
   def containers(engine, root:, token: nil, hint: nil, check: typed_mock(Dev::EngineResourcesCheck), host_os: "darwin",
-    client: Dev::BuildContainer.new(engine:, host_os:))
+    client: Dev::BuildContainer.new(ui: RecordingUi.new, engine:, host_os:))
     Dev::ProjectContainer.new(
-      project_root: root, client:, engine_hint: hint, resources_check: check,
+      ui: RecordingUi.new, project_root: root, client:, engine_hint: hint, resources_check: check,
       github_token: Dev::ContainerGithubToken.new(source: -> { token }),
     )
   end

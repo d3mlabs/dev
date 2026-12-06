@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/ui"
 require "dev/build_container"
 require "dev/cli/dispatch"
@@ -39,7 +40,7 @@ class Dev::Cli::RemoteDispatchesTest < Minitest::Test
   test "local_container wires a Remote dispatch over the project root whose transport is the project's container of the image, over the same sync step" do
     Given
     root = Pathname("/nonexistent/checkout")
-    containers = Dev::ProjectContainer.new(project_root: root, client: Dev::BuildContainer.new(engine: FakeContainerEngine.new))
+    containers = Dev::ProjectContainer.new(ui: RecordingUi.new, project_root: root, client: Dev::BuildContainer.new(ui: RecordingUi.new, engine: FakeContainerEngine.new))
     remotes = Dev::Cli::RemoteDispatches.new(root:, ui: typed_mock(Dev::Ui), out: StringIO.new, containers:, inside_job: false)
     image = Dev::EnvironmentImage.new(
       name: "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base", from_digest: "a" * 64,

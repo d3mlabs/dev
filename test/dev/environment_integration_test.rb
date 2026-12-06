@@ -351,7 +351,7 @@ class EnvironmentIntegrationTest < Minitest::Test
   def remote_hosts(project)
     Dev::Cli::Runner::RemoteHosts.new(
       containers: Dev::ProjectContainer.new(
-        project_root: project.root, engine_hint: project.engine, client: Dev::BuildContainer.new(engine: @engine),
+        ui: RecordingUi.new, project_root: project.root, engine_hint: project.engine, client: Dev::BuildContainer.new(engine: @engine, ui: RecordingUi.new),
         github_token: Dev::ContainerGithubToken.new(source: -> { nil }),
       ),
       sync_for: ->(_root) { ScriptedRemote::CannedSync.new },

@@ -68,8 +68,8 @@ class CommandRunnerTest < Minitest::Test
   # about the gate hand in a sized engine (`engine:`).
   def container_runner(engine_hint: nil, engine: FakeContainerEngine.new, resources_check: real_check,
     inside_container: false, marker: nil, github_token: no_github_token)
-    client = Dev::BuildContainer.new(engine:)
-    containers = Dev::ProjectContainer.new(project_root: @project_root, client:, engine_hint:, resources_check:, github_token:)
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine:)
+    containers = Dev::ProjectContainer.new(ui: RecordingUi.new, project_root: @project_root, client:, engine_hint:, resources_check:, github_token:)
     runner = Dev::Cli::CommandRunner.new(
       ui: @ui, project_root: @project_root, host_rule: host_rule(marker:, inside_container:), containers:, llvm: no_llvm_host,
     )

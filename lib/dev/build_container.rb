@@ -16,6 +16,7 @@ require "dev/project_shadowenv"
 require "dev/environment_image"
 require "dev/gh_auth"
 require "dev/registry_login"
+require "dev/ui"
 
 module Dev
   # Content-addressed Docker image management for build containers.
@@ -173,16 +174,20 @@ module Dev
     #   boundary, the host's own directory bind-mounted on Linux)
     # @param host_user [String] the host user's name, whose prefix volume a
     #   Linux container mounts
+    # @param ui [Dev::Ui] where the image's resolution is told — found,
+    #   pulled, built, published — and a push that failed is warned
     sig do
       params(
         engine: Dev::ContainerEngine,
+        ui: Dev::Ui,
         registry_login: T.nilable(Dev::RegistryLogin),
         host_os: String,
         host_user: String,
       ).void
     end
-    def initialize(engine:, registry_login: nil, host_os: Dev::Platform.os, host_user: BuildContainer.host_user)
+    def initialize(engine:, ui:, registry_login: nil, host_os: Dev::Platform.os, host_user: BuildContainer.host_user)
       @engine = engine
+      @ui = ui
       @registry_login = T.let(registry_login || Dev::RegistryLogin.new(engine:), Dev::RegistryLogin)
       @host_os = host_os
       @host_user = host_user
@@ -338,16 +343,16 @@ module Dev
       ref = image.ref
 
       if local_image?(ref)
-        $stderr.puts "dev: Container image found locally — #{ref}"
+        @ui.note("{{v}} container image #{ref} found locally")
         @registry_login.with(image.registry_host, publish: true) { publish!(ref) } if publish
         return ref
       end
 
       @registry_login.with(image.registry_host, publish:) do
         if pull(ref)
-          $stderr.puts "dev: Container image cache hit — #{ref}"
+          @ui.note("{{v}} container image #{ref} pulled")
         else
-          $stderr.puts "dev: Container image cache miss — building #{ref}"
+          @ui.note("container image #{ref} is not in the registry — building it")
           build_generated!(image)
           push!(ref) if publish
         end
@@ -918,7 +923,7 @@ module Dev
     # has the tag (checked via a remote manifest lookup that transfers only
     # metadata, never the multi-GB layers), otherwise pushes the local image.
     #
-    # Best-effort: a push failure is logged, not raised, so a transient registry
+    # Best-effort: a push failure is noted, not raised, so a transient registry
     # hiccup never fails an otherwise-green build — the next provisioning run
     # retries, since the registry still lacks the tag.
     #
@@ -927,13 +932,13 @@ module Dev
     sig { params(image_tag: String).returns(T::Boolean) }
     def publish!(image_tag)
       if registry_has?(image_tag)
-        $stderr.puts "dev: Container image already published — #{image_tag}"
+        @ui.note("{{v}} #{image_tag} already published")
         return true
       end
 
-      $stderr.puts "dev: Publishing container image to registry — #{image_tag}"
+      @ui.note("publishing #{image_tag} to the registry")
       pushed = push!(image_tag)
-      $stderr.puts "dev: WARNING — could not publish #{image_tag} to the registry" unless pushed
+      @ui.note("{{x}} could not publish #{image_tag} to the registry") unless pushed
       pushed
     end
 

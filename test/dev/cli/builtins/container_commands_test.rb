@@ -46,7 +46,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
   test "#{klass} is a visible Environment verb; #{klass} is staleness-exempt: #{exempt}" do
     Given "the builtin over a stand-in client"
-    command = klass.new(container_client: client, out: StringIO.new)
+    command = klass.new(container_client: client, out: StringIO.new, ui: RecordingUi.new)
 
     Expect "the declarative traits"
     command.category == Dev::Cli::Command::Category::Environment
@@ -64,7 +64,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
   test "#{klass} is the #{port} port dev up / dev down compose; its CLI verb is the adapter over it" do
     Given "the builtin"
-    command = klass.new(container_client: client, out: StringIO.new)
+    command = klass.new(container_client: client, out: StringIO.new, ui: RecordingUi.new)
     context = pinned_project(persist: true)
 
     When "invoked as a CLI verb"
@@ -108,7 +108,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out,
     ).call(args: no_args, context: context)
 
@@ -130,7 +130,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the service up for --except project"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, deps_installer: deps_installer, out: out,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, deps_installer: deps_installer, out: out,
     ).up(project: context.project!, selection: Dev::Deps::Selection.new(except: [:project]))
 
     Then "no engine, no image, no install — one line naming the image and the ask"
@@ -159,7 +159,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the service up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: StringIO.new,
     ).up(project: context.project!, selection: selection)
 
@@ -177,7 +177,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up on a host that is not the environment"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, out: out, host_rule: rule,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: out, host_rule: rule,
     ).call(args: no_args, context: project(root: root, engine: engine))
 
     Then
@@ -198,11 +198,11 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     engine = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 16)
     provisioner = typed_mock(Dev::EngineProvisioner)
     client_engine = FakeContainerEngine.new(kind: :docker, capture_result: "12 #{24 * 1_073_741_824}")
-    client = Dev::BuildContainer.new(engine: client_engine, registry_login: FakeRegistryLogin.new)
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine: client_engine, registry_login: FakeRegistryLogin.new)
 
     When "bringing the container up on a host that is not the environment"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, out: StringIO.new, host_rule: rule,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: StringIO.new, host_rule: rule,
     ).call(args: no_args, context: project(root: root, engine: engine))
 
     Then "the image was inspected (and found), and the client's engine was never asked its size"
@@ -230,7 +230,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out, host_rule: rule,
     ).call(args: no_args, context: project(root: root, engine: engine))
 
@@ -263,7 +263,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, out: out,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: out,
       host_rule: rule(marker: marker_for(root, server)),
     ).call(args: no_args, context: project(root: root))
 
@@ -291,7 +291,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, out: out,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: out,
       host_rule: rule(marker: marker_for(root, older)),
     ).call(args: no_args, context: project(root: root))
 
@@ -318,7 +318,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out,
     ).call(args: no_args, context: context)
 
@@ -350,7 +350,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: StringIO.new,
     ).call(args: no_args, context: context)
 
@@ -388,7 +388,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "cold-upping"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out,
     ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
@@ -406,14 +406,14 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     context = pinned_project(persist: false)
     provisioner = typed_mock(Dev::EngineProvisioner)
     engine = FakeContainerEngine.new
-    client = Dev::BuildContainer.new(engine: engine, host_os: "linux")
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine: engine, host_os: "linux")
     user_aligner = typed_mock(Dev::ContainerUserAligner)
     dev_provisioner = typed_mock(Dev::ContainerDevProvisioner)
     deps_installer = typed_mock(Dev::ContainerDepsInstaller)
 
     When "cold-upping"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: StringIO.new,
     ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
@@ -440,7 +440,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, user_aligner: user_aligner,
       dev_provisioner: dev_provisioner, deps_installer: deps_installer, out: out,
     ).call(args: no_args, context: context)
 
@@ -463,7 +463,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When "bringing the container up"
-    Dev::Cli::Builtins::ContainerUpCommand.new(container_client: client, engine_provisioner: provisioner, out: out)
+    Dev::Cli::Builtins::ContainerUpCommand.new(ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: out)
       .call(args: no_args, context: context)
 
     Then
@@ -482,7 +482,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     flag.nil? ? ENV.delete("DEV_PUBLISH_IMAGE") : ENV["DEV_PUBLISH_IMAGE"] = flag
 
     When "bringing the container up"
-    Dev::Cli::Builtins::ContainerUpCommand.new(container_client: client, engine_provisioner: provisioner, out: StringIO.new)
+    Dev::Cli::Builtins::ContainerUpCommand.new(ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: StringIO.new)
       .call(args: no_args, context: context)
 
     Then
@@ -512,7 +512,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "bringing the container up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: provisioner, out: out, host_rule: rule(marker: marker_for(root, image)),
+      ui: RecordingUi.new, container_client: client, engine_provisioner: provisioner, out: out, host_rule: rule(marker: marker_for(root, image)),
     ).call(args: no_args, context: context)
 
     Then "the image is resolved for the registry's sake, then the rule applies"
@@ -536,7 +536,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
 
     When "running the cold bring-up"
     Dev::Cli::Builtins::ContainerUpCommand.new(
-      container_client: client, engine_provisioner: typed_mock(Dev::EngineProvisioner), out: out,
+      ui: RecordingUi.new, container_client: client, engine_provisioner: typed_mock(Dev::EngineProvisioner), out: out,
       host_rule: rule(marker: marker_for(root, image)),
     ).cold_up(project: context.project!, selection: Dev::Deps::Selection::ALL)
 
@@ -554,7 +554,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When "bringing the container down"
-    Dev::Cli::Builtins::ContainerDownCommand.new(container_client: client, out: out)
+    Dev::Cli::Builtins::ContainerDownCommand.new(ui: RecordingUi.new, container_client: client, out: out)
       .call(args: no_args, context: project)
 
     Then
@@ -574,7 +574,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When "resetting"
-    Dev::Cli::Builtins::ContainerResetCommand.new(container_client: client, out: out)
+    Dev::Cli::Builtins::ContainerResetCommand.new(ui: RecordingUi.new, container_client: client, out: out)
       .call(args: no_args, context: project)
 
     Then
@@ -601,7 +601,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When
-    Dev::Cli::Builtins::ContainerStatusCommand.new(container_client: client, out: out)
+    Dev::Cli::Builtins::ContainerStatusCommand.new(ui: RecordingUi.new, container_client: client, out: out)
       .call(args: no_args, context: project(root: root))
 
     Then
@@ -632,7 +632,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When
-    Dev::Cli::Builtins::ContainerStatusCommand.new(container_client: client, out: out).call(args: no_args, context: project(root: root))
+    Dev::Cli::Builtins::ContainerStatusCommand.new(ui: RecordingUi.new, container_client: client, out: out).call(args: no_args, context: project(root: root))
 
     Then
     _ * client.service_status(linux.ref, root, registry: "ghcr.io") >> linux_status
@@ -660,7 +660,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When
-    Dev::Cli::Builtins::ContainerStatusCommand.new(container_client: client, out: out).call(args: no_args, context: context)
+    Dev::Cli::Builtins::ContainerStatusCommand.new(ui: RecordingUi.new, container_client: client, out: out).call(args: no_args, context: context)
 
     Then
     _ * client.service_status(image.ref, context.project!.root, registry: "ghcr.io") >> status
@@ -687,7 +687,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When
-    Dev::Cli::Builtins::ContainerStatusCommand.new(container_client: client, out: out).call(args: no_args, context: context)
+    Dev::Cli::Builtins::ContainerStatusCommand.new(ui: RecordingUi.new, container_client: client, out: out).call(args: no_args, context: context)
 
     Then
     _ * client.service_status(image.ref, context.project!.root, registry: "ghcr.io") >> status
@@ -715,7 +715,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     out = StringIO.new
 
     When
-    Dev::Cli::Builtins::ContainerStatusCommand.new(container_client: client, out: out).call(args: no_args, context: context)
+    Dev::Cli::Builtins::ContainerStatusCommand.new(ui: RecordingUi.new, container_client: client, out: out).call(args: no_args, context: context)
 
     Then
     _ * client.service_status(image.ref, context.project!.root, registry: "ghcr.io") >> status
@@ -731,7 +731,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   private
 
   def client
-    Dev::BuildContainer.new(engine: FakeContainerEngine.new)
+    Dev::BuildContainer.new(ui: RecordingUi.new, engine: FakeContainerEngine.new)
   end
 
   # A project context over +root+ (a checkout, or a path nothing reads).

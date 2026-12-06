@@ -74,10 +74,12 @@ module Dev
         # @param deps_installer [Dev::ContainerDepsInstaller, nil] runs the
         #   container-side dependency install; built over the project's
         #   containers (ProjectContainer over the client) when not injected
-        # @param out [IO, StringIO]
+        # @param out [IO, StringIO] where the verb's own lines go
+        # @param ui [Dev::Ui] where a client resolved here tells the image's resolution
         # @param host_rule [Dev::Cli::HostRule] whether an image's work runs here
         sig do
           params(
+            ui: Dev::Ui,
             container_client: T.nilable(Dev::BuildContainer),
             engine_provisioner: Dev::EngineProvisioner,
             user_aligner: T.nilable(Dev::ContainerUserAligner),
@@ -87,10 +89,10 @@ module Dev
             host_rule: Dev::Cli::HostRule,
           ).void
         end
-        def initialize(container_client: nil, engine_provisioner: Dev::EngineProvisioner.new,
+        def initialize(ui:, container_client: nil, engine_provisioner: Dev::EngineProvisioner.new,
                        user_aligner: nil, dev_provisioner: nil, deps_installer: nil, out: $stdout,
                        host_rule: Dev::Cli::HostRule.new)
-          super(container_client:, out:)
+          super(ui:, container_client:, out:)
           @engine_provisioner = engine_provisioner
           @user_aligner = user_aligner
           @dev_provisioner = dev_provisioner
@@ -315,7 +317,7 @@ module Dev
         # @return [Dev::ProjectContainer]
         sig { params(project: ProjectContext).returns(Dev::ProjectContainer) }
         def containers(project)
-          @containers ||= Dev::ProjectContainer.new(project_root: project.root, client:, engine_hint: project.engine)
+          @containers ||= Dev::ProjectContainer.new(project_root: project.root, client:, engine_hint: project.engine, ui: @ui)
         end
       end
     end

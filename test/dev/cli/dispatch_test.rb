@@ -389,8 +389,8 @@ class Dev::Cli::DispatchTest < Minitest::Test
   # given host OS, the floor passing.
   def local_container(engine, root:, image:, token:, host_os: "darwin", out: StringIO.new)
     containers = Dev::ProjectContainer.new(
-      project_root: root,
-      client: Dev::BuildContainer.new(engine:, host_os:),
+      ui: RecordingUi.new, project_root: root,
+      client: Dev::BuildContainer.new(ui: RecordingUi.new, engine:, host_os:),
       github_token: Dev::ContainerGithubToken.new(source: -> { token }),
     )
     Dev::Cli::Transport::LocalContainer.new(image:, containers:, out:)

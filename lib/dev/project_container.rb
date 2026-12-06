@@ -53,18 +53,21 @@ module Dev
     # @param engine_hint [EngineResources::Hint, nil] the project's engine floor
     # @param resources_check [EngineResourcesCheck] the engine-vs-hint gate
     # @param github_token [ContainerGithubToken] the host's gh token, as GH_TOKEN inside
+    # @param ui [Ui] where a client resolved here tells the image's resolution
     sig do
       params(
         project_root: Pathname,
+        ui: Ui,
         client: T.nilable(BuildContainer),
         engine_hint: T.nilable(EngineResources::Hint),
         resources_check: EngineResourcesCheck,
         github_token: ContainerGithubToken,
       ).void
     end
-    def initialize(project_root:, client: nil, engine_hint: nil, resources_check: EngineResourcesCheck.new,
+    def initialize(project_root:, ui:, client: nil, engine_hint: nil, resources_check: EngineResourcesCheck.new,
                    github_token: ContainerGithubToken.new)
       @project_root = project_root
+      @ui = ui
       @client = client
       @engine_hint = engine_hint
       @resources_check = resources_check
@@ -159,7 +162,7 @@ module Dev
     # @return [BuildContainer]
     sig { returns(BuildContainer) }
     def client
-      @client ||= BuildContainer.new(engine: ContainerEngine.resolve)
+      @client ||= BuildContainer.new(engine: ContainerEngine.resolve, ui: @ui)
     end
 
     # The checkout the workspace mounts: the one shape this container runs

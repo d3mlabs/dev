@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/build_container"
 require "dev/container_github_token"
 require "dev/deps/dependency"
@@ -165,8 +166,8 @@ class Dev::Cli::TransportTest < Minitest::Test
 
   def local_container(engine: FakeContainerEngine.new)
     containers = Dev::ProjectContainer.new(
-      project_root: Pathname("/src/checkout"),
-      client: Dev::BuildContainer.new(engine:),
+      ui: RecordingUi.new, project_root: Pathname("/src/checkout"),
+      client: Dev::BuildContainer.new(ui: RecordingUi.new, engine:),
       github_token: Dev::ContainerGithubToken.new(source: -> { nil }),
     )
     Dev::Cli::Transport::LocalContainer.new(image:, containers:, out: StringIO.new)
