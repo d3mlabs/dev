@@ -34,7 +34,11 @@ def deprecations = @source.mentions?(ScriptEnv::STAGE_ALIAS) ? [ScriptEnv.stage_
 
 The warning comes through the port owning the contract (`Builder#deprecations`,
 `RunnerRoleAliases.warning`), never a class branch in the verb; a script's
-read is detected statically (`Lifecycle::ScriptSource`).
+read is detected statically (`Lifecycle::ScriptSource`). A declarative input
+the user writes (dependencies.rb) is its own port: the parse records the
+lines (`Deps::Config#deprecations`) and the one loader on the command path
+prints them (`Cli::DependencyService`), so every verb that loads it warns
+and none re-detects the keyword.
 
-learned-from: dev#678 (`DEV_INSTALL` → `DEV_STAGE`), after dev#657's and dev#692's aliases — three renames of a read contract in one week; the drop rule from dev#793 (`app` → `project`, dev#778 steps 1–3), where the plan and the tech-design template both assumed a load-time refusal that a legitimate `group :app` ruled out; ADR-0009 is the store half.
-date: 2026-12-05
+learned-from: dev#678 (`DEV_INSTALL` → `DEV_STAGE`), after dev#657's and dev#692's aliases — three renames of a read contract in one week; the drop rule from dev#793 (`app` → `project`, dev#778 steps 1–3), where the plan and the tech-design template both assumed a load-time refusal that a legitimate `group :app` ruled out; ADR-0009 is the store half; dev#840 (group `platform:`, ficsit `target:` → `targets:`) for the manifest form.
+date: 2026-12-06
