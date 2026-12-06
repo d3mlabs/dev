@@ -499,13 +499,30 @@ class Dev::HostServiceTest < Minitest::Test
   end
 
   test "the real brew executor's run maps exit status to a boolean" do
-    Given "the production executor"
+    Given "the production executor, the provisioning guard lifted — run is an install seam"
+    previous = allow_provisioning
     executor = Dev::HostService::BrewExecutor.new
 
     Expect "success and failure map to booleans, and a missing binary is false"
     executor.run(RbConfig.ruby, "-e", "exit 0") == true
     executor.run(RbConfig.ruby, "-e", "exit 1") == false
     executor.run("definitely-not-a-command-#{Process.pid}") == false
+
+    Cleanup
+    restore_provisioning_guard(previous)
+  end
+
+  test "the real brew executor's run is a provisioning seam: armed, the guard refuses it naming the command (dev#827)" do
+    Given "the production executor under the armed guard (test_helper arms it for every test)"
+    executor = Dev::HostService::BrewExecutor.new
+
+    When "a brew mutation is asked for"
+    executor.run("brew", "bundle", "install", "--file=/etc/dev/Brewfile")
+
+    Then "the kill-switch fires before anything runs, naming the command and the seam to inject"
+    e = raises Dev::ProvisioningGuard::ForbiddenError
+    e.message.include?("refusing to run brew bundle install --file=/etc/dev/Brewfile")
+    e.message.include?("HostService.new(brew_executor: …)")
   end
 
   test "the real brew executor's quiet? answers success without streaming output" do

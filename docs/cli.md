@@ -41,9 +41,13 @@ prints the same view for any node. Listings mark commands with children by
 a trailing `…`.
 
 A project may declare a command on a builtin's name. `run:` on a builtin
-(`up:` is the usual case) runs after the builtin's own body. Subcommands
-merge child by child: new children are added, same-named children replace
-the builtin's.
+(`up:` is the usual case) runs after the builtin's own body. Both receive
+the same words: the builtin reads its own flags out of them (`dev up
+--target X` narrows the install with or without an `up:`), and the script
+receives every word as typed — a flag the builtin does not declare,
+`--help` included, is the script's, not a usage error. Subcommands merge
+child by child: new children are added, same-named children replace the
+builtin's.
 
 ## Command vocabulary
 

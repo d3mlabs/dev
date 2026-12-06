@@ -102,9 +102,10 @@ module Dev
       end
 
       # The node's args, parsed against its vocabulary: verbatim for an
-      # opaque node (the words are the positionals too); otherwise each flag
-      # read by its declared arity and the terminator consumed, so a builtin
-      # sees `--help` after `--` as the positional it is.
+      # opaque node (the words are the positionals too, and the flags the
+      # node itself declares are read out of them — parse_opaque); otherwise
+      # each flag read by its declared arity and the terminator consumed, so
+      # a builtin sees `--help` after `--` as the positional it is.
       #
       # @param command [Command] the resolved node
       # @param path [Array<String>] the path that reached it
@@ -115,7 +116,7 @@ module Dev
       # @raise [UnexpectedFlagValueError] for a switch given an inline value
       sig { params(command: Command, path: T::Array[String], args: T::Array[String]).returns(ParsedArgs) }
       def parse(command, path:, args:)
-        return ParsedArgs.new(words: args, positionals: args) if command.opaque_args?
+        return parse_opaque(command, path:, args:) if command.opaque_args?
 
         declared = command.flags.to_h { |flag| [flag.name, flag] }
         positionals = T.let([], T::Array[String])
@@ -144,22 +145,81 @@ module Dev
           flag = declared[name]
           raise UnknownFlagError.new(flag: token, path:, command:) if flag.nil?
 
-          if flag.takes_value?
-            value = inline_value || tokens.shift
-            raise MissingFlagValueError.new(flag: name, path:, command:) if value.nil?
-
-            (values[name] ||= []) << value
-          else
-            raise UnexpectedFlagValueError.new(flag: name, path:, command:) unless inline_value.nil?
-
-            switches << name
-          end
+          read_flag(flag, inline_value, tokens, switches:, values:, path:, command:)
         end
 
         ParsedArgs.new(words: args, positionals:, switches:, values:, trailing:)
       end
 
       private
+
+      # An opaque node's argv is someone else's — a project `run:`'s, the
+      # argv `complete` describes — so the words are forwarded verbatim as
+      # the positionals too, and nothing in them is a usage error: a flag
+      # the node does not declare, `--help`, the terminator are the
+      # process's to read. What the node does declare is read out of the
+      # words before the terminator by its arity: an overridden builtin
+      # (OverriddenCommand#flags is its builtin's) has a stage of its own
+      # that reads `--target`, `--except`, `--no-cache` the way the plain
+      # builtin would, while the project tail still receives every word.
+      #
+      # @param command [Command] the opaque node
+      # @param path [Array<String>] the path that reached it
+      # @param args [Array<String>] the tokens left over for it
+      # @return [ParsedArgs]
+      # @raise [MissingFlagValueError] for a declared value flag with nothing after it
+      # @raise [UnexpectedFlagValueError] for a declared switch given an inline value
+      sig { params(command: Command, path: T::Array[String], args: T::Array[String]).returns(ParsedArgs) }
+      def parse_opaque(command, path:, args:)
+        declared = command.flags.to_h { |flag| [flag.name, flag] }
+        switches = T.let([], T::Array[String])
+        values = T.let({}, T::Hash[String, T::Array[String]])
+        tokens = options(args).dup
+        while (token = tokens.shift)
+          next unless flag?(token)
+
+          name, inline_value = token.split("=", 2)
+          flag = declared[T.must(name)]
+          next if flag.nil?
+
+          read_flag(flag, inline_value, tokens, switches:, values:, path:, command:)
+        end
+
+        ParsedArgs.new(words: args, positionals: args, switches:, values:)
+      end
+
+      # One declared flag read by its arity: a value flag takes its inline
+      # value or the next token, a switch takes none.
+      #
+      # @param flag [Flag] the declaration
+      # @param inline_value [String, nil] what followed `=` in the token
+      # @param tokens [Array<String>] the tokens after it; a value flag shifts one
+      # @param switches [Array<String>] the switches seen so far, appended to
+      # @param values [Hash{String => Array<String>}] the values seen so far, appended to
+      # @param path [Array<String>] for the error
+      # @param command [Command] for the error
+      # @return [void]
+      # @raise [MissingFlagValueError] for a value flag with nothing after it
+      # @raise [UnexpectedFlagValueError] for a switch given an inline value
+      sig do
+        params(
+          flag: Flag, inline_value: T.nilable(String), tokens: T::Array[String],
+          switches: T::Array[String], values: T::Hash[String, T::Array[String]],
+          path: T::Array[String], command: Command,
+        ).void
+      end
+      def read_flag(flag, inline_value, tokens, switches:, values:, path:, command:)
+        if flag.takes_value?
+          value = inline_value || tokens.shift
+          raise MissingFlagValueError.new(flag: flag.name, path:, command:) if value.nil?
+
+          (values[flag.name] ||= []) << value
+        else
+          raise UnexpectedFlagValueError.new(flag: flag.name, path:, command:) unless inline_value.nil?
+
+          switches << flag.name
+        end
+      end
 
       # The tokens option parsing applies to: everything before the first
       # terminator (all of them when there is none).

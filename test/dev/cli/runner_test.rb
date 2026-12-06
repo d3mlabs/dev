@@ -1532,6 +1532,58 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "dev up in a project converges the host through the Runner's host service, so a test hands it a fake and the machine is untouched (dev#827)" do
+    Given "a project with an empty lock and a Runner over a recording host service"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    ENV["DEV_DATA_ROOT"] = (root / "data").to_s
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([]))
+    host_service = typed_mock(Dev::HostService)
+    runner = build_runner(root: root, host_service: host_service)
+
+    When "running up"
+    runner.run(["up"])
+
+    Then "the host half ran on the fake — the tooling converge, the RC hook, the skills — and the project's hygiene hooks after the install"
+    1 * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
+    1 * host_service.install_rc_hook
+    1 * host_service.sync_skills(project_root: nil)
+    1 * host_service.sync_skills(project_root: root)
+    1 * host_service.sync_learnings(project_root: root)
+  end
+
+  test "dev up --except project over a project up: override still narrows the install: the builtin stage reads its flags from the forwarded words (dev#826)" do
+    Given "a lock with the ruby in project and shellcheck in shell, a project up: on the slot, and a Ui watching the install's frames"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    ENV["DEV_DATA_ROOT"] = (root / "data").to_s
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(name: "shellcheck", integration: :brew, group: :shell, version: "0.10.0", hash: nil, metadata: {}),
+    ]))
+    ui = typed_mock(Dev::Ui)
+    host_service = typed_mock(Dev::HostService)
+    runner = build_runner(root: root, ui: ui, host_service: host_service, commands: { "up" => { "run" => "true", "desc" => "Setup" } })
+    # The project tail runs for real, and CommandRunner#run chdirs the
+    # process into the project root, which teardown deletes: restore it.
+    original_cwd = Dir.pwd
+
+    When "running up --except project"
+    runner.run(["up", "--except", "project"])
+
+    Then "the install framed the shell group's pin alone (the frame is not entered: the mock yields nothing), then the project tail ran with the words"
+    1 * ui.frame("brew: 1 pin")
+    0 * ui.frame("ruby+brew: 2 pins")
+    1 * ui.print_header("true --except project")
+    _ * host_service.converge_tooling >> Dev::HostService::TOOLING_CONVERGED
+    _ * host_service.install_rc_hook
+    _ * host_service.sync_skills
+    _ * host_service.sync_learnings
+
+    Cleanup
+    Dir.chdir(original_cwd)
+  end
+
   test "a dev.yml with the removed ruby: key maps to a clean error inside run" do
     Given "a Runner over a dev.yml that still carries ruby:"
     tmp = Tempfile.new(["dev", ".yml"])
@@ -1696,8 +1748,11 @@ class RunnerTest < Minitest::Test
   # A Runner over a dev.yml written into the project root — a temp dir of
   # the helper's own unless the test passes one — since the root is the
   # dev.yml's directory.
+  # The host service defaults to a strict mock: a path that reaches the
+  # host half (`up`'s converge, the RC hook, the skills) fails the test
+  # naming the call, rather than converging this machine.
   def build_runner(name: "testproject", commands: {}, targets: nil, runner: nil, runner_roles: nil, command_service: nil,
-    ui: fake_ui, out: StringIO.new, root: nil, gh: FakeGh.new)
+    ui: fake_ui, out: StringIO.new, root: nil, gh: FakeGh.new, host_service: typed_mock(Dev::HostService))
     root ||= (@tmp_roots ||= []).push(Pathname.new(Dir.mktmpdir("runner-test-"))).fetch(-1)
 
     yaml = { "name" => name, "commands" => commands }
@@ -1708,7 +1763,7 @@ class RunnerTest < Minitest::Test
 
     # The deployment ledger and the release archive are the forge: scripted, never reached.
     Dev::Cli::Runner.new(
-      dev_yaml_path: root / "dev.yml", ui: ui, out: out, command_service: command_service, host_os: HOST_OS,
+      dev_yaml_path: root / "dev.yml", ui: ui, out: out, command_service: command_service, host_os: HOST_OS, host_service: host_service,
       deployments_factory: ->(_root) { Dev::Lifecycle::GithubDeployments.new(gh:) },
       releases_factory: ->(_root) { Dev::Lifecycle::GithubReleases.new(gh:) },
     )

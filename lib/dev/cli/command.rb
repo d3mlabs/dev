@@ -532,10 +532,20 @@ module Dev
 
       # The argv belongs to the override: the project's run string receives
       # the same args as the builtin stage, and the script owns its flags —
-      # so the slot is opaque, like any project command.
+      # so the slot is opaque, like any project command. The builtin stage
+      # still reads its own (`flags`, below) out of the forwarded words.
       sig(:final) { override.returns(T::Boolean) }
       def opaque_args?
         true
+      end
+
+      # The builtin's vocabulary, read out of the forwarded words for its
+      # stage (FlagVocabulary#parse on an opaque node): a project `up:`
+      # leaves `dev up --target X` narrowing the install as it would
+      # without the override.
+      sig(:final) { override.returns(T::Array[Cli::Flag]) }
+      def flags
+        @builtin.flags
       end
 
       # So do the argument completions: the builtin knows its arguments, the
