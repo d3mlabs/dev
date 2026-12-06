@@ -90,7 +90,8 @@ module Dev
       LISP
     end
 
-    # Ensure Homebrew lua and luarocks are installed.
+    # Ensure Homebrew lua and luarocks are installed. An install runs brew
+    # with its stdio inherited: brew's own output is the narration.
     #
     # @param lua_version [String] e.g. "5.1"
     # @raise [BrewInstallError] if brew install fails
@@ -99,14 +100,12 @@ module Dev
       formula = "lua@#{lua_version}"
       unless Kernel.system("brew", "list", formula, out: File::NULL, err: File::NULL)
         ProvisioningGuard.check!("brew install #{formula}", stub_hint: STUB_HINT)
-        $stderr.puts "dev: Installing #{formula} via Homebrew..."
         unless Kernel.system("brew", "install", formula)
           raise BrewInstallError, "brew install #{formula} failed"
         end
       end
       unless Kernel.system("brew", "list", "luarocks", out: File::NULL, err: File::NULL)
         ProvisioningGuard.check!("brew install luarocks", stub_hint: STUB_HINT)
-        $stderr.puts "dev: Installing luarocks via Homebrew..."
         unless Kernel.system("brew", "install", "luarocks")
           raise BrewInstallError, "brew install luarocks failed"
         end

@@ -58,7 +58,8 @@ module Dev
     end
 
     # Full provisioning: write .shadowenv.d/530_unreal.lisp, trust shadowenv.
-    # Idempotent. Returns true on success, false if UE root is nil.
+    # Idempotent. Returns true on success, false if UE root is nil — the
+    # caller's to report; nothing is written to the terminal here.
     #
     # @param project_root [String, Pathname] project root directory
     # @param ue_root      [String, nil]      explicit UE engine root (falls back to detect)
@@ -72,10 +73,7 @@ module Dev
     end
     def setup!(project_root:, ue_root: nil, ue_project: nil)
       root = ue_root || detect_ue_root
-      unless root
-        $stderr.puts "dev: Unreal Engine not found. Set UE_ROOT or install to a known location."
-        return false
-      end
+      return false unless root
 
       shadowenv = ProjectShadowenv.new(project_root)
       shadowenv_d = shadowenv.dir

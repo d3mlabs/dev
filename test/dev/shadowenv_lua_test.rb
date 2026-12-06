@@ -173,12 +173,16 @@ class ShadowenvLuaTest < Minitest::Test
     ENV["PATH"] = "#{tmpdir}:/usr/bin:/bin"
 
     When "ensuring the Homebrew lua toolchain"
-    error = assert_raises(Dev::ShadowenvLua::BrewInstallError) do
-      Dev::ShadowenvLua.ensure_homebrew_lua!("5.1")
+    error = nil
+    out, err = capture_subprocess_io do
+      error = assert_raises(Dev::ShadowenvLua::BrewInstallError) do
+        Dev::ShadowenvLua.ensure_homebrew_lua!("5.1")
+      end
     end
 
-    Then "the error names the failing luarocks install"
+    Then "the error names the failing luarocks install; brew's own output is the install's narration, dev adds none (dev#828)"
     error.message.include?("luarocks")
+    out.empty? && err.empty?
 
     Cleanup
     restore_provisioning_guard(guard)
