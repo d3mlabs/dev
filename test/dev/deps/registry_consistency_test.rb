@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/registry"
 require "dev/deps/dsl"
 require "dev/deps/local_store"
@@ -127,7 +128,7 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
       project_root: Pathname(dir),
       project_name: "proj",
       store: Dev::Deps::LocalStore.new(data_root: dir),
-      ui: Dev::NoUi.new,
+      ui: RecordingUi.new,
     )
 
     Then ":url deps install through :cmake's instance, so deps.cmake stays whole"
@@ -146,7 +147,7 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
 
     When "building the host's integrations"
     integrations = Dev::Deps::Registry.host_integrations(
-      project_root: Pathname(dir), project_name: "proj", store: Dev::Deps::LocalStore.new(data_root: dir), ui: Dev::NoUi.new, pin_taps: pin_taps,
+      project_root: Pathname(dir), project_name: "proj", store: Dev::Deps::LocalStore.new(data_root: dir), ui: RecordingUi.new, pin_taps: pin_taps,
     )
 
     Then

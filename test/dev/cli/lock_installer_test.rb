@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/execution_context"
 require "dev/cli/lock_installer"
 require "dev/deps"
@@ -34,7 +35,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     lock_installer = build_lock_installer(installer:, trust:)
 
     When
-    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: Dev::NoUi.new)
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: RecordingUi.new)
 
     Then "the sequence held"
     true
@@ -53,7 +54,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     selection = Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew])
 
     When
-    lock_installer.install(project: project(root), selection:, ui: Dev::NoUi.new)
+    lock_installer.install(project: project(root), selection:, ui: RecordingUi.new)
 
     Then
     _ * trust.ensure! >> true
@@ -77,7 +78,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
       },
       shadowenv_trust: trust,
     )
-    ui = Dev::NoUi.new
+    ui = RecordingUi.new
 
     When
     lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui:)
@@ -114,7 +115,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     )
 
     When
-    lock_installer.install(project: project(root), selection: Dev::Deps::Selection.new(pinned_taps: true), ui: Dev::NoUi.new)
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection.new(pinned_taps: true), ui: RecordingUi.new)
 
     Then
     _ * trust.ensure! >> true

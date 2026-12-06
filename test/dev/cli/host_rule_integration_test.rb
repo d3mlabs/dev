@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev"
 require "dev/build_container"
 require "dev/container_github_token"
@@ -202,7 +203,7 @@ class HostRuleIntegrationTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => ["winbind"],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: @root).read.pins.first)
   end
 

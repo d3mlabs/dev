@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/project_publishers"
 require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
@@ -34,7 +35,7 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
     Given "a checkout with that lock"
     root = Pathname(Dir.mktmpdir("project-publishers-"))
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins.map { |name, integration, tap| pin(name, integration, tap:) }))
-    publishers = Dev::Cli::ProjectPublishers.new(root:, ui: Dev::NoUi.new, declared:, entries: ENTRIES)
+    publishers = Dev::Cli::ProjectPublishers.new(root:, ui: RecordingUi.new, declared:, entries: ENTRIES)
 
     When
     contributed = publishers.contributed
@@ -68,7 +69,7 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
     root = Pathname(Dir.mktmpdir("project-publishers-"))
 
     Expect
-    Dev::Cli::ProjectPublishers.new(root:, ui: Dev::NoUi.new, declared: ["gh"], entries: ENTRIES).reach == { "brew" => %i[brew ruby], "steam" => %i[steam] }
+    Dev::Cli::ProjectPublishers.new(root:, ui: RecordingUi.new, declared: ["gh"], entries: ENTRIES).reach == { "brew" => %i[brew ruby], "steam" => %i[steam] }
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -80,7 +81,7 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
     (root / "build-deps.lock").write("")
 
     When
-    Dev::Cli::ProjectPublishers.new(root:, ui: Dev::NoUi.new, declared: [], entries: ENTRIES).contributed
+    Dev::Cli::ProjectPublishers.new(root:, ui: RecordingUi.new, declared: [], entries: ENTRIES).contributed
 
     Then
     raises Dev::Deps::LockfileStore::RetiredBuildLockError

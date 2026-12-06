@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/dependency"
 require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
@@ -203,7 +204,7 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
 
   def checkout(pins:)
     root = Pathname(Dir.mktmpdir("project-images"))
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/local_store"
 require "dev/deps/pip_integration"
 require "dev/shadowenv_python"
@@ -44,7 +45,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
   test "install_all is a no-op when there are no pip deps" do
     Given "an integration with an empty dep list"
     tmpdir = Dir.mktmpdir("pip-integration-")
-    integration = Dev::Deps::PipIntegration.new(repository: nil, store: nil, project_root: tmpdir)
+    integration = Dev::Deps::PipIntegration.new(ui: RecordingUi.new, repository: nil, store: nil, project_root: tmpdir)
 
     When "installing an empty dep list"
     integration.install_all([])
@@ -59,7 +60,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
   test "install_all raises when pip deps exist but the project has no venv — no python pin was installed" do
     Given "an integration with deps over a project without a .venv"
     tmpdir = Dir.mktmpdir("pip-integration-")
-    integration = Dev::Deps::PipIntegration.new(repository: nil, store: nil, project_root: tmpdir)
+    integration = Dev::Deps::PipIntegration.new(ui: RecordingUi.new, repository: nil, store: nil, project_root: tmpdir)
 
     When "installing"
     integration.install_all([dep("totalsegmentator", "2.0.5")])
@@ -78,7 +79,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
     tmpdir = Dir.mktmpdir("pip-integration-")
     python = lay_stored_venv(tmpdir)
     integration = Dev::Deps::PipIntegration.new(
-      repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir,
+      ui: RecordingUi.new, repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir,
     )
 
     When "installing"
@@ -99,7 +100,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
     tmpdir = Dir.mktmpdir("pip-integration-")
     python = lay_venv(tmpdir)
     integration = Dev::Deps::PipIntegration.new(
-      repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir,
+      ui: RecordingUi.new, repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir,
     )
 
     When "installing"
@@ -118,7 +119,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
     lay_stored_venv(tmpdir)
     container_python = lay_venv(tmpdir, venv_dir: Dev::ShadowenvPython::CONTAINER_VENV_DIR)
     integration = Dev::Deps::PipIntegration.new(
-      repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir, inside_container: true,
+      ui: RecordingUi.new, repository: nil, store: Dev::Deps::LocalStore.new(data_root: tmpdir), project_root: tmpdir, inside_container: true,
     )
 
     When "installing"
@@ -135,7 +136,7 @@ class Dev::Deps::PipIntegrationTest < Minitest::Test
     Given "a project whose host side built its venv, and an integration running inside the container"
     tmpdir = Dir.mktmpdir("pip-integration-")
     lay_venv(tmpdir)
-    integration = Dev::Deps::PipIntegration.new(repository: nil, store: nil, project_root: tmpdir, inside_container: true)
+    integration = Dev::Deps::PipIntegration.new(ui: RecordingUi.new, repository: nil, store: nil, project_root: tmpdir, inside_container: true)
 
     When "installing"
     integration.install_all([dep("totalsegmentator", "2.0.5")])

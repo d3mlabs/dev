@@ -72,6 +72,7 @@ class Dev::Deps::XcodeIntegrationTest < Minitest::Test
 
   def build_integration(dir, **overrides)
     FakeXcodeIntegration.new(
+      ui: RecordingUi.new,
       repository: Dev::Deps::XcodeRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),
       project_root: File.join(dir, "project"),

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/luarocks_integration"
 require "dev/deps/luarocks_repository"
 require "dev/deps/local_store"
@@ -15,7 +16,7 @@ class Dev::Deps::LuaRocksIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-luarocks-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     repository = Dev::Deps::LuaRocksRepository.new
-    integration = Dev::Deps::LuaRocksIntegration.new(repository: repository, store: store,
+    integration = Dev::Deps::LuaRocksIntegration.new(ui: RecordingUi.new, repository: repository, store: store,
       project_root: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "luaunit", integration: :luarocks, group: :test,
@@ -38,7 +39,7 @@ class Dev::Deps::LuaRocksIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-luarocks-int-test-")
     store = Dev::Deps::LocalStore.new(data_root: dir)
     repository = Dev::Deps::LuaRocksRepository.new
-    integration = Dev::Deps::LuaRocksIntegration.new(repository: repository, store: store,
+    integration = Dev::Deps::LuaRocksIntegration.new(ui: RecordingUi.new, repository: repository, store: store,
       project_root: Pathname(dir))
     deps = [
       Dev::Deps::Dependency.new(name: "badrock", integration: :luarocks, group: :runtime,

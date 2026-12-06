@@ -695,6 +695,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
 
   def build_source_integration(tarball, project_root, data_root)
     FixtureSourceGhIntegration.new(
+      ui: RecordingUi.new,
       source_tarball: tarball,
       repository: Dev::Deps::GhRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: data_root),
@@ -783,7 +784,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     sha = "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
     dep = source_dep(build: "none", tag: sha).with(metadata: { "repo" => "nlohmann/json", "build" => "none" })
     integration = Dev::Deps::GhIntegration.new(
-      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
     )
     archive_path = Pathname(File.join(dir, "source.tar.gz"))
 
@@ -803,7 +804,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     sha = "0000000000000000000000000000000000000000"
     dep = source_dep(build: "none", tag: sha).with(metadata: { "repo" => "nlohmann/json", "build" => "none" })
     integration = Dev::Deps::GhIntegration.new(
-      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 
     When "fetching"
@@ -930,7 +931,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-gh-tool-test-")
     tarball = build_source_tarball(dir, files: tool_files)
     keg = lay_keg(dir)
-    brew = RecordingBrew.new(keg:, repository: nil, store: nil)
+    brew = RecordingBrew.new(ui: RecordingUi.new, keg:, repository: nil, store: nil)
     ui = RecordingUi.new
     integration = build_tool_integration(tarball, dir, brew:, ui:)
 
@@ -976,7 +977,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-gh-tool-test-")
     tarball = build_source_tarball(dir, files: tool_files(vendored: true))
     keg = lay_keg(dir)
-    brew = RecordingBrew.new(keg:, repository: nil, store: nil)
+    brew = RecordingBrew.new(ui: RecordingUi.new, keg:, repository: nil, store: nil)
     ui = RecordingUi.new
     integration = build_tool_integration(tarball, dir, brew:, ui:)
 
@@ -1000,7 +1001,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-gh-tool-test-")
     tarball = build_source_tarball(dir, files: tool_files(gemfile: false))
     keg = lay_keg(dir)
-    integration = build_tool_integration(tarball, dir, brew: RecordingBrew.new(keg:, repository: nil, store: nil))
+    integration = build_tool_integration(tarball, dir, brew: RecordingBrew.new(ui: RecordingUi.new, keg:, repository: nil, store: nil))
 
     When
     integration.install_all([tool_dep])
@@ -1019,7 +1020,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("dev-gh-tool-test-")
     tarball = build_source_tarball(dir, files: tool_files(lock: "brew:\n  zstd:\n    group: project\n    version: 1.5.6\n"))
-    brew = RecordingBrew.new(keg: lay_keg(dir), repository: nil, store: nil)
+    brew = RecordingBrew.new(ui: RecordingUi.new, keg: lay_keg(dir), repository: nil, store: nil)
     integration = build_tool_integration(tarball, dir, brew:)
 
     When
@@ -1041,7 +1042,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     tarball = build_source_tarball(dir, files: tool_files)
     keg = lay_keg(dir)
     (keg / "bin/bundle").write("#!/bin/sh\necho 'Could not find gem' >&2\nexit 5\n")
-    integration = build_tool_integration(tarball, dir, brew: RecordingBrew.new(keg:, repository: nil, store: nil))
+    integration = build_tool_integration(tarball, dir, brew: RecordingBrew.new(ui: RecordingUi.new, keg:, repository: nil, store: nil))
 
     When
     error = assert_raises(Dev::Deps::Integration::PartialInstallError) { integration.install_all([tool_dep]) }
@@ -1069,8 +1070,9 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.mv(archive, part)
     keg = lay_keg(dir)
     integration = FixtureGhIntegration.new(
+      ui: RecordingUi.new,
       fixture_files: [part], repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
-      brew: RecordingBrew.new(keg:, repository: nil, store: nil),
+      brew: RecordingBrew.new(ui: RecordingUi.new, keg:, repository: nil, store: nil),
     )
     dep = build_dependency([part], tag: "v1.0.0").with(name: "ai-flow", metadata: {
       "repo" => "d3mlabs/ai-flow", "asset_pattern" => "*.tar.zst.*",
@@ -1091,7 +1093,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("dev-gh-tool-test-")
     tarball = build_source_tarball(dir, files: { "include/lib.h" => "#pragma once" })
-    brew = RecordingBrew.new(keg: lay_keg(dir), repository: nil, store: nil)
+    brew = RecordingBrew.new(ui: RecordingUi.new, keg: lay_keg(dir), repository: nil, store: nil)
     integration = build_tool_integration(tarball, dir, brew:)
 
     When
@@ -1134,7 +1136,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.mkdir_p(project)
     version_dir = publish_tree(dir, repo: "d3mlabs/unreal-engine-build-base", tag: "toolchain-2", with_bin: true)
     integration = Dev::Deps::GhIntegration.new(
-      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
+      ui: RecordingUi.new, repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
     )
     dep = Dev::Deps::Dependency.new(name: "MsvcWineToolchain", integration: :gh, group: :build,
       version: "toolchain-2", hash: nil,
@@ -1159,7 +1161,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.mkdir_p(project)
     publish_tree(dir, repo: "satisfactorymodding/UnrealEngine", tag: "5.6.1-css-83", with_bin: false)
     integration = Dev::Deps::GhIntegration.new(
-      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
+      ui: RecordingUi.new, repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
     )
     dep = Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build,
       version: "5.6.1-css-83", hash: nil,
@@ -1181,7 +1183,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-gh-int-test-")
     publish_tree(dir, repo: "d3mlabs/unreal-engine-build-base", tag: "toolchain-2", with_bin: true)
     integration = Dev::Deps::GhIntegration.new(
-      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
+      ui: RecordingUi.new, repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir),
     )
     dep = Dev::Deps::Dependency.new(name: "MsvcWineToolchain", integration: :gh, group: :build,
       version: "toolchain-2", hash: nil,
@@ -1205,6 +1207,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.mkdir_p(project)
     version_dir = publish_tree(dir, repo: "d3mlabs/unreal-engine-build-base", tag: "toolchain-2", with_bin: true)
     integration = ExplodingGhIntegration.new(
+      ui: RecordingUi.new,
       fail_names: ["UnrealEngine"],
       repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
     )
@@ -1233,6 +1236,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     Given "two gh dependencies, the first of which fails to install"
     dir = Dir.mktmpdir("dev-gh-int-test-")
     integration = ExplodingGhIntegration.new(
+      ui: RecordingUi.new,
       fail_names: ["UnrealEngine"],
       repository: Dev::Deps::GhRepository.new,
       store: Dev::Deps::LocalStore.new(data_root: dir),

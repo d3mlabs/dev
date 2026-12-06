@@ -10,16 +10,23 @@ require "stringio"
 
 transform!(RSpock::AST::Transformation)
 class Dev::NoUiTest < Minitest::Test
+  # These three exercise the terminal default itself (no sink: stdout as it
+  # stands at each write), so they lift the bare-Ui guard for their duration.
   test "#print_header writes command name to stdout" do
-    Given "a NoUi instance"
+    Given "a NoUi instance over the terminal default"
+    guard = allow_bare_ui
     ui = Dev::NoUi.new
 
     Expect "print_header writes the command name to stdout"
     assert_output("./bin/setup.rb\n") { ui.print_header("./bin/setup.rb") }
+
+    Cleanup
+    restore_bare_ui_guard(guard)
   end
 
   test "#print_remote_crossing writes the crossing line plain to stdout" do
     Given
+    guard = allow_bare_ui
     ui = Dev::NoUi.new
 
     Expect
@@ -27,14 +34,21 @@ class Dev::NoUiTest < Minitest::Test
     assert_output("→ on ue-engine-hosted, snapshot 0123456789ab\n") do
       ui.print_remote_crossing(destination: "on ue-engine-hosted", workspace: "snapshot 0123456789ab")
     end
+
+    Cleanup
+    restore_bare_ui_guard(guard)
   end
 
   test "#ask_secret never asks: nil, nothing written" do
     Given
+    guard = allow_bare_ui
     ui = Dev::NoUi.new
 
     Expect
     assert_output("") { assert_nil(ui.ask_secret("Token")) }
+
+    Cleanup
+    restore_bare_ui_guard(guard)
   end
 
   test "#frame, #spin, #step and #note are plain lines on the given stream, no escape codes: the title, ✓ per spin that returned, a step's name before and ✓ after, the text with its markup stripped (dev#514)" do

@@ -3,6 +3,7 @@
 
 require "cli/ui"
 require "stringio"
+require "dev/bare_ui_guard"
 require "dev/terminal_owner"
 
 module Dev
@@ -145,9 +146,12 @@ module Dev
     include Ui
 
     # @param out [IO, StringIO, nil] where the plain lines go; nil is
-    #   stdout as it stands at each write
+    #   stdout as it stands at each write — the user's terminal, and under
+    #   the test harness a refusal (BareUiGuard)
+    # @raise [BareUiGuard::SinkError] for no sink while the harness arms the guard
     sig { params(out: T.nilable(T.any(IO, StringIO))).void }
     def initialize(out: nil)
+      BareUiGuard.check! if out.nil?
       @out = out
     end
 

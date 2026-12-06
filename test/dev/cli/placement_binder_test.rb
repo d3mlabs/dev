@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/channel_parser"
 require "dev/cli/command"
 require "dev/cli/command_parser"
@@ -296,7 +297,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
   end
 
   def lock(*pins)
-    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
+    Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
   end
 
   def image_pin(name, target_platforms: nil)

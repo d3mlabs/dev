@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/builtins/container_up_command"
 require "dev/cli/builtins/container_down_command"
 require "dev/cli/builtins/container_reset_command"
@@ -776,7 +777,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
         }.merge(metadata),
       )
     end
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
     root
   end
 

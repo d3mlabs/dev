@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/command_runner"
 require "dev/credentials"
 require "dev/build_container"
@@ -149,7 +150,7 @@ class CommandRunnerTest < Minitest::Test
         name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: metadata,
       )
     end
-    Dev::Deps::LockfileStore.new(dir: @project_root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
+    Dev::Deps::LockfileStore.new(dir: @project_root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
   end
 
   # --- Child env ---

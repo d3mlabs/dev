@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/dependency"
 require "dev/deps/steam_repository"
 require "dev/lifecycle"
@@ -84,7 +85,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   end
 
   def repository(steam_cmd: typed_mock(Dev::Deps::SteamCmd, class_of: true), credentials: typed_mock(Dev::Credentials, class_of: true))
-    Dev::Deps::SteamRepository.new(steam_cmd:, credentials:)
+    Dev::Deps::SteamRepository.new(ui: RecordingUi.new, steam_cmd:, credentials:)
   end
 
   test "publish unpacks each archive into its depot's content root, writes the scripts, logs in through a 0600 runscript and reports the BuildID" do
@@ -293,6 +294,6 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
 
   test "address_of reads the app and branch find stamped back into the address" do
     Expect
-    Dev::Deps::SteamRepository.new.address_of(Dev::Deps::Dependency.new(name: "SatisfactoryServer", integration: :steam, group: :app, version: "27064768", hash: nil, metadata: { "app" => "1690800", "branch" => "experimental" })) == id(branch: "experimental")
+    Dev::Deps::SteamRepository.new(ui: RecordingUi.new).address_of(Dev::Deps::Dependency.new(name: "SatisfactoryServer", integration: :steam, group: :app, version: "27064768", hash: nil, metadata: { "app" => "1690800", "branch" => "experimental" })) == id(branch: "experimental")
   end
 end

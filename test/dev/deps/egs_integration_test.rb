@@ -168,7 +168,7 @@ class Dev::Deps::EgsIntegrationTest < Minitest::Test
       name: "BuildPatchTool", integration: :egs, group: :default, version: nil, hash: "SHA256=abc",
       metadata: { "url" => "file://#{@root}/absent.zip" },
     )
-    integration = Dev::Deps::EgsIntegration.new(repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s))
+    integration = Dev::Deps::EgsIntegration.new(ui: RecordingUi.new, repository: Dev::Deps::UrlRepository.new, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s))
 
     When
     integration.install_all([dep])

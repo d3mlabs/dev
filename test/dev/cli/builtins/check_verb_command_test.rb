@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/builtins/check_verb_command"
 require "dev/cli/builtins/run_command"
 require "dev/cli/dispatch_resolver"
@@ -47,7 +48,7 @@ class Dev::Cli::Builtins::CheckVerbCommandTest < Minitest::Test
   end
 
   def context
-    Dev::Cli::ExecutionContext.new(ui: Dev::NoUi.new, project: nil)
+    Dev::Cli::ExecutionContext.new(ui: RecordingUi.new, project: nil)
   end
 
   test "the verb is `dev run <target>`: it lists under Lifecycle, takes run's flags, and names the target" do

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/ficsit_repository"
 require "dev/lifecycle"
 require "support/alpakit_fixtures"
@@ -33,11 +34,11 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   # @param client [FakeFicsitClient]
   # @return [Dev::Deps::FicsitRepository] with a key in hand and a sleeper that only records
   def repository(client, part_size: Dev::Deps::FicsitRepository::PART_SIZE, sleeps: [])
-    Dev::Deps::FicsitRepository.new(client:, api_key: -> { TOKEN }, sleeper: ->(seconds) { sleeps << seconds }, part_size:)
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client:, api_key: -> { TOKEN }, sleeper: ->(seconds) { sleeps << seconds }, part_size:)
   end
 
   def find(client, mod_reference)
-    Dev::Deps::FicsitRepository.new(client:).find(Dev::Deps::PackageAddress.new(integration: :ficsit, name: mod_reference))
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client:).find(Dev::Deps::PackageAddress.new(integration: :ficsit, name: mod_reference))
   end
 
   def mod(versions, id: "abc123", mod_reference: "SML")
@@ -383,10 +384,10 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     raises Dev::Deps::FicsitRepository::ModNotFoundError
     client.calls.map(&:token) == ["from-env"]
     ui.secrets_asked == []
-    Dev::Deps::FicsitRepository.new.to_s == "ficsit"
-    Dev::Deps::FicsitRepository.new.is_a?(Dev::Lifecycle::Publisher)
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).to_s == "ficsit"
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).is_a?(Dev::Lifecycle::Publisher)
     # Derived: SMR orders a mod's versions by SemVersion and keeps no pointer.
-    Dev::Deps::FicsitRepository.new.head_strategy == Dev::Lifecycle::HeadStrategy::Derived
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).head_strategy == Dev::Lifecycle::HeadStrategy::Derived
 
     Cleanup
     ENV.delete("FICSIT_API_KEY")

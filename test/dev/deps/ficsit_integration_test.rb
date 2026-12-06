@@ -60,8 +60,8 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     )
     store = Dev::Deps::LocalStore.new(data_root: dir)
     integration = FixtureFicsitIntegration.new(
-      fixtures: { win_link => win_path, lin_link => lin_path },
-      repository: Dev::Deps::FicsitRepository.new, store: store,
+      ui: RecordingUi.new, fixtures: { win_link => win_path, lin_link => lin_path },
+      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
     )
 
     When "installing"
@@ -98,7 +98,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     File.open(win_path, "rb") { |f| store.put_blob(win_key, f) }
     ui = RecordingUi.new
     integration = FixtureFicsitIntegration.new(
-      fixtures: { lin_link => lin_path }, repository: Dev::Deps::FicsitRepository.new, store: store, ui: ui,
+      fixtures: { lin_link => lin_path }, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store, ui: ui,
     )
 
     When "installing"
@@ -126,7 +126,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     )
     File.open(win_path, "rb") { |f| store.put_blob(key, f) }
     integration = FixtureFicsitIntegration.new(
-      fixtures: {}, repository: Dev::Deps::FicsitRepository.new, store: store,
+      ui: RecordingUi.new, fixtures: {}, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
     )
 
     When "installing again"
@@ -148,8 +148,8 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     dep = build_dependency("Windows" => { "hash" => bad_hash, "link" => win_link })
     store = Dev::Deps::LocalStore.new(data_root: dir)
     integration = FixtureFicsitIntegration.new(
-      fixtures: { win_link => win_path },
-      repository: Dev::Deps::FicsitRepository.new, store: store,
+      ui: RecordingUi.new, fixtures: { win_link => win_path },
+      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: store,
     )
 
     When "installing tampered bytes"
@@ -176,7 +176,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
       version: "3.12.0", hash: "SHA256=abc", metadata: { "target" => "Windows" },
     )
     integration = FixtureFicsitIntegration.new(
-      fixtures: {}, repository: Dev::Deps::FicsitRepository.new,
+      ui: RecordingUi.new, fixtures: {}, repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new),
       store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 

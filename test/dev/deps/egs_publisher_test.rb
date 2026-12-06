@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/egs_publisher"
 require "dev/deps/dependency"
 require "dev/deps/local_store"
@@ -103,7 +104,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
 
   def publisher
     Dev::Deps::EgsPublisher.new(
-      project_root: @project, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s), host: "darwin", credentials: @credentials,
+      ui: RecordingUi.new, project_root: @project, store: Dev::Deps::LocalStore.new(data_root: @data_root.to_s), host: "darwin", credentials: @credentials,
     )
   end
 

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/builtins/cache_gc_command"
 require "dev/deps/dependency"
 require "dev/deps/image_integration"
@@ -95,7 +96,7 @@ class Dev::Cli::Builtins::CacheGcCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     gc = typed_mock(Dev::Deps::CacheGc)
     branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
     command = build_command(gc, branches)

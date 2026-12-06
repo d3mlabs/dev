@@ -1305,7 +1305,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       },
     )
     identity = Dev::JobIdentity::Linux.new(
-      user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil,
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil,
       brew_executable: "/home/linuxbrew/.linuxbrew/bin/brew", owner_of: ->(_path) { "runner" },
     )
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
@@ -1490,7 +1490,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       },
     )
     identity = Dev::JobIdentity::Linux.new(
-      user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil, brew_executable: nil,
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil, brew_executable: nil,
       owner_of: ->(_path) { "runner" },
     )
     status = build_status(ui: ui, home: home, registry: registry, executor: executor, identity: identity, host: "box", host_os: "linux")
@@ -1710,7 +1710,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
   # The host rule's user as status sees it: a name and a home.
   def host_identity(name, home: Dir.mktmpdir, brew: nil, owner_of: ->(_path) { name })
-    Dev::RunnerUser.new(name: name, home_of: ->(_user) { home }, brew: brew, path: HOST_PATH, owner_of: owner_of)
+    Dev::RunnerUser.new(name: name, home_of: ->(_user) { home }, brew: brew, path: HOST_PATH, owner_of: owner_of, ui: RecordingUi.new)
   end
 
   # A probe as the runner user, the way status runs them: never prompting
@@ -1743,7 +1743,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # — a brew (if any) whose prefix is that user's, and no tap.
   def darwin_identity(user, executor, shared_root:, brew:, runner_user:)
     Dev::JobIdentity::Darwin.new(
-      user: user, runner_user: runner_user, executor: executor, data_root: shared_root,
+      ui: RecordingUi.new, user: user, runner_user: runner_user, executor: executor, data_root: shared_root,
       home_dev: File.join(Dir.mktmpdir, "absent"), launch_agents_dir: Dir.mktmpdir,
       brew_executable: brew, owner_of: ->(_path) { runner_user }, tap: nil,
     )

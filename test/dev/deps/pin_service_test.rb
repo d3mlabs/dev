@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/brew_cask_repository"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
@@ -47,7 +48,7 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Dev::Deps::PinService.new(
       repositories: {
         brew: Dev::Deps::BrewRepository.new, cask: Dev::Deps::BrewCaskRepository.new, pip: Dev::Deps::PipRepository.new,
-        gh: Dev::Deps::GhRepository.new, image: Dev::Deps::OciRepository.new, steam: Dev::Deps::SteamRepository.new,
+        gh: Dev::Deps::GhRepository.new, image: Dev::Deps::OciRepository.new, steam: Dev::Deps::SteamRepository.new(ui: RecordingUi.new),
         url: Dev::Deps::UrlRepository.new,
       },
       schemes: { brew: Dev::Deps::BrewScheme.new, pip: Dev::Deps::Pep440Scheme.new, steam: Dev::Deps::SteamScheme.new },

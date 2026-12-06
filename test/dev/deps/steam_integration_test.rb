@@ -181,7 +181,7 @@ class Dev::Deps::SteamIntegrationTest < Minitest::Test
         nil
       end
     end.new(
-      repository: nil,
+      ui: RecordingUi.new, repository: nil,
       store: Dev::Deps::LocalStore.new(data_root: dir),
     )
 

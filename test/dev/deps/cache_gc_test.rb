@@ -62,7 +62,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
   end
 
   def build_gc(dir, lockfile, **opts)
-    FixtureCacheGc.new(lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), **opts)
+    FixtureCacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), **opts)
   end
 
   test "gc keeps the locked version plus the newest others up to keep, removing the rest" do
@@ -267,7 +267,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
 
     When "collecting mount sources"
     sources = gc.send(:running_mount_sources)
@@ -360,7 +360,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
 
     When "reaping for both, then for none"
     gc.send(:gc_docker, images: [linux, server])
@@ -380,7 +380,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     lockfile = lock_engine(version: "5.6.1-css-83")
     image = pinned_image("snappy-linux")
     engine = FakeContainerEngine.new
-    gc = Dev::Deps::CacheGc.new(lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), engine: engine)
 
     When
     gc.gc(keep: 2, images: [image])

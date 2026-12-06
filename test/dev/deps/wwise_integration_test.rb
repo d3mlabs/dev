@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "support/answering_ui"
 require "dev/deps/wwise_integration"
 require "dev/deps/local_store"
@@ -77,7 +78,7 @@ class Dev::Deps::WwiseIntegrationTest < Minitest::Test
   end
 
   def build_integration(dir, **opts)
-    FixtureWwiseIntegration.new(repository: nil, store: Dev::Deps::LocalStore.new(data_root: dir), **opts)
+    FixtureWwiseIntegration.new(ui: RecordingUi.new, repository: nil, store: Dev::Deps::LocalStore.new(data_root: dir), **opts)
   end
 
   test "the install speaks through the Ui (dev#573): a step per wwise-cli run (it owns the terminal), then the fact; a published version is the fact alone" do
@@ -283,7 +284,7 @@ class Dev::Deps::WwiseIntegrationTest < Minitest::Test
     ENV["PATH"] = "#{bin_dir}#{File::PATH_SEPARATOR}#{saved["PATH"]}"
     ENV["WWISE_EMAIL"] = "env@example.com"
     ENV["WWISE_PASSWORD"] = "from-env"
-    integration = Dev::Deps::WwiseIntegration.new(repository: nil, store: Dev::Deps::LocalStore.new(data_root: dir))
+    integration = Dev::Deps::WwiseIntegration.new(ui: RecordingUi.new, repository: nil, store: Dev::Deps::LocalStore.new(data_root: dir))
 
     When "installing"
     integration.install_all([build_dependency])

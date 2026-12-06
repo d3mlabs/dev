@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/cli/builtins/container_up_command"
 require "dev/cli/builtins/install_deps_command"
 require "dev/cli/builtins/up_command"
@@ -435,7 +436,7 @@ class Dev::Cli::Builtins::UpCommandTest < Minitest::Test
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
-    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     current = Dev::EnvironmentImage.from_pin(Dev::Deps::LockfileStore.new(dir: root).read.pins.first)
     older = Dev::EnvironmentImage.new(
       name: current.name, from: current.from, from_digest: current.from_digest, platform: current.platform,

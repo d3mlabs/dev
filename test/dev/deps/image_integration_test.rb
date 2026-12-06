@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/recording_ui"
 require "dev/deps/dependency"
 require "dev/deps/image_integration"
 require "dev/deps/lockfile"
@@ -12,7 +13,7 @@ class Dev::Deps::ImageIntegrationTest < Minitest::Test
   FLOOR_DIGEST = "b" * 64
 
   def setup
-    @integration = Dev::Deps::ImageIntegration.new(repository: nil, store: nil)
+    @integration = Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil)
   end
 
   test "an image installs nothing: the container layer reads the pin" do
