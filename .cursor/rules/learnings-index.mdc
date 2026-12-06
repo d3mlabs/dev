@@ -143,6 +143,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  bytes (Info-ZIP writes atime into the UT extra field), and dev never
  replaces an asset in place — a wrong release is the next version.
  → .cursor/skills/learnings/release-identity-is-the-build-id/
+- [architecture/plumbing-verb-speaks-on-stderr] A verb whose stdout a
+ shell captures (`$(dev deps path …)`, `dev cd`'s eval, `dev clone
+ --path`) prints the value alone there and takes an `out:`/`err:` pair:
+ a note or deprecation goes to err, never the Ui, which writes stdout.
+ → .cursor/skills/learnings/plumbing-verb-speaks-on-stderr/
 - [architecture/working-verb-makes-its-input] A verb acting on a stage or
  artifact implies the verb that makes it (`run`/`package` build,
  `release <v> <t>` packages), skipped only by `--no-build` or a stamp the
