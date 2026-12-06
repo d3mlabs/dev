@@ -5,6 +5,7 @@ require "digest"
 require "fileutils"
 require "tmpdir"
 require_relative "dependency_target"
+require_relative "dependency_target_selection"
 require_relative "ficsit_target"
 require_relative "integration"
 
@@ -17,8 +18,12 @@ module Dev
     # in dev's target grammar (`SML-win64`, `SML-server-linux64`) with a
     # `{ "hash", "link" }` each; SMR's own spelling of each (`Windows`,
     # `LinuxServer`) is FicsitTarget's table, read here and nowhere outside
-    # the integration. install_all downloads and content-caches every
-    # locked target's zip, verifying SHA256 against the lock.
+    # the integration. The lock is universal; the install selects:
+    # install_all downloads and content-caches the zips of the targets the
+    # install's DependencyTargetSelection fetches — the ones for the
+    # platform this environment executes and the ones the asked dev.yml
+    # targets build for — verifying SHA256 against the lock, and notes the
+    # targets it leaves in the lock, once per pin.
     #
     # A lock written before dev#837 keys the same block `platforms:` by
     # SMR's names; it still installs, with a note naming `dev deps update`.
@@ -106,7 +111,30 @@ module Dev
         end
       end
 
-      # Download and cache every locked target zip for each ficsit dep.
+      # @param repository [Repository, nil]
+      # @param store [ArtifactStore, nil]
+      # @param ui [Ui] what the install says its work through
+      # @param target_selection [DependencyTargetSelection] which of a pin's
+      #   locked targets this install fetches; every one unless the install
+      #   says (Cli::LockInstaller composes the one for this machine and ask)
+      sig do
+        params(
+          repository: T.nilable(Repository),
+          store: T.nilable(ArtifactStore),
+          ui: Ui,
+          target_selection: DependencyTargetSelection,
+        ).void
+      end
+      def initialize(repository:, store:, ui:, target_selection: DependencyTargetSelection::ALL)
+        super(repository:, store:, ui:)
+        @target_selection = target_selection
+      end
+
+      # @return [DependencyTargetSelection] which of a pin's locked targets this install fetches
+      sig { returns(DependencyTargetSelection) }
+      attr_reader :target_selection
+
+      # Download and cache the zips of each ficsit dep's selected targets.
       #
       # @param dependencies [Array<Dependency>] ficsit deps to install
       sig { params(dependencies: T::Array[Dependency]).void }
@@ -127,7 +155,24 @@ module Dev
         end
 
         note_retired_shape(dep, targets.keys) if self.class.retired_shape?(dep)
-        targets.each { |target, facts| install_target(dep, target, facts) }
+        fetched, left = targets.partition { |target, _facts| @target_selection.fetches?(target.dependency_target(dep.name)) }
+        note_left(dep, left.map(&:first)) if left.any?
+        fetched.each { |target, facts| install_target(dep, target, facts) }
+      end
+
+      # The line for the targets this install leaves in the lock: which
+      # they are, and what this install is for, so the operator who wanted
+      # one knows to name a target that builds for it.
+      #
+      # @param dep [Dependency]
+      # @param targets [Array<FicsitTarget>] the locked targets not fetched
+      sig { params(dep: Dependency, targets: T::Array[FicsitTarget]).void }
+      def note_left(dep, targets)
+        names = targets.map { |target| target.dependency_target(dep.name).name }
+        @ui.note(
+          "{{i}} #{dep.name}@#{dep.version}: #{names.join(", ")} left in the lock — " \
+            "this install fetches targets for #{@target_selection}; `dev up --target <t>` for a target that builds for another",
+        )
       end
 
       # The one-release note for a lock still keyed by SMR's names: it

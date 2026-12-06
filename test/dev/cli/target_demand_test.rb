@@ -57,19 +57,33 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
     Dev::Lifecycle::Target.parse(name, declarations)
   end
 
-  test "demand_of: the closure's groups, plus the image pin when the build is placed in one — never for a host build" do
+  test "demand_of: the closure's groups, plus the image pin when the build is placed in one — never for a host build — and the platform the build is for" do
     Expect
-    demand.demand_of(target("snappy-editor-linux64")) == DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN])
-    demand.demand_of(target("snappy-editor-macos")) == DEMAND.new(groups: [:build, :project])
-    demand.demand_of(target("snappy-tests")) == DEMAND.new(groups: [:test, :build, :project])
+    demand.demand_of(target("snappy-editor-linux64")) ==
+      DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN], platforms: [PLATFORM::Linux64])
+    demand.demand_of(target("snappy-editor-macos")) == DEMAND.new(groups: [:build, :project], platforms: [PLATFORM::Macos])
     demand.demand_of(target("snappy-format")) == DEMAND.new(groups: [:style])
+  end
+
+  test "demand_of: a platform-less target builds for the platforms of the builds it depends on — the groups reached along an edge are the edge's target's (dev#839)" do
+    Expect
+    demand.demand_of(target("snappy-tests")) == DEMAND.new(groups: [:test, :build, :project], platforms: [PLATFORM::Linux64])
   end
 
   test "demand_for: the union over every target each word admits — a declaration's name admits all its builds" do
     Expect
-    demand.demand_for(["snappy-editor"]) == DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN])
-    demand.demand_for(["snappy-tests", "snappy-format"]) == DEMAND.new(groups: [:test, :build, :project, :style])
-    demand.demand_for([]) == DEMAND::NONE
+    demand.demand_for(["snappy-editor"]) ==
+      DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN], platforms: [PLATFORM::Linux64, PLATFORM::Macos])
+    demand.demand_for(["snappy-tests", "snappy-format"]) ==
+      DEMAND.new(groups: [:test, :build, :project, :style], platforms: [PLATFORM::Linux64])
+  end
+
+  test "demand_for with no word: nothing demanded of the groups — the ask is the whole lock — and every declared target's platforms, whatever the graph (dev#839)" do
+    Expect
+    demand.demand_for([]) == DEMAND.new(platforms: [PLATFORM::Linux64, PLATFORM::Macos])
+    Dev::Cli::TargetDemand.new(declarations:, closure: nil, placements: {}).demand_for([]) ==
+      DEMAND.new(platforms: [PLATFORM::Linux64, PLATFORM::Macos])
+    Dev::Cli::TargetDemand::NONE.demand_for([]) == DEMAND::NONE
   end
 
   test "edges: the targets built first, directly" do

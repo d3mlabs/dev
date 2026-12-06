@@ -22,9 +22,11 @@ module Dev
     # A target is a name the lock cannot read: `targets` holds the words as
     # given, for the restatement, and `demand` what the shell resolved them
     # to against the project's graph and placements (Cli::TargetDemand) —
-    # the groups their closures name and the image pins they are placed
-    # in. Naming targets narrows the ask as naming groups does: with no
-    # `--group` beside them, only what they demand installs.
+    # the groups their closures name, the image pins they are placed in
+    # and the platforms they build for, which say which of a pin's own
+    # targets the install fetches (DependencyTargetSelection). Naming
+    # targets narrows the ask as naming groups does: with no `--group`
+    # beside them, only what they demand installs.
     class Selection
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -53,7 +55,8 @@ module Dev
       sig { returns(T::Array[String]) }
       attr_reader :targets
 
-      # @return [Demand] what the targets demand of the lock; NONE without targets
+      # @return [Demand] what the targets demand of the lock; without
+      #   targets, only the platforms every declared target builds for
       sig { returns(Demand) }
       attr_reader :demand
 

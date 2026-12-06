@@ -3,6 +3,7 @@
 
 require "stringio"
 require_relative "dependency"
+require_relative "dependency_target"
 require_relative "lockfile"
 require_relative "package_id"
 require_relative "artifact_store"
@@ -142,8 +143,22 @@ module Dev
         dep = find_dep(:ficsit, name)
         target, facts = locked_target(dep, operand)
         key = FicsitIntegration.cache_key(name: dep.name, version: dep.version, target:, hash: facts["hash"])
-        @store.blob(key) ||
-          raise(NotCachedError, "#{name} (#{target.dependency_target(dep.name)}) is not cached — run dev up to download it")
+        @store.blob(key) || raise(NotCachedError, not_cached_message(dep, target.dependency_target(dep.name)))
+      end
+
+      # The install fetches a locked target where its platform executes or
+      # where a dev.yml target builds for it (DependencyTargetSelection), so
+      # a missing zip names the install that fetches it. Every SMR target
+      # is built for a platform (FicsitTarget), so the target has one.
+      #
+      # @param dep [Dependency] the locked mod
+      # @param target [DependencyTarget] the target asked for
+      # @return [String]
+      sig { params(dep: Dependency, target: DependencyTarget).returns(String) }
+      def not_cached_message(dep, target)
+        platform = T.must(target.platform)
+        "#{dep.name} (#{target}) is not cached — dev up downloads it where #{platform} executes, " \
+          "or for a target that builds for #{platform}: dev up --target <target>"
       end
 
       # The DEVELOPER_DIR of the locked Xcode pin — what build scripts export

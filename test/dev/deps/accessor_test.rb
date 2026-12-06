@@ -601,8 +601,9 @@ class Dev::Deps::AccessorTest < Minitest::Test
     When "asking for the uncached path"
     e = assert_raises(Dev::Deps::Accessor::NotCachedError) { accessor.path("ficsit", "SML", "SML-server-linux64") }
 
-    Then "the target is named as dev does"
-    e.message == "SML (SML-server-linux64) is not cached — run dev up to download it"
+    Then "the target is named as dev does, with the install that fetches it: where its platform executes, or for a target that builds for it (dev#839)"
+    e.message == "SML (SML-server-linux64) is not cached — dev up downloads it where linux64 executes, " \
+      "or for a target that builds for linux64: dev up --target <target>"
 
     Cleanup
     FileUtils.rm_rf(dir)

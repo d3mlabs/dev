@@ -201,13 +201,17 @@ target it `depends_on:` by running itself through the
 `LifecycleExecutor` (`build <dependency>`, so each dependency dispatches
 by its own placement and makes its own edges), then runs the builder.
 What a target demands is `Dev::Cli::TargetDemand`'s answer — the
-closure's groups and, when the target's bound placement is an image,
-that image's pin by identity — as a `Deps::Demand`, which a
+closure's groups, when the target's bound placement is an image that
+image's pin by identity, and the platforms of the target's build and of
+the builds it depends on — as a `Deps::Demand`, which a
 `Deps::Selection` carries beside `--group`/`--except` (`--target` is
 the operator's spelling of the same ask; the selection restates a
 target by its word, and the container's inside install resolves it
 again). The install itself is `Dev::Cli::LockInstaller`, the one step
-`dev deps install` also runs before its hygiene hooks. `run` and
+`dev deps install` also runs before its hygiene hooks; it composes the
+demand's platforms with the one this side executes into the
+`Deps::DependencyTargetSelection` the multi-target integrations fetch
+by. `run` and
 `package` hold the `build` instance and call `make` in their seams
 unless `--no-build` (or a current artifact) skips the build whole. A
 check (`CheckVerbCommand`, registered per `ProjectManifest#checks`)

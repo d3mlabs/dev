@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "support/recording_ui"
+require "dev/deps/dependency_target_selection"
 require "dev/deps/ficsit_integration"
 require "dev/deps/ficsit_repository"
 require "dev/deps/local_store"
@@ -34,6 +35,8 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::FicsitIntegrationTest < Minitest::Test
   WIN_LINK = "https://api.ficsit.app/v1/version/ver1/Windows/download"
   LIN_LINK = "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
+  PLATFORM = Dev::Lifecycle::Platform
+  SELECTION = Dev::Deps::DependencyTargetSelection
 
   # Write a fixture zip with deterministic bytes and return [path, "SHA256=…"].
   def build_fixture(dir, name, payload)
@@ -60,9 +63,9 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     )
   end
 
-  def build_integration(dir, fixtures:, ui: RecordingUi.new)
+  def build_integration(dir, fixtures:, ui: RecordingUi.new, target_selection: SELECTION::ALL)
     FixtureFicsitIntegration.new(
-      ui: ui, fixtures: fixtures,
+      ui: ui, fixtures: fixtures, target_selection: target_selection,
       repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: Dev::Deps::LocalStore.new(data_root: dir),
     )
   end
@@ -71,7 +74,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     Dev::Deps::FicsitIntegration.cache_key(name: "SML", version: "3.12.0", target: target, hash: hash)
   end
 
-  test "install_all downloads, verifies, and caches every locked target" do
+  test "install_all downloads, verifies, and caches every locked target when the selection is every target" do
     Given "an SML dep locked for the client and the Linux server"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
@@ -90,6 +93,104 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     !store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
     !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
     integration.download_count == 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the install selects from the universal lock: a target is fetched for the platform this environment executes or an asked target builds for, the rest stay in the lock (dev#839)" do
+    Given "an SML dep locked for its three targets, installing on a Linux host with no win64 build in the ask"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    win_server_path, win_server_hash = build_fixture(dir, "win-server.zip", "windows-server-mod-bytes")
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    win_server_link = "https://api.ficsit.app/v1/version/ver1/WindowsServer/download"
+    dep = build_dependency(
+      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
+      "SML-server-win64" => { "hash" => win_server_hash, "link" => win_server_link },
+      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+    )
+    ui = RecordingUi.new
+    integration = build_integration(
+      dir, ui: ui, fixtures: { WIN_LINK => win_path, win_server_link => win_server_path, LIN_LINK => lin_path },
+      target_selection: SELECTION.new(platforms: [PLATFORM::Linux64]),
+    )
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "the Linux server zip is cached and the two win64 zips are not; one note per pin says what was left and what the install is for"
+    store = Dev::Deps::LocalStore.new(data_root: dir)
+    !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
+    store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
+    store.blob(cache_key(Dev::Deps::FicsitTarget::WindowsServer, win_server_hash)).nil?
+    integration.download_count == 1
+    ui.rows == [
+      [
+        :note,
+        "{{i}} SML@3.12.0: SML-win64, SML-server-win64 left in the lock — " \
+          "this install fetches targets for linux64; `dev up --target <t>` for a target that builds for another",
+        0,
+      ],
+      [:step, "Downloading SML@3.12.0 (SML-server-linux64)", 0],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a target an asked dev.yml target builds for is fetched where it does not execute: the client zip on a Linux build host (dev#839)" do
+    Given "an SML dep locked for the client and the Linux server, a Linux install whose ask builds for win64"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    dep = build_dependency(
+      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
+      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+    )
+    ui = RecordingUi.new
+    integration = build_integration(
+      dir, ui: ui, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path },
+      target_selection: SELECTION.for(executes: PLATFORM::Linux64, demand: Dev::Deps::Demand.new(platforms: [PLATFORM::Win64])),
+    )
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "both zips are cached and nothing is noted as left"
+    integration.download_count == 2
+    ui.rows.none? { |row| row[1].include?("left in the lock") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a lock in the retired platforms shape is selected the same way, through the integration's table (dev#839)" do
+    Given "an SML pin keyed by SMR's names, installing on a Mac asked for nothing"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    dep = build_retired_dependency(
+      "Windows" => { "hash" => win_hash, "link" => WIN_LINK },
+      "LinuxServer" => { "hash" => lin_hash, "link" => LIN_LINK },
+    )
+    ui = RecordingUi.new
+    integration = build_integration(
+      dir, ui: ui, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path },
+      target_selection: SELECTION.new(platforms: [PLATFORM::Macos]),
+    )
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "nothing downloads; the note names the targets in dev's grammar"
+    integration.download_count == 0
+    ui.rows.last == [
+      :note,
+      "{{i}} SML@3.12.0: SML-win64, SML-server-linux64 left in the lock — " \
+        "this install fetches targets for macos; `dev up --target <t>` for a target that builds for another",
+      0,
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)

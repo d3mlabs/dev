@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/deps/demand"
 require "dev/deps/dependency"
 require "dev/deps/package_id"
+require "dev/lifecycle/platform"
 require "support/value_semantics_assertions"
 
 transform!(RSpock::AST::Transformation)
@@ -13,6 +14,7 @@ class Dev::Deps::DemandTest < Minitest::Test
 
   DEMAND = Dev::Deps::Demand
   ID = Dev::Deps::PackageId
+  PLATFORM = Dev::Lifecycle::Platform
 
   def dep(name, group:, integration: :brew)
     Dev::Deps::Dependency.new(name: name, integration: integration, group: group, version: "1", hash: nil, metadata: {})
@@ -42,23 +44,39 @@ class Dev::Deps::DemandTest < Minitest::Test
     DEMAND.new(groups: [:project], pins: [ID.new(integration: :image, name: "snappy-linux")]).covers?(dep("snappy-linux", group: :project, integration: :image))
   end
 
-  test "the union keeps each group and pin once, in first-seen order" do
+  test "the union keeps each group, pin and platform once, in first-seen order" do
     Given
     image = ID.new(integration: :image, name: "snappy-linux")
-    tests = DEMAND.new(groups: [:test, :build, :project], pins: [image])
+    tests = DEMAND.new(groups: [:test, :build, :project], pins: [image], platforms: [PLATFORM::Linux64])
     format = DEMAND.new(groups: [:style, :project], pins: [image])
+    client = DEMAND.new(groups: [:project], platforms: [PLATFORM::Win64, PLATFORM::Linux64])
 
     Expect
-    (tests | format) == DEMAND.new(groups: [:test, :build, :project, :style], pins: [image])
+    (tests | format) == DEMAND.new(groups: [:test, :build, :project, :style], pins: [image], platforms: [PLATFORM::Linux64])
+    (tests | client) == DEMAND.new(groups: [:test, :build, :project], pins: [image], platforms: [PLATFORM::Linux64, PLATFORM::Win64])
     (DEMAND::NONE | format) == format
   end
 
-  test "value semantics: equal by groups and pins" do
+  test "the platforms are what the demanding targets build for — carried for the install's target selection, covering no pin by themselves (dev#839)" do
+    Given
+    demand = DEMAND.new(platforms: [PLATFORM::Linux64])
+
+    Expect
+    demand.platforms == [PLATFORM::Linux64]
+    !demand.empty?
+    !demand.covers?(dep("SML", group: :project, integration: :ficsit))
+  end
+
+  test "value semantics: equal by groups, pins and platforms" do
     Expect
     assert_value_semantics(
-      DEMAND.new(groups: [:shell], pins: [ID.new(integration: :image, name: "a")]),
-      equal_to: DEMAND.new(groups: [:shell], pins: [ID.new(integration: :image, name: "a")]),
-      unequal_to: [DEMAND.new(groups: [:shell]), DEMAND::NONE],
+      DEMAND.new(groups: [:shell], pins: [ID.new(integration: :image, name: "a")], platforms: [PLATFORM::Linux64]),
+      equal_to: DEMAND.new(groups: [:shell], pins: [ID.new(integration: :image, name: "a")], platforms: [PLATFORM::Linux64]),
+      unequal_to: [
+        DEMAND.new(groups: [:shell]),
+        DEMAND.new(groups: [:shell], pins: [ID.new(integration: :image, name: "a")]),
+        DEMAND::NONE,
+      ],
     )
   end
 end
