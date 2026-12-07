@@ -149,6 +149,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  data answers; a verb refusing "`dev build X` first" is the exception
  and needs its reason (`deploy`: the input may be another host's) in
  DECISIONS. → .cursor/skills/learnings/working-verb-makes-its-input/
+- [architecture/foreign-manifest-reads-without-grammar] A field another
+ project reads from a file dev writes (`release.json`'s exports through
+ a consumer's gh row) carries its own addressing and has a reader that
+ never resolves against the producer's `targets:` or lock — the
+ consumer has neither.
+ → .cursor/skills/learnings/foreign-manifest-reads-without-grammar/
 
 ## toolchain
 
