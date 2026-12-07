@@ -155,6 +155,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  a store artifact, `release.json` for a release's); a publisher never
  reads this host's lock or store for it.
  → .cursor/skills/learnings/shipment-carries-its-facts/
+- [architecture/pin-carries-owned-facts] A pin records what its
+ publisher owns — identity, exact version, source, a hash per artifact —
+ never a fact another party can move under it (a forge's download URL,
+ a manifest digest): the integration asks its forge where the bytes are
+ at install, after the cache check, and conformance is computed.
+ → .cursor/skills/learnings/pin-carries-owned-facts/
 
 ## toolchain
 
