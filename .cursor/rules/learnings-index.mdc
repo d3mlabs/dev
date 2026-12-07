@@ -149,6 +149,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  data answers; a verb refusing "`dev build X` first" is the exception
  and needs its reason (`deploy`: the input may be another host's) in
  DECISIONS. → .cursor/skills/learnings/working-verb-makes-its-input/
+- [architecture/shipment-carries-its-facts] A fact a publisher needs
+ about an archive beyond its bytes (exports, provenance) rides on the
+ `Lifecycle::Shipment`, filled per source by the selector (this lock for
+ a store artifact, `release.json` for a release's); a publisher never
+ reads this host's lock or store for it.
+ → .cursor/skills/learnings/shipment-carries-its-facts/
 
 ## toolchain
 
