@@ -76,14 +76,26 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     )
   end
 
-  def service(env: "dev", lockfile_service: self.lockfile_service)
+  def service(env: "dev", lockfile_service: self.lockfile_service, ui: RecordingUi.new)
     Dev::Cli::DependencyService.new(
+      ui:,
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
       lockfile_service:,
       install_stamp:,
       env:,
     )
   end
+
+  # A manifest still spelling a mod's variant with the retired ficsit
+  # `target:` keyword, read as `targets:` with a note.
+  RETIRED_KEYWORD_MANIFEST = <<~RUBY
+    Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", target: "LinuxServer"
+    end
+  RUBY
+
+  RETIRED_KEYWORD_NOTE = "deprecated: target: \"LinuxServer\" is retired — ficsit \"SML\" reads it as targets: [\"SML-server-linux64\"]; " \
+    "say that on the row"
 
   def outcome
     @outcome ||= Dev::Deps::LockfileService::Outcome.new(lockfile: Dev::Deps::Lockfile::EMPTY, previous: Dev::Deps::Lockfile::EMPTY)
@@ -128,6 +140,45 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     Then
     1 * lock_service.lock_all(declarations) >> outcome
     answer.equal?(outcome)
+  end
+
+  test "lock_all notes each retired keyword the manifest still uses, naming its replacement — the dev deps update note" do
+    Given "a manifest on the retired ficsit target:, and the lock service"
+    declare(RETIRED_KEYWORD_MANIFEST)
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+    ui = RecordingUi.new
+
+    When "locking all"
+    service(lockfile_service: lock_service, ui:).lock_all
+
+    Then "the manifest locks, read as targets:, and the note is told once through the Ui"
+    1 * lock_service.lock_all(anything) >> outcome
+    ui.rows == [[:note, RETIRED_KEYWORD_NOTE, 0]]
+  end
+
+  test "the guard notes the manifest's retired keywords at load, before any command, and they are no drift" do
+    Given "a manifest on the retired ficsit target:, never locked"
+    declare(RETIRED_KEYWORD_MANIFEST)
+    ui = RecordingUi.new
+
+    When
+    messages = service(ui:).messages
+
+    Then "the lock question is answered as before; the deprecation is a note, not a message"
+    messages == ["dependencies.rb has never been locked — run dev deps update"]
+    ui.rows == [[:note, RETIRED_KEYWORD_NOTE, 0]]
+  end
+
+  test "a current manifest has nothing deprecated to note at load" do
+    Given
+    declare
+    ui = RecordingUi.new
+
+    When
+    service(ui:).messages
+
+    Then
+    ui.rows == []
   end
 
   test "lock and lock_all without a manifest raise ManifestNotFoundError: a project without one has nothing to lock" do

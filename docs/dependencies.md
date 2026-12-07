@@ -178,6 +178,7 @@ The same dependency declared in several groups locks the union of their
 `targets:`, and a bare row among them widens the union to every target.
 
 The lock stays universal: every locked target carries its own hash, and
+<<<<<<< HEAD
 which of them an install fetches is decided where it runs. A target with
 nothing platform-specific is fetched everywhere. A platform-bound one is
 fetched where its platform is what the installing environment executes —
@@ -193,6 +194,22 @@ target that builds for it. A `steam` depot is one target decided by its
 row ([Directives](#directives)). A group's `platform:` and ficsit's
 `target:` — the publisher's spelling of one variant — no longer shape the
 lock; `targets:` says it in dev's grammar.
+=======
+which of them a host fetches is decided at install. A `steam` depot is one
+target decided by its row ([Directives](#directives)).
+
+Two retired keywords spelled one variant in ficsit.app's words — a group's
+`platform:` (`group :integration, platform: "LinuxServer"`) and ficsit's
+`target:` — and are read, for one release, as the `targets:` entry they
+mean: `LinuxServer` is `SML-server-linux64` on a ficsit row and
+`SatisfactoryServer-linux64` on a steam row, `WindowsServer` the `win64`
+server, `Windows` the client. Each use prints a `deprecated:` line naming
+the row's `targets:` whenever the manifest is loaded — before a command
+and on `dev deps update` — and a group `platform:` that no ficsit or steam
+row reads prints one saying so; a spelling outside the three is refused.
+Nothing defaults a ficsit target any more: a bare row is every one. Once
+every adopter has relocked, the keywords are refused at load.
+>>>>>>> 0289731a (ai-flow /build: DSL: retire group `platform:`, `ficsit target:` and `FICSIT_DEFAULT_TARGET` — still read with a deprecation note naming `targets:` at manifest load and on `dev deps update`)
 
 ### Groups
 

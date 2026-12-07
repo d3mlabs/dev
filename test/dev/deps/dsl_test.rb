@@ -173,19 +173,51 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.options == {}
   end
 
-  test "ficsit() with target rides materialization, not the options" do
-    When "defining a ficsit dep with target"
+  test "ficsit() reads the retired target: #{spelling} as targets: [#{expected}], with a deprecated: line naming it (dev#840)" do
+    When "defining a ficsit dep with the retired keyword"
     config = Dev::Deps.define do
       group :project do
-        ficsit "MyMod", version: "^1.0", target: "LinuxServer"
+        ficsit "MyMod", version: "^1.0", target: spelling
       end
     end
 
-    Then "which artifact to fetch is an install instruction"
+    Then "the row narrows to that target in dev's grammar, and the keyword reaches neither the options nor the materialization"
     decl = config.declarations[0]
     decl.requirement == Requirement.parse("^1.0")
-    decl.materialization["target"] == "LinuxServer"
+    decl.targets.map(&:name) == [expected]
+    decl.materialization == {}
     !decl.options.key?("target")
+    config.deprecations == [
+      "deprecated: target: #{spelling.inspect} is retired — ficsit \"MyMod\" reads it as targets: [#{expected.inspect}]; say that on the row",
+    ]
+
+    Where
+    spelling        | expected
+    "Windows"       | "MyMod-win64"
+    "WindowsServer" | "MyMod-server-win64"
+    "LinuxServer"   | "MyMod-server-linux64"
+  end
+
+  test "ficsit() joins the retired target: to the row's targets:, once" do
+    When "a row saying both, overlapping"
+    config = Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", targets: ["SML-win64", "SML-server-linux64"], target: "LinuxServer"
+    end
+
+    Then
+    config.declarations[0].targets.map(&:name) == ["SML-win64", "SML-server-linux64"]
+  end
+
+  test "ficsit() refuses a retired target: outside ficsit.app's spellings, naming them and targets:" do
+    When
+    Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", target: "linux64"
+    end
+
+    Then
+    e = raises Dev::Deps::GroupDSL::UnknownPlatformSpellingError
+    e.message == "ficsit \"SML\": target: \"linux64\" is not one of ficsit.app's targets (Windows, WindowsServer, LinuxServer), " \
+      "the only spellings the retired knob took — say what the row locks as targets: (SML-server-linux64)"
   end
 
   test "ficsit() without target: materializes nothing — every published target is locked (dev#838)" do
@@ -198,6 +230,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then
     config.declarations[0].materialization == {}
+    config.deprecations == []
   end
 
   test "a row's targets: narrows the pin to the named published targets, parsed in dev's grammar (dev#838)" do
@@ -278,61 +311,135 @@ class Dev::Deps::DSLTest < Minitest::Test
       "a steam pin is one depot, so name one target"
   end
 
-  test "steam() under a group platform: keeps the retired shape until dev#840 reads the platform as a target" do
+  test "steam() under a group's retired platform: #{spelling} locks the depot under #{expected}, with a deprecated: line (dev#840)" do
     When "declaring a depot in a group that still says platform:"
     config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
+      group :integration, platform: spelling do
         steam "SatisfactoryServer", app: 1690800
       end
     end
 
-    Then "the platform rides as before and no targets block is written beside it"
-    config.declarations[0].materialization == { "platform" => "LinuxServer" }
+    Then "the pin's targets block names the dependency on that spelling's platform; nothing rides as `platform` any more"
+    config.declarations[0].materialization == { "targets" => { expected => {} } }
+    config.deprecations == [
+      "deprecated: group :integration's platform: #{spelling.inspect} is retired — steam \"SatisfactoryServer\" reads it as " \
+        "targets: [#{expected.inspect}]; say that on the row",
+    ]
+
+    Where
+    spelling        | expected
+    "LinuxServer"   | "SatisfactoryServer-linux64"
+    "WindowsServer" | "SatisfactoryServer-win64"
+    "Windows"       | "SatisfactoryServer-win64"
   end
 
-  test "group platform: stamps the platform onto every declaration in the group" do
-    When "defining a group pinned to a platform"
+  test "steam() under a group platform: that its own targets: already names locks that one depot" do
+    When
     config = Dev::Deps.define do
       group :integration, platform: "LinuxServer" do
-        ficsit "SML", version: "^3.12.0"
+        steam "SatisfactoryServer", app: 1690800, targets: ["SatisfactoryServer-linux64"]
       end
     end
 
     Then
-    decl = config.declarations[0]
-    decl.name == "SML"
-    decl.scope.group == :integration
-    decl.platform == "LinuxServer"
+    config.declarations[0].materialization == { "targets" => { "SatisfactoryServer-linux64" => {} } }
   end
 
-  test "group without platform leaves declaration platform nil" do
-    When "defining a group with no platform"
+  test "a group's retired platform: is read as the targets: of each ficsit row under it, with a deprecated: line each (dev#840)" do
+    When "defining a group pinned to a platform, with two mods under it"
     config = Dev::Deps.define do
-      group :project do
+      group :integration, platform: "LinuxServer" do
         ficsit "SML", version: "^3.12.0"
+        ficsit "AreaActions"
+      end
+    end
+
+    Then "each row narrows to its own server target"
+    sml, area = config.declarations
+    sml.scope.group == :integration
+    sml.targets.map(&:name) == ["SML-server-linux64"]
+    area.targets.map(&:name) == ["AreaActions-server-linux64"]
+    config.deprecations == [
+      "deprecated: group :integration's platform: \"LinuxServer\" is retired — ficsit \"SML\" reads it as " \
+        "targets: [\"SML-server-linux64\"]; say that on the row",
+      "deprecated: group :integration's platform: \"LinuxServer\" is retired — ficsit \"AreaActions\" reads it as " \
+        "targets: [\"AreaActions-server-linux64\"]; say that on the row",
+    ]
+  end
+
+  test "a group's retired platform: and a row's retired target: are both read, each with its line" do
+    When "a ficsit row under a LinuxServer group that also says target: Windows"
+    config = Dev::Deps.define do
+      group :integration, platform: "LinuxServer" do
+        ficsit "SML", version: "^3.12.0", target: "Windows"
+      end
+    end
+
+    Then "the row narrows to both, the group's first"
+    config.declarations[0].targets.map(&:name) == ["SML-server-linux64", "SML-win64"]
+    config.deprecations.size == 2
+    config.deprecations[0].start_with?("deprecated: group :integration's platform: \"LinuxServer\"")
+    config.deprecations[1].start_with?("deprecated: target: \"Windows\"")
+  end
+
+  test "a group's retired platform: that no row under it reads gets one line saying so" do
+    When "a platform: on a group of gems and formulae, which never read it"
+    config = Dev::Deps.define do
+      group :tools, platform: "LinuxServer" do
+        gem "rake"
+        brew "jq"
+      end
+    end
+
+    Then "the declarations are untouched and the knob is named as doing nothing"
+    config.declarations.map(&:targets) == [[], []]
+    config.deprecations == ["deprecated: group :tools's platform: \"LinuxServer\" is retired, and no row under the group reads it — drop it"]
+  end
+
+  test "a group's retired platform: outside ficsit.app's spellings is refused where a row reads it" do
+    When
+    Dev::Deps.define do
+      group :integration, platform: "linux" do
+        steam "SatisfactoryServer", app: 1690800
       end
     end
 
     Then
-    config.declarations[0].platform.nil?
+    e = raises Dev::Deps::GroupDSL::UnknownPlatformSpellingError
+    e.message == "steam \"SatisfactoryServer\": group :integration's platform: \"linux\" is not one of ficsit.app's targets " \
+      "(Windows, WindowsServer, LinuxServer), the only spellings the retired knob took — " \
+      "say what the row locks as targets: (SatisfactoryServer-server-linux64)"
   end
 
-  test "the same dep declared in two groups produces two declarations with each group's platform" do
-    When "declaring SML in :project (the root group) and :integration (LinuxServer)"
+  test "a manifest using no retired keyword has nothing deprecated to tell" do
+    When
+    config = Dev::Deps.define do
+      group :integration, host: :linux do
+        ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]
+        steam "SatisfactoryServer", app: 1690800
+      end
+    end
+
+    Then
+    config.deprecations == []
+  end
+
+  test "the same dep declared in two groups produces two declarations, one per group" do
+    When "declaring SML in :project (the root group) and :integration"
     config = Dev::Deps.define do
       group :project do
         ficsit "SML", version: "^3.12.0"
       end
-      group :integration, platform: "LinuxServer" do
-        ficsit "SML", version: "^3.12.0"
+      group :integration do
+        ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]
       end
     end
 
-    Then "both declarations exist, carrying their own group's platform"
+    Then "both declarations exist, each with its own group and targets"
     sml = config.declarations.select { |d| d.name == "SML" }
     sml.size == 2
-    sml.map(&:platform).sort_by(&:to_s) == [nil, "LinuxServer"].sort_by(&:to_s)
-    sml.map { |d| d.scope.group }.sort == [:integration, :project]
+    sml.map { |d| d.targets.map(&:name) } == [[], ["SML-server-linux64"]]
+    sml.map { |d| d.scope.group } == [:project, :integration]
   end
 
   test "group host: stamps the host onto every declaration in the group" do
@@ -719,30 +826,29 @@ class Dev::Deps::DSLTest < Minitest::Test
   end
 
   test "steam() produces a ScopedDeclaration with steam integration" do
-    When "defining a steam dep in a LinuxServer group"
+    When "defining a steam dep in the integration group"
     config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
+      group :integration do
         steam "SatisfactoryServer", app: 1690800
       end
     end
 
-    Then "app id and branch are the source, the requirement is Any, install dir + platform materialize"
+    Then "app id and branch are the source, the requirement is Any, the one depot materializes under its target"
     decl = config.declarations[0]
     decl.name == "SatisfactoryServer"
     decl.integration == :steam
     decl.scope.group == :integration
-    decl.platform == "LinuxServer"
     decl.coordinate == Dev::Deps::SteamBranch.new(app: "1690800", branch: "public")
     decl.requirement.any?
     decl.options == {}
     !decl.materialization.key?("install_dir")
-    decl.materialization["platform"] == "LinuxServer"
+    decl.materialization == { "targets" => { "SatisfactoryServer-linux64" => {} } }
   end
 
   test "steam() accepts an explicit buildid pin" do
     When "defining a steam dep with a pinned buildid"
     config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
+      group :integration do
         steam "SatisfactoryServer", app: 1690800, buildid: "15321746"
       end
     end
@@ -754,7 +860,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "steam() branch: lands in the source coordinate" do
     When
     config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
+      group :integration do
         steam "SatisfactoryServer", app: 1690800, branch: "experimental"
       end
     end

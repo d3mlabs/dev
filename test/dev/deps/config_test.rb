@@ -48,6 +48,21 @@ class Dev::Deps::ConfigTest < Minitest::Test
     decl.requirement == Requirement.parse("^5.0")
   end
 
+  test "define carries the DSL's deprecation lines: one per retired keyword used, none for a current manifest" do
+    When "defining a manifest that still says a group platform:, and one that does not"
+    retired = Dev::Deps.define do
+      group :integration, platform: "LinuxServer" do
+        ficsit "SML", version: "^3.12.0"
+      end
+    end
+    current = Dev::Deps.define { ficsit "SML", version: "^3.12.0" }
+
+    Then
+    retired.deprecations.size == 1
+    retired.deprecations[0].start_with?("deprecated: group :integration's platform: \"LinuxServer\" is retired")
+    current.deprecations == []
+  end
+
   test "define registers taps as Tap objects" do
     When
     config = Dev::Deps.define do

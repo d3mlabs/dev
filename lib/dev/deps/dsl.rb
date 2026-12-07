@@ -11,6 +11,7 @@ require_relative "coordinate"
 require_relative "declaration"
 require_relative "dependency"
 require_relative "dependency_target"
+require_relative "ficsit_target"
 require_relative "formula_spec"
 require_relative "requirement"
 require_relative "scope"
@@ -57,6 +58,13 @@ module Dev
       sig { returns(T::Array[ScopedDeclaration]) }
       attr_reader :exports
 
+      # @return [Array<String>] one `deprecated:` line per retired keyword
+      #   the manifest still uses (a group's `platform:`, ficsit's
+      #   `target:`), each naming the `targets:` it was read as — what the
+      #   verb that loaded the manifest prints
+      sig { returns(T::Array[String]) }
+      attr_reader :deprecations
+
       # @return [String, nil] declared Lua version
       sig { returns(T.nilable(String)) }
       attr_reader :lua_version_value
@@ -74,6 +82,7 @@ module Dev
         @taps = T.let({}, T::Hash[String, T::Hash[String, T.untyped]])
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @exports = T.let([], T::Array[ScopedDeclaration])
+        @deprecations = T.let([], T::Array[String])
         @lua_version_value = T.let(nil, T.nilable(String))
         @registered_integrations = T.let({}, T::Hash[Symbol, T.untyped])
         @registered_methods = T.let([], T::Array[Symbol])
@@ -138,22 +147,22 @@ module Dev
         @registered_methods << sym
       end
 
-      # Declare a dependency group, optionally pinned to a platform and/or
-      # host OS. A block named for the root group (`group :project`)
-      # declares into it, as ungrouped lines do; any other name is a group
-      # of its own.
+      # Declare a dependency group, optionally pinned to a host OS. A block
+      # named for the root group (`group :project`) declares into it, as
+      # ungrouped lines do; any other name is a group of its own.
       #
       # @param name [String, Symbol] group name (e.g. :test, :integration)
-      # @param platform [String, nil] the publisher's spelling of one variant
-      #   (e.g. "LinuxServer"), stamped onto every declaration in the group. No
-      #   longer read by the Resolver: a row's `targets:` says which published
-      #   targets its pin locks, in dev's grammar, and a bare row locks every
-      #   one (dev#838); a steam row under it keeps the pre-dev#837 pin shape.
+      # @param platform [String, nil] retired: ficsit.app's spelling of one
+      #   variant (e.g. "LinuxServer"). Read as the `targets:` of each
+      #   ficsit and steam row under the group, with a `deprecated:` line
+      #   naming it (GroupDSL#read_retired_knob); no other verb ever read it,
+      #   and a group with no such row under it gets a line saying so.
       # @param host [Symbol, nil] host OS the group's deps install on (:darwin / :linux).
       #   Sugar that stamps every member declaration; install
       #   filters against the detected host OS (the lockfile stays universal — all hosts'
       #   deps are resolved and locked, filtering happens at install, never at resolve).
       # @return [void]
+      # @raise [GroupDSL::UnknownPlatformSpellingError] if `platform:` is not one of ficsit.app's spellings
       sig do
         params(
           name: T.any(String, Symbol),
@@ -165,7 +174,11 @@ module Dev
       def group(name, platform: nil, host: nil, &block)
         group_dsl = GroupDSL.new(group: name.to_sym, platform:, host:, registered_methods: @registered_methods)
         group_dsl.instance_eval(&block) if block
-        adopt(group_dsl.declarations)
+        adopt(group_dsl)
+        return if platform.nil? || group_dsl.platform_read?
+
+        @deprecations << "deprecated: group #{name.to_sym.inspect}'s platform: #{platform.inspect} is retired, and no row " \
+          "under the group reads it — drop it"
       end
 
       # Declare an environment image: the floor it derives from (a
@@ -239,7 +252,7 @@ module Dev
       def ungrouped(verb, args, kwargs, block)
         group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
         T.unsafe(group_dsl).public_send(verb, *args, **kwargs, &block)
-        adopt(group_dsl.declarations)
+        adopt(group_dsl)
         @exports.concat(group_dsl.declarations)
       end
 
@@ -253,22 +266,24 @@ module Dev
       def interpreter(verb, version)
         group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
         group_dsl.public_send(verb, version)
-        adopt(group_dsl.declarations)
+        adopt(group_dsl)
       end
 
-      # Take a GroupDSL's declarations into the manifest, registering the
-      # tap a ruby among them resolves against — a `ruby` line needs no
-      # `tap` line, grouped or not; one the manifest declares itself (with
-      # its own URL) is left alone.
+      # Take a GroupDSL's declarations into the manifest, with the
+      # deprecation lines its verbs had to tell, registering the tap a ruby
+      # among them resolves against — a `ruby` line needs no `tap` line,
+      # grouped or not; one the manifest declares itself (with its own URL)
+      # is left alone.
       #
-      # @param declarations [Array<ScopedDeclaration>]
+      # @param group_dsl [GroupDSL] a group's verbs, run
       # @return [void]
-      sig { params(declarations: T::Array[ScopedDeclaration]).void }
-      def adopt(declarations)
-        if declarations.any? { |decl| decl.integration == :ruby }
+      sig { params(group_dsl: GroupDSL).void }
+      def adopt(group_dsl)
+        if group_dsl.declarations.any? { |decl| decl.integration == :ruby }
           @taps[GroupDSL::RUBY_TAP] ||= { "name" => GroupDSL::RUBY_TAP, "url" => nil }
         end
-        @declarations.concat(declarations)
+        @declarations.concat(group_dsl.declarations)
+        @deprecations.concat(group_dsl.deprecations)
       end
     end
 
@@ -543,21 +558,12 @@ module Dev
       attr_reader :declarations
 
       # @param group [Symbol] enclosing group, stamped onto declarations
-      # @param platform [String, nil] enclosing group's platform
       # @param host [Symbol, nil] enclosing group's host OS
       # @param env [String, nil] environment name ("ci" / "dev"), stamped onto declarations
-      sig do
-        params(
-          group: Symbol,
-          platform: T.nilable(String),
-          host: T.nilable(Symbol),
-          env: T.nilable(String),
-        ).void
-      end
-      def initialize(group: Scope::ROOT_GROUP, platform: nil, host: nil, env: nil)
+      sig { params(group: Symbol, host: T.nilable(Symbol), env: T.nilable(String)).void }
+      def initialize(group: Scope::ROOT_GROUP, host: nil, env: nil)
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @group = group
-        @platform = platform
         @host = host
         @env = env
       end
@@ -579,7 +585,6 @@ module Dev
         @declarations << ScopedDeclaration.new(
           declaration: ask.declaration,
           scope: Scope.new(group: @group, host: @host, env: @env),
-          platform: @platform,
         )
       end
     end
@@ -639,6 +644,11 @@ module Dev
       # depot in one tree, and SteamCMD provisions it for one platform.
       class SeveralDepotTargetsError < StandardError; end
 
+      # A retired knob — a group's `platform:`, ficsit's `target:` — spelled
+      # outside ficsit.app's target names, the only spellings either ever
+      # took. There is nothing to read it as; the message names `targets:`.
+      class UnknownPlatformSpellingError < StandardError; end
+
       # The canonical git address: a full 40-char lowercase hex SHA.
       FULL_SHA = /\A[0-9a-f]{40}\z/
 
@@ -657,8 +667,14 @@ module Dev
       sig { returns(T::Array[ScopedDeclaration]) }
       attr_reader :declarations
 
+      # @return [Array<String>] one `deprecated:` line per retired knob a
+      #   verb in this group read, naming the `targets:` it was read as
+      sig { returns(T::Array[String]) }
+      attr_reader :deprecations
+
       # @param group [Symbol] group name (e.g. :project, :test, :build)
-      # @param platform [String, nil] platform stamped onto every declaration in this group
+      # @param platform [String, nil] the group's retired `platform:`, in
+      #   ficsit.app's spelling; read as a target by the ficsit and steam verbs
       # @param host [Symbol, nil] host OS stamped onto every declaration in this group
       # @param registered_methods [Array<Symbol>] dynamically registered integration methods
       sig do
@@ -674,7 +690,19 @@ module Dev
         @platform = platform
         @host = host
         @declarations = T.let([], T::Array[ScopedDeclaration])
+        @deprecations = T.let([], T::Array[String])
+        @platform_read = T.let(false, T::Boolean)
         @registered_methods = registered_methods
+      end
+
+      # Whether a verb in this group read the group's `platform:` as a
+      # target — false for a group with none, or with no ficsit or steam
+      # row under it, where the knob did nothing.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def platform_read?
+        @platform_read
       end
 
       # Declare a CMake dependency. Expands github: shorthand if present.
@@ -781,19 +809,21 @@ module Dev
       #
       # A bare row locks every target the mod publishes (the client and
       # the two dedicated servers); `targets:` narrows it to the named
-      # ones, in dev's grammar (`targets: ["SML-server-linux64"]`). The
-      # `target:` keyword — SMR's spelling of one of them — rides the
-      # materialization as written for dev#840 to read as a target with a
-      # note; nothing defaults it any more.
+      # ones, in dev's grammar (`targets: ["SML-server-linux64"]`). Two
+      # retired knobs spell one of them in SMR's words and are read as a
+      # `targets:` entry with a `deprecated:` line each: the group's
+      # `platform:` and the row's `target:` (#read_retired_knob). Nothing
+      # defaults a target any more.
       #
       # @param mod_reference [String, Symbol] mod reference (e.g. "SML", "AreaActions")
       # @param requirement [String, nil] requirement (e.g. "^3.12", ">=1.0")
       # @param version [String, nil] the same requirement, as SMR writes it (e.g. "^3.12.0")
-      # @param spec [Hash] additional options (targets:, target:, etc.)
+      # @param spec [Hash] additional options (targets:, the retired target:, etc.)
       # @return [void]
       # @raise [TwoRequirementsError] if both the positional and version: are given
       # @raise [Requirement::ParseError] if either is not a requirement
       # @raise [TargetNotOfDependencyError] if a targets: entry is not the mod's
+      # @raise [UnknownPlatformSpellingError] if target: or the group's platform: is not an SMR target
       sig do
         params(
           mod_reference: T.any(String, Symbol),
@@ -803,10 +833,13 @@ module Dev
         ).void
       end
       def ficsit(mod_reference, requirement = nil, version: nil, **spec)
-        asked = one_requirement("ficsit", mod_reference.to_s, requirement, "version:", version && Requirement.parse(version))
-        target = spec.delete(:target)
-        materialization = target.nil? ? {} : { "target" => target.to_s }
-        add_declaration(mod_reference, :ficsit, spec, requirement: asked, materialization:)
+        name = mod_reference.to_s
+        asked = one_requirement("ficsit", name, requirement, "version:", version && Requirement.parse(version))
+        retired = [
+          read_group_platform("ficsit", name) { |smr| smr.dependency_target(name) },
+          read_retired_knob("ficsit", name, "target:", spec.delete(:target)&.to_s) { |smr| smr.dependency_target(name) },
+        ].compact
+        add_declaration(mod_reference, :ficsit, spec, requirement: asked, retired_targets: retired)
       end
 
       # Declare a GitHub dependency, materialized one of two ways:
@@ -930,6 +963,10 @@ module Dev
       # ({STEAM_DEFAULT_PLATFORM}) when the row names none. Steam publishes
       # no enumerable set of depot platforms for the Resolver to lock every
       # one of, so the row's target is the pin's, and `targets:` takes one.
+      # A group's retired `platform:` — SMR's spelling, the only one those
+      # groups wrote — is read as the dependency on that spelling's
+      # platform (`LinuxServer` → `SatisfactoryServer-linux64`) with a
+      # `deprecated:` line (#read_retired_knob).
       # Pass buildid: (or the positional `"= <buildid>"`) to assert an exact
       # build; otherwise the resolver floats to the branch's current build.
       # A range is nothing Steam can answer (SteamScheme) until a build
@@ -946,6 +983,7 @@ module Dev
       # @raise [TwoRequirementsError] if both the positional and buildid: are given
       # @raise [TargetNotOfDependencyError] if the target is not the dependency's
       # @raise [SeveralDepotTargetsError] if targets: names more than one
+      # @raise [UnknownPlatformSpellingError] if the group's platform: is not an SMR target
       sig do
         params(
           name: T.any(String, Symbol),
@@ -964,8 +1002,9 @@ module Dev
         # requirement, and the depot SteamCMD provisions (an install
         # instruction, not a version fact) is materialization.
         asked = one_requirement("steam", name.to_s, requirement, "buildid:", buildid && Requirement::Exact.new(version: buildid.to_s))
+        retired = read_group_platform("steam", name.to_s) { |smr| DependencyTarget.new(dependency: name.to_s, platform: smr.platform) }
         add_declaration(name, :steam, spec, requirement: asked, coordinate: SteamBranch.new(app: app.to_s, branch: branch),
-          materialization: depot_materialization(name.to_s, targets))
+          materialization: depot_materialization(name.to_s, targets, retired))
       end
 
       # Declare the Epic Games Store's BuildPatchTool, provisioned from the
@@ -1123,7 +1162,6 @@ module Dev
         @declarations << ScopedDeclaration.new(
           declaration: ask.declaration,
           scope: Scope.new(group: @group, host:),
-          platform: @platform,
           post_install:,
         )
       end
@@ -1195,7 +1233,7 @@ module Dev
       sig { params(name: T.any(String, Symbol), block: T.nilable(T.proc.bind(EnvDSL).void)).void }
       def env(name, &block)
         env_name = name.to_s
-        env_dsl = EnvDSL.new(group: @group, platform: @platform, host: @host, env: env_name)
+        env_dsl = EnvDSL.new(group: @group, host: @host, env: env_name)
         env_dsl.instance_eval(&block) if block
         @declarations.concat(env_dsl.declarations)
       end
@@ -1313,17 +1351,14 @@ module Dev
       end
 
       # The one depot a steam row locks, as the pin's `targets:` block: the
-      # target `targets:` names, or the dependency on the default platform.
-      # No facts beside the name — Steam publishes no per-build hash, so
-      # integrity is SteamCMD's `validate` at install.
-      #
-      # A row under a group that still says `platform:` keeps the shape
-      # that knob always wrote (`platform`, in the group's spelling), read
-      # as before by the integration, until dev#840 reads the knob as a
-      # target; writing both would let the two disagree in one pin.
+      # target `targets:` names or the group's retired `platform:` read
+      # as, or the dependency on the default platform. No facts beside the
+      # name — Steam publishes no per-build hash, so integrity is
+      # SteamCMD's `validate` at install.
       #
       # @param name [String] the dependency name
       # @param targets [Array<String, Symbol>, String, Symbol, nil] the `targets:` argument as written
+      # @param retired [DependencyTarget, nil] what the group's `platform:` was read as, if any
       # @return [Hash{String => Object}] the materialization
       # @raise [TargetNotOfDependencyError] if the target is not the dependency's
       # @raise [SeveralDepotTargetsError] if more than one target is named
@@ -1331,18 +1366,81 @@ module Dev
         params(
           name: String,
           targets: T.nilable(T.any(String, Symbol, T::Array[T.any(String, Symbol)])),
+          retired: T.nilable(DependencyTarget),
         ).returns(T::Hash[String, T.untyped])
       end
-      def depot_materialization(name, targets)
-        named = parse_targets("steam", name, targets)
+      def depot_materialization(name, targets, retired)
+        named = (parse_targets("steam", name, targets) + [retired].compact).uniq
         if named.size > 1
           raise SeveralDepotTargetsError,
             "steam #{name.inspect}: targets: names #{named.join(", ")} — a steam pin is one depot, so name one target"
         end
-        return { "platform" => @platform } if named.empty? && @platform
 
         target = named.first || DependencyTarget.new(dependency: name, platform: STEAM_DEFAULT_PLATFORM)
         { Dependency::TARGETS => { target.name => {} } }
+      end
+
+      # Read a retired knob — the group's `platform:`, ficsit's `target:`,
+      # each one of ficsit.app's target names — as the dev target the row
+      # means by it, telling the `deprecated:` line that names the
+      # `targets:` to write instead. One release's alias; the knob is then
+      # refused at load.
+      #
+      # @param verb [String] the DSL verb, for the lines
+      # @param name [String] the dependency name
+      # @param knob [String] the knob as the line names it (`target:`, `group :x's platform:`)
+      # @param spelling [String, nil] the knob's value as written; nil is the knob unused
+      # @yieldparam smr [FicsitTarget] the spelling, parsed
+      # @yieldreturn [DependencyTarget] the row's reading of it
+      # @return [DependencyTarget, nil] the reading, or nil for an unused knob
+      # @raise [UnknownPlatformSpellingError] if the spelling is not an SMR target's
+      sig do
+        params(
+          verb: String,
+          name: String,
+          knob: String,
+          spelling: T.nilable(String),
+          read: T.proc.params(smr: FicsitTarget).returns(DependencyTarget),
+        ).returns(T.nilable(DependencyTarget))
+      end
+      def read_retired_knob(verb, name, knob, spelling, &read)
+        return nil if spelling.nil?
+
+        smr = FicsitTarget.try_deserialize(spelling)
+        if smr.nil?
+          raise UnknownPlatformSpellingError,
+            "#{verb} #{name.inspect}: #{knob} #{spelling.inspect} is not one of ficsit.app's targets " \
+              "(#{FicsitTarget.values.map(&:serialize).join(", ")}), the only spellings the retired knob took — " \
+              "say what the row locks as targets: (#{name}-server-linux64)"
+        end
+
+        target = read.call(smr)
+        @deprecations << "deprecated: #{knob} #{spelling.inspect} is retired — #{verb} #{name.inspect} reads it as " \
+          "targets: [#{target.name.inspect}]; say that on the row"
+        target
+      end
+
+      # Read the group's retired `platform:` as a target of the row
+      # (#read_retired_knob), and record that a row read it: a group whose
+      # knob no row reads is told so once, by DSL#group.
+      #
+      # @param verb [String] the DSL verb, for the lines
+      # @param name [String] the dependency name
+      # @yieldparam smr [FicsitTarget] the group's platform, parsed
+      # @yieldreturn [DependencyTarget] the row's reading of it
+      # @return [DependencyTarget, nil] the reading, or nil for a group with no `platform:`
+      # @raise [UnknownPlatformSpellingError] if the group's platform is not an SMR target's
+      sig do
+        params(
+          verb: String,
+          name: String,
+          read: T.proc.params(smr: FicsitTarget).returns(DependencyTarget),
+        ).returns(T.nilable(DependencyTarget))
+      end
+      def read_group_platform(verb, name, &read)
+        target = read_retired_knob(verb, name, "group #{@group.inspect}'s platform:", @platform, &read)
+        @platform_read = true unless target.nil?
+        target
       end
 
       # The targets a row's `targets:` names, each read against the row's
@@ -1370,10 +1468,11 @@ module Dev
       # host: is peeled off the spec into the Scope — a per-declaration
       # override of the group's host (e.g. `gh ..., host: :darwin` outside a
       # host-gated group), and targets: into the row's targets — which of
-      # the package's published targets the pin locks. Neither reaches the
-      # declaration, which describes what the dep is, not where it installs
-      # or which of its variants this project wants. What remains of the
-      # spec is the declaration's options, in the integration's vocabulary.
+      # the package's published targets the pin locks, joined by what the
+      # verb read a retired knob as. Neither reaches the declaration, which
+      # describes what the dep is, not where it installs or which of its
+      # variants this project wants. What remains of the spec is the
+      # declaration's options, in the integration's vocabulary.
       #
       # @param name [String, Symbol] dependency name
       # @param integration [Symbol] integration type
@@ -1382,6 +1481,8 @@ module Dev
       # @param coordinate [Coordinate, nil] where the universe lives, for the Declaration
       # @param revision [String, nil] addressable revision for the Declaration
       # @param materialization [Hash{String => Object}] install instructions
+      # @param retired_targets [Array<DependencyTarget>] targets the verb read
+      #   retired knobs as (#read_retired_knob), joined to the row's `targets:`
       # @return [void]
       # @raise [TargetNotOfDependencyError] if a targets: entry is not the dependency's
       sig do
@@ -1393,23 +1494,23 @@ module Dev
           coordinate: T.nilable(Coordinate),
           revision: T.nilable(String),
           materialization: T::Hash[String, T.untyped],
+          retired_targets: T::Array[DependencyTarget],
         ).void
       end
       def add_declaration(name, integration, spec, requirement: Requirement::Any.new, coordinate: nil, revision: nil,
-        materialization: {})
+        materialization: {}, retired_targets: [])
         name_str = name.to_s
         raise EmptyNameError, "dependency name cannot be empty" if name_str.empty?
 
         post_install = spec.delete(:post_install)
         host = spec.delete(:host) || @host
-        targets = parse_targets(integration.to_s, name_str, spec.delete(:targets))
+        targets = (parse_targets(integration.to_s, name_str, spec.delete(:targets)) + retired_targets).uniq
         spec = expand_github(name_str, spec) if spec.key?(:github)
         options = stringify_keys(spec)
 
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: name_str, integration:, requirement:, options:, coordinate:, revision:),
           scope: Scope.new(group: @group, host:),
-          platform: @platform,
           targets:,
           post_install:,
           materialization: materialization,

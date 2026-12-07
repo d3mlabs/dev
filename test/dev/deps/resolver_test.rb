@@ -116,13 +116,13 @@ class Dev::Deps::ResolverTest < Minitest::Test
   # the requirement is an expression in dev's language, the targets names
   # in dev's target grammar.
   def declaration(name:, integration:, requirement: nil, options: {}, coordinate: nil, revision: nil, group: :app,
-                  platform: nil, targets: [], host: nil, env: nil, post_install: nil, materialization: {})
+                  targets: [], host: nil, env: nil, post_install: nil, materialization: {})
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Requirement.parse(requirement), options:, coordinate:, revision:,
       ),
       scope: Dev::Deps::Scope.new(group:, host:, env:),
-      platform:, targets: targets.map { |target| Dev::Deps::DependencyTarget.parse(target, dependency: name) },
+      targets: targets.map { |target| Dev::Deps::DependencyTarget.parse(target, dependency: name) },
       post_install:, materialization:,
     )
   end
@@ -627,21 +627,6 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
     Then "unspecified is every target, as an unspecified host is every host"
-    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
-  end
-
-  test "a group's platform and a ficsit target: no longer shape the pin — the lock is every published target until targets: narrows it (dev#838)" do
-    Given "SML under the retired knobs: a LinuxServer group and the Windows default target"
-    repo = StubRepository.new(universes: { "SML" => [sml_version] })
-    declarations = [
-      declaration(name: "SML", integration: :ficsit, group: :integration, platform: "LinuxServer",
-        materialization: { "target" => "Windows" }),
-    ]
-
-    When "resolving"
-    result = resolver_for(:ficsit, repo).resolve(declarations)
-
-    Then "both targets are locked"
     result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
   end
 
