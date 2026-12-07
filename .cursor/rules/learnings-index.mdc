@@ -34,8 +34,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
 ## process
 
 - [process/ai-flow-gitlink-exclusion] Commit sweeps (`git add -A`) must
-  exclude nested-checkout gitlinks such as `.ai-flow`.
-  → .cursor/skills/learnings/ai-flow-gitlink-exclusion/
+ exclude nested-checkout gitlinks such as `.ai-flow`.
+ → .cursor/skills/learnings/ai-flow-gitlink-exclusion/
+- [process/stacked-rebase-reads-past-the-markers] A rebase onto a landed
+ sibling of the same series: resolve hunks to the sibling's decision,
+ then read the cleanly merged files for the second copy of the
+ mechanism and sweep markers before handing back.
+ → .cursor/skills/learnings/stacked-rebase-reads-past-the-markers/
 
 ## architecture
 
