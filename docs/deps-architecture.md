@@ -2,7 +2,8 @@
 
 How `dev` turns `dependencies.rb` declarations into installed, pinned,
 integrity-checked dependencies. This is the reference the `lib/dev/deps`
-code comments point at: the ontology, who owns which decision, how
+code comments point at: the ontology, who owns which decision, how a
+dependency's targets are named, locked, selected and reached, how
 integrity works per ecosystem, and what to build when adding a new one.
 
 ## Ontology
@@ -61,7 +62,8 @@ flowchart LR
 | Scheme | `VersionScheme#supports?/#satisfies?/#sort/#refusal` | "Which forms of the requirement language can this channel evaluate, does this version satisfy this requirement, and how do versions order?" | Talk to the network; know about declarations |
 | Locker | `Locker#lock(declarations, floating:, lockfile:)` | "Given this whole declaration set, make the ecosystem tool solve it, moving the floating names and reading the interpreter from the lock" | Read the result (that's the repository's find) |
 | Resolver | `Resolver#resolve(declarations) -> [Dependency]` | "Which version do we pin, and what transitives follow?" | Fetch bytes; know how an ecosystem orders versions |
-| Integration | `Integration#install_all`, `Integration#lock(lockfile)` | "How do these pins become installed software on this machine?" and "what does this integration say about the lock being written?" (the image integration stamps each image pin's digest; every other integration says nothing) | Resolve versions |
+| Integration | `Integration#install_all`, `Integration#lock(lockfile)` | "How do these pins become installed software on this machine?" — fetch, verify, place (unpacking an archive is placing) — and "what does this integration say about the lock being written?" (the image integration stamps each image pin's digest; every other integration says nothing) | Resolve versions; transform the fetched bytes (a recipe over a tree is a dev.yml `builder:` target's) |
+| Path | `Accessor#path(operand, integration:)` | "Which locked target does this name, and where is its artifact on this machine?" — the operand a target in dev's grammar, admitted across every pin the verb answers under the one-value rule ([Naming a locked target](#naming-a-locked-target-dev-deps-path)) | Resolve; install; read the manifest |
 | Lock store | `LockfileStore#read/#write` | "What does `deps.lock` say, and write this lock to it" | Know what a declaration is |
 | Lock service | `LockfileService#lock/#lock_all/#drift` | "Write the lock these declarations ask for, over the lock there is; does the lock answer the manifest?" | Resolve versions; record anything about the manifest in the lock |
 | Install stamp | `InstallStamp#current?/#record!` | "Is the lock what this machine last installed?" | Read the manifest; know what a pin is |
@@ -395,6 +397,92 @@ decides — the project root's on the host, the one nested under
 directories and neither rewrites the other's file. `dev deps path` stays the answer for a script
 that needs the absolute path rather than PATH.
 
+## Dependency targets
+
+A dependency's published variants are its targets, one `DependencyTarget`
+each: `dependency`, an optional `role`, an optional `Lifecycle::Platform`,
+spelled `<dependency>[-<role>][-<platform>]`. `DependencyTarget.parse(name,
+dependency:)` is the one reading of a name — the first segment must be the
+dependency's (`NotOfDependencyError`), the last is the platform when it is
+one of dev's platform ids, whatever stands between is the role — and
+every boundary a name crosses goes through it: a row's `targets:` at
+manifest load, a pin's `targets:` block keys, a `dev deps path` operand.
+A dependency with one universal artifact has the one target
+`DependencyTarget.new(dependency:)`, named by the dependency alone.
+
+The grammar is read in four places, each owning one question:
+
+| Where | Class | The question |
+| --- | --- | --- |
+| Manifest | `GroupDSL` → `ScopedDeclaration#targets` | Which published targets does this row narrow the pin to? Empty is every one. A name not of the row's dependency is `TargetNotOfDependencyError`; a steam row naming two is `SeveralDepotTargetsError`, since a depot pin is one target. |
+| Resolve | `Resolver` | Which targets does the pin lock? The rows' `targets:` unioned per package, a bare row widening the union to every target the version publishes; a version missing a named target is not a candidate. The block is written under `targets` when `PackageVersion#targets` names the variants as dev targets, under `platforms` (brew's bottle tags) when it does not. |
+| Install | `DependencyTargetSelection` | Which locked targets does this install fetch? `fetches?(target)`: one with no platform always; a platform-bound one when its platform is the side's executing platform or one a demanding dev.yml target builds for (`Demand#platforms`). Composed once by `Cli::LockInstaller` (`for(executes:, demand:)`), handed through the Registry to the integrations that lock several targets. |
+| Path | `Accessor` | Which locked target does this operand name? Below. |
+
+The forge's spelling of a variant is its integration's, in one table
+read both ways. `FicsitTarget` (an enum over ficsit.app's `Windows`,
+`WindowsServer`, `LinuxServer`) answers `dependency_target(mod)` — the
+client is the mod on `win64`, a dedicated server a `server` role on its
+platform — and `of_dependency_target(target)` back;
+`FicsitIntegration.locked_targets(pin)` reads a pin's block through it,
+and `cache_key` keeps the forge spelling so a relock finds every blob
+where it is. `SteamIntegration::PLATFORM_TYPES` maps a target's platform
+to steamcmd's `linux`/`windows`/`macos`; the pin's one target is written
+by the `steam` verb with no facts (Steam publishes no hash), the depot
+the row names or the dependency on `linux64`. A gh release needs no
+table: a dev-released upstream's assets are target names, and a foreign
+release's `assets:` glob with `{os}`/`{arch}` is its mapping, kept in
+the materialization. Nothing outside these classes spells a forge's
+name.
+
+### Naming a locked target: `dev deps path`
+
+`Accessor` answers `dev deps path` over the lock and the artifact store,
+for the pins whose integration places something a script can use
+(`Accessor::INTEGRATIONS`: ficsit, xcode, gh, steam, egs, wwise). It
+lists every target those pins publish, in lock order, as a
+`LockedTarget` (pin and target): a pin's `targets:` block keys, read
+through `FicsitIntegration.locked_targets` for a ficsit mod, else the
+one target named by the dependency.
+
+The operand admits a `LockedTarget` when it is the name or a prefix of
+it ending on a segment boundary (`SML` and `SML-server` admit
+`SML-server-linux64`; `SML-ser` admits nothing). One admitted target
+answers; none is `TargetNotLockedError` listing what is locked; several
+is `AmbiguousTargetError` listing them — each qualified by its
+integration only when the admitted set spans more than one, so the
+qualifier is read off the message. The two-operand form (`dev deps path
+ficsit SML-win64`) restricts the candidates to one integration's pins
+first; a word that names no answerable integration is `UsageError`. The
+rule is the one `Cli::TargetSelector` applies to dev.yml's targets, in
+the same words, over a set where a name may legitimately recur (a gh
+`SML` and a ficsit `SML`), which is why admission is by prefix across
+every pin and never a pick between two.
+
+The artifact is where the integration placed it, asked of the
+integration: a ficsit zip is the store blob at
+`FicsitIntegration.cache_key` for the target's locked hash
+(`NotCachedError` names the install that fetches it — where its
+platform executes, or `dev up --target` for a target that builds for
+it); an Xcode is `XcodeIntegration.developer_dir`; a gh, steam, egs or
+wwise tree is `store.tree(placed_by.tree_key(pin))`, the placing
+class's rule (`Accessor::TREE_INTEGRATIONS`), with a tree locked to
+another host refused naming the side that holds it. The path is the one
+line on stdout, where `$(dev deps path …)` reads it.
+
+### Aliases in flight
+
+Each retired spelling is read for one release where it arrives, reported
+once through the channel its reader has, and refused by the cleanup
+release; nothing else in the codebase knows it existed.
+
+| Retired | Read where | Reported how |
+| --- | --- | --- |
+| group `platform:`, ficsit `target:` | `GroupDSL#read_retired_knob`, through `FicsitTarget`, into the row's `targets` — never onto `ScopedDeclaration` | one `deprecated:` line each in `Config#deprecations`, naming the `targets:` to write; `Cli::DependencyService` notes them through the Ui whenever it loads the manifest. A group `platform:` no ficsit or steam row reads gets a line saying so; a spelling outside ficsit.app's three is `UnknownPlatformSpellingError` at load |
+| `gh build:`, `post_install:` | `GroupDSL`, as written, into the materialization and `ScopedDeclaration#post_install`; `GhIntegration` still runs the recipe, `CmakeIntegration` still fires the hook | a `deprecated:` line per row in `Config#deprecations` naming the `builder:` target that replaces it; the integration says the same through the Ui at install. `assets:` beside `build:` is `AssetsWithBuildError` |
+| the ficsit pin's `platforms:` block, keyed by ficsit.app's names | `FicsitIntegration.locked_targets`, which reads either block into `FicsitTarget` keys; `SteamIntegration#retired_platform_type` for a steam pin's bare `platform` | the install notes the relock that moves the pin under `targets:`, through the Ui |
+| `dev deps path ficsit <mod> <target>`, the target in either spelling | `Accessor#alias_path` (`Accessor::ALIAS_INTEGRATION`) | a `deprecated:` line on stderr naming `dev deps path <target>`; stdout stays the path alone |
+
 ## Requirement semantics per integration
 
 Every declaration verb takes the same optional positional: a requirement
@@ -524,6 +612,42 @@ Two standing decisions:
   is dev's requirement of it and one every such tool already meets for
   its own users. luarocks has no download cache to point, so it gets none.
 
+### Exports across the release boundary
+
+A `gh` row naming a release dev cut inherits the pins the release's
+archives export, the way a target inherits a sibling's `exports:` along
+a `depends_on:` edge inside one project. The edge has a write side in
+the lifecycle and a read side here, meeting at `release.json`.
+
+The write side is `release <version> <target>` on the host that
+packaged: `Lifecycle::Closure#exports(target)` names the groups the
+build exports across the boundary — the declaration's `exports:` and
+those of the targets it `depends_on:`, never its `deps:` — and
+`Lifecycle::ExportedPins` reads the lock's pins in those groups into one
+`Manifest::Release::Export` each: the pin's address as its repository
+reads it back (`Repository#address_of`, the coordinate written
+self-describing by kind), the exact version locked, and the targets its
+`targets:` block keys. The interpreters, the gems and pip pins under
+them, and images never export. The exports ride the build's fact into
+the archive's `release.json` entry ([lifecycle-architecture.md](lifecycle-architecture.md)).
+
+The read side is the `Published` claim. `GhRepository#find` enumerates
+the repo's releases without their assets' content; a version whose
+release carries a `release.json` asset gets
+`Declarations::Published.new { … }` as its claim, a reader over the one
+asset, and a release without one gets `Resolved([])` as before. The
+Resolver reads the claim on the pick alone (`Resolver#universe_edges`):
+one `gh api` download of the asset, `Manifest::Release.exported_pins`
+over the document — the union across its archives, each address once,
+read without the upstream's target grammar since the consumer has no
+`dev.yml` of the upstream — and one `Declaration` per export at its
+address with an `Exact` requirement on its version, queued under the
+`gh` row's `Scope`. From there an exported pin is an ordinary
+declaration: it resolves from its own channel, is held to the single-ask
+rule against the consumer's own rows, and locks every target its version
+publishes — the export's `targets` are a fact recorded, not a narrowing,
+and the install selects by platform as for any pin.
+
 ## Integration manifests
 
 An integration may need tooling of its own — `XcodeIntegration` shells
@@ -608,7 +732,11 @@ resolution.
    your transitive regime by construction: build the `Declarations`
    variant your ecosystem warrants, translating upstream requirement
    syntax into dev's `Requirement` as you do (no upstream scheme means
-   SemVer).
+   SemVer). Where the publisher's variants are dev targets, report each
+   artifact's `DependencyTarget` in `PackageVersion#targets`, mapping
+   the forge's spelling in a table your integration owns
+   ([Dependency targets](#dependency-targets)); a publisher whose
+   variants are not (brew's bottle tags) reports `platforms` alone.
    Raise a subclass of `Repository::PackageNotFoundError` when the
    identity doesn't exist. Never pick a version.
 2. **Scheme** — if your ecosystem has a total order over its versions,
@@ -630,11 +758,17 @@ resolution.
    solve (transitive co-resolution you can't reproduce): subclass
    `Locker`, make the tool materialize its lock, and have the repository
    `find` read it.
-4. **Integration** — subclass `Integration` to install pins. If it shells
-   to tooling of its own, declare that tooling ungrouped in a sibling
-   `<integration file sans .rb>/dependencies.rb` — consumers lock and
-   install it with `needed_by:` provenance, before your batch. Needs must
-   be pins of *other* integrations (`SelfNeedError`).
+4. **Integration** — subclass `Integration` to install pins: fetch,
+   verify against the pin's hash, place. Never transform what you
+   fetched beyond unpacking it; a step over the placed tree is a dev.yml
+   `builder:` target's. If your pins lock several targets, take a
+   `DependencyTargetSelection` through the constructor (name
+   `target_selection` in the registry entry's `integration_needs`),
+   fetch the targets it `fetches?` and note the rest through the Ui. If
+   it shells to tooling of its own, declare that tooling ungrouped in a
+   sibling `<integration file sans .rb>/dependencies.rb` — consumers
+   lock and install it with `needed_by:` provenance, before your batch.
+   Needs must be pins of *other* integrations (`SelfNeedError`).
 5. **Registry** — add the `Entry`. The consistency tests will hold you to
    it — including that any manifest on disk belongs to a wired class.
 6. **DSL** — add the declaration verb in `dsl.rb`, and its symbol to the

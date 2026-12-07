@@ -52,6 +52,12 @@ manifest, a pin in the lock, named here by a target or a command as the
 place its body runs. How an image is built, pulled and kept is in
 [Containers](containers.md).
 
+A dependency publishes **targets** too, named in the grammar the
+project's own targets follow (`SML-win64`, `SML-server-linux64`). The
+lock holds every one; a target's platform decides which of them its
+build installs, and a script names one with `dev deps path <target>`
+([Dependency targets](#dependency-targets)).
+
 A **command** is shell: a `commands:` entry runs a script in an
 environment and knows nothing of groups or targets. Two commands may
 instead bind to a target: `test` and `style` with `target:` are
@@ -211,7 +217,7 @@ name to its options is that **built-in**.
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
-| `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). |
+| `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
 | `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice | The targets built before these: their stage is in place and their `exports` installed. A name admitting several targets (`snappy-editor` over two platforms) is refused with the targets to pick. |
 
@@ -261,12 +267,19 @@ visibility than these three: an edge carries the dependency's whole
 closure.
 
 `exports:` is also what a target's archive carries across the release
-boundary: `release.json` records, per archive, the pins of the groups the
-build's target exports and of those the targets it `depends_on:` export —
-never its `deps:`, since nothing of it is built on the consuming side —
-and a project consuming the release through a `gh` row gets them in its
-closure ([Groups](dependencies.md#groups)). The interpreters, the gems
+boundary. `release.json` records, per archive, the pins of the groups the
+build's target exports and of those the targets it `depends_on:` export,
+each at its address, exact version and locked targets
+([One build](lifecycle.md#one-build)). Its `deps:` stay out: nothing of
+the target is built on the consuming side. The interpreters, the gems
 and pip pins under them, and images stay out whichever group holds them.
+A project consuming the release through a `gh` row gets the exported
+pins in its own lock, as a target in the same project inherits a
+sibling's exports along a `depends_on:` edge; it declares the one `gh`
+row and nothing beside it ([Groups](dependencies.md#groups)). A project
+whose target exports the group holding its `ficsit "SML"` row releases
+that pin with the archive; a consumer's `gh` row on the release locks
+SML, every published target of it, without a row of its own.
 
 The closure is derived, never declared. For a target `T`:
 
@@ -327,7 +340,10 @@ segment present exactly when the declaration has that axis:
 partially qualified name is a pattern over the targets it leaves open:
 a verb accepts one when it leaves one target in the verb's scope
 ([Naming a target](lifecycle.md#naming-a-target)); a release or a
-channel's `targets:` takes it as "every one of these".
+channel's `targets:` takes it as "every one of these". A dependency's
+targets are named in the same grammar, with a role where the publisher
+has one (`SML-server-linux64`), and `dev deps path` reads its operand
+under the same rule ([Dependency targets](#dependency-targets)).
 
 Validation: a declaration's name is lower-case alphanumeric segments
 joined by single dashes and may not end in a platform or config id. With
@@ -337,6 +353,79 @@ may be named like a target. A
 `targets:` block this dev cannot read is refused by the verbs it implies,
 not at load: see [dev.yml is read by older
 devs](#devyml-is-read-by-older-devs).
+
+### Dependency targets
+
+What a dependency publishes are its **targets**, named
+`<dependency>[-<role>][-<platform>]`: a ficsit mod publishes `SML-win64`,
+`SML-server-win64` and `SML-server-linux64`; a Steam depot is
+`SatisfactoryServer-linux64`; a gem, a source tree or an Xcode has one
+target named by the dependency alone. Which of them a row locks is the
+manifest's say — every published target unless the row's `targets:`
+names some ([Dependency targets](dependencies.md#dependency-targets)).
+Which of the locked ones an install fetches is this file's: the targets
+in the ask say what platforms they build for.
+
+A target with no platform is fetched by every install. A platform-bound
+one is fetched where its platform is what the installing environment
+executes — the host's OS, or the image's inside a build container — and
+for the platform of each target in the ask: the target's own, and those
+of the targets it `depends_on:`, since the groups reached along an edge
+are consumed by the edge's target.
+
+```yaml
+targets:
+  snappy:
+    platforms: [win64]
+    builder: ./bin/build.sh
+  snappy-server:
+    platforms: [win64, linux64]
+    builder: ./bin/build.sh
+  snappy-tests:
+    run: ./bin/test.sh
+    depends_on: [snappy-server-linux64]
+```
+
+`dev build snappy-server-linux64`, and `dev run snappy-tests` through
+its edge, fetch `SML-server-linux64` on a Mac, a Linux box or a
+container alike. `dev build snappy-win64` fetches the two win64 targets,
+`SML-win64` and `SML-server-win64`, and on a Linux build host
+`SML-server-linux64` beside them. `dev up` with no `--target` fetches
+for every platform a declared target builds for. A target the install
+leaves in the lock is noted once per pin with what the install was for,
+and `dev deps path` of it names the install that fetches it.
+
+A `builder:`, `run:` or `packager:` script reaches a locked target by
+name, under the one-value rule the verbs follow: `dev deps path
+SML-server-linux64` prints its path; `dev deps path SML` is refused
+naming the three to pick from; the target for the build's own platform
+is spelled with the axis variable (`dev deps path
+DepotDownloader-$DEV_PLATFORM`). The integration qualifies the name only
+when two pins publish it — a gh source tree and a ficsit mod both named
+`SML` — and the refusal says so (`dev deps path ficsit SML-win64`). The
+verb's reference: [`dev deps path <target>`](dependencies.md#dev-deps-path-target).
+
+A fetched tree that needs transforming before the project can use it —
+an engine compiled from source, headers laid out for a `.Build.cs` — is
+a target of this file with a `builder:` whose `deps:` names the row's
+group; the script reads the tree at `$(dev deps path <target>)` and
+writes its result into `$DEV_STAGE`. The manifest holds no recipe
+([Materialization leaves the manifest](dependencies.md#materialization-leaves-the-manifest)),
+and a target that depends on the transformed one gets it along the
+edge, built where its environment says.
+
+```yaml
+targets:
+  sml-headers:
+    desc: SML's public headers, laid out for the mod's Build.cs
+    deps: [build, project]
+    builder: ./bin/layout-sml-headers   # reads $(dev deps path gh SML), writes $DEV_STAGE
+    packager: none
+  snappy-server:
+    platforms: [win64, linux64]
+    builder: ./bin/build.sh
+    depends_on: [sml-headers]
+```
 
 ### Capability
 
@@ -431,6 +520,11 @@ catches a `case` over it. A `run:` command also gets the operator's
 words after `--` as its arguments, each one word however it was quoted
 (`dev run snappy-steam -- -ExecCmds="Automation RunTests Snappy"`), and
 its exit status is `dev run`'s.
+
+A script reaches a locked dependency through `dev deps path <target>`,
+never through the store's layout: `$(dev deps path UnrealEngine)` for a
+tree with one target, `$(dev deps path DepotDownloader-$DEV_PLATFORM)`
+for the build's own platform ([Dependency targets](#dependency-targets)).
 
 ## Deploy channels
 
