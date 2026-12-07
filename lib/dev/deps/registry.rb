@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "artifact_store"
+require_relative "dependency_target_selection"
 require_relative "tap"
 require_relative "brew_repository"
 require_relative "brew_integration"
@@ -355,6 +356,7 @@ module Dev
             repository_needs: %i[ui],
             scheme: SemverScheme,
             integration: FicsitIntegration,
+            integration_needs: %i[target_selection],
             publisher: FicsitRepository,
             publisher_needs: %i[ui],
           ),
@@ -518,6 +520,8 @@ module Dev
         # @param ui [Dev::Ui] what every integration says its install through
         # @param taps [Array<Tap>] Homebrew taps for the brew integration
         # @param pin_taps [Boolean] brew installs from taps checked out at the lock's commits
+        # @param target_selection [DependencyTargetSelection] which of a
+        #   pin's locked targets the install fetches (FicsitIntegration)
         # @return [Hash{Symbol => Integration}]
         sig do
           params(
@@ -527,10 +531,14 @@ module Dev
             ui: Dev::Ui,
             taps: T::Array[Tap],
             pin_taps: T::Boolean,
+            target_selection: DependencyTargetSelection,
           ).returns(T::Hash[Symbol, Integration])
         end
-        def integrations(project_root:, project_name:, store:, ui:, taps: [], pin_taps: false)
-          integrations_for(INTEGRATIONS.reject { |entry| entry.integration.nil? }, project_root:, project_name:, store:, ui:, taps:, pin_taps:)
+        def integrations(project_root:, project_name:, store:, ui:, taps: [], pin_taps: false, target_selection: DependencyTargetSelection::ALL)
+          integrations_for(
+            INTEGRATIONS.reject { |entry| entry.integration.nil? },
+            project_root:, project_name:, store:, ui:, taps:, pin_taps:, target_selection:,
+          )
         end
 
         # Build the integration-type -> Integration hash for `dev deps install`
@@ -545,6 +553,10 @@ module Dev
         # @param taps [Array<Tap>] Homebrew taps for the brew integration
         # @param pin_taps [Boolean] brew installs from taps checked out at the
         #   lock's commits (BrewIntegration), not brew's API
+        # @param target_selection [DependencyTargetSelection] which of a
+        #   pin's locked targets this install fetches — what the environment
+        #   executes and what the ask's targets build for (FicsitIntegration);
+        #   every target unless the install says
         # @return [Hash{Symbol => Integration}]
         sig do
           params(
@@ -554,10 +566,11 @@ module Dev
             ui: Dev::Ui,
             taps: T::Array[Tap],
             pin_taps: T::Boolean,
+            target_selection: DependencyTargetSelection,
           ).returns(T::Hash[Symbol, Integration])
         end
-        def host_integrations(project_root:, project_name:, store:, ui:, taps: [], pin_taps: false)
-          integrations_for(INTEGRATIONS.select(&:host?), project_root:, project_name:, store:, ui:, taps:, pin_taps:)
+        def host_integrations(project_root:, project_name:, store:, ui:, taps: [], pin_taps: false, target_selection: DependencyTargetSelection::ALL)
+          integrations_for(INTEGRATIONS.select(&:host?), project_root:, project_name:, store:, ui:, taps:, pin_taps:, target_selection:)
         end
 
         # Build the channel-name -> Publisher hash of the write sides the
@@ -643,6 +656,7 @@ module Dev
         # @param ui [Dev::Ui]
         # @param taps [Array<Tap>]
         # @param pin_taps [Boolean]
+        # @param target_selection [DependencyTargetSelection]
         # @return [Hash{Symbol => Integration}]
         sig do
           params(
@@ -653,15 +667,17 @@ module Dev
             ui: Dev::Ui,
             taps: T::Array[Tap],
             pin_taps: T::Boolean,
+            target_selection: DependencyTargetSelection,
           ).returns(T::Hash[Symbol, Integration])
         end
-        def integrations_for(entries, project_root:, project_name:, store:, ui:, taps:, pin_taps:)
+        def integrations_for(entries, project_root:, project_name:, store:, ui:, taps:, pin_taps:, target_selection:)
           context = {
             project_root:,
             project_dir: project_root,
             project_name:,
             taps:,
             pin_taps:,
+            target_selection:,
             ui:,
             brew_env: BrewEnv.new(path: BrewEnv.user_file),
           }

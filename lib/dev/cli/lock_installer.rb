@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "dev/deps"
+require "dev/deps/dependency_target_selection"
 require "dev/deps/installer"
 require "dev/deps/integration"
 require "dev/deps/local_store"
@@ -10,6 +11,7 @@ require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/selection"
+require "dev/lifecycle/platform"
 require "dev/shadowenv_trust"
 require "dev/ui"
 require_relative "execution_context"
@@ -56,7 +58,9 @@ module Dev
 
       # Install what the project's lock pins for this machine, inside the
       # selection: filtered to the detected env and host OS so e.g. a Mac
-      # never downloads the Linux engine, then to what the ask names.
+      # never downloads the Linux engine, then to what the ask names; and
+      # within a pin locking several targets, to the ones this machine
+      # executes and the ask's targets build for.
       #
       # @param project [ProjectContext] the project whose lock installs
       # @param selection [Dev::Deps::Selection] the subset of the lock asked for
@@ -65,6 +69,7 @@ module Dev
       sig { params(project: ProjectContext, selection: Dev::Deps::Selection, ui: Dev::Ui).void }
       def install(project:, selection:, ui:)
         lockfile = Dev::Deps::LockfileStore.new(dir: project.root).read
+        host = Dev::Deps.detect_host
 
         # The integrations spawn under this side's shadowenv (bundler, pip
         # — ShadowenvExec), which refuses a directory this user has not
@@ -74,11 +79,28 @@ module Dev
         # has none, and the writers only trust after a write; so the
         # directory is made and trusted first (Dev::ShadowenvTrust).
         @shadowenv_trust.ensure!(project_root: project.root)
-        installer = @installer_factory.call(lockfile, integrations(project, ui:, pin_taps: selection.pinned_taps), ui)
-        installer.install(env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection:)
+        integrations = integrations(
+          project, ui:, pin_taps: selection.pinned_taps, target_selection: target_selection(host:, selection:),
+        )
+        installer = @installer_factory.call(lockfile, integrations, ui)
+        installer.install(env: Dev::Deps.detect_env, host:, selection:)
       end
 
       private
+
+      # Which of a pin's locked targets this install fetches: the ones for
+      # the platform this side executes — the host's own OS, which inside
+      # a container is the image's, the answer `EnvironmentImage#executes?`
+      # gives for the same platform — and the ones the ask's targets build
+      # for.
+      #
+      # @param host [String] the detected host OS ("darwin" / "linux")
+      # @param selection [Dev::Deps::Selection] the ask, carrying its targets' demand
+      # @return [Dev::Deps::DependencyTargetSelection]
+      sig { params(host: String, selection: Dev::Deps::Selection).returns(Dev::Deps::DependencyTargetSelection) }
+      def target_selection(host:, selection:)
+        Dev::Deps::DependencyTargetSelection.for(executes: Lifecycle::Platform.for_host_os(host), demand: selection.demand)
+      end
 
       # The integrations that install on this build host — the same set on
       # a workstation, a box and inside a build container, each against its
@@ -87,11 +109,17 @@ module Dev
       # @param project [ProjectContext]
       # @param ui [Dev::Ui] what the integrations say their installs through
       # @param pin_taps [Boolean] brew installs from taps pinned at the lock's commits
+      # @param target_selection [Dev::Deps::DependencyTargetSelection] which
+      #   of a pin's locked targets this install fetches
       # @return [Hash{Symbol => Dev::Deps::Integration}]
-      sig { params(project: ProjectContext, ui: Dev::Ui, pin_taps: T::Boolean).returns(T::Hash[Symbol, Dev::Deps::Integration]) }
-      def integrations(project, ui:, pin_taps:)
+      sig do
+        params(
+          project: ProjectContext, ui: Dev::Ui, pin_taps: T::Boolean, target_selection: Dev::Deps::DependencyTargetSelection,
+        ).returns(T::Hash[Symbol, Dev::Deps::Integration])
+      end
+      def integrations(project, ui:, pin_taps:, target_selection:)
         Dev::Deps::Registry.host_integrations(
-          project_root: project.root, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:, pin_taps:,
+          project_root: project.root, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:, pin_taps:, target_selection:,
         )
       end
     end

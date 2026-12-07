@@ -6,13 +6,16 @@ require "support/recording_ui"
 require "dev/cli/execution_context"
 require "dev/cli/lock_installer"
 require "dev/deps"
+require "dev/deps/demand"
 require "dev/deps/dependency"
+require "dev/deps/dependency_target_selection"
 require "dev/deps/installer"
 require "dev/deps/local_store"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/selection"
+require "dev/lifecycle/platform"
 require "dev/shadowenv_trust"
 require "fileutils"
 require "pathname"
@@ -122,6 +125,36 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     _ * installer.install
     _, integrations, _ = factory_inputs.fetch(0)
     integrations.fetch(:brew).pin_taps?
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "the ficsit integration fetches the targets for the platform this host executes and the ones the ask's targets build for (dev#839)" do
+    Given "a factory that records its integrations, and an ask whose target builds for win64"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-targets-"))
+    installer = typed_mock(Dev::Deps::Installer)
+    factory_inputs = []
+    trust = typed_mock(Dev::ShadowenvTrust)
+    lock_installer = Dev::Cli::LockInstaller.new(
+      installer_factory: ->(lockfile, integrations, ui) {
+        factory_inputs << [lockfile, integrations, ui]
+        installer
+      },
+      shadowenv_trust: trust,
+    )
+    demand = Dev::Deps::Demand.new(groups: [:project], platforms: [Dev::Lifecycle::Platform::Win64])
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection.new(targets: ["snappy-win64"], demand:), ui: RecordingUi.new)
+
+    Then "the selection is this host's platform first, then the demand's"
+    _ * trust.ensure! >> true
+    _ * installer.install
+    _, integrations, _ = factory_inputs.fetch(0)
+    integrations.fetch(:ficsit).target_selection == Dev::Deps::DependencyTargetSelection.new(
+      platforms: [Dev::Lifecycle::Platform.for_host_os(Dev::Deps.detect_host), Dev::Lifecycle::Platform::Win64],
+    )
 
     Cleanup
     FileUtils.rm_rf(root)

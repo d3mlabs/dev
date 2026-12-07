@@ -3,9 +3,11 @@
 
 require "test_helper"
 require "support/recording_ui"
+require "dev/deps/dependency_target_selection"
 require "dev/deps/registry"
 require "dev/deps/dsl"
 require "dev/deps/local_store"
+require "dev/lifecycle/platform"
 require "tmpdir"
 
 # Anti-drift guard for the integration Registry (lib/dev/deps/registry.rb).
@@ -160,6 +162,21 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     pin_taps
     false
     true
+  end
+
+  test "the target selection reaches the ficsit integration and is every target unless the install says (dev#839)" do
+    Given "a scratch project root and a selection for one platform"
+    dir = Dir.mktmpdir("registry-targets-test-")
+    linux_only = Dev::Deps::DependencyTargetSelection.new(platforms: [Dev::Lifecycle::Platform::Linux64])
+    arguments = { project_root: Pathname(dir), project_name: "proj", store: Dev::Deps::LocalStore.new(data_root: dir), ui: RecordingUi.new }
+
+    Expect
+    Dev::Deps::Registry.host_integrations(**arguments, target_selection: linux_only).fetch(:ficsit).target_selection == linux_only
+    Dev::Deps::Registry.host_integrations(**arguments).fetch(:ficsit).target_selection == Dev::Deps::DependencyTargetSelection::ALL
+    Dev::Deps::Registry.integrations(**arguments, target_selection: linux_only).fetch(:ficsit).target_selection == linux_only
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "there is one integration set per build host: the registry has no container side (ADR-0008)" do

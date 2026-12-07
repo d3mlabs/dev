@@ -370,7 +370,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
 
     Then "one install, of the target's closure — a builder's default deps — restated by the target's name, before the build"
     built_at_install == [
-      [SELECTION.new(targets: ["cellbound-3d-linux64-dev"], demand: DEMAND.new(groups: [:build, :project])), false],
+      [SELECTION.new(targets: ["cellbound-3d-linux64-dev"], demand: DEMAND.new(groups: [:build, :project], platforms: [PLATFORM::Linux64])), false],
     ]
     (stage / "built.txt").file?
   end

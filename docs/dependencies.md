@@ -178,10 +178,21 @@ The same dependency declared in several groups locks the union of their
 `targets:`, and a bare row among them widens the union to every target.
 
 The lock stays universal: every locked target carries its own hash, and
-which of them a host fetches is decided at install. A `steam` depot is one
-target decided by its row ([Directives](#directives)). A group's
-`platform:` and ficsit's `target:` — the publisher's spelling of one
-variant — no longer shape the lock; `targets:` says it in dev's grammar.
+which of them an install fetches is decided where it runs. A target with
+nothing platform-specific is fetched everywhere. A platform-bound one is
+fetched where its platform is what the installing environment executes —
+the host's own OS, or the image's inside a build container — and where a
+dev.yml target in the ask builds for it: `dev up --target
+snappy-server-linux64` and `dev build snappy-server-linux64` fetch
+`SML-server-linux64` on any host, a `snappy-win64` build on a Linux build
+host fetches `SML-win64` and `SML-server-win64` beside it, and `dev up`
+with no `--target` fetches for every platform a declared target builds
+for. A target the install leaves in the lock is noted once per pin, with
+what the install was for; a script that wants one elsewhere names a
+target that builds for it. A `steam` depot is one target decided by its
+row ([Directives](#directives)). A group's `platform:` and ficsit's
+`target:` — the publisher's spelling of one variant — no longer shape the
+lock; `targets:` says it in dev's grammar.
 
 ### Groups
 
@@ -432,7 +443,10 @@ along every `depends_on:` edge the dependency's `deps:` and `exports:`
 image its build is placed in, whatever group that image's block put it
 in. The image enters that way only: a group in the closure never
 carries the image pinned in it, so a host-placed check naming the root
-group for its Python pulls no container. Repeat the flag and the asks
+group for its Python pulls no container. Within a pin that locks several
+targets, the ask also says which are fetched: the ones for the platform
+the target builds for, and for the platforms of the targets it builds on
+([Dependency targets](#dependency-targets)). Repeat the flag and the asks
 join: `dev up --target snappy-tests
 --target snappy-format` installs the union. A name is read as the verbs
 read one — `snappy-editor` admits every build of the declaration, so its
@@ -488,7 +502,11 @@ UnrealEngineMac`, `dev deps path xcode`, `dev deps path ficsit SML
 SML-server-linux64`, `dev deps path wwise Wwise`. Scripts use this instead
 of reconstructing the store layout. A ficsit mod's target is named in
 dev's target grammar, as the lock keys it; ficsit.app's spelling
-(`LinuxServer`) is still read for scripts written before dev#837. A `gh`
+(`LinuxServer`) is still read for scripts written before dev#837. A
+target the install left in the lock is refused naming the install that
+fetches it: where its platform executes, or for a dev.yml target that
+builds for it (`dev up --target <target>`;
+[Dependency targets](#dependency-targets)). A `gh`
 tree keyed by platform (`assets:` with `{os}`/`{arch}`) answers the tree
 of the platform the command runs on: a Mac and its container each get
 their own.

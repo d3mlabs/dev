@@ -16,10 +16,13 @@ module Dev
     # What a target asks of the lock before a verb acts on it, read off the
     # project's bindings: the groups its dependency closure names
     # (Lifecycle::Closure — its own `deps:`, and along every edge the
-    # dependency's `deps:` and `exports:`) and the environment image its
+    # dependency's `deps:` and `exports:`), the environment image its
     # bound placement puts the build in, demanded by identity since the
-    # image's group is the lock's business, not the target's. One instance
-    # per run, built by the composition root over the manifest's
+    # image's group is the lock's business, not the target's, and the
+    # platforms the target and the targets it builds on are for — what a
+    # pin's dependency targets in those groups are fetched for (a
+    # `snappy-server-linux64` build wants `SML-server-linux64`). One
+    # instance per run, built by the composition root over the manifest's
     # declarations and bindings; what `dev up --target X`, `dev deps
     # install --target X` and the working verbs (`build`, `run`, `package`)
     # resolve their target through.
@@ -53,20 +56,29 @@ module Dev
         @placements = placements
       end
 
-      # What one target demands: its closure's groups and, when its build is
-      # placed in an environment image, that image's pin.
+      # What one target demands: its closure's groups, when its build is
+      # placed in an environment image that image's pin, and the platforms
+      # of its own build and of every build it depends on — the groups
+      # reached along an edge are consumed by the edge's target, so its
+      # platform is what their dependency targets are fetched for.
       #
       # @param target [Lifecycle::Target]
       # @return [Deps::Demand]
       # @raise [UnresolvedGraphError]
       sig { params(target: Lifecycle::Target).returns(Deps::Demand) }
       def demand_of(target)
-        Deps::Demand.new(groups: closure!.groups(target), pins: image_pins(target))
+        closure = closure!
+        platforms = [target, *closure.dependencies(target)].filter_map(&:platform)
+        Deps::Demand.new(groups: closure.groups(target), pins: image_pins(target), platforms:)
       end
 
       # The union of what the targets the patterns admit demand: an
       # operator's `--target` words, each a pattern over the declarations
-      # (`snappy-editor` admits every build of the declaration).
+      # (`snappy-editor` admits every build of the declaration). With no
+      # word the ask is the whole lock — no group or pin is demanded — and
+      # the platforms are every declared target's: a pin's dependency
+      # target some target builds for is fetched whether or not the target
+      # was named.
       #
       # @param names [Array<String>] target patterns, as given
       # @return [Deps::Demand]
@@ -76,7 +88,7 @@ module Dev
       #   Lifecycle::TargetPattern::UnsupportedConfigError, Lifecycle::TargetPattern::TrailingSegmentError]
       sig { params(names: T::Array[String]).returns(Deps::Demand) }
       def demand_for(names)
-        return Deps::Demand::NONE if names.empty?
+        return Deps::Demand.new(platforms: @declarations.flat_map(&:platforms)) if names.empty?
         if @declarations.empty?
           raise NoTargetsError, "--target #{names.first}: this project declares no `targets:` for a target to be named from"
         end
