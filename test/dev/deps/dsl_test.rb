@@ -602,31 +602,43 @@ class Dev::Deps::DSLTest < Minitest::Test
     !decl.materialization.key?("install_dir")
   end
 
-  test "gh() build-from-source with github: shorthand names the dep and keeps the slug" do
-    When "defining a gh build-from-source dep"
+  test "gh() with neither assets: nor build: is the source tree: github: shorthand names the dep, the slug is the coordinate, nothing rides materialization" do
+    When "defining a gh source-tree dep"
     config = Dev::Deps.define do
       group :game do
-        gh "UnrealEngine",
-          github: "EpicGames/UnrealEngine",
-          tag: "5.6.1-release",
-          build: "bin/build-ue.sh"
+        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release"
       end
     end
 
-    Then
+    Then "the row is the tree as-is, and the manifest spells nothing retired"
     decl = config.declarations[0]
     decl.name == "UnrealEngine"
     decl.integration == :gh
     decl.scope.group == :game
     decl.coordinate == Dev::Deps::RepoSlug.new(slug: "EpicGames/UnrealEngine")
     decl.requirement == Requirement::Exact.new(version: "5.6.1-release")
-    decl.materialization["build"] == "bin/build-ue.sh"
-    !decl.materialization.key?("install_dir")
-    !decl.materialization.key?("asset_pattern")
+    decl.materialization == {}
+    config.deprecations == []
   end
 
-  test "gh() stringifies a :none build recipe for header-only deps" do
-    When "defining a header-only gh dep"
+  test "gh() still reads a retired build: recipe as written, with a note naming the dev.yml builder: target that replaces it" do
+    When "defining a gh dep with a build recipe"
+    config = Dev::Deps.define do
+      group :game do
+        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release", build: "bin/build-ue.sh"
+      end
+    end
+
+    Then "the recipe rides the materialization for one release, and the manifest carries one note for the row"
+    config.declarations[0].materialization == { "build" => "bin/build-ue.sh" }
+    config.deprecations.size == 1
+    config.deprecations[0] == 'deprecated: gh "UnrealEngine" builds its source with build: "bin/build-ue.sh" — ' \
+      "the manifest says what, never how; move it to a dev.yml target with a `builder:` whose `deps:` names the row's group, " \
+      "and drop build: (the row is then the source tree). A coming dev release refuses it."
+  end
+
+  test "gh() still reads build: :none as written, with a note saying the bare row already is the source tree" do
+    When "defining a header-only gh dep the old way"
     config = Dev::Deps.define do
       group :project do
         gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
@@ -635,22 +647,27 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then
     config.declarations[0].materialization["build"] == "none"
+    config.deprecations == [
+      'deprecated: gh "json" says build: :none — a gh row with neither assets: nor build: is the source tree; ' \
+        "drop build:. A coming dev release refuses it.",
+    ]
   end
 
-  test "gh() raises when neither assets: nor build: is given" do
-    When "defining a gh dep with no materialization"
-    Dev::Deps.define do
+  test "a manifest's deprecation notes are in declaration order across grouped and ungrouped rows" do
+    When "spelling a retired keyword in a group, then at the top level"
+    config = Dev::Deps.define do
       group :game do
-        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release"
+        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release", build: :none
       end
+      gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
     end
 
     Then
-    raises ArgumentError
+    config.deprecations.map { |note| note[/gh "(\w+)"/, 1] } == %w[UnrealEngine json]
   end
 
-  test "gh() raises when both assets: and build: are given" do
-    When "defining a gh dep with both materializations"
+  test "gh() refuses assets: with build: — a row is the upstream's archives or its source, never both" do
+    When "defining a gh dep with both"
     Dev::Deps.define do
       group :game do
         gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release",
@@ -659,32 +676,32 @@ class Dev::Deps::DSLTest < Minitest::Test
     end
 
     Then
-    raises ArgumentError
+    error = raises Dev::Deps::GroupDSL::AssetsWithBuildError
+    error.message.include?("a row is one or the other")
   end
 
-  test "gh sha: is an address — full SHA to the revision slot, requirement stays Any" do
+  test "gh sha: is an address — full SHA to the revision slot, requirement stays Any; the row is a source tree" do
     When "pinning a commit"
     config = Dev::Deps.define do
       group :project do
-        gh "json", github: "nlohmann/json",
-          sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", build: :none
+        gh "json", github: "nlohmann/json", sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
       end
     end
 
-    Then "the slug is the source, the sha the revision, the build the materialization"
+    Then "the slug is the source, the sha the revision, nothing rides materialization"
     decl = config.declarations[0]
     decl.integration == :gh
     decl.coordinate == Dev::Deps::RepoSlug.new(slug: "nlohmann/json")
     decl.revision == "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
     decl.requirement.any?
-    decl.materialization == { "build" => "none" }
+    decl.materialization == {}
   end
 
   test "gh rejects a short sha — the same canonical-spelling rule as cmake commit:" do
     When "pinning an abbreviated SHA"
     Dev::Deps.define do
       group :project do
-        gh "json", github: "nlohmann/json", sha: "9cca280", build: :none
+        gh "json", github: "nlohmann/json", sha: "9cca280"
       end
     end
 
@@ -740,11 +757,11 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.declarations.first.materialization == { "asset_pattern" => "UnrealEngine-Wine-Editor-Linux.tar.zst.*" }
   end
 
-  test "gh rejects os:/arch: without assets: — a source build selects no asset to spell" do
+  test "gh rejects os:/arch: without assets: — a source tree selects no asset to spell" do
     When
     Dev::Deps.define do
       group :project do
-        gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none, os: { darwin: "macos" }
+        gh "json", github: "nlohmann/json", tag: "v3.11.3", os: { darwin: "macos" }
       end
     end
 
@@ -781,7 +798,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps.define do
       group :project do
         gh "json", github: "nlohmann/json", tag: "v3.11.3",
-          sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", build: :none
+          sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
       end
     end
 
@@ -793,7 +810,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     When
     config = Dev::Deps.define do
       group :project do
-        gh "json", "^3.11", github: "nlohmann/json", build: :none
+        gh "json", "^3.11", github: "nlohmann/json"
       end
     end
 
@@ -805,7 +822,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     When "giving both the positional and tag:"
     Dev::Deps.define do
       group :project do
-        gh "json", "^3.11", github: "nlohmann/json", tag: "v3.11.3", build: :none
+        gh "json", "^3.11", github: "nlohmann/json", tag: "v3.11.3"
       end
     end
 
@@ -817,7 +834,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     When "declaring with no version at all"
     Dev::Deps.define do
       group :project do
-        gh "json", github: "nlohmann/json", build: :none
+        gh "json", github: "nlohmann/json"
       end
     end
 
@@ -945,7 +962,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     wwise_error.message.include?("~/.dev/wwise/")
   end
 
-  test "brew with post_install carries the hook on the declaration, outside the options" do
+  test "brew with the retired post_install: still carries the hook on the declaration, outside the options, with a note naming the row" do
     Given "a post_install callable"
     hook = ->(name, opts) {}
 
@@ -963,6 +980,11 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     decl.post_install == hook
     decl.options == {}
+    config.deprecations == [
+      'deprecated: brew "wwise-cli" runs a post_install: hook — the manifest says what, never how; ' \
+        "move it to a dev.yml target with a `builder:` whose `deps:` names the row's group, and drop post_install:. " \
+        "A coming dev release refuses it.",
+    ]
   end
 
   test "cmake commit: is an address — full SHA to the revision slot, requirement stays Any" do
@@ -1164,7 +1186,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.declarations[0].scope.group == :deploy
   end
 
-  test "post_install callable is extracted from spec and stored on declaration" do
+  test "the retired post_install: is still extracted from a spec onto the declaration, with a note naming the verb and row" do
     Given "a lambda post_install hook"
     hook = ->(dep, root) {}
 
@@ -1180,9 +1202,11 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl = config.declarations[0]
     decl.post_install == hook
     !decl.options.key?("post_install")
+    config.deprecations.size == 1
+    config.deprecations[0].start_with?('deprecated: cmake "googletest" runs a post_install: hook')
   end
 
-  test "post_install defaults to nil when not specified" do
+  test "post_install defaults to nil when not specified, and the manifest carries no note" do
     When "defining a cmake dep without post_install"
     config = Dev::Deps.define do
       group :project do
@@ -1192,6 +1216,7 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then
     config.declarations[0].post_install.nil?
+    config.deprecations == []
   end
 
   test "last_config returns the most recently defined config" do

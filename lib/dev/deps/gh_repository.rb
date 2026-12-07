@@ -44,8 +44,8 @@ module Dev
     # commits), so a commit pin arrives as the declaration's revision and is
     # lifted by at — pure, no network, exactly as GitRepository#at: a full
     # SHA is self-certifying as an address, and existence surfaces at fetch
-    # time. A commit publishes no release, so its only materialization is a
-    # source build (GhIntegration fetches the commit's tarball).
+    # time. A commit publishes no release, so its only materialization is
+    # the source tree (GhIntegration fetches the commit's tarball).
     #
     # Declared in dependencies.rb as:
     #   gh "UnrealEngine",
@@ -54,7 +54,7 @@ module Dev
     #      assets: "UnrealEngine-Wine-Editor-Linux.tar.zst.*"
     # or, at a commit:
     #   gh "json", github: "nlohmann/json",
-    #      sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03", build: :none
+    #      sha: "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
     class GhRepository < Repository
       extend T::Sig
 

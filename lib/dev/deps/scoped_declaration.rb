@@ -29,6 +29,9 @@ module Dev
     # describe how THIS project consumes the package. They also cannot live
     # on Declaration: the atom is shared with repository-reported manifest
     # edges, and no upstream manifest states where you install something.
+    # post_install is retired and rides one release more as written: a step
+    # over fetched bytes is a dev.yml `builder:` target's, never the
+    # manifest's.
     class ScopedDeclaration
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -49,14 +52,16 @@ module Dev
       attr_reader :targets
 
       # @return [Proc, Array<Proc>, nil] callable(s) run after the dep is
-      #   fetched; never serialized to the lockfile
+      #   fetched; never serialized to the lockfile. Retired: the DSL
+      #   still reads `post_install:` with a deprecation note naming the
+      #   dev.yml `builder:` target that replaces it
       sig { returns(T.nilable(T.any(Proc, T::Array[Proc]))) }
       attr_reader :post_install
 
       # @return [Hash{String => Object}] install instructions for this row
-      #   (an asset glob, a build recipe); merged into the minted
-      #   pin's metadata by the Resolver, never seen by a Repository. {} means
-      #   the integration's tool owns layout.
+      #   (an asset glob; the retired gh `build:` recipe, as written);
+      #   merged into the minted pin's metadata by the Resolver, never seen
+      #   by a Repository. {} means the integration's tool owns layout.
       sig { returns(T::Hash[String, T.untyped]) }
       attr_reader :materialization
 

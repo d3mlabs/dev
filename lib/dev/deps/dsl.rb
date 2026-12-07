@@ -60,7 +60,8 @@ module Dev
 
       # @return [Array<String>] one `deprecated:` line per retired keyword
       #   the manifest still uses (a group's `platform:`, ficsit's
-      #   `target:`), each naming the `targets:` it was read as — what the
+      #   `target:`, `gh build:`, `post_install:`), in declaration order
+      #   (GroupDSL#deprecations), each naming its replacement — what the
       #   verb that loaded the manifest prints
       sig { returns(T::Array[String]) }
       attr_reader :deprecations
@@ -615,12 +616,16 @@ module Dev
 
       # `assets:` on a gh dep pinned at a sha:. Release assets hang off a
       # release, and a commit publishes none — the only thing GitHub serves
-      # for a bare commit is its source, so a sha: pin materializes with
-      # build: alone.
+      # for a bare commit is its source, so a sha: pin is a source tree.
       class AssetsAtCommitError < StandardError; end
 
+      # `assets:` and `build:` on one gh dep. A row is one package as its
+      # publisher put it on the forge — its released archives, or its
+      # source tree — never both at once.
+      class AssetsWithBuildError < StandardError; end
+
       # `os:` or `arch:` on a gh dep without `assets:`. The two spell an
-      # asset pattern's placeholders for an upstream; a source build selects
+      # asset pattern's placeholders for an upstream; a source tree selects
       # no asset and has nothing to spell.
       class SpellingWithoutAssetsError < StandardError; end
 
@@ -652,6 +657,14 @@ module Dev
       # The canonical git address: a full 40-char lowercase hex SHA.
       FULL_SHA = /\A[0-9a-f]{40}\z/
 
+      # The `build:` value that never built: the source tree published
+      # as-is, which is what a gh row with no `build:` is now.
+      NO_BUILD = "none"
+
+      # Where a retired keyword's work goes: the manifest says what a
+      # project depends on, never how the fetched bytes are transformed.
+      BUILDER_TARGET_REMEDY = "move it to a dev.yml target with a `builder:` whose `deps:` names the row's group"
+
       # The platform a steam depot is locked for when its row names no
       # target: the dedicated server is Linux-only in our pipeline.
       STEAM_DEFAULT_PLATFORM = Lifecycle::Platform::Linux64
@@ -667,8 +680,11 @@ module Dev
       sig { returns(T::Array[ScopedDeclaration]) }
       attr_reader :declarations
 
-      # @return [Array<String>] one `deprecated:` line per retired knob a
-      #   verb in this group read, naming the `targets:` it was read as
+      # @return [Array<String>] one `deprecated:` line per retired keyword a
+      #   row in this group still spells — a knob read as a target (the
+      #   group's `platform:`, ficsit's `target:`), naming the `targets:` it
+      #   was read as; `build:` or `post_install:`, naming the row and the
+      #   replacement; the verb that loaded the manifest prints them
       sig { returns(T::Array[String]) }
       attr_reader :deprecations
 
@@ -842,14 +858,16 @@ module Dev
         add_declaration(mod_reference, :ficsit, spec, requirement: asked, retired_targets: retired)
       end
 
-      # Declare a GitHub dependency, materialized one of two ways:
-      #   - assets:  download prebuilt release asset(s) matching a glob (e.g. the CSS
-      #              engine tarball) — a zip, a `.tar.gz`, or a `.tar.zst` whole or
-      #              split. Prebuilt path. For a release that ships one archive per
-      #              platform, the glob names the installing host with `{os}` and
-      #              `{arch}` (Dev::Platform's spelling: darwin/linux/windows,
-      #              x86_64/arm64), and os:/arch: map dev's spelling to the
-      #              upstream's where they differ:
+      # Declare a GitHub dependency: one package as its publisher put it on
+      # GitHub, in one of two shapes:
+      #   - assets:  the upstream's published archives — release asset(s)
+      #              matching a glob (e.g. the CSS engine tarball): a zip, a
+      #              `.tar.gz`, or a `.tar.zst` whole or split. For a release
+      #              that ships one archive per platform, the glob names the
+      #              installing host with `{os}` and `{arch}` (Dev::Platform's
+      #              spelling: darwin/linux/windows, x86_64/arm64), and
+      #              os:/arch: map dev's spelling to the upstream's where they
+      #              differ:
       #                gh "DepotDownloader", github: "SteamRE/DepotDownloader",
       #                   tag: "DepotDownloader_3.4.0",
       #                   assets: "DepotDownloader-{os}-{arch}.zip",
@@ -858,13 +876,17 @@ module Dev
       #              (placed under its platform in the store); the lock still
       #              records every asset of the tag. A glob without a
       #              placeholder is the glob it always was.
-      #   - build:   fetch the tag's source archive and build it (e.g. stock UE, which
-      #              Epic ships as source only). Pass a project-relative script path or
-      #              an inline shell string; :none extracts source with no build step
-      #              (header-only). dev runs it with $DEV_SOURCE_DIR / $DEV_INSTALL_DIR /
-      #              $DEV_VERSION and publishes $DEV_INSTALL_DIR as the tag's tree.
-      # Exactly one of assets:/build: must be given (the verb names the FETCH backend;
-      # assets/build names how it's MATERIALIZED).
+      #   - no assets:  the source tree at the tag or commit, published
+      #              as-is (a header-only library, an engine another dev.yml
+      #              target builds). The manifest says what the project
+      #              depends on, never how fetched bytes are transformed:
+      #              anything that builds the tree is a dev.yml target with a
+      #              `builder:` whose `deps:` names the row's group.
+      #
+      # `build:` — a recipe dev ran over the source, or `:none` for the tree
+      # as-is — is retired: still read as written for one release, with a
+      # deprecation note naming the replacement (#deprecations); a coming
+      # release refuses it.
       #
       # Two ways to say which version, exactly one of them:
       #   - a requirement over the repo's enumerated releases+tags universe
@@ -873,7 +895,7 @@ module Dev
       #     a leading `v` read past).
       #   - sha:  a revision — an address into the continuous space between
       #           tags, full 40-char commit SHA only. No release exists for a
-      #           bare commit, so a sha: pin materializes with build: alone.
+      #           bare commit, so a sha: pin is a source tree.
       #
       # The first argument is the declaration name. With github:/repo: it is the name and
       # the slug comes from that option; otherwise it is the "owner/repo" slug and the
@@ -888,13 +910,14 @@ module Dev
       # @param assets [String, nil] glob selecting prebuilt release assets, `{os}` / `{arch}` allowed
       # @param os [Hash{Symbol, String => String}, nil] the upstream's spelling of `{os}` per dev spelling
       # @param arch [Hash{Symbol, String => String}, nil] the upstream's spelling of `{arch}` per dev spelling
-      # @param build [String, Symbol, nil] build-from-source recipe (script path / shell / :none)
+      # @param build [String, Symbol, nil] the retired recipe (script path / shell / :none), read with a note
       # @param spec [Hash] additional options
       # @return [void]
       # @raise [MissingRefError] if no requirement, tag: or sha: is given
       # @raise [TwoRequirementsError] if both the positional and tag: are given
       # @raise [InvalidRevisionError] if sha: is not a full 40-char SHA
       # @raise [AssetsAtCommitError] if assets: is combined with sha:
+      # @raise [AssetsWithBuildError] if assets: is combined with build:
       # @raise [SpellingWithoutAssetsError] if os: or arch: is given without assets:
       # @raise [AssetPattern::UnknownPlaceholderError] if assets: names a placeholder other than the two
       # @raise [AssetPattern::AliasWithoutPlaceholderError] if os:/arch: spells a placeholder assets: lacks
@@ -920,10 +943,10 @@ module Dev
         name = (github || repo) ? name_or_slug.to_s : T.must(slug.split("/").last)
         reject_install_dir!("gh", name, spec, place: "gh/#{slug}")
 
-        unless [assets, build].compact.size == 1
-          raise ArgumentError,
-            "gh #{name.inspect}: provide exactly one of assets: (prebuilt release asset) " \
-            "or build: (build from source)"
+        if assets && build
+          raise AssetsWithBuildError,
+            "gh #{name.inspect}: assets: selects the upstream's published archives and build: a recipe over its source — " \
+              "a row is one or the other"
         end
         if assets.nil? && (os || arch)
           raise SpellingWithoutAssetsError,
@@ -938,19 +961,23 @@ module Dev
         if sha && assets
           raise AssetsAtCommitError,
             "gh #{name.inspect}: assets: selects release assets, and a commit publishes no release — " \
-              "a sha: pin materializes from source (build:)"
+              "a sha: pin is a source tree"
         end
 
         # Sorted into fields: the slug is the coordinate (RepoSlug), the tag is
         # the requirement (or the sha the revision — Declaration refuses
         # both), and how to materialize (which assets to fetch, in which
-        # spelling per host, or how to build) is install instruction — the
-        # repository never sees any of it. Where it lands is the store's:
+        # spelling per host) is install instruction — the repository never
+        # sees any of it. Where it lands is the store's:
         # ~/.dev/gh/<slug>/<tag-or-sha>, under the host's platform when the
-        # pattern names it.
+        # pattern names it. A retired build: rides as written, so the lock
+        # echoes the manifest until the row drops it.
         materialization = T.let({}, T::Hash[String, T.untyped])
         materialization.merge!(AssetPattern.new(glob: assets, os: os || {}, arch: arch || {}).to_lock) if assets
-        materialization["build"] = build.to_s if build
+        if build
+          materialization["build"] = build.to_s
+          note_retired_build(name, build.to_s)
+        end
         add_declaration(name, :gh, spec, requirement: asked, coordinate: RepoSlug.new(slug:), revision: sha, materialization: materialization)
       end
 
@@ -1148,7 +1175,8 @@ module Dev
       #
       # @param name [String, Symbol] formula spec (`llvm`, `llvm@18`) or cask name
       # @param requirement [String, nil] a requirement over the family's versions
-      # @param opts [Hash] options (tap:, version:, cask:, host:)
+      # @param opts [Hash] options (tap:, version:, cask:, host:; the
+      #   retired post_install:, read with a note)
       # @return [void]
       # @raise [EmptyNameError] if the name is empty
       # @raise [BrewAsk::TwoRequirementsError] if the requirement is said twice
@@ -1156,7 +1184,7 @@ module Dev
       def brew(name, requirement = nil, **opts)
         raise EmptyNameError, "brew dependency name cannot be empty" if name.to_s.empty?
 
-        post_install = opts.delete(:post_install)
+        post_install = take_retired_post_install("brew", name.to_s, opts)
         host = opts.delete(:host) || @host
         ask = BrewAsk.parse(name.to_s, requirement, opts)
         @declarations << ScopedDeclaration.new(
@@ -1471,8 +1499,9 @@ module Dev
       # the package's published targets the pin locks, joined by what the
       # verb read a retired knob as. Neither reaches the declaration, which
       # describes what the dep is, not where it installs or which of its
-      # variants this project wants. What remains of the spec is the
-      # declaration's options, in the integration's vocabulary.
+      # variants this project wants. The retired post_install: is peeled
+      # off with a note. What remains of the spec is the declaration's
+      # options, in the integration's vocabulary.
       #
       # @param name [String, Symbol] dependency name
       # @param integration [Symbol] integration type
@@ -1502,7 +1531,7 @@ module Dev
         name_str = name.to_s
         raise EmptyNameError, "dependency name cannot be empty" if name_str.empty?
 
-        post_install = spec.delete(:post_install)
+        post_install = take_retired_post_install(integration.to_s, name_str, spec)
         host = spec.delete(:host) || @host
         targets = (parse_targets(integration.to_s, name_str, spec.delete(:targets)) + retired_targets).uniq
         spec = expand_github(name_str, spec) if spec.key?(:github)
@@ -1515,6 +1544,41 @@ module Dev
           post_install:,
           materialization: materialization,
         )
+      end
+
+      # Peel the retired post_install: off a verb's options, noting the row
+      # that still spells it. The hook rides the declaration as before for
+      # this one release. Mutates spec: the key is removed so it never
+      # reaches the declaration's options.
+      #
+      # @param verb [String] the DSL verb, for the note
+      # @param name [String] the declaration name
+      # @param spec [Hash] the verb's remaining options
+      # @return [Proc, Array<Proc>, nil] the hook, when the row spelled one
+      sig { params(verb: String, name: String, spec: T::Hash[Symbol, T.untyped]).returns(T.nilable(T.any(Proc, T::Array[Proc]))) }
+      def take_retired_post_install(verb, name, spec)
+        return nil unless spec.key?(:post_install)
+
+        @deprecations << "deprecated: #{verb} #{name.inspect} runs a post_install: hook — the manifest says what, never how; " \
+          "#{BUILDER_TARGET_REMEDY}, and drop post_install:. A coming dev release refuses it."
+        spec.delete(:post_install)
+      end
+
+      # Note a gh row that still spells build:. `:none` asked for nothing a
+      # bare row does not do; a recipe is a builder in the wrong place.
+      #
+      # @param name [String] the declaration name
+      # @param build [String] the build: value as written, stringified
+      # @return [void]
+      sig { params(name: String, build: String).void }
+      def note_retired_build(name, build)
+        @deprecations << if build == NO_BUILD
+          "deprecated: gh #{name.inspect} says build: :none — a gh row with neither assets: nor build: is the source tree; " \
+            "drop build:. A coming dev release refuses it."
+        else
+          "deprecated: gh #{name.inspect} builds its source with build: #{build.inspect} — the manifest says what, never how; " \
+            "#{BUILDER_TARGET_REMEDY}, and drop build: (the row is then the source tree). A coming dev release refuses it."
+        end
       end
 
       # Expand github: shorthand to a full repo: URL.

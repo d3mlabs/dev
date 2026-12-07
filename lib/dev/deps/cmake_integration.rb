@@ -124,8 +124,8 @@ module Dev
         @project_root = T.let(Pathname(project_root), Pathname)
       end
 
-      # Install all cmake dependencies: fetch sources, run post_install hooks,
-      # generate deps.cmake and deps.targets.cmake.
+      # Install all cmake dependencies: fetch sources, run any retired
+      # post_install hooks, generate deps.cmake and deps.targets.cmake.
       #
       # On any per-dep failure the batch artifacts are NOT rewritten: a file
       # generated from a partial set would silently drop the failed deps'
@@ -148,14 +148,19 @@ module Dev
 
       private
 
-      # Run post_install hooks for a dependency, if any.
-      # Each callable receives the dependency and the project root.
+      # Run a dependency's retired post_install hooks, if any, with the
+      # one-release note naming where the step belongs. Each callable
+      # receives the dependency and the project root.
       #
       # @param dep [Dependency]
       sig { params(dep: Dependency).void }
       def run_post_install(dep)
         return unless dep.post_install
 
+        @ui.note(
+          "deprecated: #{dep.name}@#{dep.version} runs a post_install: hook — move the step to a dev.yml target " \
+            "with a `builder:` whose `deps:` names the pin's group, and drop post_install: from the row",
+        )
         hooks = Array(dep.post_install)
         hooks.each { |hook| hook.call(dep, @project_root) }
       end
