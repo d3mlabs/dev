@@ -24,7 +24,7 @@ class Dev::Lifecycle::DeploymentRecordTest < Minitest::Test
       build_id: Dev::Lifecycle::BuildId.derive(state:, semver: "1.2.0", now: NOON),
       archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
     )
-    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/store") / build_name, manifest:))
+    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/store") / build_name, manifest:), exports: [])
   end
 
   def released(build_name, version: "1.2.0")

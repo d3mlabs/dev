@@ -72,7 +72,7 @@ class Dev::Deps::GhPublisherTest < Minitest::Test
       build_id: Dev::Lifecycle::BuildId.new("0.7.13+3f2a1c9d8e7b"),
       archive: "dev.zip", archive_sha256: "ab" * 32,
     )
-    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:))
+    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:), exports: [])
   end
 
   # The forge as a deploy reads it: the release's facts, every v-tag at

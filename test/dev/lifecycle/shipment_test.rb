@@ -22,19 +22,24 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
     )
   end
 
-  def entry
+  # What a build exports across the release boundary: one ficsit pin.
+  SML_EXPORT = Dev::Lifecycle::Manifest::Release::Export.new(
+    address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64"],
+  )
+
+  def entry(exports: [SML_EXPORT])
     Dev::Lifecycle::Manifest::Release::Archive.new(
-      target: target("rspock"), name: "rspock-1.2.0.gem", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
+      target: target("rspock"), name: "rspock-1.2.0.gem", sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), exports:,
     )
   end
 
-  test "of_artifact carries the store's artifact: its archive, target, id and digest, with the tree it was packaged from as provenance" do
+  test "of_artifact carries the store's artifact: its archive, target, id and digest, with the tree it was packaged from as provenance, and the exports read from the lock for it" do
     Given
     state = Dev::Lifecycle::GitState.new(sha: "3f2a1c9d8e7b", dirty: false)
     artifact = Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest: manifest(state:))
 
     When
-    shipment = Dev::Lifecycle::Shipment.of_artifact(artifact)
+    shipment = Dev::Lifecycle::Shipment.of_artifact(artifact, exports: [SML_EXPORT])
 
     Then
     shipment.archive == Pathname("/store/rspock/rspock.gem")
@@ -42,6 +47,7 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
     shipment.build_id == Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b")
     shipment.archive_sha256 == "ab" * 32
     shipment.provenance == Dev::Lifecycle::Provenance::Store.new(state:, packaged_at: NOON)
+    shipment.exports == [SML_EXPORT]
     shipment.ref == "3f2a1c9d8e7b"
     shipment.to_s == "rspock (1.2.0+3f2a1c9d8e7b)"
   end
@@ -51,10 +57,10 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
     artifact = Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest: manifest(state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true)))
 
     Expect
-    Dev::Lifecycle::Shipment.of_artifact(artifact).ref.nil?
+    Dev::Lifecycle::Shipment.of_artifact(artifact, exports: []).ref.nil?
   end
 
-  test "of_release carries a release's archive as release.json lists it, with the tag as provenance and ref" do
+  test "of_release carries a release's archive as release.json lists it — its exports included — with the tag as provenance and ref" do
     When
     shipment = Dev::Lifecycle::Shipment.of_release(entry, archive: Pathname("/store/.releases/v1.2.0/rspock-1.2.0.gem"), tag: TAG, sha: "3f2a1c9d8e7b0000")
 
@@ -64,6 +70,7 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
     shipment.build_id == Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b")
     shipment.archive_sha256 == "cd" * 32
     shipment.provenance == Dev::Lifecycle::Provenance::Release.new(tag: TAG, sha: "3f2a1c9d8e7b0000")
+    shipment.exports == [SML_EXPORT]
     shipment.ref == "v1.2.0"
   end
 
@@ -72,12 +79,14 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
     a = Dev::Lifecycle::Shipment.of_release(entry, archive: Pathname("/a"), tag: TAG, sha: "abc")
     b = Dev::Lifecycle::Shipment.of_release(entry, archive: Pathname("/a"), tag: TAG, sha: "abc")
     other = Dev::Lifecycle::Shipment.of_release(entry, archive: Pathname("/a"), tag: Dev::Lifecycle::ReleaseTag.new("1.3.0"), sha: "abc")
+    exporting_nothing = Dev::Lifecycle::Shipment.of_release(entry(exports: []), archive: Pathname("/a"), tag: TAG, sha: "abc")
 
     Expect
     a == b
     a.eql?(b)
     a.hash == b.hash
     a != other
+    a != exporting_nothing
     { a => 1 }.key?(b)
     Dev::Lifecycle::Provenance::Store.new(state: Dev::Lifecycle::GitState.new(sha: "x", dirty: false), packaged_at: NOON) !=
       Dev::Lifecycle::Provenance::Release.new(tag: TAG, sha: "x")

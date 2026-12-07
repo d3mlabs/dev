@@ -6,8 +6,10 @@ require "pathname"
 require "dev/lifecycle/byte_size"
 require "dev/lifecycle/shell"
 require_relative "alpakit_plugin"
+require_relative "ficsit_peer"
 require_relative "ficsit_target"
 require_relative "multi_target_plugin"
+require_relative "plugin_descriptor"
 
 module Dev
   module Deps
@@ -18,11 +20,15 @@ module Dev
     # and an Epic build are two Windows plugins whose binaries differ and
     # whose cooked content does not), and then their trees are unioned: a
     # file both carry must be byte-identical, since a publisher never
-    # alters an archive's bytes. Everything is written under the channel's
-    # scratch, wiped and rebuilt per merge; the archives are read, never
-    # touched.
+    # alters an archive's bytes. The one thing the layout carries that the
+    # archives do not is the mod's **peers** (FicsitPeer): every laid-out
+    # `<ModRef>.uplugin` declares them as its `Plugins` references, the
+    # same edit over the one descriptor the archives share, so SMR reads
+    # one descriptor and the mod's dependencies from the lock. Everything
+    # is written under the channel's scratch, wiped and rebuilt per merge;
+    # the archives are read, never touched.
     # The shell is fixed for a process and so constructor-owned; the
-    # archives are per call.
+    # archives and the peers are per call.
     class MultiTargetPluginMerger
       extend T::Sig
 
@@ -66,9 +72,10 @@ module Dev
       end
 
       # Merge per-target zips into one multi-target zip at
-      # `<scratch>/<ModRef>.zip`.
+      # `<scratch>/<ModRef>.zip`, its descriptor declaring the peers.
       #
       # @param archives [Array<Pathname>] the per-target zips, in shipment order; read only
+      # @param peers [Array<FicsitPeer>] the mods the plugin requires, as the lock exports them
       # @param scratch [Pathname] the channel's scratch; created if absent
       # @return [MultiTargetPlugin]
       # @raise [NothingToMergeError]
@@ -77,11 +84,12 @@ module Dev
       # @raise [MixedModReferencesError]
       # @raise [DifferingUpluginError]
       # @raise [ConflictingFileError]
+      # @raise [PluginDescriptor::MalformedDescriptorError] a `.uplugin` the peers cannot be declared in
       # @raise [PackFailedError]
       # @raise [PluginTooLargeError]
       # @raise [Lifecycle::Shell::SpawnError] when `unzip` or `zip` is missing
-      sig { params(archives: T::Array[Pathname], scratch: Pathname).returns(MultiTargetPlugin) }
-      def merge(archives, scratch:)
+      sig { params(archives: T::Array[Pathname], peers: T::Array[FicsitPeer], scratch: Pathname).returns(MultiTargetPlugin) }
+      def merge(archives, peers:, scratch:)
         raise NothingToMergeError, "no archive to merge into a multi-target plugin" if archives.empty?
 
         workdir = scratch / WORK_DIR
@@ -92,10 +100,11 @@ module Dev
 
         layout = workdir / mod_reference
         lay_out(plugins, layout)
+        declare_peers(plugins, layout, peers)
         zip = scratch / "#{mod_reference}#{ZIP_EXTENSION}"
         pack(layout, zip)
         check_size(zip, mod_reference)
-        MultiTargetPlugin.new(archive: zip, mod_reference:, targets: plugins.map { |plugin, _archive| plugin.target }.uniq)
+        MultiTargetPlugin.new(archive: zip, mod_reference:, targets: plugins.map { |plugin, _archive| plugin.target }.uniq, peers:)
       end
 
       private
@@ -174,6 +183,27 @@ module Dev
             FileUtils.cp(source, destination)
             placed[destination] = archive
           end
+        end
+      end
+
+      # Rewrite every target's laid-out descriptor with the peers declared.
+      # The descriptors are one (check_one_uplugin), so one read — the
+      # first plugin's, from its unpacked tree — and the same edit written
+      # under each target keeps SMR's one-descriptor rule. Nothing to
+      # declare leaves the copies as the archives had them.
+      #
+      # @param plugins [Array<Array(AlpakitPlugin, Pathname)>]
+      # @param layout [Pathname]
+      # @param peers [Array<FicsitPeer>]
+      # @raise [PluginDescriptor::MalformedDescriptorError]
+      sig { params(plugins: T::Array[[AlpakitPlugin, Pathname]], layout: Pathname, peers: T::Array[FicsitPeer]).void }
+      def declare_peers(plugins, layout, peers)
+        return if peers.empty?
+
+        first_plugin, _archive = T.must(plugins.first)
+        declared = PluginDescriptor.read(first_plugin.uplugin).declaring(peers)
+        plugins.map { |plugin, _archive| plugin.target }.uniq.each do |target|
+          declared.write(layout / target.to_s / first_plugin.uplugin.basename)
         end
       end
 

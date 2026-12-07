@@ -114,7 +114,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
     ports = Dev::Lifecycle::Ports.new(project_root: @project, publishers: { "steam" => @steam })
     verbs = channels.to_h do |name, channel|
       verb = Dev::Cli::Builtins::DeployCommand.new(
-        channel:, selector: Dev::Cli::DeploySelector.new(channel:, store:, release_archives:),
+        channel:, selector: Dev::Cli::DeploySelector.new(channel:, store:, release_archives:, exports: empty_exports(targets, @project)),
         ports:, store:, resolver:, placement: Dev::Cli::Placement::Host.new, deployments:, err: StringIO.new,
       )
       [name, verb]

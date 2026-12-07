@@ -127,7 +127,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
       build_id: Dev::Lifecycle::BuildId.new("0.7.13+3f2a1c9d8e7b"),
       archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
     )
-    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:))
+    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:), exports: [])
   end
 
   # A forge serving v0.8.0's two assets, answered once per lookup.

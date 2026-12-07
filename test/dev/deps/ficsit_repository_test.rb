@@ -10,6 +10,8 @@ require "support/answering_ui"
 require "support/fake_ficsit_client"
 require "support/lifecycle_fixtures"
 require "fileutils"
+require "json"
+require "open3"
 require "pathname"
 require "tmpdir"
 
@@ -45,8 +47,13 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     { "GetMod" => { "getModByReference" => { "id" => id, "name" => mod_reference, "mod_reference" => mod_reference, "versions" => versions } } }
   end
 
+  # What the lock exports with every build: SML, as the build was compiled against it.
+  SML_EXPORT = Dev::Lifecycle::Manifest::Release::Export.new(
+    address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
+  )
+
   # A shipment of a per-target Alpakit zip in the store, as `deploy` hands one over.
-  def shipment(build_name, zip)
+  def shipment(build_name, zip, exports: [SML_EXPORT])
     manifest = Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.13", now: NOON),
       target: target(build_name),
@@ -58,19 +65,27 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
       archive: zip.basename.to_s,
       archive_sha256: "ab" * 32,
     )
-    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: zip.dirname, manifest:))
+    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: zip.dirname, manifest:), exports:)
   end
 
   # snappy's shape over the fixtures' targets: the Steam and Epic clients are two Windows plugins, the server a LinuxServer one.
-  def snappy_shipments
+  def snappy_shipments(exports: [SML_EXPORT])
     [
       shipment("cellbound-3d-win64-release", alpakit_zip(@root, "cellbound-3d-win64-release", mod_reference: "Snappy", target: "Windows",
-        binaries: { "Binaries/Win64/FactoryGameSteam-Snappy-Win64-Shipping.dll" => "steam" })),
+        binaries: { "Binaries/Win64/FactoryGameSteam-Snappy-Win64-Shipping.dll" => "steam" }), exports:),
       shipment("cellbound-3d-steamworks-win64-release", alpakit_zip(@root, "cellbound-3d-steamworks-win64-release", mod_reference: "Snappy",
-        target: "Windows", binaries: { "Binaries/Win64/FactoryGameEGS-Snappy-Win64-Shipping.dll" => "egs" })),
+        target: "Windows", binaries: { "Binaries/Win64/FactoryGameEGS-Snappy-Win64-Shipping.dll" => "egs" }), exports:),
       shipment("cellbound-3d-server-linux64-release", alpakit_zip(@root, "cellbound-3d-server-linux64-release", mod_reference: "Snappy",
-        target: "LinuxServer", binaries: { "Binaries/Linux/libFactoryServer-Snappy-Linux-Shipping.so" => "so" })),
+        target: "LinuxServer", binaries: { "Binaries/Linux/libFactoryServer-Snappy-Linux-Shipping.so" => "so" }), exports:),
     ]
+  end
+
+  # One entry of a zip, read back.
+  def zip_entry(zip, entry)
+    out, status = Open3.capture2("unzip", "-p", zip.to_s, entry)
+    raise "unzip failed for #{zip} #{entry}" unless status.success?
+
+    out
   end
 
   def channel
@@ -264,13 +279,16 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     When
     receipt = repo.publish(shipments, channel:, track:, scratch: @scratch)
 
-    Then "the receipt names the mod, its targets, the stability and the version SMR made"
-    receipt == Dev::Lifecycle::Receipt.new(summary: "ficsit: Snappy (Windows, LinuxServer) → #{stability}, version 1.2.0 (upload-9), auto-approved")
+    Then "the receipt names the mod, its targets, the peer the lock exports, the stability and the version SMR made"
+    receipt == Dev::Lifecycle::Receipt.new(
+      summary: "ficsit: Snappy (Windows, LinuxServer), requiring SML ^3.11.1 → #{stability}, version 1.2.0 (upload-9), auto-approved",
+    )
 
     merged = @scratch / "Snappy.zip"
     merged.file?
     zip_entries(merged).include?("Windows/Binaries/Win64/FactoryGameEGS-Snappy-Win64-Shipping.dll")
     zip_entries(merged).include?("LinuxServer/Snappy.uplugin")
+    JSON.parse(zip_entry(merged, "LinuxServer/Snappy.uplugin"))["Plugins"] == [{ "Name" => "SML", "Enabled" => true, "SemVersion" => "^3.11.1" }]
 
     calls = client.calls
     calls.map(&:operation) == ["GetModId", "CreateVersion", *["UploadVersionPart"] * (merged.size.to_f / 1000).ceil, "FinalizeCreateVersion",
@@ -313,12 +331,64 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     sleeps = []
 
     When
-    receipt = repository(client, sleeps:).publish(snappy_shipments.first(1), channel:, track: Dev::Lifecycle::Track::Testing, scratch: @scratch)
+    receipt = repository(client, sleeps:).publish(snappy_shipments(exports: []).first(1), channel:, track: Dev::Lifecycle::Track::Testing, scratch: @scratch)
 
-    Then "one part for a small zip, no sleep before the first poll"
+    Then "one part for a small zip, no sleep before the first poll; a build exporting no ficsit pin declares no peer"
     receipt.summary == "ficsit: Snappy (Windows) → beta, version 1.2.0 (upload-9), awaiting approval"
+    zip_entry(@scratch / "Snappy.zip", "Windows/Snappy.uplugin") == AlpakitFixtures::UPLUGIN
     client.calls_of("UploadVersionPart").size == 1
     sleeps == []
+  end
+
+  test "publish derives the descriptor's Plugins from the ficsit pins the shipments export — the other integrations' pins are no peer (dev#847)" do
+    Given "shipments exporting the build's SML source tree from GitHub, SML's zips from ficsit and another mod, with a descriptor referencing SML for the engine"
+    exports = [
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :gh, name: "SML", coordinate: Dev::Deps::RepoSlug.new(slug: "satisfactorymodding/SatisfactoryModLoader")),
+        version: "v3.11.1", targets: [],
+      ),
+      SML_EXPORT,
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "AreaActions"), version: "2.5.0", targets: ["AreaActions-win64"],
+      ),
+    ]
+    uplugin = JSON.generate({ "SemVersion" => "1.2.0", "Plugins" => [{ "Name" => "SML", "Enabled" => true }] })
+    shipments = [
+      shipment("cellbound-3d-win64-release", alpakit_zip(@root, "win", mod_reference: "Snappy", target: "Windows", uplugin:), exports:),
+      shipment("cellbound-3d-server-linux64-release", alpakit_zip(@root, "server", mod_reference: "Snappy", target: "LinuxServer", uplugin:), exports:),
+    ]
+    client = FakeFicsitClient.new(upload_answers)
+
+    When
+    receipt = repository(client).publish(shipments, channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then "every target's descriptor declares both peers at the caret range over the version locked; the receipt says so"
+    receipt.summary == "ficsit: Snappy (Windows, LinuxServer), requiring SML ^3.11.1, AreaActions ^2.5.0 → release, version 1.2.0 (upload-9), auto-approved"
+    %w[Windows LinuxServer].map { |target| JSON.parse(zip_entry(@scratch / "Snappy.zip", "#{target}/Snappy.uplugin")) }.uniq == [{
+      "SemVersion" => "1.2.0",
+      "Plugins" => [
+        { "Name" => "SML", "Enabled" => true, "SemVersion" => "^3.11.1" },
+        { "Name" => "AreaActions", "Enabled" => true, "SemVersion" => "^2.5.0" },
+      ],
+    }]
+  end
+
+  test "publish refuses shipments exporting one mod at two versions before merging or calling the API" do
+    Given
+    client = FakeFicsitClient.new(upload_answers)
+    moved_on = Dev::Lifecycle::Manifest::Release::Export.new(address: SML_EXPORT.address, version: "3.12.0", targets: SML_EXPORT.targets)
+    shipments = [
+      shipment("cellbound-3d-win64-release", alpakit_zip(@root, "win", mod_reference: "Snappy", target: "Windows")),
+      shipment("cellbound-3d-server-linux64-release", alpakit_zip(@root, "server", mod_reference: "Snappy", target: "LinuxServer"), exports: [moved_on]),
+    ]
+
+    When
+    repository(client).publish(shipments, channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    raises Dev::Deps::FicsitPeer::ConflictingVersionsError
+    !(@scratch / "Snappy.zip").exist?
+    client.calls.empty?
   end
 
   test "publish refuses when no mod on ficsit.app has the plugins' reference, before anything is uploaded" do
