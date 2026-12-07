@@ -24,7 +24,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
       archive: "cellbound-3d-win64-dev.zip",
       archive_sha256: "ab" * 32,
     )
-    shipment = Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/data/artifacts/cellbound-3d/cellbound-3d-win64-dev"), manifest:))
+    shipment = Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/data/artifacts/cellbound-3d/cellbound-3d-win64-dev"), manifest:), exports: [])
 
     Expect
     Dev::Lifecycle::ScriptEnv.for_deploy(
@@ -60,7 +60,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
       archive_sha256: "cd" * 32,
     )
     env = Dev::Lifecycle::ScriptEnv.for_deploy(
-      Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest:)),
+      Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest:), exports: []),
       channel: "rubygems", track: Dev::Lifecycle::Track::Testing, scratch: Pathname("/store/.rubygems"),
     )
 

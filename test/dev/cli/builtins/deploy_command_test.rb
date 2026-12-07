@@ -160,7 +160,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     )
     Dev::Cli::Builtins::DeployCommand.new(
       channel: channel,
-      selector: Dev::Cli::DeploySelector.new(channel: channel, store: store, release_archives:),
+      selector: Dev::Cli::DeploySelector.new(channel: channel, store: store, release_archives:, exports: empty_exports(targets, @project)),
       ports: Dev::Lifecycle::Ports.new(project_root: @project, publishers:),
       store: store,
       resolver: resolver,
@@ -244,7 +244,7 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
 
     Then "and the record's receipt is the integration's, not a run: line"
     steam.calls.size == 1
-    steam.calls.first.shipments == [win64, linux64].map { |artifact| Dev::Lifecycle::Shipment.of_artifact(artifact) }
+    steam.calls.first.shipments == [win64, linux64].map { |artifact| Dev::Lifecycle::Shipment.of_artifact(artifact, exports: []) }
     steam.calls.first.channel == steam_channel
     steam.calls.first.track == Dev::Lifecycle::Track::Testing
     steam.calls.first.scratch == store.root / ".steam"

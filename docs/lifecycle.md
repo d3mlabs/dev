@@ -318,6 +318,13 @@ release, and refuses with the fix named when that is not enough.
    clean tree at this commit is refused unless `--allow-stale`, which
    ships it and marks it in the report. A release is cut from a tag, so
    `--allow-stale` beside `--release` is refused.
+4. **Exports.** Each shipment carries the pins its build exports across
+   the release boundary ([One build](#one-build)): a release's archive
+   as its `release.json` entry records them, a store artifact as this
+   host's lock says now — the artifact was packaged from this checkout.
+   A publisher whose destination installs the archive's dependencies
+   beside it (ficsit's `.uplugin` `Plugins`) reads them there, the same
+   way from either source.
 
 When the project declares a release, every declared channel's targets
 are among the release's — checked at load, so `--release V` always finds
@@ -933,6 +940,27 @@ be byte-identical, else the deploy is refused naming the file and both
 archives. The archives must be one mod's with a byte-identical
 `.uplugin`, and the result under SMR's 1 GB.
 
+The mod's **dependencies** are derived, not hand-written. The `.uplugin`
+under each target in the merged zip declares, as a `Plugins` reference
+with a `SemVersion`, every ficsit mod the shipments export ([What
+ships](#what-ships)): the pins of the `ficsit` integration in the groups
+the build's target `exports:` — the peers the mod was compiled against
+and the mod manager installs beside it. The range is the caret over the
+version the lock holds (`SML` locked at 3.11.1 is `"SemVersion":
+"^3.11.1"`, SML's own convention), since that is the version the plugin
+was built against. A reference the project already writes for the mod —
+`{"Name": "SML", "Enabled": true}`, which the engine needs to load the
+plugin — takes the range and keeps its other keys; a mod the project
+does not reference is added enabled; references to anything else (an
+engine plugin) and every other key are left as written. Pins of other
+integrations (the SML source tree a `gh` row pins for the build) are no
+peer: SMR installs ficsit mods. A build exporting no ficsit pin leaves
+the descriptor as the archive had it. The archives themselves are never
+touched — the edit is to the laid-out copies, the same under every
+target, so SMR still reads one descriptor. Two shipments exporting one
+mod at two versions are refused before anything is merged: they were not
+packaged under one lock.
+
 The upload is SMR's chunked GraphQL upload in 10 MB parts, finalized with
 the track's stability and a changelog naming the builds, then polled
 every 10 s for up to 10 minutes while SMR processes it. SMR's own
@@ -943,8 +971,8 @@ bumping it is refused by SMR on the second upload.
 
 The credential is the user's API key from ficsit.app's settings page:
 `dev cred get ficsit api_key`, or `FICSIT_API_KEY`. Receipt: `ficsit:
-<ModRef> (<targets>) → <stability>, version <version> (<id>),
-auto-approved` or `awaiting approval`.
+<ModRef> (<targets>)[, requiring <mod> <range>, …] → <stability>,
+version <version> (<id>), auto-approved` or `awaiting approval`.
 
 #### brew
 

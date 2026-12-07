@@ -26,8 +26,15 @@ module Dev
     # refused — a release is cut whole or not at all, deploy adds nothing to
     # it — and `--allow-stale` has nothing to allow, a tag being immutable.
     #
-    # The channel and the two sources are fixed for a run and
-    # constructor-owned; the args and the tree's state are per call.
+    # Each shipment carries what its build exports across the release
+    # boundary: a release's archive as `release.json` recorded it, a store
+    # artifact as this host's lock says now (Lifecycle::ExportedPins — the
+    # artifact was packaged from this checkout, and a stale one is refused
+    # above), so a publisher that declares what it ships was built against
+    # reads one fact whichever source it came from.
+    #
+    # The channel, the two sources and the lock's exports are fixed for a
+    # run and constructor-owned; the args and the tree's state are per call.
     class DeploySelector
       extend T::Sig
 
@@ -72,11 +79,17 @@ module Dev
       # @param channel [Lifecycle::Channel] the destination
       # @param store [Lifecycle::Store] where the working artifacts are
       # @param release_archives [Lifecycle::ReleaseArchives] where a release's are
-      sig { params(channel: Lifecycle::Channel, store: Lifecycle::Store, release_archives: Lifecycle::ReleaseArchives).void }
-      def initialize(channel:, store:, release_archives:)
+      # @param exports [Lifecycle::ExportedPins] what a store artifact's build exports, from this host's lock
+      sig do
+        params(
+          channel: Lifecycle::Channel, store: Lifecycle::Store, release_archives: Lifecycle::ReleaseArchives, exports: Lifecycle::ExportedPins,
+        ).void
+      end
+      def initialize(channel:, store:, release_archives:, exports:)
         @channel = channel
         @store = store
         @release_archives = release_archives
+        @exports = exports
       end
 
       # The shipments the args select for the channel.
@@ -93,6 +106,8 @@ module Dev
       # @raise [Lifecycle::ReleaseArchives::NoReleaseError, Lifecycle::ReleaseArchives::TagMismatchError,
       #   Lifecycle::ReleaseArchives::ChecksumMismatchError, Lifecycle::GithubReleases::Error] reading the release
       # @raise [Lifecycle::Store::MisnamedArtifactError, Lifecycle::Manifest::MalformedManifestError]
+      # @raise [Lifecycle::ExportedPins::UnresolvedGraphError, Deps::LockfileStore::RetiredBuildLockError] reading
+      #   what a store artifact exports from the lock
       sig { params(args: Cli::ParsedArgs, state: Lifecycle::GitState).returns(Selection) }
       def select(args, state:)
         unless args.positionals.empty?
@@ -132,11 +147,19 @@ module Dev
               "or #{ALLOW_STALE_FLAG} to ship as is"
         end
 
-        Selection.new(
-          shipments: artifacts.map { |artifact| Lifecycle::Shipment.of_artifact(artifact) },
-          stale: stale.map { |artifact| Lifecycle::Shipment.of_artifact(artifact) },
-          track: Lifecycle::Track::Testing,
-        )
+        shipments = artifacts.to_h { |artifact| [artifact, shipment_of(artifact)] }
+        Selection.new(shipments: shipments.values, stale: stale.map { |artifact| shipments.fetch(artifact) }, track: Lifecycle::Track::Testing)
+      end
+
+      # A store artifact as a shipment, with what its build exports read
+      # from this host's lock.
+      #
+      # @param artifact [Lifecycle::Artifact]
+      # @return [Lifecycle::Shipment]
+      # @raise [Lifecycle::ExportedPins::UnresolvedGraphError]
+      sig { params(artifact: Lifecycle::Artifact).returns(Lifecycle::Shipment) }
+      def shipment_of(artifact)
+        Lifecycle::Shipment.of_artifact(artifact, exports: @exports.exports(artifact.target))
       end
 
       # The release's selection: one of its archives per accepted target,

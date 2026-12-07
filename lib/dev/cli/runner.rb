@@ -683,6 +683,16 @@ module Dev
         package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
         verbs = T.let({ "build" => build, "run" => run, "package" => package }, T::Hash[String, Command])
         manifest.checks.each { |verb, pattern| verbs[verb] = Builtins::CheckVerbCommand.new(verb:, pattern:, run:) }
+        # What each build's archive exports across the release boundary:
+        # the lock's pins in the groups its target exports, each at the
+        # address its repository reads back from the pin. `release` writes
+        # them into the build's fact; `deploy` hands them to the publisher
+        # with each store artifact, as `release.json` does for a release's.
+        exports = Lifecycle::ExportedPins.new(
+          closure: bindings.closure,
+          lock_store: Deps::LockfileStore.new(dir: project.root),
+          repositories: Deps::Registry.repositories(project_root: project.root, ui:),
+        )
         # The forge's release archive is built lazily: a project with neither
         # `release:` nor channels never asks for a Gh.
         releases = T.let(nil, T.nilable(Lifecycle::GithubReleases))
@@ -690,14 +700,6 @@ module Dev
         if release
           releases = @releases_factory.call(project.root)
           facts = Lifecycle::ReleaseFacts.new(releases:, targets:, store:)
-          # What each build's archive exports to a consumer of the release:
-          # the lock's pins in the groups its target exports, each at the
-          # address its repository reads back from the pin.
-          exports = Lifecycle::ExportedPins.new(
-            closure: bindings.closure,
-            lock_store: Deps::LockfileStore.new(dir: project.root),
-            repositories: Deps::Registry.repositories(project_root: project.root, ui:),
-          )
           unit = Builtins::ReleaseBuildCommand.new(
             release:, selector:, dispatcher:, package:, store:, out: @out,
             upload: Lifecycle::ReleaseUpload.new(releases:, facts:, store:, exports:),
@@ -721,7 +723,7 @@ module Dev
         channels = bindings.channels.to_h do |name, bound|
           command = Builtins::DeployCommand.new(
             channel: bound.channel,
-            selector: DeploySelector.new(channel: bound.channel, store:, release_archives:),
+            selector: DeploySelector.new(channel: bound.channel, store:, release_archives:, exports:),
             ports:,
             store:,
             resolver:,

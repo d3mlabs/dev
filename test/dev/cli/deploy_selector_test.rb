@@ -5,8 +5,12 @@ require "test_helper"
 require "dev/cli/flag_vocabulary"
 require "dev/cli/command"
 require "dev/cli/deploy_selector"
+require "dev/deps/ficsit_repository"
+require "dev/deps/lockfile_store"
 require "dev/lifecycle"
+require "support/fake_ficsit_client"
 require "support/fake_gh"
+require "support/recording_ui"
 require "support/release_fixtures"
 require "fileutils"
 require "pathname"
@@ -79,8 +83,18 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     )
   end
 
+  # The selector over this project's lock — none, unless a test writes one
+  # at @root — and the ficsit repository, the one its pins need read back.
   def select(channel, *words, state: CLEAN)
-    Dev::Cli::DeploySelector.new(channel:, store:, release_archives:).select(parsed_args(SelectingVerb.new, words), state:)
+    exports = Dev::Lifecycle::ExportedPins.new(
+      closure: Dev::Lifecycle::Closure.new(declarations: all_declarations, lock_groups: lock_store.read.integrations_by_group),
+      lock_store:, repositories: { ficsit: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client: FakeFicsitClient.new({})) },
+    )
+    Dev::Cli::DeploySelector.new(channel:, store:, release_archives:, exports:).select(parsed_args(SelectingVerb.new, words), state:)
+  end
+
+  def lock_store
+    Dev::Deps::LockfileStore.new(dir: @root)
   end
 
   test "the selection is the channel, whole: one artifact per target it accepts, in accept order, from the store on the testing track" do
@@ -96,9 +110,34 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     selection.shipments.map(&:name) == ["cellbound-3d-win64-dev", "cellbound-3d-linux64-dev", "rspock"]
     selection.shipments.first.archive == store.root / "cellbound-3d-win64-dev" / "cellbound-3d-win64-dev.zip"
     selection.shipments.first.provenance == Dev::Lifecycle::Provenance::Store.new(state: CLEAN, packaged_at: NOON)
+    selection.shipments.map(&:exports).uniq == [[]]
     selection.stale == []
     selection.track == Dev::Lifecycle::Track::Testing
     @gh.calls.empty?
+  end
+
+  test "a store artifact carries what its build exports, read from this host's lock: the pins of the groups its target exports" do
+    Given "a lock pinning SML in the root group, which the client exports, and the client's dev artifact"
+    (@root / "deps.lock").write(<<~YAML)
+      ficsit:
+        SML:
+          group: project
+          version: 3.11.1
+          targets:
+            SML-win64:
+              hash: SHA256=aa
+    YAML
+    stamp("cellbound-3d-win64-dev")
+
+    When
+    selection = select(channel("cellbound-3d-win64-dev"))
+
+    Then "the shipment says what the archive was built against — what the publisher declares at the destination"
+    selection.shipments.map(&:exports) == [[
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64"],
+      ),
+    ]]
   end
 
   test "nothing at deploy time narrows the channel: a positional is refused, naming the channel's definition" do

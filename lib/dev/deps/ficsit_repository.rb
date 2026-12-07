@@ -14,6 +14,7 @@ require_relative "artifact"
 require_relative "declaration"
 require_relative "declarations"
 require_relative "ficsit_client"
+require_relative "ficsit_peer"
 require_relative "ficsit_stability"
 require_relative "ficsit_target"
 require_relative "multi_target_plugin"
@@ -37,15 +38,19 @@ module Dev
     # Write side (Lifecycle::Publisher#publish, the `ficsit` channel): the
     # shipments `deploy` selected are per-target
     # Alpakit zips (one per build, `packager: as-is`); the publisher merges
-    # them into SMR's multi-target zip (MultiTargetPluginMerger), finds the
-    # mod by the reference the plugins carry, and uploads the zip as one
-    # new version through SMR's chunked upload — `createVersion`, ten
-    # megabyte `uploadVersionPart`s, `finalizeCreateVersion` with the
-    # stability the track decides (FicsitStability: testing → beta, live →
-    # release) — then waits for SMR to process it and reports the version
-    # it made. The credential is the user's API key, `dev cred get ficsit
-    # api_key` (or `FICSIT_API_KEY`); nothing in dev.yml names the mod —
-    # the `.uplugin` does.
+    # them into SMR's multi-target zip (MultiTargetPluginMerger) — its
+    # `.uplugin` declaring, as `Plugins` references, the mod's peers: the
+    # ficsit pins the shipments export (FicsitPeer, from each shipment's
+    # exports — this host's lock for a store artifact, `release.json` for
+    # a release's) — finds the mod by the reference the plugins carry, and
+    # uploads the zip as one new version through SMR's chunked upload —
+    # `createVersion`, ten megabyte `uploadVersionPart`s,
+    # `finalizeCreateVersion` with the stability the track decides
+    # (FicsitStability: testing → beta, live → release) — then waits for
+    # SMR to process it and reports the version it made. The credential is
+    # the user's API key, `dev cred get ficsit api_key` (or
+    # `FICSIT_API_KEY`); nothing in dev.yml names the mod — the `.uplugin`
+    # does — and nothing names its dependencies: the lock does.
     #
     # The channel's head is derived: SMR keeps a mod's versions, ordered by
     # their `SemVersion`, and no pointer a publisher moves — the mod
@@ -207,13 +212,15 @@ module Dev
         Package.new(id: id, versions: versions)
       end
 
-      # Ship the selected per-target zips as one new version of their mod.
+      # Ship the selected per-target zips as one new version of their mod,
+      # its descriptor declaring the peers the shipments export.
       #
       # @param shipments [Array<Lifecycle::Shipment>] one Alpakit per-target zip each
       # @param channel [Lifecycle::Channel]
       # @param track [Lifecycle::Track] decides the stability
       # @param scratch [Pathname] where the merge happens; created here
-      # @return [Lifecycle::Receipt] the mod, the version SMR made and its stability
+      # @return [Lifecycle::Receipt] the mod, its peers, the version SMR made and its stability
+      # @raise [FicsitPeer::ConflictingVersionsError] the shipments export one mod at two versions
       # @raise [MultiTargetPluginMerger::ConflictingFileError] and the merger's other errors
       # @raise [ModNotFoundError] no mod on ficsit.app has the plugins' reference
       # @raise [UploadRefusedError]
@@ -226,7 +233,8 @@ module Dev
       end
       def publish(shipments, channel:, track:, scratch:)
         scratch.mkpath
-        plugin = @merger.merge(shipments.map(&:archive), scratch:)
+        peers = FicsitPeer.of_exports(shipments.flat_map(&:exports))
+        plugin = @merger.merge(shipments.map(&:archive), peers:, scratch:)
         token = @api_key.call
         mod_id = query_mod(MOD_ID_QUERY, plugin.mod_reference, token:).fetch("id")
         stability = FicsitStability.for_track(track)

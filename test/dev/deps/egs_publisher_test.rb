@@ -87,7 +87,7 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
       archive: packed.name,
       archive_sha256: "ab" * 32,
     )
-    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:))
+    Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir:, manifest:), exports: [])
   end
 
   def channel(options = OPTIONS)
