@@ -4,50 +4,66 @@
 require "digest"
 require "fileutils"
 require "tmpdir"
+require_relative "dependency_target"
+require_relative "ficsit_target"
 require_relative "integration"
 
 module Dev
   module Deps
     # Lifecycle handler for ficsit.app mod dependencies (ficsit integration).
     #
-    # Multi-arch: a single mod resolves to one or more platform targets
-    # (Windows, LinuxServer, …) under metadata["platforms"], each with its own
-    # { "hash", "link" }. install_all downloads and content-caches every locked
-    # platform's zip, verifying SHA256 against the lock.
+    # Multi-arch: a single mod resolves to one or more targets (the client,
+    # the Windows and Linux servers) under the pin's `targets:` block, keyed
+    # in dev's target grammar (`SML-win64`, `SML-server-linux64`) with a
+    # `{ "hash", "link" }` each; SMR's own spelling of each (`Windows`,
+    # `LinuxServer`) is FicsitTarget's table, read here and nowhere outside
+    # the integration. install_all downloads and content-caches every
+    # locked target's zip, verifying SHA256 against the lock.
+    #
+    # A lock written before dev#837 keys the same block `platforms:` by
+    # SMR's names; it still installs, with a note naming `dev deps update`.
     #
     # Extraction into a game/server Mods/ directory is a consume-time concern:
     # a mod has more than one home (the Windows PC at deploy, the Linux server's
     # Mods/ in-container at integration test), so this integration only fills the
-    # home-agnostic cache. Consumers pull the right platform's zip out via the
-    # `dev deps path ficsit <mod> <platform>` accessor.
+    # home-agnostic cache. Consumers pull the right target's zip out via the
+    # `dev deps path ficsit <mod> <target>` accessor.
     class FicsitIntegration < Integration
       extend T::Sig
 
-      class MissingPlatformsError < StandardError; end
+      # The pin locks no target: resolved before targets were projected, or
+      # from a version that publishes nothing.
+      class MissingTargetsError < StandardError; end
       class DownloadError < StandardError; end
       class IntegrityError < StandardError; end
+
+      # The block a lock written before dev#837 carries instead of
+      # `targets:`, keyed by SMR's target names.
+      RETIRED_PLATFORMS_KEY = "platforms"
 
       class << self
         extend T::Sig
 
-        # Build the content-cache key for a locked mod platform. Shared with the
-        # `dev deps path` accessor so consumers never reconstruct the key by hand.
+        # Build the content-cache key for a locked mod target. Shared with the
+        # `dev deps path` accessor so consumers never reconstruct the key by
+        # hand. Keyed by SMR's spelling, as every cached zip has been: a
+        # relock into the `targets:` shape finds its blobs where they are.
         #
         # @param name [String] mod reference (e.g. "SML")
         # @param version [String] locked version (e.g. "3.12.0")
-        # @param platform [String] ficsit target name (e.g. "LinuxServer")
+        # @param target [FicsitTarget] the target the zip is built for
         # @param hash [String, nil] locked integrity hash ("SHA256=…")
         # @return [String] cache key, e.g. "ficsit/SML-3.12.0-LinuxServer-<sha>.zip"
         sig do
           params(
             name: String,
             version: String,
-            platform: String,
+            target: FicsitTarget,
             hash: T.nilable(String),
           ).returns(String)
         end
-        def cache_key(name:, version:, platform:, hash:)
-          "ficsit/#{name}-#{version}-#{platform}-#{strip_algo(hash)}.zip"
+        def cache_key(name:, version:, target:, hash:)
+          "ficsit/#{name}-#{version}-#{target}-#{strip_algo(hash)}.zip"
         end
 
         # Strip the "SHA256=" algorithm prefix from a locked hash.
@@ -58,9 +74,39 @@ module Dev
         def strip_algo(hash)
           hash.to_s.sub(/\ASHA256=/, "")
         end
+
+        # The targets a ficsit pin locks, each as SMR names it, to its
+        # install facts: read from the pin's `targets:` block through
+        # FicsitTarget's table, or from the `platforms:` block a lock
+        # written before dev#837 carries ({.retired_shape?}). Shared with
+        # the `dev deps path` accessor, which answers from the same block.
+        #
+        # @param dep [Dependency] a locked ficsit mod
+        # @return [Hash{FicsitTarget => Hash}] each target's `{ "hash", "link" }`, in lock order
+        # @raise [UnknownFicsitTargetError] if a key names no SMR target
+        # @raise [DependencyTarget::NotOfDependencyError] if a `targets:` key is not the mod's
+        sig { params(dep: Dependency).returns(T::Hash[FicsitTarget, T::Hash[String, T.untyped]]) }
+        def locked_targets(dep)
+          if (targets = dep.metadata[Dependency::TARGETS])
+            targets.to_h do |name, facts|
+              [FicsitTarget.of_dependency_target(DependencyTarget.parse(name, dependency: dep.name)), facts]
+            end
+          else
+            (dep.metadata[RETIRED_PLATFORMS_KEY] || {}).to_h { |name, facts| [FicsitTarget.parse(name), facts] }
+          end
+        end
+
+        # Whether the pin carries the block under its pre-dev#837 key.
+        #
+        # @param dep [Dependency] a locked ficsit mod
+        # @return [Boolean]
+        sig { params(dep: Dependency).returns(T::Boolean) }
+        def retired_shape?(dep)
+          !dep.metadata.key?(Dependency::TARGETS) && dep.metadata.key?(RETIRED_PLATFORMS_KEY)
+        end
       end
 
-      # Download and cache every locked platform zip for each ficsit dep.
+      # Download and cache every locked target zip for each ficsit dep.
       #
       # @param dependencies [Array<Dependency>] ficsit deps to install
       sig { params(dependencies: T::Array[Dependency]).void }
@@ -71,26 +117,40 @@ module Dev
       private
 
       # @param dep [Dependency]
-      # @raise [MissingPlatformsError] if the dep was resolved without platforms
+      # @raise [MissingTargetsError] if the dep was resolved without targets
       sig { params(dep: Dependency).void }
       def install(dep)
-        platforms = dep.metadata["platforms"]
-        if platforms.nil? || platforms.empty?
-          raise MissingPlatformsError,
-            "#{dep.name}@#{dep.version} has no resolved platforms — declare it in a " \
-            "group with a platform and run dev deps update"
+        targets = self.class.locked_targets(dep)
+        if targets.empty?
+          raise MissingTargetsError,
+            "#{dep.name}@#{dep.version} has no locked targets — run dev deps update"
         end
 
-        platforms.each { |platform, target| install_platform(dep, platform, target) }
+        note_retired_shape(dep, targets.keys) if self.class.retired_shape?(dep)
+        targets.each { |target, facts| install_target(dep, target, facts) }
+      end
+
+      # The one-release note for a lock still keyed by SMR's names: it
+      # installs as before, and the next relock writes dev's.
+      #
+      # @param dep [Dependency]
+      # @param targets [Array<FicsitTarget>] what the retired block locks
+      sig { params(dep: Dependency, targets: T::Array[FicsitTarget]).void }
+      def note_retired_shape(dep, targets)
+        renamed = targets.map { |target| target.dependency_target(dep.name).name }
+        @ui.note(
+          "deprecated: #{dep.name}'s pin locks its targets under `#{RETIRED_PLATFORMS_KEY}:`, keyed by ficsit.app's names — " \
+            "run dev deps update to relock them under `#{Dependency::TARGETS}:` as #{renamed.join(", ")}",
+        )
       end
 
       # @param dep [Dependency]
-      # @param platform [String] ficsit target name
-      # @param target [Hash] { "hash" => …, "link" => … }
-      sig { params(dep: Dependency, platform: String, target: T::Hash[String, T.untyped]).void }
-      def install_platform(dep, platform, target)
-        key = self.class.cache_key(name: dep.name, version: dep.version, platform:, hash: target["hash"])
-        label = "#{dep.name}@#{dep.version} (#{platform})"
+      # @param target [FicsitTarget] the target the zip is built for
+      # @param facts [Hash] { "hash" => …, "link" => … }
+      sig { params(dep: Dependency, target: FicsitTarget, facts: T::Hash[String, T.untyped]).void }
+      def install_target(dep, target, facts)
+        key = self.class.cache_key(name: dep.name, version: dep.version, target:, hash: facts["hash"])
+        label = "#{dep.name}@#{dep.version} (#{target.dependency_target(dep.name)})"
         if store!.blob(key)
           @ui.note("{{v}} #{label} is cached")
           return
@@ -100,8 +160,8 @@ module Dev
         @ui.step("Downloading #{label}") do
           Dir.mktmpdir("dev-ficsit-fetch-") do |tmpdir|
             zip = File.join(tmpdir, "mod.zip")
-            download(target["link"], zip)
-            verify(zip, target["hash"], dep, platform)
+            download(facts["link"], zip)
+            verify(zip, facts["hash"], label)
             File.open(zip, "rb") { |file| store!.put_blob(key, file) }
           end
         end
@@ -118,19 +178,17 @@ module Dev
 
       # @param path [String] downloaded zip path
       # @param expected [String, nil] locked hash ("SHA256=…")
-      # @param dep [Dependency] for error messages
-      # @param platform [String] for error messages
+      # @param label [String] the target as the Ui names it, for the error
       # @raise [IntegrityError] if the digest does not match
-      sig { params(path: String, expected: T.nilable(String), dep: Dependency, platform: String).void }
-      def verify(path, expected, dep, platform)
+      sig { params(path: String, expected: T.nilable(String), label: String).void }
+      def verify(path, expected, label)
         sha = self.class.strip_algo(expected)
         return if sha.empty?
 
         actual = Digest::SHA256.file(path).hexdigest
         return if actual == sha
 
-        raise IntegrityError,
-          "SHA256 mismatch for #{dep.name}@#{dep.version} (#{platform}): expected #{sha}, got #{actual}"
+        raise IntegrityError, "SHA256 mismatch for #{label}: expected #{sha}, got #{actual}"
       end
     end
   end

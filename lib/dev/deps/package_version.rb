@@ -28,6 +28,10 @@ module Dev
       extend T::Sig
       include Dev::ValueEquality::Derived
 
+      # A target names a platform the version publishes no artifact for: a
+      # target stands for bytes, and the repository reported none.
+      class TargetWithoutArtifactError < ArgumentError; end
+
       # @return [String] the version string, in the ecosystem's own vocabulary
       #   (semver, gem version, tag, commit SHA, Steam buildid)
       sig { returns(String) }
@@ -59,6 +63,15 @@ module Dev
       sig { returns(T::Hash[String, Artifact]) }
       attr_reader :artifacts
 
+      # @return [Hash{String => String}] the version's targets in dev's
+      #   grammar (DependencyTarget#name, e.g. "SML-server-linux64"), each
+      #   to the platform — an `artifacts` key, in the publisher's own
+      #   spelling — it is published as. Empty when the publisher's
+      #   variants are not dev targets (brew's bottle tags, a url's one
+      #   file); then the pin is keyed by the publisher's names.
+      sig { returns(T::Hash[String, String]) }
+      attr_reader :targets
+
       # @return [Declarations] the version's declared-deps claim: Resolved
       #   (declarations dev can walk, normalized and integration-stamped by
       #   the reporting Repository) or ToolOwned (the ecosystem's tool owns
@@ -78,9 +91,12 @@ module Dev
       # @param source [String, nil] the service's exact reference for this
       #   version, if it offers one
       # @param artifacts [Hash{String => Artifact}] dev-fetchable bytes by platform
+      # @param targets [Hash{String => String}] dev target name → the
+      #   platform it is published as; each platform must be an `artifacts` key
       # @param declarations [Declarations] declared-deps claim; defaults to
       #   the affirmative Resolved([]) — ToolOwned must be stated explicitly
       # @param metadata [Hash{String => Object}] ecosystem-specific install facts
+      # @raise [TargetWithoutArtifactError] if a target names a platform the version publishes no artifact for
       sig do
         params(
           version: String,
@@ -88,17 +104,26 @@ module Dev
           digest: T.nilable(String),
           source: T.nilable(String),
           artifacts: T::Hash[String, Artifact],
+          targets: T::Hash[String, String],
           declarations: Declarations,
           metadata: T::Hash[String, T.untyped],
         ).void
       end
-      def initialize(version:, platforms: [], digest: nil, source: nil, artifacts: {},
+      def initialize(version:, platforms: [], digest: nil, source: nil, artifacts: {}, targets: {},
                      declarations: Declarations::Resolved.new([]), metadata: {})
+        unpublished = targets.reject { |_, platform| artifacts.key?(platform) }
+        unless unpublished.empty?
+          raise TargetWithoutArtifactError,
+            "#{version}: #{unpublished.map { |target, platform| "#{target} (#{platform})" }.join(", ")} " \
+              "name no published artifact (artifacts: #{artifacts.keys.join(", ")})"
+        end
+
         @version = version
         @platforms = T.let(platforms.dup.freeze, T::Array[String])
         @digest = digest
         @source = source
         @artifacts = T.let(artifacts.dup.freeze, T::Hash[String, Artifact])
+        @targets = T.let(targets.dup.freeze, T::Hash[String, String])
         @declarations = declarations
         @metadata = T.let(metadata.dup.freeze, T::Hash[String, T.untyped])
         freeze
@@ -107,7 +132,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [version, platforms, digest, source, artifacts, declarations, metadata]
+        [version, platforms, digest, source, artifacts, targets, declarations, metadata]
       end
     end
   end

@@ -12,7 +12,7 @@ module Dev
     module Builtins
       # `dev deps path <integration> …`: print a locked artifact's absolute
       # path, read from the lockfile + artifact store (e.g. `dev deps path
-      # ficsit <mod> <platform>`). The grammar is one form per integration,
+      # ficsit <mod> <target>`). The grammar is one form per integration,
       # so the usage spells a synopsis rather than positionals in a row. A
       # leaf of the `deps` group.
       class DepsPathCommand < BuiltinCommand
@@ -50,14 +50,14 @@ module Dev
         # One form per integration: the accessor's grammar (Dev::Deps::Accessor#path).
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "ficsit <mod> <platform> | xcode | gh <name> | steam <name> | egs <name> | wwise <name>"
+          "ficsit <mod> <target> | xcode | gh <name> | steam <name> | egs <name> | wwise <name>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
         def positionals
           [
             Cli::Positional.new("mod", desc: "a Satisfactory mod the lock pins (ficsit)"),
-            Cli::Positional.new("platform", desc: "one of the mod's locked platforms, e.g. Windows or LinuxServer"),
+            Cli::Positional.new("target", desc: "one of the mod's locked targets, e.g. SML-win64 or SML-server-linux64"),
             Cli::Positional.new("name", desc: "a locked artifact's name as dependencies.rb declares it (gh, steam, egs, wwise)"),
           ]
         end

@@ -195,13 +195,42 @@ class Dev::Deps::SteamIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "steam_platform_for maps declared platform #{declared.inspect} to #{expected.inspect}" do
-    Given "an integration"
+  def pin_with(metadata)
+    Dev::Deps::Dependency.new(
+      name: "SatisfactoryServer", integration: :steam, group: :integration, version: "15321746", hash: nil,
+      metadata: { "app" => "1690800", "branch" => "public" }.merge(metadata),
+    )
+  end
+
+  test "the depot platform is the pin's one target's, #{target} → SteamCMD's #{expected.inspect}: Steam's spelling lives in the integration's table (dev#837)" do
+    Given "a pin locking one target in dev's grammar"
     dir = Dir.mktmpdir("dev-steam-int-test-")
     integration = build_integration(dir, manifest_build: "1")
 
-    When "mapping the declared platform to SteamCMD's vocabulary"
-    result = integration.send(:steam_platform_for, declared)
+    When "reading the platform type SteamCMD is forced to"
+    result = integration.send(:platform_type, pin_with("targets" => { target => {} }))
+
+    Then
+    result == expected
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    target                       | expected
+    "SatisfactoryServer-linux64" | "linux"
+    "SatisfactoryServer-win64"   | "windows"
+    "SatisfactoryServer-macos"   | "macos"
+    "SatisfactoryServer"         | "linux"
+  end
+
+  test "a pin written before dev#837 carries the group's platform #{declared.inspect} and is read as before: #{expected.inspect}" do
+    Given "a pin with no targets block"
+    dir = Dir.mktmpdir("dev-steam-int-test-")
+    integration = build_integration(dir, manifest_build: "1")
+
+    When "reading the platform type"
+    result = integration.send(:platform_type, pin_with(declared.nil? ? {} : { "platform" => declared }))
 
     Then
     result == expected
@@ -216,5 +245,21 @@ class Dev::Deps::SteamIntegrationTest < Minitest::Test
     "Windows"       | "windows"
     nil             | "linux"
     "MacOS"         | "macos"
+  end
+
+  test "a targets block naming several depots is refused: a steam pin is one depot in one tree" do
+    Given "a pin locking two targets"
+    dir = Dir.mktmpdir("dev-steam-int-test-")
+    integration = build_integration(dir, manifest_build: "1")
+
+    When "reading the platform type"
+    integration.send(:platform_type, pin_with("targets" => { "SatisfactoryServer-linux64" => {}, "SatisfactoryServer-win64" => {} }))
+
+    Then
+    e = raises Dev::Deps::SteamIntegration::SeveralTargetsError
+    e.message == "SatisfactoryServer: a steam pin is one depot, and its lock names SatisfactoryServer-linux64, SatisfactoryServer-win64"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

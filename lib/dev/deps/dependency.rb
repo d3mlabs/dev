@@ -58,6 +58,16 @@ module Dev
       # as the edges it orders batches by.
       NEEDED_BY = "needed_by"
 
+      # The metadata key of a pin's targets block: the targets the pin
+      # locks, keyed by name in dev's target grammar (DependencyTarget —
+      # `SML-win64`, `SML-server-linux64`), each to its install facts
+      # (`hash`, …). Written by the Resolver's projection for a version
+      # whose publisher's variants are dev targets, read by the integration
+      # that fetches them and by `dev deps path`. A publisher whose variants
+      # are its own names (brew's bottle tags) keeps a `platforms` block
+      # keyed by those instead.
+      TARGETS = "targets"
+
       # The integration whose pins are environment images: where a target
       # runs, never something it consumes (Demand), and the lock's images
       # (Lockfile#images).

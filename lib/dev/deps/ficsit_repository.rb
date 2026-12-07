@@ -15,6 +15,7 @@ require_relative "declaration"
 require_relative "declarations"
 require_relative "ficsit_client"
 require_relative "ficsit_stability"
+require_relative "ficsit_target"
 require_relative "multi_target_plugin"
 require_relative "multi_target_plugin_merger"
 require_relative "package"
@@ -181,22 +182,26 @@ module Dev
 
       # Report a mod's published versions from ficsit.app.
       #
-      # Each version carries its targets as platforms, each target's download
-      # as an Artifact (dev-enforced integrity: the SHA256 the API publishes),
-      # its required mods as a Resolved declarations claim, and the mod facts
-      # FicsitIntegration reads (mod_id, game_version). Which targets the pin
-      # describes is not this universe's business: the Resolver projects the
-      # declared platforms against the chosen version's artifacts at mint.
+      # Each version carries its SMR targets as platforms, each target's
+      # download as an Artifact (dev-enforced integrity: the SHA256 the API
+      # publishes), each target's name in dev's grammar (FicsitTarget's
+      # table: `SML-win64`, `SML-server-linux64`) as the version's targets,
+      # its required mods as a Resolved declarations claim, and the mod
+      # facts FicsitIntegration reads (mod_id, game_version). Which targets
+      # the pin describes is not this universe's business: the Resolver
+      # projects the declared platforms against the chosen version's
+      # artifacts at mint.
       #
       # @param id [PackageAddress] name is the mod_reference
       # @return [Package]
       # @raise [ModNotFoundError] if the mod_reference doesn't exist on ficsit.app
+      # @raise [UnknownFicsitTargetError] if SMR reports a target outside its own set
       # @raise [FicsitClient::ApiError] if the GraphQL request fails
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         mod_data = query_mod(VERSIONS_QUERY, id.name)
         versions = (mod_data["versions"] || []).map do |version_data|
-          package_version(mod_data, version_data)
+          package_version(id.name, mod_data, version_data)
         end
 
         Package.new(id: id, versions: versions)
@@ -265,18 +270,23 @@ module Dev
       end
 
       # Map one GraphQL version object to a PackageVersion: universe facts
-      # only, unconditional — nothing here depends on who asked.
+      # only, unconditional — nothing here depends on who asked. The
+      # version's targets are named for the mod as the project names it:
+      # its pin's name is the first segment of each.
       #
+      # @param mod_reference [String] the mod as the declaration names it
       # @param mod_data [Hash] the mod object (for mod_id)
       # @param version_data [Hash] one version object
       # @return [PackageVersion]
+      # @raise [UnknownFicsitTargetError] if a `targetName` is outside SMR's set
       sig do
         params(
+          mod_reference: String,
           mod_data: T::Hash[String, T.untyped],
           version_data: T::Hash[String, T.untyped],
         ).returns(PackageVersion)
       end
-      def package_version(mod_data, version_data)
+      def package_version(mod_reference, mod_data, version_data)
         targets = version_data["targets"] || []
 
         PackageVersion.new(
@@ -287,6 +297,9 @@ module Dev
           platforms: targets.map { |t| t["targetName"] },
           artifacts: targets.to_h do |t|
             [t["targetName"], Artifact.new(uri: download_url(version_data, t), digest: "SHA256=#{t["hash"]}")]
+          end,
+          targets: targets.to_h do |t|
+            [FicsitTarget.parse(t["targetName"]).dependency_target(mod_reference).name, t["targetName"]]
           end,
           declarations: Declarations::Resolved.new(
             (version_data["dependencies"] || [])

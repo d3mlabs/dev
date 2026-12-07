@@ -376,7 +376,7 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
     printer = Dev::Cli::UsagePrinter.new
     command = FakeBuiltin.new(
       desc: "Print a locked artifact's path", category: Dev::Cli::Command::Category::Environment,
-      synopsis: "ficsit <mod> <platform> | xcode | gh <name>",
+      synopsis: "ficsit <mod> <target> | xcode | gh <name>",
       positionals: [
         Dev::Cli::Positional.new("mod", desc: "a locked mod"),
         Dev::Cli::Positional.new("platform", desc: "the mod's platform"),
@@ -390,7 +390,7 @@ class Dev::Cli::UsagePrinterTest < Minitest::Test
 
     Then
     out.string == <<~USAGE
-      Usage: dev deps path ficsit <mod> <platform> | xcode | gh <name>
+      Usage: dev deps path ficsit <mod> <target> | xcode | gh <name>
 
       Print a locked artifact's path
 

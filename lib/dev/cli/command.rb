@@ -138,7 +138,7 @@ module Dev
 
       # The usage line's argument grammar when it is not the positionals in
       # a row — alternatives of different shapes, as `deps path` takes
-      # (`ficsit <mod> <platform> | xcode | gh <name>`). Spelled as the
+      # (`ficsit <mod> <target> | xcode | gh <name>`). Spelled as the
       # usage line prints it after the invocation; the positionals it names
       # still describe themselves in the Arguments block. Nil by default:
       # the usage line spells the positionals.
