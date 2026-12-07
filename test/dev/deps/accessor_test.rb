@@ -45,8 +45,8 @@ class Dev::Deps::AccessorTest < Minitest::Test
   def sml_targets
     {
       "targets" => {
-        "SML-win64" => { "hash" => WIN_HASH, "link" => "https://example/win" },
-        "SML-server-linux64" => { "hash" => LIN_HASH, "link" => "https://example/lin" },
+        "SML-win64" => { "hash" => WIN_HASH },
+        "SML-server-linux64" => { "hash" => LIN_HASH },
       },
     }
   end
@@ -513,7 +513,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     Given "a locked SML with three targets"
     dir = Dir.mktmpdir("dev-accessor-test-")
     targets = sml_targets
-    targets["targets"]["SML-server-win64"] = { "hash" => "SHA256=#{"c" * 64}", "link" => "https://example/winsrv" }
+    targets["targets"]["SML-server-win64"] = { "hash" => "SHA256=#{"c" * 64}" }
     accessor, = setup_locked_sml(dir, pins: [sml_pin(metadata: targets)])
 
     When "asking by a partial name"

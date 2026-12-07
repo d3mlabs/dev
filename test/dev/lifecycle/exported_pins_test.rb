@@ -48,10 +48,8 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
         targets:
           SML-win64:
             hash: SHA256=aa
-            link: https://api.ficsit.app/v1/version/1/win64/download
           SML-server-linux64:
             hash: SHA256=bb
-            link: https://api.ficsit.app/v1/version/1/linux-server/download
     image:
       snappy-linux:
         group: runtime

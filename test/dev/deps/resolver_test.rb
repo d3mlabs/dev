@@ -618,10 +618,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
-    Then "the pin's targets block carries both in the publisher's order, SMR's spelling nowhere; no single hash"
+    Then "the pin's targets block carries both in the publisher's order, SMR's spelling nowhere, a hash each and no link (dev#835); no single hash"
     result[0].metadata["targets"] == {
-      "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" },
-      "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" },
+      "SML-win64" => { "hash" => "SHA256=w" },
+      "SML-server-linux64" => { "hash" => "SHA256=l" },
     }
     !result[0].metadata.key?("platforms")
     result[0].hash.nil?
@@ -636,7 +636,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
     Then "the block holds the named target's artifact alone; no single hash"
-    result[0].metadata["targets"] == { "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" } }
+    result[0].metadata["targets"] == { "SML-server-linux64" => { "hash" => "SHA256=l" } }
     result[0].hash.nil?
   end
 
@@ -993,7 +993,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:brew, repo).resolve(declarations)
 
-    Then "the pin's platforms block carries every bottle, keyed by brew's tags — a bottle tag is no dev target; no single hash, no target"
+    Then "the pin's platforms block carries every bottle, keyed by brew's tags, each with its URL for audit — a bottle tag is no dev target; no single hash, no target"
     result[0].metadata["platforms"] == {
       "arm64_tahoe" => { "hash" => "SHA256=m", "link" => "https://ghcr.io/v2/homebrew/core/cmake/blobs/sha256:m" },
       "x86_64_linux" => { "hash" => "SHA256=l", "link" => "https://ghcr.io/v2/homebrew/core/cmake/blobs/sha256:l" },
