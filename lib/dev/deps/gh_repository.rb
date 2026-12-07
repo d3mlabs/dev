@@ -417,26 +417,36 @@ module Dev
         err.include?("HTTP 404")
       end
 
-      # Run a gh api call. Isolated so tests can stub the CLI boundary.
+      # Run a gh api call.
       #
       # @param path [String] API path (e.g. "repos/owner/repo/releases?per_page=100&page=1")
       # @return [Array(String, String, Process::Status)] stdout, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
       sig { params(path: String).returns([String, String, Process::Status]) }
       def run_gh_api(path)
-        Open3.capture3("gh", "api", path)
-      rescue Errno::ENOENT
-        raise GhMissingError, "gh CLI not found — install it with: brew install gh"
+        gh("api", path)
       end
 
       # Read a release asset's bytes through the API: the asset endpoint
       # answers its JSON description unless asked for the octet stream.
-      # Isolated so tests can stub the CLI boundary.
       #
       # @param path [String] the asset's API path ("repos/owner/repo/releases/assets/<id>")
       # @return [Array(String, String, Process::Status)] the bytes, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
       sig { params(path: String).returns([String, String, Process::Status]) }
       def download_asset(path)
-        Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", path)
+        gh("api", "-H", "Accept: application/octet-stream", path)
+      end
+
+      # Invoke the gh CLI. Isolated so tests can stub the CLI boundary, and
+      # so a missing binary is diagnosed in one place whatever the call.
+      #
+      # @param args [Array<String>] gh's arguments
+      # @return [Array(String, String, Process::Status)] stdout, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
+      sig { params(args: String).returns([String, String, Process::Status]) }
+      def gh(*args)
+        T.unsafe(Open3).capture3("gh", *args)
       rescue Errno::ENOENT
         raise GhMissingError, "gh CLI not found — install it with: brew install gh"
       end
