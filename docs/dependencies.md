@@ -353,10 +353,19 @@ ficsit:
     group: project
     version: 3.12.1
     targets:
-      SML-win64:          { hash: SHA256=…, link: … }
-      SML-server-win64:   { hash: SHA256=…, link: … }
-      SML-server-linux64: { hash: SHA256=…, link: … }
+      SML-win64:          { hash: SHA256=… }
+      SML-server-win64:   { hash: SHA256=… }
+      SML-server-linux64: { hash: SHA256=… }
 ```
+
+A target's entry is identity and integrity: the hash alone. Where the
+bytes are is asked of the forge when they are wanted — `dev up` asks
+ficsit.app for the download of `(mod_id, version, target)` and verifies
+the answer against the hash, as the `gh` integration runs `gh release
+download` against the pin's repo and tag — so a forge that moves its
+downloads changes nothing in the lock. A cached target asks nothing. A
+ficsit pin written before dev#835 carries a `link` beside each hash; it
+is not read, and the next `dev deps update` drops it.
 
 The forge's own spelling of each variant (ficsit.app's `Windows`,
 `WindowsServer`, `LinuxServer`; steamcmd's `linux`) is the integration's

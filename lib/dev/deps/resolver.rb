@@ -475,12 +475,16 @@ module Dev
       # the publisher's spelling stays inside its integration; it covers
       # the targets the rows name, else every target the version publishes
       # — unspecified is universal, a `targets:` narrows, as `host:` works
-      # (dev#838) — in the publisher's order either way. A version whose
-      # variants are the publisher's own names (brew's bottle tags) gets a
-      # `platforms` block keyed by those, covering every one: the lock
-      # describes the universe, not the machine that wrote it, so a brew
-      # formula's pin is the same whether a Mac or a Linux box ran
-      # `dev deps update`.
+      # (dev#838) — in the publisher's order either way. A target's entry
+      # is identity and integrity, the hash alone: where the bytes are is
+      # the integration's to ask its forge at install (dev#835), never a
+      # URL the lock would carry past the forge's rotation of it. A version
+      # whose variants are the publisher's own names (brew's bottle tags)
+      # gets a `platforms` block keyed by those, covering every one — the
+      # lock describes the universe, not the machine that wrote it, so a
+      # brew formula's pin is the same whether a Mac or a Linux box ran
+      # `dev deps update` — each entry with the bottle's URL beside its
+      # hash: the tool fetches, dev records for audit.
       #
       # Lives here, not in a Repository: which targets a pin describes is a
       # property of the declarations meeting the version, and a repository
@@ -499,13 +503,13 @@ module Dev
         ).returns(NilClass)
       end
       def project_artifacts(metadata, chosen, targets)
-        facts = chosen.artifacts.transform_values { |artifact| { "hash" => artifact.digest, "link" => artifact.uri } }
         if chosen.targets.any?
           named = targets.map(&:name)
           locked = named.empty? ? chosen.targets : chosen.targets.select { |target, _| named.include?(target) }
-          metadata[Dependency::TARGETS] = locked.transform_values { |platform| facts.fetch(platform) }
+          metadata[Dependency::TARGETS] = locked.transform_values { |platform| { "hash" => chosen.artifacts.fetch(platform).digest } }
         else
-          metadata["platforms"] = facts.select { |platform, _| chosen.platforms.include?(platform) }
+          metadata["platforms"] = chosen.artifacts.select { |platform, _| chosen.platforms.include?(platform) }
+            .transform_values { |artifact| { "hash" => artifact.digest, "link" => artifact.uri } }
         end
         nil
       end

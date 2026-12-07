@@ -33,7 +33,10 @@ module Dev
     #
     # **Read side** (Repository#find): a mod_reference's published
     # versions, each with its targets, integrity hashes and transitive mod
-    # dependencies.
+    # dependencies. The read side also answers the install: where one
+    # locked target's zip is today (#download_url), asked by mod id and
+    # version so the lock never carries a URL — SMR's download path and
+    # its opaque version ids are SMR's to rotate (dev#835).
     #
     # Write side (Lifecycle::Publisher#publish, the `ficsit` channel): the
     # shipments `deploy` selected are per-target
@@ -62,6 +65,12 @@ module Dev
 
       class ModNotFoundError < PackageNotFoundError; end
 
+      # The mod no longer publishes the version the lock pins.
+      class VersionNotPublishedError < RuntimeError; end
+
+      # The version no longer publishes the target the lock pins.
+      class TargetNotPublishedError < RuntimeError; end
+
       # SMR answered `false` to a part or to the finalization without an
       # error of its own.
       class UploadRefusedError < RuntimeError; end
@@ -70,6 +79,10 @@ module Dev
       class ProcessingTimedOutError < RuntimeError; end
 
       CHANNEL = "ficsit"
+
+      # The pin fact the install asks a download by, beside the version:
+      # SMR's id of the mod, stamped on every version at find.
+      MOD_ID = "mod_id"
 
       # The chunk SMR's own frontend sends (`chunked-upload.ts`), and the
       # ceiling its part limit (100) leaves under the 1 GB archive limit.
@@ -109,6 +122,23 @@ module Dev
       MOD_ID_QUERY = <<~GRAPHQL
         query GetModId($modReference: ModReference!) {
           getModByReference(modReference: $modReference) { id }
+        }
+      GRAPHQL
+
+      # One version's download links, by the mod id and version the pin
+      # carries: what an install asks, narrower than VERSIONS_QUERY's
+      # hundred versions.
+      DOWNLOAD_QUERY = <<~GRAPHQL
+        query GetVersionDownload($modId: ModID!, $version: String!) {
+          getMod(modId: $modId) {
+            version(version: $version) {
+              id
+              targets {
+                targetName
+                link
+              }
+            }
+          }
         }
       GRAPHQL
 
@@ -212,6 +242,35 @@ module Dev
         Package.new(id: id, versions: versions)
       end
 
+      # Where ficsit.app serves one target's zip of one published version
+      # today. Asked at install by the facts the pin carries — the mod's
+      # id, the version, the target — so the lock records identity and
+      # integrity alone and the URL is read when the bytes are wanted.
+      #
+      # @param mod_id [String] SMR's mod id, the pin's `mod_id`
+      # @param version [String] the locked version (e.g. "3.12.1")
+      # @param target [FicsitTarget] the target the zip is built for
+      # @return [String] absolute https URL
+      # @raise [ModNotFoundError] no mod on ficsit.app has that id
+      # @raise [VersionNotPublishedError] the mod no longer publishes that version
+      # @raise [TargetNotPublishedError] the version no longer publishes that target
+      # @raise [FicsitClient::ApiError] if the GraphQL request fails
+      sig { params(mod_id: String, version: String, target: FicsitTarget).returns(String) }
+      def download_url(mod_id:, version:, target:)
+        mod_data = @client.query(DOWNLOAD_QUERY, { modId: mod_id, version: })["getMod"]
+        raise ModNotFoundError, "mod #{mod_id} not found on ficsit.app" if mod_data.nil?
+
+        version_data = mod_data["version"]
+        raise VersionNotPublishedError, "mod #{mod_id} publishes no version #{version} on ficsit.app" if version_data.nil?
+
+        target_data = (version_data["targets"] || []).find { |t| t["targetName"] == target.serialize }
+        if target_data.nil?
+          raise TargetNotPublishedError, "mod #{mod_id} #{version} publishes no #{target} target on ficsit.app"
+        end
+
+        absolute_link(version_data, target_data)
+      end
+
       # Ship the selected per-target zips as one new version of their mod,
       # its descriptor declaring the peers the shipments export.
       #
@@ -304,7 +363,7 @@ module Dev
           source: version_data["version"],
           platforms: targets.map { |t| t["targetName"] },
           artifacts: targets.to_h do |t|
-            [t["targetName"], Artifact.new(uri: download_url(version_data, t), digest: "SHA256=#{t["hash"]}")]
+            [t["targetName"], Artifact.new(uri: absolute_link(version_data, t), digest: "SHA256=#{t["hash"]}")]
           end,
           targets: targets.to_h do |t|
             [FicsitTarget.parse(t["targetName"]).dependency_target(mod_reference).name, t["targetName"]]
@@ -315,7 +374,7 @@ module Dev
               .map { |d| edge_declaration(d) },
           ),
           metadata: {
-            "mod_id" => mod_data["id"],
+            MOD_ID => mod_data["id"],
             "game_version" => version_data["game_version"],
           },
         )
@@ -336,12 +395,13 @@ module Dev
         Declaration.new(name: dependency_data["mod_id"], integration: :ficsit, requirement: requirement)
       end
 
-      # Build the absolute download URL for a target. ficsit returns a relative
-      # "link" (e.g. "/v1/version/<id>/<target>/download"); fall back to the same
-      # REST shape if the field is ever absent.
+      # The absolute download URL of a target, from the version and target
+      # objects SMR answered. ficsit returns a relative "link" (e.g.
+      # "/v1/version/<id>/<target>/download"); fall back to the same REST
+      # shape if the field is ever absent.
       #
-      # @param version_data [Hash]
-      # @param target_data [Hash]
+      # @param version_data [Hash] a version object carrying `id`
+      # @param target_data [Hash] one of its target objects
       # @return [String] absolute https URL
       sig do
         params(
@@ -349,7 +409,7 @@ module Dev
           target_data: T::Hash[String, T.untyped],
         ).returns(String)
       end
-      def download_url(version_data, target_data)
+      def absolute_link(version_data, target_data)
         link = target_data["link"]
         return "#{FicsitClient::HOST}#{link}" if link && !link.empty? && link.start_with?("/")
         return link if link && link.start_with?("http")

@@ -6,6 +6,7 @@ require "fileutils"
 require "tmpdir"
 require_relative "dependency_target"
 require_relative "dependency_target_selection"
+require_relative "ficsit_repository"
 require_relative "ficsit_target"
 require_relative "integration"
 
@@ -16,7 +17,7 @@ module Dev
     # Multi-arch: a single mod resolves to one or more targets (the client,
     # the Windows and Linux servers) under the pin's `targets:` block, keyed
     # in dev's target grammar (`SML-win64`, `SML-server-linux64`) with a
-    # `{ "hash", "link" }` each; SMR's own spelling of each (`Windows`,
+    # `{ "hash" }` each; SMR's own spelling of each (`Windows`,
     # `LinuxServer`) is FicsitTarget's table, read here and nowhere outside
     # the integration. The lock is universal; the install selects:
     # install_all downloads and content-caches the zips of the targets the
@@ -24,6 +25,13 @@ module Dev
     # platform this environment executes and the ones the asked dev.yml
     # targets build for — verifying SHA256 against the lock, and notes the
     # targets it leaves in the lock, once per pin.
+    #
+    # The pin says what (mod id, version, a hash per target); where the
+    # bytes are is asked of ficsit.app when they are wanted
+    # (FicsitRepository#download_url), as the gh integration asks its forge
+    # — the content-cache check comes first, so a cached install asks
+    # nothing. A lock written before dev#835 carries a `link` beside each
+    # hash; it is not read.
     #
     # A lock written before dev#837 keys the same block `platforms:` by
     # SMR's names; it still installs, with a note naming `dev deps update`.
@@ -39,6 +47,9 @@ module Dev
       # The pin locks no target: resolved before targets were projected, or
       # from a version that publishes nothing.
       class MissingTargetsError < StandardError; end
+
+      # The pin carries no `mod_id`, so nothing can be asked of ficsit.app.
+      class MissingModIdError < StandardError; end
       class DownloadError < StandardError; end
       class IntegrityError < StandardError; end
 
@@ -87,7 +98,7 @@ module Dev
         # the `dev deps path` accessor, which answers from the same block.
         #
         # @param dep [Dependency] a locked ficsit mod
-        # @return [Hash{FicsitTarget => Hash}] each target's `{ "hash", "link" }`, in lock order
+        # @return [Hash{FicsitTarget => Hash}] each target's `{ "hash" }`, in lock order
         # @raise [UnknownFicsitTargetError] if a key names no SMR target
         # @raise [DependencyTarget::NotOfDependencyError] if a `targets:` key is not the mod's
         sig { params(dep: Dependency).returns(T::Hash[FicsitTarget, T::Hash[String, T.untyped]]) }
@@ -111,7 +122,8 @@ module Dev
         end
       end
 
-      # @param repository [Repository, nil]
+      # @param repository [FicsitRepository] the forge the install asks each
+      #   fetched target's download URL of
       # @param store [ArtifactStore, nil]
       # @param ui [Ui] what the install says its work through
       # @param target_selection [DependencyTargetSelection] which of a pin's
@@ -119,7 +131,7 @@ module Dev
       #   says (Cli::LockInstaller composes the one for this machine and ask)
       sig do
         params(
-          repository: T.nilable(Repository),
+          repository: FicsitRepository,
           store: T.nilable(ArtifactStore),
           ui: Ui,
           target_selection: DependencyTargetSelection,
@@ -127,6 +139,7 @@ module Dev
       end
       def initialize(repository:, store:, ui:, target_selection: DependencyTargetSelection::ALL)
         super(repository:, store:, ui:)
+        @forge = repository
         @target_selection = target_selection
       end
 
@@ -191,7 +204,8 @@ module Dev
 
       # @param dep [Dependency]
       # @param target [FicsitTarget] the target the zip is built for
-      # @param facts [Hash] { "hash" => …, "link" => … }
+      # @param facts [Hash] { "hash" => … }
+      # @raise [MissingModIdError] if the pin carries no `mod_id` to ask by
       sig { params(dep: Dependency, target: FicsitTarget, facts: T::Hash[String, T.untyped]).void }
       def install_target(dep, target, facts)
         key = self.class.cache_key(name: dep.name, version: dep.version, target:, hash: facts["hash"])
@@ -205,11 +219,22 @@ module Dev
         @ui.step("Downloading #{label}") do
           Dir.mktmpdir("dev-ficsit-fetch-") do |tmpdir|
             zip = File.join(tmpdir, "mod.zip")
-            download(facts["link"], zip)
+            download(@forge.download_url(mod_id: mod_id(dep), version: dep.version, target:), zip)
             verify(zip, facts["hash"], label)
             File.open(zip, "rb") { |file| store!.put_blob(key, file) }
           end
         end
+      end
+
+      # The SMR mod id the pin carries, what the forge is asked by.
+      #
+      # @param dep [Dependency]
+      # @return [String]
+      # @raise [MissingModIdError]
+      sig { params(dep: Dependency).returns(String) }
+      def mod_id(dep)
+        dep.metadata[FicsitRepository::MOD_ID] ||
+          raise(MissingModIdError, "#{dep.name}@#{dep.version} carries no #{FicsitRepository::MOD_ID} — run dev deps update")
       end
 
       # @param link [String] absolute download URL

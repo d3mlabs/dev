@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "support/fake_ficsit_client"
 require "support/recording_ui"
 require "dev/deps/dependency_target_selection"
 require "dev/deps/ficsit_integration"
@@ -12,29 +13,33 @@ require "digest"
 require "tmpdir"
 
 # FicsitIntegration with the curl download boundary replaced by copying a
-# pre-built fixture zip. Everything else (SHA256 verification, cache.store,
-# skip-when-cached) runs for real against the filesystem.
+# pre-built fixture zip, keyed by the URL the forge answered. Everything
+# else (the forge's answer through a FakeFicsitClient, SHA256 verification,
+# cache.store, skip-when-cached) runs for real against the filesystem.
 class FixtureFicsitIntegration < Dev::Deps::FicsitIntegration
-  attr_reader :download_count
+  attr_reader :downloads
 
   def initialize(fixtures:, **kwargs)
     super(**kwargs)
     @fixtures = fixtures
-    @download_count = 0
+    @downloads = []
   end
 
   private
 
   def download(link, dest)
-    @download_count += 1
+    @downloads << link
     FileUtils.cp(@fixtures.fetch(link), dest)
   end
 end unless defined?(FixtureFicsitIntegration)
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::FicsitIntegrationTest < Minitest::Test
-  WIN_LINK = "https://api.ficsit.app/v1/version/ver1/Windows/download"
-  LIN_LINK = "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
+  MOD_ID = "abc123"
+  VERSION_ID = "CzPqe1eeMDoBUw"
+  WIN_LINK = "https://api.ficsit.app/v1/version/#{VERSION_ID}/Windows/download".freeze
+  WIN_SERVER_LINK = "https://api.ficsit.app/v1/version/#{VERSION_ID}/WindowsServer/download".freeze
+  LIN_LINK = "https://api.ficsit.app/v1/version/#{VERSION_ID}/LinuxServer/download".freeze
   PLATFORM = Dev::Lifecycle::Platform
   SELECTION = Dev::Deps::DependencyTargetSelection
 
@@ -45,12 +50,12 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     [path, "SHA256=#{Digest::SHA256.hexdigest(payload)}"]
   end
 
-  # An SML pin as the resolver mints it: a `targets:` block keyed in dev's grammar.
+  # An SML pin as the resolver mints it: a `targets:` block keyed in dev's grammar, a hash each.
   def build_dependency(targets)
     Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
       version: "3.12.0", hash: nil,
-      metadata: { "targets" => targets },
+      metadata: { "mod_id" => MOD_ID, "targets" => targets },
     )
   end
 
@@ -59,14 +64,32 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
       version: "3.12.0", hash: nil,
-      metadata: { "platforms" => platforms },
+      metadata: { "mod_id" => MOD_ID, "platforms" => platforms },
     )
   end
 
-  def build_integration(dir, fixtures:, ui: RecordingUi.new, target_selection: SELECTION::ALL)
+  # SMR's answer to the install's download query: SML 3.12.0 for its three targets.
+  def forge_client
+    FakeFicsitClient.new({
+      "GetVersionDownload" => {
+        "getMod" => {
+          "version" => {
+            "id" => VERSION_ID,
+            "targets" => [
+              { "targetName" => "Windows", "link" => "/v1/version/#{VERSION_ID}/Windows/download" },
+              { "targetName" => "WindowsServer", "link" => "/v1/version/#{VERSION_ID}/WindowsServer/download" },
+              { "targetName" => "LinuxServer", "link" => "/v1/version/#{VERSION_ID}/LinuxServer/download" },
+            ],
+          },
+        },
+      },
+    })
+  end
+
+  def build_integration(dir, fixtures:, ui: RecordingUi.new, target_selection: SELECTION::ALL, client: forge_client)
     FixtureFicsitIntegration.new(
       ui: ui, fixtures: fixtures, target_selection: target_selection,
-      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new), store: Dev::Deps::LocalStore.new(data_root: dir),
+      repository: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client:), store: Dev::Deps::LocalStore.new(data_root: dir),
     )
   end
 
@@ -80,8 +103,8 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
     dep = build_dependency(
-      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
-      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+      "SML-win64" => { "hash" => win_hash },
+      "SML-server-linux64" => { "hash" => lin_hash },
     )
     integration = build_integration(dir, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path })
 
@@ -92,7 +115,45 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     store = Dev::Deps::LocalStore.new(data_root: dir)
     !store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
     !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
-    integration.download_count == 2
+    integration.downloads == [WIN_LINK, LIN_LINK]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the install asks ficsit.app where each fetched target is, by the pin's mod id and version, and curls the answer (dev#835)" do
+    Given "an SML dep locked for the Linux server alone, a lock with no link in it"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    dep = build_dependency("SML-server-linux64" => { "hash" => lin_hash })
+    client = forge_client
+    integration = build_integration(dir, fixtures: { LIN_LINK => lin_path }, client:)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "one download query named (mod_id, version); the Linux server's link was the one curled"
+    client.calls.map { |call| [call.operation, call.variables] } == [["GetVersionDownload", { modId: MOD_ID, version: "3.12.0" }]]
+    integration.downloads == [LIN_LINK]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a lock written before dev#835 still carries a link beside each hash: it is not read, the forge is asked" do
+    Given "an SML pin whose link points where ficsit.app no longer serves the zip"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    stale_link = "https://api.ficsit.app/v1/version/rotated/Windows/download"
+    dep = build_dependency("SML-win64" => { "hash" => win_hash, "link" => stale_link })
+    integration = build_integration(dir, fixtures: { WIN_LINK => win_path })
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "the zip was fetched from where ficsit.app says it is today, and cached"
+    integration.downloads == [WIN_LINK]
+    !Dev::Deps::LocalStore.new(data_root: dir).blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -104,15 +165,14 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     win_server_path, win_server_hash = build_fixture(dir, "win-server.zip", "windows-server-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
-    win_server_link = "https://api.ficsit.app/v1/version/ver1/WindowsServer/download"
     dep = build_dependency(
-      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
-      "SML-server-win64" => { "hash" => win_server_hash, "link" => win_server_link },
-      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+      "SML-win64" => { "hash" => win_hash },
+      "SML-server-win64" => { "hash" => win_server_hash },
+      "SML-server-linux64" => { "hash" => lin_hash },
     )
     ui = RecordingUi.new
     integration = build_integration(
-      dir, ui: ui, fixtures: { WIN_LINK => win_path, win_server_link => win_server_path, LIN_LINK => lin_path },
+      dir, ui: ui, fixtures: { WIN_LINK => win_path, WIN_SERVER_LINK => win_server_path, LIN_LINK => lin_path },
       target_selection: SELECTION.new(platforms: [PLATFORM::Linux64]),
     )
 
@@ -124,7 +184,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
     store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
     store.blob(cache_key(Dev::Deps::FicsitTarget::WindowsServer, win_server_hash)).nil?
-    integration.download_count == 1
+    integration.downloads == [LIN_LINK]
     ui.rows == [
       [
         :note,
@@ -145,8 +205,8 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
     dep = build_dependency(
-      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
-      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+      "SML-win64" => { "hash" => win_hash },
+      "SML-server-linux64" => { "hash" => lin_hash },
     )
     ui = RecordingUi.new
     integration = build_integration(
@@ -158,7 +218,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     integration.install_all([dep])
 
     Then "both zips are cached and nothing is noted as left"
-    integration.download_count == 2
+    integration.downloads == [WIN_LINK, LIN_LINK]
     ui.rows.none? { |row| row[1].include?("left in the lock") }
 
     Cleanup
@@ -184,7 +244,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     integration.install_all([dep])
 
     Then "nothing downloads; the note names the targets in dev's grammar"
-    integration.download_count == 0
+    integration.downloads == []
     ui.rows.last == [
       :note,
       "{{i}} SML@3.12.0: SML-win64, SML-server-linux64 left in the lock — " \
@@ -202,8 +262,8 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
     lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
     dep = build_dependency(
-      "SML-win64" => { "hash" => win_hash, "link" => WIN_LINK },
-      "SML-server-linux64" => { "hash" => lin_hash, "link" => LIN_LINK },
+      "SML-win64" => { "hash" => win_hash },
+      "SML-server-linux64" => { "hash" => lin_hash },
     )
     store = Dev::Deps::LocalStore.new(data_root: dir)
     File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
@@ -258,7 +318,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     Given "an SML pin keyed in dev's grammar, its zip cached"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    dep = build_dependency("SML-win64" => { "hash" => win_hash, "link" => WIN_LINK })
+    dep = build_dependency("SML-win64" => { "hash" => win_hash })
     store = Dev::Deps::LocalStore.new(data_root: dir)
     File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
     ui = RecordingUi.new
@@ -274,20 +334,22 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all skips a target already present in the cache" do
-    Given "a cache already holding the client zip"
+  test "a cached target costs no request: the content-cache check comes before ficsit.app is asked (dev#835)" do
+    Given "a cache already holding the client zip, and a forge that would refuse any question"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    dep = build_dependency("SML-win64" => { "hash" => win_hash, "link" => WIN_LINK })
+    dep = build_dependency("SML-win64" => { "hash" => win_hash })
     store = Dev::Deps::LocalStore.new(data_root: dir)
     File.open(win_path, "rb") { |f| store.put_blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash), f) }
-    integration = build_integration(dir, fixtures: {})
+    client = FakeFicsitClient.new({})
+    integration = build_integration(dir, fixtures: {}, client:)
 
     When "installing again"
     integration.install_all([dep])
 
-    Then "no download happens"
-    integration.download_count == 0
+    Then "no download, no network"
+    integration.downloads == []
+    client.calls.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -298,7 +360,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     win_path, = build_fixture(dir, "win.zip", "windows-mod-bytes")
     bad_hash = "SHA256=#{"0" * 64}"
-    dep = build_dependency("SML-win64" => { "hash" => bad_hash, "link" => WIN_LINK })
+    dep = build_dependency("SML-win64" => { "hash" => bad_hash })
     integration = build_integration(dir, fixtures: { WIN_LINK => win_path })
 
     When "installing tampered bytes"
@@ -309,6 +371,46 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     Then "the error names the target as dev does"
     error.message.include?("SML@3.12.0 (SML-win64)")
     Dev::Deps::LocalStore.new(data_root: dir).blob(cache_key(Dev::Deps::FicsitTarget::Windows, bad_hash)).nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a version ficsit.app no longer publishes surfaces as the forge's refusal, before any download" do
+    Given "a pin for a version SMR has taken down"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    _win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    dep = build_dependency("SML-win64" => { "hash" => win_hash })
+    client = FakeFicsitClient.new({ "GetVersionDownload" => { "getMod" => { "version" => nil } } })
+    integration = build_integration(dir, fixtures: {}, client:)
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then
+    raises Dev::Deps::FicsitRepository::VersionNotPublishedError
+    integration.downloads == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "install_all raises MissingModIdError when the pin carries no mod id to ask ficsit.app by" do
+    Given "a ficsit pin with a target to fetch and no mod_id"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    _win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    dep = Dev::Deps::Dependency.new(
+      name: "SML", integration: :ficsit, group: :app,
+      version: "3.12.0", hash: nil, metadata: { "targets" => { "SML-win64" => { "hash" => win_hash } } },
+    )
+    integration = build_integration(dir, fixtures: {})
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then
+    e = raises Dev::Deps::FicsitIntegration::MissingModIdError
+    e.message == "SML@3.12.0 carries no mod_id — run dev deps update"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -336,7 +438,7 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
   test "a targets key that is not the mod's is refused — the lock was written for another pin" do
     Given "an SML pin whose block carries another mod's target"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
-    dep = build_dependency("Snappy-win64" => { "hash" => "SHA256=#{"a" * 64}", "link" => WIN_LINK })
+    dep = build_dependency("Snappy-win64" => { "hash" => "SHA256=#{"a" * 64}" })
     integration = build_integration(dir, fixtures: {})
 
     When "installing"

@@ -246,6 +246,78 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     version.artifacts["Windows"].uri == "https://cdn.example/SML-Windows.zip"
   end
 
+  # SMR's answer to the install's download query: one version of one mod.
+  def download_answer(version_data)
+    { "GetVersionDownload" => { "getMod" => { "version" => version_data } } }
+  end
+
+  def download_url(client, target: Dev::Deps::FicsitTarget::LinuxServer)
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client:).download_url(mod_id: "abc123", version: "3.12.0", target:)
+  end
+
+  test "download_url asks ficsit.app for one version by the pin's mod id and version and answers the target's link (dev#835)" do
+    Given "SMR publishing SML 3.12.0 for the client and the Linux server"
+    client = FakeFicsitClient.new(download_answer({
+      "id" => "CzPqe1eeMDoBUw",
+      "targets" => [
+        { "targetName" => "Windows", "link" => "/v1/version/CzPqe1eeMDoBUw/Windows/download" },
+        { "targetName" => "LinuxServer", "link" => "/v1/version/CzPqe1eeMDoBUw/LinuxServer/download" },
+      ],
+    }))
+
+    When "asking where the Linux server zip is"
+    url = download_url(client)
+
+    Then "the one call named the mod and the version, anonymous; the answer is the target's absolute link"
+    url == "https://api.ficsit.app/v1/version/CzPqe1eeMDoBUw/LinuxServer/download"
+    client.calls.map { |call| [call.operation, call.variables, call.token] } ==
+      [["GetVersionDownload", { modId: "abc123", version: "3.12.0" }, nil]]
+  end
+
+  test "download_url builds the link from the version id when SMR sends none, as find does" do
+    Given "a version whose target carries no link field"
+    client = FakeFicsitClient.new(download_answer({ "id" => "ver1", "targets" => [{ "targetName" => "LinuxServer" }] }))
+
+    Expect
+    download_url(client) == "https://api.ficsit.app/v1/version/ver1/LinuxServer/download"
+  end
+
+  test "download_url raises ModNotFoundError when no mod has the pin's id" do
+    Given
+    client = FakeFicsitClient.new({ "GetVersionDownload" => { "getMod" => nil } })
+
+    When
+    download_url(client)
+
+    Then
+    e = raises Dev::Deps::FicsitRepository::ModNotFoundError
+    e.message == "mod abc123 not found on ficsit.app"
+  end
+
+  test "download_url raises VersionNotPublishedError when the mod no longer publishes the locked version" do
+    Given
+    client = FakeFicsitClient.new(download_answer(nil))
+
+    When
+    download_url(client)
+
+    Then
+    e = raises Dev::Deps::FicsitRepository::VersionNotPublishedError
+    e.message == "mod abc123 publishes no version 3.12.0 on ficsit.app"
+  end
+
+  test "download_url raises TargetNotPublishedError when the version no longer publishes the locked target" do
+    Given "a version published for the client alone"
+    client = FakeFicsitClient.new(download_answer({ "id" => "ver1", "targets" => [{ "targetName" => "Windows", "link" => "/v1/version/ver1/Windows/download" }] }))
+
+    When
+    download_url(client, target: Dev::Deps::FicsitTarget::LinuxServer)
+
+    Then
+    e = raises Dev::Deps::FicsitRepository::TargetNotPublishedError
+    e.message == "mod abc123 3.12.0 publishes no LinuxServer target on ficsit.app"
+  end
+
   test "find reports a targetless version with a nil digest" do
     Given "a mod version with no targets"
     client = FakeFicsitClient.new(mod([{ "id" => "ver1", "version" => "1.0.0", "game_version" => ">=491125", "targets" => [], "dependencies" => [] }],
