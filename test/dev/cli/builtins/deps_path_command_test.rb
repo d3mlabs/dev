@@ -34,10 +34,10 @@ class Dev::Cli::Builtins::DepsPathCommandTest < Minitest::Test
     )
 
     When "running deps path"
-    command.call(args: parsed_args(command, ["ficsit", "some-mod", "linux"]), context: build_context(root))
+    command.call(args: parsed_args(command, ["SML-server-linux64"]), context: build_context(root))
 
     Then "the accessor was scoped to the project root and asked for the path"
-    1 * accessor.print_path(["ficsit", "some-mod", "linux"])
+    1 * accessor.print_path(["SML-server-linux64"])
     factory_roots == [root]
   end
 
@@ -46,7 +46,7 @@ class Dev::Cli::Builtins::DepsPathCommandTest < Minitest::Test
     root = Pathname.new(Dir.mktmpdir("deps-default-"))
     command = Dev::Cli::Builtins::DepsPathCommand.new
 
-    When "running deps path with no integration"
+    When "running deps path with no target"
     command.call(args: no_args, context: build_context(root))
 
     Then "the real accessor answers with its own usage contract"
@@ -54,6 +54,15 @@ class Dev::Cli::Builtins::DepsPathCommandTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(root)
+  end
+
+  test "usage: the synopsis is the two forms, and the positionals describe the target and the qualifier" do
+    Given "the builtin"
+    command = Dev::Cli::Builtins::DepsPathCommand.new
+
+    Expect "a target alone, or qualified by its integration"
+    command.synopsis == "<target> | <integration> <target>"
+    command.positionals.map(&:name) == ["target", "integration"]
   end
 
   private

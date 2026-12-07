@@ -32,7 +32,7 @@ module Dev
     # a mod has more than one home (the Windows PC at deploy, the Linux server's
     # Mods/ in-container at integration test), so this integration only fills the
     # home-agnostic cache. Consumers pull the right target's zip out via the
-    # `dev deps path ficsit <mod> <target>` accessor.
+    # `dev deps path <target>` accessor (`dev deps path SML-server-linux64`).
     class FicsitIntegration < Integration
       extend T::Sig
 

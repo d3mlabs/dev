@@ -62,7 +62,7 @@ Trees are keyed by version and immutable: two projects locking the same
 release share one tree, and switching branches never reinstalls. A tree is
 published atomically (staged, then renamed), so two installers of the same
 version never collide and a running job never sees a half-written tree.
-`dev deps path <integration> <name>` answers where a tree is.
+`dev deps path <target>` answers where a tree is.
 
 Tool caches are the tool's: dev names the location (`BUNDLE_USER_CACHE`,
 `HOMEBREW_CACHE`, `PIP_CACHE_DIR`) and never reads or writes inside it. A

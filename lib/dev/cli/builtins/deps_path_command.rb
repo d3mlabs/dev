@@ -10,11 +10,12 @@ require "dev/deps/lockfile_store"
 module Dev
   module Cli
     module Builtins
-      # `dev deps path <integration> …`: print a locked artifact's absolute
-      # path, read from the lockfile + artifact store (e.g. `dev deps path
-      # ficsit <mod> <target>`). The grammar is one form per integration,
-      # so the usage spells a synopsis rather than positionals in a row. A
-      # leaf of the `deps` group.
+      # `dev deps path <target>`: print a locked target's absolute path,
+      # read from the lockfile + artifact store (`dev deps path
+      # SML-server-linux64`, `dev deps path xcode`). The target is qualified
+      # by its integration only when two pins publish the name (`dev deps
+      # path ficsit SML-win64`), so the usage spells a synopsis of the two
+      # forms rather than positionals in a row. A leaf of the `deps` group.
       class DepsPathCommand < BuiltinCommand
         extend T::Sig
 
@@ -47,18 +48,25 @@ module Dev
           Command::Category::Environment
         end
 
-        # One form per integration: the accessor's grammar (Dev::Deps::Accessor#path).
+        # The target alone, or qualified by its integration: the accessor's
+        # grammar (Dev::Deps::Accessor#print_path).
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "ficsit <mod> <target> | xcode | gh <name> | steam <name> | egs <name> | wwise <name>"
+          "<target> | <integration> <target>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
         def positionals
           [
-            Cli::Positional.new("mod", desc: "a Satisfactory mod the lock pins (ficsit)"),
-            Cli::Positional.new("target", desc: "one of the mod's locked targets, e.g. SML-win64 or SML-server-linux64"),
-            Cli::Positional.new("name", desc: "a locked artifact's name as dependencies.rb declares it (gh, steam, egs, wwise)"),
+            Cli::Positional.new(
+              "target",
+              desc: "a locked target, as `<dependency>[-<role>][-<platform>]` (SML-server-linux64, xcode, UnrealEngineMac); " \
+                "a partial name when it leaves one target",
+            ),
+            Cli::Positional.new(
+              "integration",
+              desc: "the pin's integration (#{Dev::Deps::Accessor::INTEGRATIONS.join(", ")}), when two pins publish the target's name",
+            ),
           ]
         end
 
