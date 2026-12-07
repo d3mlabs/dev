@@ -65,7 +65,7 @@ class Dev::Lifecycle::ReleaseFactsTest < Minitest::Test
     (@store.release_dir(TAG) / name).read == @gh.attached("v1.2.0").fetch(name)
     JSON.parse(@gh.attached("v1.2.0").fetch(name)) == {
       "stamp" => recorded.stamp.to_json_hash, "tag" => "v1.2.0",
-      "archive" => { "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip", "sha256" => "f" * 64, "build_id" => "1.2.0+0123456789ab" },
+      "archive" => { "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip", "sha256" => "f" * 64, "build_id" => "1.2.0+0123456789ab", "exports" => [] },
     }
     read == recorded
     forge_log == ["release upload", "release view", "release download"]

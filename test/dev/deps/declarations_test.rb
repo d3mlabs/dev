@@ -80,19 +80,52 @@ class Dev::Deps::DeclarationsTest < Minitest::Test
     empty != tool_owned
   end
 
+  test "Published reads its declarations through the reader, each time it is asked — nothing is fetched at construction" do
+    Given "a claim whose reader counts its reads"
+    reads = 0
+    published = Dev::Deps::Declarations::Published.new do
+      reads += 1
+      [atom("SML")]
+    end
+
+    Expect "construction read nothing; a read fetches"
+    reads == 0
+    published.read == [atom("SML")]
+    reads == 1
+  end
+
+  test "Published claims are equal through one reader and not through two: what is read is not known until it is" do
+    Given
+    reader = -> { [atom("SML")] }
+    a = Dev::Deps::Declarations::Published.new(&reader)
+    b = Dev::Deps::Declarations::Published.new(&reader)
+    other = Dev::Deps::Declarations::Published.new { [atom("SML")] }
+
+    Expect
+    a == b
+    { a => 1 }.key?(b)
+    a != other
+    a != Dev::Deps::Declarations::Resolved.new([atom("SML")])
+  end
+
   test "variants discriminate by class in a case expression" do
     Given "one claim of each variant"
-    claims = [Dev::Deps::Declarations::Resolved.new([atom("SML")]), Dev::Deps::Declarations::ToolOwned.new]
+    claims = [
+      Dev::Deps::Declarations::Resolved.new([atom("SML")]),
+      Dev::Deps::Declarations::Published.new { [atom("SML")] },
+      Dev::Deps::Declarations::ToolOwned.new,
+    ]
 
     When "casing on the variant"
     kinds = claims.map do |claim|
       case claim
       when Dev::Deps::Declarations::Resolved then :resolved
+      when Dev::Deps::Declarations::Published then :published
       when Dev::Deps::Declarations::ToolOwned then :tool_owned
       end
     end
 
     Then
-    kinds == [:resolved, :tool_owned]
+    kinds == [:resolved, :published, :tool_owned]
   end
 end

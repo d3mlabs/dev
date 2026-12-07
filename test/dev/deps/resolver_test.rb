@@ -553,6 +553,48 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result.size == 2
   end
 
+  test "a Published claim is read for the version picked and no other, its edges walked under the row's scope — a dev-released upstream's exported pins" do
+    Given "a gh universe of two releases, each publishing its exports; the exports name a ficsit mod and a gh repo at a coordinate"
+    reads = []
+    published = lambda do |tag, exports|
+      Dev::Deps::Declarations::Published.new do
+        reads << tag
+        exports
+      end
+    end
+    gh_repo = StubRepository.new(universes: {
+      "ai-flow" => [
+        version("v1.0.0", declarations: published.call("v1.0.0", [edge("SML", "3.12.0")])),
+        version("v1.1.2", declarations: published.call("v1.1.2", [
+          edge("SML", "3.12.0"),
+          Dev::Deps::Declaration.new(
+            name: "dev", integration: :gh, requirement: Requirement::Exact.new(version: "v0.9.1"),
+            coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"),
+          ),
+        ])),
+      ],
+      "dev" => [version("v0.9.1")],
+    })
+    ficsit_repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    resolver = Dev::Deps::Resolver.new(
+      repositories: { gh: gh_repo, ficsit: ficsit_repo },
+      schemes: { gh: PassthroughScheme.new, ficsit: Dev::Deps::SemverScheme.new },
+    )
+    declarations = [declaration(name: "ai-flow", integration: :gh, group: :build, host: :linux)]
+
+    When "resolving"
+    result = resolver.resolve(declarations)
+
+    Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and host, each from its own universe at the coordinate exported"
+    reads == ["v1.1.2"]
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["host"]] } == [
+      [:gh, "ai-flow", "v1.1.2", :build, "linux"],
+      [:ficsit, "SML", "3.12.0", :build, "linux"],
+      [:gh, "dev", "v0.9.1", :build, "linux"],
+    ]
+    gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
+  end
+
   test "a ToolOwned claim resolves as a single pin with nothing walked" do
     Given "a bundler-style version whose tool owns the transitive closure"
     repo = StubRepository.new(universes: {

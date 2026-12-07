@@ -690,9 +690,17 @@ module Dev
         if release
           releases = @releases_factory.call(project.root)
           facts = Lifecycle::ReleaseFacts.new(releases:, targets:, store:)
+          # What each build's archive exports to a consumer of the release:
+          # the lock's pins in the groups its target exports, each at the
+          # address its repository reads back from the pin.
+          exports = Lifecycle::ExportedPins.new(
+            closure: bindings.closure,
+            lock_store: Deps::LockfileStore.new(dir: project.root),
+            repositories: Deps::Registry.repositories(project_root: project.root, ui:),
+          )
           unit = Builtins::ReleaseBuildCommand.new(
             release:, selector:, dispatcher:, package:, store:, out: @out,
-            upload: Lifecycle::ReleaseUpload.new(releases:, facts:, store:),
+            upload: Lifecycle::ReleaseUpload.new(releases:, facts:, store:, exports:),
           )
           verbs["release"] = Builtins::ReleaseCommand.new(
             release:,

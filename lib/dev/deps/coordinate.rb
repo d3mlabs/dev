@@ -21,7 +21,10 @@ module Dev
     # Nothing generic reads a coordinate: the DSL constructs one from a
     # row's arguments, PackageAddress carries it to the repository seam, and
     # the one repository that serves the channel casts it to its kind in
-    # `find` and rebuilds it from a pin's metadata in `address_of`.
+    # `find` and rebuilds it from a pin's metadata in `address_of`. The one
+    # exception is the wire form PackageAddress writes into `release.json`
+    # for an exported pin and reads back on the consuming side, keyed by
+    # kind — so a coordinate crosses the release boundary whole.
     Coordinate = T.type_alias { T.any(TapName, RepoSlug, GitRemote, Url, ImageRef, SteamBranch) }
   end
 end

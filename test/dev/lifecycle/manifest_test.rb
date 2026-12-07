@@ -144,11 +144,133 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     read.current?(Dev::Lifecycle::GitState.new(sha: "other", dirty: true))
     document["archives"].first == {
       "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip",
-      "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b",
+      "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "exports" => [],
     }
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # An archive's exported pins: a gh pin at its repository, a brew pin at
+  # its tap, a registry pin with no coordinate locking two targets.
+  def exports
+    [
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")),
+        version: "v1.1.2", targets: [],
+      ),
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :brew, name: "jq", coordinate: Dev::Deps::TapName.new(name: "homebrew/core")),
+        version: "1.7.1", targets: [],
+      ),
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"),
+        version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
+      ),
+    ]
+  end
+
+  test "an archive's exports round-trip through release.json: each pin's address (coordinate keyed by kind), version and locked targets" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    manifest = Dev::Lifecycle::Manifest::Release.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
+      tag: "v1.2.0",
+      sha: "3f2a1c9d8e7b",
+      archives: [
+        Dev::Lifecycle::Manifest::Release::Archive.new(
+          target: target("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
+          sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), exports:,
+        ),
+      ],
+    )
+
+    When
+    manifest.write(dir)
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+    document = JSON.parse((dir / "release.json").read)
+
+    Then
+    read == manifest
+    read.archives.first.exports == exports
+    document["archives"].first["exports"] == [
+      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [] },
+      { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [] },
+      { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64", "SML-server-linux64"] },
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a release.json written before archives carried exports reads as exporting nothing" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{ "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b" }],
+    }))
+
+    When
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+
+    Then
+    read.archives.first.exports == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the exported pins of a foreign release.json are read without its target grammar: the union over its archives, each pin once" do
+    Given "two archives of one lock, which export the same pins; one more exports another"
+    one, two, three = exports
+    document = {
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [
+        { "build" => "snappy-win64", "name" => "snappy-win64-1.2.0.zip", "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b",
+          "exports" => [one.to_json_hash, two.to_json_hash] },
+        { "build" => "snappy-linux64", "name" => "snappy-linux64-1.2.0.zip", "sha256" => "ce" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b",
+          "exports" => [one.to_json_hash, two.to_json_hash] },
+        { "build" => "snappy-tools", "name" => "snappy-tools-1.2.0.zip", "sha256" => "cf" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b",
+          "exports" => [three.to_json_hash] },
+        { "build" => "snappy-docs", "name" => "snappy-docs-1.2.0.zip", "sha256" => "d0" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b" },
+      ],
+    }
+
+    When
+    read = Dev::Lifecycle::Manifest::Release.exported_pins(document)
+
+    Then
+    read == [one, two, three]
+  end
+
+  test "a malformed export is refused as the manifest's reader maps it — #{what}" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{ "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "exports" => exports }],
+    }))
+
+    When
+    Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+
+    Then
+    error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
+    error.message.include?(said)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                        | exports                                                                                              | said
+    "not a list"                | { "integration" => "gh" }                                                                            | "exports: expected a list"
+    "no version"                | [{ "integration" => "gh", "name" => "ai-flow", "targets" => [] }]                                    | "version"
+    "targets not a list"        | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => "ai-flow" }]          | "targets: expected a list"
+    "a coordinate of no kind"   | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => [], "coordinate" => { "slug" => "a/b" } }] | "expected one key of tap, repo, git, url, image, steam"
   end
 
   test "reading a directory without the file is a missing manifest" do
@@ -222,7 +344,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     document == {
       "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
       "tag" => "v1.2.0",
-      "archive" => { "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip", "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b" },
+      "archive" => { "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip", "sha256" => "cd" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "exports" => [] },
     }
 
     Cleanup

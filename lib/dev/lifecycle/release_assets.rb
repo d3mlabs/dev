@@ -50,16 +50,18 @@ module Dev
       #
       # @param artifact [Artifact] as the store holds it
       # @param tag [ReleaseTag] the release the assets are named for
+      # @param exports [Array<Manifest::Release::Export>] the pins the
+      #   archive exports to a consumer of the release, as its entry records
       # @return [Gathered]
       # @raise [UnnamedArchiveError]
       # @raise [PartList::MalformedPartListError]
-      sig { params(artifact: Artifact, tag: ReleaseTag).returns(Gathered) }
-      def gather(artifact, tag:)
+      sig { params(artifact: Artifact, tag: ReleaseTag, exports: T::Array[Manifest::Release::Export]).returns(Gathered) }
+      def gather(artifact, tag:, exports: [])
         @dir.mkpath
         name = asset_name(artifact.manifest.archive, artifact:, tag:)
         split = artifact.manifest.archive.end_with?(".#{Archive::Form::Tar::MANIFEST_EXTENSION}")
         files, sha256 = split ? gather_split(artifact, name, tag:) : [[link(artifact.archive, name)], artifact.manifest.archive_sha256]
-        entry = Manifest::Release::Archive.new(target: artifact.target, name:, sha256:, build_id: artifact.manifest.build_id)
+        entry = Manifest::Release::Archive.new(target: artifact.target, name:, sha256:, build_id: artifact.manifest.build_id, exports:)
         Gathered.new(archive: entry, files:)
       end
 

@@ -631,8 +631,9 @@ job's own token is what uploads: the shipped workflow grants it
 verb runs](#where-a-verb-runs)). `--fetch` does not apply: a release is
 not a reason to bring an artifact here.
 
-`release.json` is what `deploy --release` reads; the cut composes it
-from the facts before publishing.
+`release.json` is what `deploy --release` reads, and what a project
+consuming this release through a `gh` row reads for the pins it
+inherits; the cut composes it from the facts before publishing.
 
 ```json
 {
@@ -640,10 +641,38 @@ from the facts before publishing.
   "tag": "v1.2.0", "sha": "0123456789abcdef…",
   "archives": [
     { "build": "cellbound-3d-win64-release", "name": "cellbound-3d-win64-release-1.2.0.zip",
-      "sha256": "…", "build_id": "1.2.0+0123456789ab" }
+      "sha256": "…", "build_id": "1.2.0+0123456789ab",
+      "exports": [
+        { "integration": "gh", "name": "ai-flow", "coordinate": { "repo": "d3mlabs/ai-flow" },
+          "version": "v1.1.2", "targets": [] },
+        { "integration": "ficsit", "name": "SML", "version": "3.11.1",
+          "targets": ["SML-win64", "SML-server-linux64"] }
+      ] }
   ]
 }
 ```
+
+Each archive's `exports` are the pins its build exports across the
+release boundary: the lock's pins in the groups the build's target
+`exports:` and in those of every target it `depends_on:` ([Edges
+between targets](dev-yml.md#edges-between-targets)) — the artifact
+carries what the targets it was built on export, as a dependent in the
+same project inherits them along the edge. Its `deps:` stay out:
+nothing of the target is built on the consuming side. Each pin is
+recorded at the address the upstream read it from (`integration`,
+`name`, and the `coordinate` for channels that have one — a tap, a
+repo, a git remote, a url, an image floor, a Steam app and branch, keyed
+by kind), at the version locked, with the targets its pin locks in dev's
+grammar (empty for a universal artifact). The interpreters never export
+(a library does not pick its consumer's Ruby — [Groups](dependencies.md#groups)),
+nor do the gems and pip pins that install under one, nor an image. The
+pins are read from the releasing host's lock after the build, by
+`release <version> <target>`, and written into its fact; two builds of
+one lock export the same pins.
+
+A consumer's `gh` row naming this release admits the exported pins into
+its own closure, each at its address and exact version
+([Dependencies: gh](dependencies.md#gh)).
 
 ## Channels
 
@@ -1060,7 +1089,7 @@ not the closure, decides where the verb runs.
 | `deploy --release V` | the above for every channel | stops at the first channel that refuses; name the channels to ship the rest |
 | `deploy status` | a channel; a repo `gh` reaches | the forge's refusal is the command's error |
 | `release` | a clean checkout on a branch with `origin`; the version not yet cut, or cut on HEAD (a resume); `release:` naming packageable builds; `contents: write` here, and on each host that packages (the job's token under the shipped workflow); a terminal or `--yes` | refuses before anything moves; releases each build at the tag from the host that packaged, so staleness cannot arise and no store is a waypoint; a build whose fact is not on the release at the tag's commit is refused before publishing; a tag pushed with no release, or a draft, is what the retry resumes |
-| `release <version> <target>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names | refuses before anything is built; never creates the release, never publishes; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy |
+| `release <version> <target>` | a clean tree whose `VERSION` reads `<version>`; `v<version>` with a release on the forge (the cut's draft, or one published); a build `release.targets` names; the lock readable against dev.yml, for the pins the build exports | refuses before anything is built; never creates the release, never publishes; a build already on the release at this build id is a probe; a published, immutable release refuses the upload naming the remedy; a lock unreadable at load refuses the upload naming `dev deps update` |
 
 ## Where a verb runs
 

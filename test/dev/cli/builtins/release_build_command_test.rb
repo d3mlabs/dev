@@ -24,6 +24,7 @@ require "json"
 require "open3"
 require "pathname"
 require "stringio"
+require "support/lifecycle_fixtures"
 require "support/release_forge_gh"
 require "support/scripted_remote"
 require "time"
@@ -37,6 +38,7 @@ require "tmpdir"
 # the words that cross are what the test reads.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
+  include LifecycleFixtures
   include SorbetHelper
 
   PLATFORM = Dev::Lifecycle::Platform
@@ -174,7 +176,7 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
   def command(release: release_builds)
     Dev::Cli::Builtins::ReleaseBuildCommand.new(
       release:, selector:, dispatcher:, package:, store:, out: @out,
-      upload: Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store:),
+      upload: Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store:, exports: empty_exports(targets, @project)),
     )
   end
 
@@ -222,7 +224,7 @@ class Dev::Cli::Builtins::ReleaseBuildCommandTest < Minitest::Test
     fact_on_forge.fetch("tag") == "v1.2.3"
     fact_on_forge.fetch("archive") == {
       "build" => "cellbound-3d-linux64-release", "name" => "cellbound-3d-linux64-release-1.2.3.zip",
-      "sha256" => artifact.manifest.archive_sha256, "build_id" => "1.2.3+#{short_head}",
+      "sha256" => artifact.manifest.archive_sha256, "build_id" => "1.2.3+#{short_head}", "exports" => [],
     }
     released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.3"))
     (released / "cellbound-3d-linux64-release-1.2.3.zip").stat.ino == artifact.archive.stat.ino

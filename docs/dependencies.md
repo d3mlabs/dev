@@ -249,7 +249,8 @@ in `deps:` ([Edges between targets](dev-yml.md#edges-between-targets)).
 The refusal reads the lock, so it leaves `dev deps update` served: edit
 `dependencies.rb` and `dev.yml` together, relock, and the targets bind.
 Grouped or not, the interpreters are never exports: a library does not
-pick its consumer's Ruby.
+pick its consumer's Ruby. Nor are the gems and pip pins that install
+under one: they go where their interpreter goes.
 
 An image is neither: it is where a target runs, named by `environment:`,
 and a target's closure never carries it. `dev up --target X` pulls the
@@ -264,6 +265,16 @@ alone, **public** when named in both, and **interface** when named in
 that depends on it. A group no target names installs only when the whole
 lock does (`dev up` with no narrowing). The rule and the closure it
 derives: [Edges between targets](dev-yml.md#edges-between-targets).
+
+`exports:` reaches across the release boundary too. A release's
+`release.json` records, per archive, the pins of the groups its build
+exports — at their addresses, versions and locked targets ([One
+build](lifecycle.md#one-build)) — and a `gh` row naming a
+release dev cut admits them into the consumer's closure as `depends_on:`
+admits a sibling target's exports: each exported pin resolves in the
+consumer's lock, from its own channel at the address exported, at
+exactly the version the upstream locked, under the `gh` row's group,
+host and env ([gh](#gh-steam-cmake-ficsit-egs)).
 
 ### image
 
@@ -646,6 +657,22 @@ see [Data root](data-root.md). Projects reach them through `dev deps path`
 or, for `cmake`, the `build/_deps/<name>-src` link `dev up` maintains. A
 `gh` tree that ships a `bin/` is also put on the project `PATH` through
 `.shadowenv.d/515_gh.lisp`.
+
+A `gh` row of a release dev cut — one carrying a `release.json` asset —
+brings the release's exported pins with it. `dev deps update` reads the
+asset for the one release the row resolves to (the listing that
+enumerates the repo's releases is not re-read per version; the asset is,
+once, on the pick) and queues each exported pin as a declaration: the
+package at the address the upstream read it from, at exactly the version
+it locked, resolved from its own channel under the row's scope. The
+consumer's lock then carries the upstream's pin beside the `gh` pin —
+a ficsit mod the upstream's recipe depends on, a `gh` tree it runs
+beside — and installs it as any pin of that channel. A pin exported with
+targets is locked for every target it publishes, as a row naming none
+is; install selects by platform ([Dependency
+targets](#dependency-targets)). A release without the asset — an
+upstream not released by dev — exports nothing, as before: the row is
+the one pin.
 
 #### Self-contained trees
 
