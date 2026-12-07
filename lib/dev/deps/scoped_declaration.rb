@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require_relative "declaration"
+require_relative "dependency_target"
 require_relative "package_address"
 require_relative "package_id"
 require_relative "requirement"
@@ -21,13 +22,14 @@ module Dev
     # expected (the facts side of the domain), and value equality across an
     # inheritance boundary is a trap.
     #
-    # platform, post_install, and materialization ride here rather than in
-    # Scope because they are per-row and do not inherit: platforms union per
-    # package across the declaring groups (Resolver#declared_platforms), hooks
-    # run only for the row that declared them, and install instructions
-    # describe how THIS project consumes the package. They also cannot live on
-    # Declaration: the atom is shared with repository-reported manifest edges,
-    # and no upstream manifest states where you install something.
+    # targets, platform, post_install, and materialization ride here rather
+    # than in Scope because they are per-row and do not inherit: targets
+    # union per package across the declaring rows (Resolver#declared_targets),
+    # hooks run only for the row that declared them, and install
+    # instructions describe how THIS project consumes the package. They also
+    # cannot live on Declaration: the atom is shared with repository-reported
+    # manifest edges, and no upstream manifest states where you install
+    # something.
     class ScopedDeclaration
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -40,10 +42,18 @@ module Dev
       sig { returns(Scope) }
       attr_reader :scope
 
-      # @return [String, nil] artifact variant this row targets (e.g.
-      #   "LinuxServer"); nil lets the integration pick its default
+      # @return [String, nil] the group's `platform:`, in the publisher's
+      #   spelling ("LinuxServer"); a knob dev#840 retires — the Resolver
+      #   reads `targets` instead
       sig { returns(T.nilable(String)) }
       attr_reader :platform
+
+      # @return [Array<DependencyTarget>] the published targets this row
+      #   narrows the pin to (`targets: ["SML-server-linux64"]`); empty
+      #   means every target the upstream publishes, as an unspecified
+      #   `host:` means every host
+      sig { returns(T::Array[DependencyTarget]) }
+      attr_reader :targets
 
       # @return [Proc, Array<Proc>, nil] callable(s) run after the dep is
       #   fetched; never serialized to the lockfile
@@ -59,7 +69,9 @@ module Dev
 
       # @param declaration [Declaration] the ask
       # @param scope [Scope] resolution context; defaults to the default scope
-      # @param platform [String, nil] targeted artifact variant
+      # @param platform [String, nil] the group's platform, in the publisher's spelling
+      # @param targets [Array<DependencyTarget>] the published targets to
+      #   narrow to; defaults to [] (every published target)
       # @param post_install [Proc, Array<Proc>, nil] post-fetch hook(s)
       # @param materialization [Hash{String => Object}] install instructions;
       #   defaults to {} (tool-owned layout)
@@ -68,14 +80,16 @@ module Dev
           declaration: Declaration,
           scope: Scope,
           platform: T.nilable(String),
+          targets: T::Array[DependencyTarget],
           post_install: T.nilable(T.any(Proc, T::Array[Proc])),
           materialization: T::Hash[String, T.untyped],
         ).void
       end
-      def initialize(declaration:, scope: Scope.new, platform: nil, post_install: nil, materialization: {})
+      def initialize(declaration:, scope: Scope.new, platform: nil, targets: [], post_install: nil, materialization: {})
         @declaration = declaration
         @scope = scope
         @platform = platform
+        @targets = T.let(targets.dup.freeze, T::Array[DependencyTarget])
         @post_install = post_install
         @materialization = T.let(materialization.dup.freeze, T::Hash[String, T.untyped])
         freeze
@@ -83,14 +97,14 @@ module Dev
 
       # The same row under another context: what the Resolver's walk does to
       # a need an integration's manifest exports — the ask and the per-row
-      # axes (platform, hook, materialization) are the manifest's, the
-      # context is the path's.
+      # axes (platform, targets, hook, materialization) are the manifest's,
+      # the context is the path's.
       #
       # @param scope [Scope] the context to resolve under
       # @return [ScopedDeclaration]
       sig { params(scope: Scope).returns(ScopedDeclaration) }
       def with_scope(scope)
-        ScopedDeclaration.new(declaration:, scope:, platform:, post_install:, materialization:)
+        ScopedDeclaration.new(declaration:, scope:, platform:, targets:, post_install:, materialization:)
       end
 
       # @return [String] the ask's package name (delegated)
@@ -150,7 +164,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [declaration, scope, platform, post_install, materialization]
+        [declaration, scope, platform, targets, post_install, materialization]
       end
     end
   end

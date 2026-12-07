@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/declaration"
+require "dev/deps/dependency_target"
 require "dev/deps/package_address"
 require "dev/deps/package_id"
 require "dev/deps/requirement"
@@ -43,15 +44,35 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped.options == { "target" => "Windows" }
   end
 
-  test "defaults to the default scope, no platform, no hook, no materialization" do
+  test "defaults to the default scope, no platform, every published target, no hook, no materialization" do
     Given "a scoped declaration with only an atom"
     scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom)
 
     Expect
     scoped.scope == Dev::Deps::Scope.new
     scoped.platform.nil?
+    scoped.targets == []
     scoped.post_install.nil?
     scoped.materialization == {}
+  end
+
+  test "carries the targets the row narrows the pin to, in dev's grammar, frozen (dev#838)" do
+    Given "a ficsit row naming one of the mod's three targets"
+    server = Dev::Deps::DependencyTarget.parse("SML-server-linux64", dependency: "SML")
+    scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "SML", integration: :ficsit), targets: [server])
+
+    Expect "the targets are readable, typed and immutable"
+    scoped.targets == [server]
+    scoped.targets.frozen?
+  end
+
+  test "targets are an axis, not an ask: they participate in equality (dev#838)" do
+    Given "one atom narrowed to two different targets"
+    a = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "SML"), targets: [Dev::Deps::DependencyTarget.parse("SML-win64", dependency: "SML")])
+    b = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "SML"), targets: [Dev::Deps::DependencyTarget.parse("SML-server-win64", dependency: "SML")])
+
+    Expect
+    a != b
   end
 
   test "carries install instructions as materialization, frozen" do
@@ -132,8 +153,9 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
   test "with_scope re-homes the same ask under another context, keeping everything but the scope" do
     Given "a fully-dressed scoped declaration"
     hook = -> {}
+    linux = Dev::Deps::DependencyTarget.parse("boost-linux64", dependency: "boost")
     original = Dev::Deps::ScopedDeclaration.new(
-      declaration: atom, scope: Dev::Deps::Scope.new(group: :app), platform: "x86_64-linux",
+      declaration: atom, scope: Dev::Deps::Scope.new(group: :app), platform: "x86_64-linux", targets: [linux],
       post_install: hook, materialization: { "target" => "Linux" },
     )
     target_scope = Dev::Deps::Scope.new(group: :editor, host: :darwin)
@@ -145,6 +167,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     rescoped.scope == target_scope
     rescoped.declaration == atom
     rescoped.platform == "x86_64-linux"
+    rescoped.targets == [linux]
     rescoped.post_install.equal?(hook)
     rescoped.materialization == { "target" => "Linux" }
     original.scope == Dev::Deps::Scope.new(group: :app)

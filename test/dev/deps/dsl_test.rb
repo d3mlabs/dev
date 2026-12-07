@@ -188,7 +188,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     !decl.options.key?("target")
   end
 
-  test "ficsit() defaults the materialization target to the Windows game build" do
+  test "ficsit() without target: materializes nothing — every published target is locked (dev#838)" do
     When "defining a ficsit dep with no target"
     config = Dev::Deps.define do
       group :project do
@@ -197,7 +197,97 @@ class Dev::Deps::DSLTest < Minitest::Test
     end
 
     Then
-    config.declarations[0].materialization["target"] == "Windows"
+    config.declarations[0].materialization == {}
+  end
+
+  test "a row's targets: narrows the pin to the named published targets, parsed in dev's grammar (dev#838)" do
+    When "naming two of the mod's targets"
+    config = Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64", "SML-win64"]
+    end
+
+    Then "the row carries them typed, in the order written, and they are not options"
+    decl = config.declarations[0]
+    decl.targets == [
+      Dev::Deps::DependencyTarget.parse("SML-server-linux64", dependency: "SML"),
+      Dev::Deps::DependencyTarget.parse("SML-win64", dependency: "SML"),
+    ]
+    decl.targets.map(&:name) == ["SML-server-linux64", "SML-win64"]
+    !decl.options.key?("targets")
+  end
+
+  test "a row without targets: narrows nothing — every published target is locked (dev#838)" do
+    When "declaring a mod bare"
+    config = Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0"
+    end
+
+    Then
+    config.declarations[0].targets == []
+  end
+
+  test "targets: takes a lone name as a one-element list" do
+    When
+    config = Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", targets: "SML-server-linux64"
+    end
+
+    Then
+    config.declarations[0].targets.map(&:name) == ["SML-server-linux64"]
+  end
+
+  test "targets: naming a target that is not the row's is refused, naming the grammar" do
+    When "naming another dependency's target"
+    Dev::Deps.define do
+      ficsit "SML", version: "^3.12.0", targets: ["AreaActions-win64"]
+    end
+
+    Then
+    e = raises Dev::Deps::GroupDSL::TargetNotOfDependencyError
+    e.message == "ficsit \"SML\": targets: names \"AreaActions-win64\", which is not a target of SML — " \
+      "a target of SML is SML, or SML-<role>[-<platform>] (SML-server-linux64)"
+  end
+
+  test "steam() locks its one depot under a target name: the row's targets:, or the dedicated server's default platform (dev#838)" do
+    When "declaring a depot #{description}"
+    config = Dev::Deps.define do
+      steam "SatisfactoryServer", app: 1690800, targets: targets
+    end
+
+    Then "the pin's targets block names the one depot, with no facts: Steam publishes no hash"
+    decl = config.declarations[0]
+    decl.materialization == { "targets" => { expected => {} } }
+    decl.targets == []
+
+    Where
+    description                 | targets                          | expected
+    "bare"                      | nil                              | "SatisfactoryServer-linux64"
+    "narrowed to the client OS" | ["SatisfactoryServer-win64"]     | "SatisfactoryServer-win64"
+    "narrowed as a lone name"   | "SatisfactoryServer-macos"       | "SatisfactoryServer-macos"
+  end
+
+  test "steam() refuses targets: naming several depots — a steam pin is one depot in one tree" do
+    When
+    Dev::Deps.define do
+      steam "SatisfactoryServer", app: 1690800, targets: ["SatisfactoryServer-linux64", "SatisfactoryServer-win64"]
+    end
+
+    Then
+    e = raises Dev::Deps::GroupDSL::SeveralDepotTargetsError
+    e.message == "steam \"SatisfactoryServer\": targets: names SatisfactoryServer-linux64, SatisfactoryServer-win64 — " \
+      "a steam pin is one depot, so name one target"
+  end
+
+  test "steam() under a group platform: keeps the retired shape until dev#840 reads the platform as a target" do
+    When "declaring a depot in a group that still says platform:"
+    config = Dev::Deps.define do
+      group :integration, platform: "LinuxServer" do
+        steam "SatisfactoryServer", app: 1690800
+      end
+    end
+
+    Then "the platform rides as before and no targets block is written beside it"
+    config.declarations[0].materialization == { "platform" => "LinuxServer" }
   end
 
   test "group platform: stamps the platform onto every declaration in the group" do

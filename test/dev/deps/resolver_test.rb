@@ -12,6 +12,7 @@ require "dev/deps/package_address"
 require "dev/deps/package_version"
 require "dev/deps/declaration"
 require "dev/deps/declarations"
+require "dev/deps/dependency_target"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
 require "dev/deps/requirement"
@@ -112,15 +113,17 @@ class Dev::Deps::ResolverTest < Minitest::Test
   end
 
   # Shorthand: assemble the Declaration + Scope composition from flat kwargs;
-  # the requirement is an expression in dev's language.
+  # the requirement is an expression in dev's language, the targets names
+  # in dev's target grammar.
   def declaration(name:, integration:, requirement: nil, options: {}, coordinate: nil, revision: nil, group: :app,
-                  platform: nil, host: nil, env: nil, post_install: nil, materialization: {})
+                  platform: nil, targets: [], host: nil, env: nil, post_install: nil, materialization: {})
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Requirement.parse(requirement), options:, coordinate:, revision:,
       ),
       scope: Dev::Deps::Scope.new(group:, host:, env:),
-      platform:, post_install:, materialization:,
+      platform:, targets: targets.map { |target| Dev::Deps::DependencyTarget.parse(target, dependency: name) },
+      post_install:, materialization:,
     )
   end
 
@@ -565,50 +568,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo.finds.size == 1
   end
 
-  test "unions platforms across groups into the pin's projected install facts, keyed by dev target name (dev#837)" do
-    Given "SML declared in :app (no platform) and :integration (LinuxServer)"
-    repo = StubRepository.new(universes: { "SML" => [sml_version] })
-    declarations = [
-      declaration(name: "SML", integration: :ficsit, group: :app, materialization: { "target" => "Windows" }),
-      declaration(name: "SML", integration: :ficsit, group: :integration, platform: "LinuxServer",
-        materialization: { "target" => "Windows" }),
-    ]
-
-    When "resolving"
-    result = resolver_for(:ficsit, repo).resolve(declarations)
-
-    Then "found once; the pin's targets block covers both groups' targets in dev's grammar, SMR's spelling nowhere; no single target"
-    result.size == 1
-    repo.finds.size == 1
-    result[0].metadata["targets"] == {
-      "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" },
-      "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" },
-    }
-    !result[0].metadata.key?("platforms")
-    !result[0].metadata.key?("target")
-    result[0].hash.nil?
-  end
-
-  # dev#832: a version that publishes named platforms is installed from its
-  # block; the materialization's target narrows the block to the one
-  # artifact, it does not change the pin's shape.
-  test "projects the materialization's target, with no group platform, into a one-entry targets block" do
-    Given "a mod publishing two targets, declared with no group platform and the default target"
-    repo = StubRepository.new(universes: { "SML" => [sml_version] })
-    declarations = [
-      declaration(name: "SML", integration: :ficsit, group: :app, materialization: { "target" => "Windows" }),
-    ]
-
-    When "resolving"
-    result = resolver_for(:ficsit, repo).resolve(declarations)
-
-    Then "the pin's targets block holds the target's artifact alone; no single hash, no target"
-    result[0].metadata["targets"] == { "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" } }
-    !result[0].metadata.key?("target")
-    result[0].hash.nil?
-  end
-
-  test "a version naming its targets and declared with no platform and no target locks every target under its dev name" do
+  test "a row with no targets locks every target the version publishes, keyed by dev target name (dev#838)" do
     Given "a mod publishing two targets, declared bare"
     repo = StubRepository.new(universes: { "SML" => [sml_version] })
     declarations = [declaration(name: "SML", integration: :ficsit, group: :app)]
@@ -616,9 +576,73 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo).resolve(declarations)
 
-    Then "the targets block carries both, in the publisher's order"
-    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
+    Then "the pin's targets block carries both in the publisher's order, SMR's spelling nowhere; no single hash"
+    result[0].metadata["targets"] == {
+      "SML-win64" => { "hash" => "SHA256=w", "link" => "https://x/win.zip" },
+      "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" },
+    }
     !result[0].metadata.key?("platforms")
+    result[0].hash.nil?
+  end
+
+  test "a row's targets narrow the block to the named targets (dev#838)" do
+    Given "a mod publishing two targets, declared for the Linux server alone"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [declaration(name: "SML", integration: :ficsit, group: :app, targets: ["SML-server-linux64"])]
+
+    When "resolving"
+    result = resolver_for(:ficsit, repo).resolve(declarations)
+
+    Then "the block holds the named target's artifact alone; no single hash"
+    result[0].metadata["targets"] == { "SML-server-linux64" => { "hash" => "SHA256=l", "link" => "https://x/linux.zip" } }
+    result[0].hash.nil?
+  end
+
+  test "targets union across the rows declaring one package, in the publisher's order (dev#838)" do
+    Given "SML declared in :app for the client and in :integration for the Linux server"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [
+      declaration(name: "SML", integration: :ficsit, group: :integration, targets: ["SML-server-linux64"]),
+      declaration(name: "SML", integration: :ficsit, group: :app, targets: ["SML-win64"]),
+    ]
+
+    When "resolving"
+    result = resolver_for(:ficsit, repo).resolve(declarations)
+
+    Then "found once; the pin locks both, as the publisher orders them"
+    result.size == 1
+    repo.finds.size == 1
+    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
+  end
+
+  test "a row with no targets beside a narrowed row widens the pin back to every published target (dev#838)" do
+    Given "SML declared bare in :app and narrowed in :integration"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [
+      declaration(name: "SML", integration: :ficsit, group: :integration, targets: ["SML-server-linux64"]),
+      declaration(name: "SML", integration: :ficsit, group: :app),
+    ]
+
+    When "resolving"
+    result = resolver_for(:ficsit, repo).resolve(declarations)
+
+    Then "unspecified is every target, as an unspecified host is every host"
+    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
+  end
+
+  test "a group's platform and a ficsit target: no longer shape the pin — the lock is every published target until targets: narrows it (dev#838)" do
+    Given "SML under the retired knobs: a LinuxServer group and the Windows default target"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [
+      declaration(name: "SML", integration: :ficsit, group: :integration, platform: "LinuxServer",
+        materialization: { "target" => "Windows" }),
+    ]
+
+    When "resolving"
+    result = resolver_for(:ficsit, repo).resolve(declarations)
+
+    Then "both targets are locked"
+    result[0].metadata["targets"].keys == ["SML-win64", "SML-server-linux64"]
   end
 
   test "merges the declaration's materialization into the pin's metadata" do
@@ -863,24 +887,69 @@ class Dev::Deps::ResolverTest < Minitest::Test
     raises Dev::Deps::Resolver::ConflictingDeclarationError
   end
 
-  test "rejects versions that do not publish an explicitly requested platform" do
-    Given "the latest version dropped the requested platform"
+  test "rejects versions that do not publish every named target (dev#838)" do
+    Given "the latest version dropped the Linux server"
+    windows = Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w")
     repo = StubRepository.new(universes: {
       "SML" => [
-        version("3.12.0", platforms: ["Windows", "LinuxServer"]),
-        version("3.13.0", platforms: ["Windows"]),
+        sml_version("3.12.0"),
+        version("3.13.0", platforms: ["Windows"], artifacts: { "Windows" => windows }, targets: { "SML-win64" => "Windows" }),
       ],
     })
     declarations = [
-      declaration(name: "SML", integration: :ficsit, group: :app, platform: "LinuxServer",
-        requirement: "^3.0"),
+      declaration(name: "SML", integration: :ficsit, group: :app, targets: ["SML-server-linux64"], requirement: "^3.0"),
     ]
 
     When "resolving"
     result = resolver_for(:ficsit, repo, scheme: Dev::Deps::SemverScheme.new).resolve(declarations)
 
-    Then "the older version that still publishes the platform wins"
+    Then "the older version that still publishes the target wins"
     result[0].version == "3.12.0"
+  end
+
+  test "a named target no version publishes is a NoSatisfyingVersionError naming the targets asked (dev#838)" do
+    Given "a mod with no macOS build, asked for one"
+    repo = StubRepository.new(universes: { "SML" => [sml_version] })
+    declarations = [declaration(name: "SML", integration: :ficsit, group: :app, targets: ["SML-macos"], requirement: "^3.0")]
+
+    When "resolving"
+    resolver_for(:ficsit, repo, scheme: Dev::Deps::SemverScheme.new).resolve(declarations)
+
+    Then
+    e = raises Dev::Deps::Resolver::NoSatisfyingVersionError
+    e.message == "no version of SML satisfies `^3.0` publishing SML-macos (universe: 1 version(s); 3.12.0 publishes SML-win64, SML-server-linux64)"
+  end
+
+  test "targets named on a publisher whose variants are not dev targets find nothing to lock (dev#838)" do
+    Given "a brew-shaped version — bottle tags, no targets — asked for a dev target"
+    artifacts = { "arm64_tahoe" => Dev::Deps::Artifact.new(uri: "https://ghcr.io/m", digest: "SHA256=m") }
+    repo = StubRepository.new(universes: { "cmake" => [version("4.4.4", platforms: ["arm64_tahoe"], artifacts: artifacts)] })
+    declarations = [declaration(name: "cmake", integration: :brew, group: :build, targets: ["cmake-macos"])]
+
+    When "resolving"
+    resolver_for(:brew, repo).resolve(declarations)
+
+    Then
+    e = raises Dev::Deps::Resolver::NoSatisfyingVersionError
+    e.message == "no version of cmake satisfies any version publishing cmake-macos (universe: 1 version(s); 4.4.4 publishes no targets)"
+  end
+
+  test "an addressed version that does not publish a named target is refused too — the author's address does not skip the row's targets (dev#838)" do
+    Given "a revision lifted straight to a version publishing the client alone"
+    windows = Dev::Deps::Artifact.new(uri: "https://x/win.zip", digest: "SHA256=w")
+    lifted = version("abc", platforms: ["Windows"], artifacts: { "Windows" => windows }, targets: { "SML-win64" => "Windows" })
+    repo = StubRepository.new(addressed: { "a" * 40 => lifted })
+    declarations = [
+      declaration(name: "SML", integration: :gh, group: :app, revision: "a" * 40, targets: ["SML-server-linux64"],
+        coordinate: Dev::Deps::RepoSlug.new(slug: "satisfactorymodding/SML")),
+    ]
+
+    When "resolving"
+    resolver_for(:gh, repo).resolve(declarations)
+
+    Then
+    e = raises Dev::Deps::Resolver::NoSatisfyingVersionError
+    e.message == "SML abc publishes no SML-server-linux64 (it publishes SML-win64)"
   end
 
   test "records every published platform when the declaration names none — the lock describes the universe, not its writer" do

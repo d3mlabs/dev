@@ -19,7 +19,7 @@ two roles.
 | Dependency target | `DependencyTarget` | One of a dependency's published variants, named as dev.yml names its own targets: `<dependency>[-<role>][-<platform>]` (`SML-win64`, `SML-server-linux64`, `SatisfactoryServer-linux64`). What a pin's `targets:` block is keyed by and what a verb names. The forge's spelling of the same variant (`FicsitTarget`'s `LinuxServer`, steamcmd's `linux`) is the integration's, mapped in one table it owns and read both ways; nothing outside the integration sees it. |
 | Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `coordinate` + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
-| Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`platform`, `post_install`, `materialization` — install instructions like asset globs, build recipes, artifact targets). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
+| Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`targets` — the published `DependencyTarget`s the row narrows the pin to, empty meaning every one; `post_install`; `materialization` — install instructions like asset globs and build recipes; and `platform`, the group's publisher-spelled variant the Resolver no longer reads). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
 | Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group, host and env it was minted under). |
 | Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
@@ -139,7 +139,7 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
 2. **Resolve** — the `Resolver`, per declaration:
    - rejects declaration sets where one package (integration + name)
      carries disagreeing requirements, options, coordinates, revisions, or
-     materializations (axes — group/platform/host/env — may differ; the
+     materializations (axes — group/targets/host/env — may differ; the
      same name under two integrations is two packages, free to differ);
    - if the declaration carries a `revision`, dispatches to
      `at(id, revision)` and mints the pin from the lifted version
@@ -163,8 +163,10 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
    - filters the reported versions through the integration's scheme
      (`satisfies?`, fact-aware: a git scheme reads the version's `ref`
      fact), treating scheme-unparseable universe versions as
-     non-candidates, and drops versions that don't publish every
-     explicitly requested platform;
+     non-candidates, and drops versions that don't publish every target
+     the declaring rows name (`targets:`, unioned per package — a row
+     naming none widens the union to every published target); none left
+     is a `NoSatisfyingVersionError` naming what each version publishes;
    - lets `SelectionRule.choose` pick: where the universe reports
      series heads (`Package#heads`: a gh repo's `v1` tag at a release's
      commit) a range's candidates are gated to the releases at or before
@@ -182,16 +184,15 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      here — a url dep's `version_label` is promoted into the pin's
      version slot when the universe reports none), projects the version's
      artifacts into the pin's install facts — a version publishing named
-     platforms gets a block of them, over the declared platforms when
-     a declaring group names one, else over the materialization's
-     `target` alone (a ficsit mod's default Windows build), else over
-     *every* platform the version publishes (brew bottles: the lock
-     describes the universe, not the machine that wrote it); the block is
-     `targets`, keyed by `DependencyTarget` names, when the version names
-     its variants as dev targets (`PackageVersion#targets`), else
-     `platforms`, keyed by the publisher's own names; a version
-     without named platforms takes the single-target digest as the pin's
-     hash — and projects the declaration's `Scope`
+     platforms gets a block of them: `targets`, keyed by
+     `DependencyTarget` names, when the version names its variants as dev
+     targets (`PackageVersion#targets`), over the targets the rows name,
+     else over *every* target the version publishes (unspecified is
+     universal and `targets:` narrows, the rule `host:` follows); or
+     `platforms`, keyed by the publisher's own names, over every one
+     (brew bottles: the lock describes the universe, not the machine that
+     wrote it); a version without named platforms takes the version
+     digest as the pin's hash — and projects the declaration's `Scope`
      onto the pin's metadata (host/env keys, present only when pinned);
    - cases on the chosen version's `declarations` claim: a `Resolved`
      claim's declarations are queued as synthetic `ScopedDeclaration`s
@@ -289,7 +290,7 @@ sequenceDiagram
             rep-->>res: Package (PackageVersion facts) — or a failure (token refused, network down), which propagates and leaves deps.lock as it was
             res->>sch: refusal(name, requirement, versions), then satisfies?(version, requirement) each, then sort
             sch-->>res: ordered satisfying candidates
-            Note over res: drop versions missing an explicitly requested platform, pick max (NoSatisfyingVersionError if none), mint the Dependency pin into the PackageId-keyed resolved set — version facts + declaration materialization + artifact projection + Scope
+            Note over res: drop versions missing a named target, pick max (NoSatisfyingVersionError if none), mint the Dependency pin into the PackageId-keyed resolved set — version facts + declaration materialization + artifact projection + Scope
         end
         opt claim is Resolved
             Note over res: queue its Declarations as ScopedDeclarations under the parent's Scope
