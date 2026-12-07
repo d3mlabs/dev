@@ -3,14 +3,17 @@
 
 require "json"
 require "open3"
+require "dev/lifecycle/manifest"
 require "dev/lifecycle/release_tag"
 require "dev/lifecycle/series"
+require_relative "declaration"
 require_relative "declarations"
 require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
 require_relative "repo_slug"
 require_relative "repository"
+require_relative "requirement"
 require_relative "series_head"
 
 module Dev
@@ -30,6 +33,20 @@ module Dev
     # downloads against the lockfile. Asset selection against the declared
     # glob happens at install, where the glob arrives via the pin's
     # materialization.
+    #
+    # One asset is read, and only for the version the Resolver picks: a
+    # release dev cut carries a `release.json`, whose archives record the
+    # pins they export (Lifecycle::Manifest::Release::Export — the
+    # upstream's lock pins in the groups its targets `exports:`). Such a
+    # version's declared-deps claim is Published: read on the pick, each
+    # exported pin becomes a declaration at the address and exact version
+    # the upstream locked, so the consumer's closure admits it as a
+    # `depends_on:` edge admits a sibling target's exports. The pins are
+    # admitted whole — the targets the upstream locked are recorded on the
+    # export, and the consumer locks every target the pin publishes, as a
+    # row naming none does; install selects by platform. A release without
+    # the asset claims Resolved([]): prebuilt assets baked their needs in,
+    # and a source build's needs are the consuming project's rows.
     #
     # The tags list also carries the repo's **series tags** — `v1`, `v2`,
     # the per-series heads `dev deploy gh` moves (Lifecycle::GithubHeads)
@@ -63,6 +80,9 @@ module Dev
       class RepoAccessError < StandardError; end
       class ApiError < StandardError; end
       class InconsistentReleasesError < StandardError; end
+
+      # A release's `release.json` that does not read as one dev wrote.
+      class MalformedReleaseManifestError < StandardError; end
 
       # GitHub's maximum page size; fewer results than this ends pagination.
       PER_PAGE = 100
@@ -194,7 +214,8 @@ module Dev
       end
 
       # Assemble one tag's facts: the commit SHA it points at and, when it
-      # publishes a release, every asset — unselected.
+      # publishes a release, every asset — unselected — and its declared
+      # deps claim.
       #
       # @param repo_slug [String] "owner/repo"
       # @param tag [String] tag name (the version string)
@@ -212,7 +233,8 @@ module Dev
       def version_for(repo_slug, tag, commit, release)
         metadata = T.let({ "repo" => repo_slug }, T::Hash[String, T.untyped])
         metadata["commit"] = commit if commit
-        metadata["assets"] = (release["assets"] || []).map { |asset| asset_metadata(asset) } if release
+        assets = T.let(release ? (release["assets"] || []) : [], T::Array[T::Hash[String, T.untyped]])
+        metadata["assets"] = assets.map { |asset| asset_metadata(asset) } if release
 
         PackageVersion.new(
           version: tag,
@@ -221,12 +243,63 @@ module Dev
           # carry has no commit, and so no source.
           source: commit,
           metadata: metadata,
-          # Usage contract, not a guarantee: prebuilt assets baked their needs
-          # in at build time, and a source build's transitive needs are
-          # declared by the consuming project's own dependencies.rb rows.
-          # Revisit when subproject resolution lands.
-          declarations: Declarations::Resolved.new([]),
+          declarations: declarations_claim(repo_slug, tag, assets),
         )
+      end
+
+      # The declared-deps claim of one version: Published when its release
+      # carries dev's `release.json` (the exported pins, read on the pick);
+      # else the affirmative empty claim — a usage contract, not a
+      # guarantee: prebuilt assets baked their needs in at build time, and
+      # a source build's transitive needs are declared by the consuming
+      # project's own dependencies.rb rows.
+      #
+      # @param repo_slug [String] "owner/repo"
+      # @param tag [String] the version's tag
+      # @param assets [Array<Hash>] the release's API asset objects; none for a tag-only version
+      # @return [Declarations]
+      sig { params(repo_slug: String, tag: String, assets: T::Array[T::Hash[String, T.untyped]]).returns(Declarations) }
+      def declarations_claim(repo_slug, tag, assets)
+        manifest = assets.find { |asset| asset["name"] == Lifecycle::Manifest::Release::FILE_NAME }
+        return Declarations::Resolved.new([]) unless manifest
+
+        asset_path = "repos/#{repo_slug}/releases/assets/#{manifest.fetch("id")}"
+        Declarations::Published.new { exported_declarations(repo_slug, tag, asset_path) }
+      end
+
+      # Read a release's `release.json` and lift each pin its archives
+      # export into a declaration: the package at the address the upstream
+      # read it from, at exactly the version it locked. The integration is
+      # the export's own — an upstream exports pins of any channel.
+      #
+      # @param repo_slug [String] "owner/repo"
+      # @param tag [String] the version's tag, for the message
+      # @param asset_path [String] the API path of the `release.json` asset
+      # @return [Array<Declaration>]
+      # @raise [ApiError] if the asset cannot be read
+      # @raise [MalformedReleaseManifestError] if it does not read as a release manifest
+      sig { params(repo_slug: String, tag: String, asset_path: String).returns(T::Array[Declaration]) }
+      def exported_declarations(repo_slug, tag, asset_path)
+        out, err, status = download_asset(asset_path)
+        unless status.success?
+          raise_auth_error!(err)
+          raise ApiError, "gh api failed reading #{Lifecycle::Manifest::Release::FILE_NAME} of #{repo_slug}@#{tag}: #{err.strip}"
+        end
+
+        document = JSON.parse(out)
+        raise TypeError, "expected a JSON object" unless document.is_a?(Hash)
+
+        Lifecycle::Manifest::Release.exported_pins(document).map do |export|
+          Declaration.new(
+            name: export.address.name,
+            integration: export.address.integration,
+            requirement: Requirement::Exact.new(version: export.version),
+            coordinate: export.address.coordinate,
+          )
+        end
+      rescue JSON::ParserError, KeyError, TypeError, ArgumentError => e
+        raise MalformedReleaseManifestError,
+          "#{repo_slug}@#{tag}: its #{Lifecycle::Manifest::Release::FILE_NAME} does not read as one dev wrote: #{e.message}"
       end
 
       # Enumerate a paginated list endpoint to exhaustion.
@@ -344,13 +417,36 @@ module Dev
         err.include?("HTTP 404")
       end
 
-      # Run a gh api call. Isolated so tests can stub the CLI boundary.
+      # Run a gh api call.
       #
       # @param path [String] API path (e.g. "repos/owner/repo/releases?per_page=100&page=1")
       # @return [Array(String, String, Process::Status)] stdout, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
       sig { params(path: String).returns([String, String, Process::Status]) }
       def run_gh_api(path)
-        Open3.capture3("gh", "api", path)
+        gh("api", path)
+      end
+
+      # Read a release asset's bytes through the API: the asset endpoint
+      # answers its JSON description unless asked for the octet stream.
+      #
+      # @param path [String] the asset's API path ("repos/owner/repo/releases/assets/<id>")
+      # @return [Array(String, String, Process::Status)] the bytes, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
+      sig { params(path: String).returns([String, String, Process::Status]) }
+      def download_asset(path)
+        gh("api", "-H", "Accept: application/octet-stream", path)
+      end
+
+      # Invoke the gh CLI. Isolated so tests can stub the CLI boundary, and
+      # so a missing binary is diagnosed in one place whatever the call.
+      #
+      # @param args [Array<String>] gh's arguments
+      # @return [Array(String, String, Process::Status)] stdout, stderr, status
+      # @raise [GhMissingError] if the gh CLI is not installed
+      sig { params(args: String).returns([String, String, Process::Status]) }
+      def gh(*args)
+        T.unsafe(Open3).capture3("gh", *args)
       rescue Errno::ENOENT
         raise GhMissingError, "gh CLI not found — install it with: brew install gh"
       end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "artifact"
+require_relative "exported_pins"
 require_relative "git_state"
 require_relative "github_releases"
 require_relative "manifest"
@@ -21,6 +22,8 @@ module Dev
     # where `deploy --release` on this host looks before downloading —
     # then uploaded with `--clobber`, then the build's fact is recorded
     # (ReleaseFacts), so a fact on the release means its assets are on.
+    # The entry carries the pins the archive exports to a consumer of the
+    # release (ExportedPins), read from this host's lock after the build.
     #
     # Make-like: the fact already on the forge is read first, and when it
     # names this build at this build id with its asset on, nothing is
@@ -60,11 +63,13 @@ module Dev
       # @param releases [GithubReleases] the release archive on the forge
       # @param facts [ReleaseFacts] the per-build facts on the release
       # @param store [Store] this host's store, whose `.releases/<tag>/` gathers the assets
-      sig { params(releases: GithubReleases, facts: ReleaseFacts, store: Store).void }
-      def initialize(releases:, facts:, store:)
+      # @param exports [ExportedPins] the pins each build's archive exports, from this host's lock
+      sig { params(releases: GithubReleases, facts: ReleaseFacts, store: Store, exports: ExportedPins).void }
+      def initialize(releases:, facts:, store:, exports:)
         @releases = releases
         @facts = facts
         @store = store
+        @exports = exports
       end
 
       # Refuse before anything is built when the artifact could not be the
@@ -101,13 +106,14 @@ module Dev
       # @raise [GithubReleases::FrozenError] the release is published and immutable
       # @raise [GithubReleases::Error] a refused read or write
       # @raise [ReleaseAssets::UnnamedArchiveError]
+      # @raise [ExportedPins::UnresolvedGraphError] the lock could not be read against dev.yml
       sig { params(artifact: Artifact, tag: ReleaseTag).returns(Uploaded) }
       def upload(artifact, tag:)
         assert_clean!(tag, artifact.manifest.state)
         on = already_on(tag, artifact)
         return Uploaded.new(entry: on, already: true) if on
 
-        gathered = ReleaseAssets.new(dir: @store.release_dir(tag)).gather(artifact, tag:)
+        gathered = ReleaseAssets.new(dir: @store.release_dir(tag)).gather(artifact, tag:, exports: @exports.exports(artifact.target))
         @releases.upload(tag, gathered.files)
         @facts.record(tag, gathered.archive)
         Uploaded.new(entry: gathered.archive, already: false)

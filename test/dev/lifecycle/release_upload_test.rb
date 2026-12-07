@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/gh_repository"
+require "dev/deps/lockfile_store"
 require "dev/lifecycle"
 require "digest"
 require "fileutils"
@@ -48,8 +50,18 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     Dev::Lifecycle::ReleaseFacts.new(releases:, targets: all_declarations, store: @store, clock: -> { NOON })
   end
 
+  # The upload over this project's lock — none, unless a test writes one
+  # at @root — and the gh repository, the one its pins need read back.
   def upload
-    Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store: @store)
+    exports = Dev::Lifecycle::ExportedPins.new(
+      closure: Dev::Lifecycle::Closure.new(declarations: all_declarations, lock_groups: lock_store.read.integrations_by_group),
+      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new },
+    )
+    Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store: @store, exports:)
+  end
+
+  def lock_store
+    Dev::Deps::LockfileStore.new(dir: @root)
   end
 
   # An artifact in the store: the archive written with these bytes, the
@@ -138,7 +150,7 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     !uploaded.already
     uploaded.entry.to_json_hash == {
       "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip",
-      "sha256" => Digest::SHA256.hexdigest("zip bytes"), "build_id" => "1.2.0+0123456789ab",
+      "sha256" => Digest::SHA256.hexdigest("zip bytes"), "build_id" => "1.2.0+0123456789ab", "exports" => [],
     }
     forge_log == ["assets", "upload cellbound-3d-win64-release-1.2.0.zip", "upload cellbound-3d-win64-release-1.2.0.release.json"]
     @gh.calls[1].argv.last == "--clobber"
@@ -147,6 +159,28 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     released_dir.children.map { |file| file.basename.to_s }.sort ==
       ["cellbound-3d-win64-release-1.2.0.release.json", "cellbound-3d-win64-release-1.2.0.zip"]
     (released_dir / "cellbound-3d-win64-release-1.2.0.zip").stat.ino == zipped.archive.stat.ino
+  end
+
+  test "the entry carries what the build exports to a consumer of the release: the lock's pins in the groups its target exports, read after the build" do
+    Given "a lock pinning ai-flow in the root group, which every artifact exports by default"
+    (@root / "deps.lock").write(<<~YAML)
+      gh:
+        ai-flow:
+          group: project
+          version: v1.1.2
+          source: 0b19a372029d4df04fe663b61bc436fc0178c43a
+          repo: d3mlabs/ai-flow
+    YAML
+
+    When
+    uploaded = upload.upload(artifact("cellbound-3d-win64-release"), tag: TAG)
+
+    Then "the entry and the fact on the forge say the same"
+    uploaded.entry.to_json_hash.fetch("exports") == [
+      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [] },
+    ]
+    JSON.parse(@gh.attached("v1.2.0").fetch("cellbound-3d-win64-release-1.2.0.release.json")).dig("archive", "exports") ==
+      uploaded.entry.to_json_hash.fetch("exports")
   end
 
   test "a second run for the same build id is a probe: the fact read back names it and its asset is on, so nothing is gathered or uploaded — even when `package` re-archived the slot to other bytes" do

@@ -116,6 +116,22 @@ module Dev
         ordered
       end
 
+      # The groups a consumer of +target+'s artifact inherits across the
+      # release boundary: its declaration's `exports`, then those of every
+      # target it builds on — the artifact carries theirs, as a dependent
+      # in this project gets them along the edge. Each once, in the order
+      # of `dependencies`. Not its `deps`: nothing of +target+ is built on
+      # the consuming side.
+      #
+      # @param target [Target] a target of one of the declarations
+      # @return [Array<Symbol>]
+      # @raise [ForeignTargetError]
+      sig { params(target: Target).returns(T::Array[Symbol]) }
+      def exports(target)
+        reached = dependencies(target).flat_map { |dependency| dependency.declaration.exports }
+        (target.declaration.exports + reached).uniq
+      end
+
       # The targets +target+'s declaration builds on directly: its
       # `depends_on`, resolved, in declaration order. What a verb building
       # +target+ builds first, each by its own edges in turn.

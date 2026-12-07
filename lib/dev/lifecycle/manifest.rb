@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require "dev/version"
+require "dev/deps/package_address"
 require_relative "target"
 require_relative "build_id"
 require_relative "git_state"
@@ -310,7 +311,8 @@ module Dev
 
       # `release.json`: what a cut made: the tag, its commit, and the
       # archives attached to the GitHub release with the build ids they
-      # were packaged under. Always current: the tag is immutable.
+      # were packaged under and the pins each exports to a consumer of it.
+      # Always current: the tag is immutable.
       class Release
         extend T::Sig
         extend T::Helpers
@@ -320,8 +322,75 @@ module Dev
 
         FILE_NAME = "release.json"
 
+        # One pin an archive exports — a pin of a group its build's
+        # declaration `exports:` — as a consumer of the release declares
+        # it: the address the upstream read the package at, the version
+        # the upstream locked, and the targets (in dev's grammar) its pin
+        # locks, empty for a universal artifact. Read on the consuming side
+        # without the upstream's target grammar: nothing here names a
+        # build.
+        class Export
+          extend T::Sig
+          include Dev::ValueEquality::Derived
+
+          # @return [Deps::PackageAddress] where the upstream read the package
+          sig { returns(Deps::PackageAddress) }
+          attr_reader :address
+
+          # @return [String] the version the upstream locked
+          sig { returns(String) }
+          attr_reader :version
+
+          # @return [Array<String>] the targets the pin locks, in dev's grammar
+          sig { returns(T::Array[String]) }
+          attr_reader :targets
+
+          # @param address [Deps::PackageAddress]
+          # @param version [String]
+          # @param targets [Array<String>]
+          sig { params(address: Deps::PackageAddress, version: String, targets: T::Array[String]).void }
+          def initialize(address:, version:, targets:)
+            @address = address
+            @version = version
+            @targets = T.let(targets.freeze, T::Array[String])
+            freeze
+          end
+
+          # @return [Array] the members that constitute identity
+          sig { override.returns(T::Array[T.anything]) }
+          def equality_members
+            [address, version, targets]
+          end
+
+          class << self
+            extend T::Sig
+
+            # @param hash [Hash] one entry of an archive's `exports`
+            # @return [Export]
+            # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
+            sig { params(hash: JsonHash).returns(Export) }
+            def from_json_hash(hash)
+              targets = hash.fetch("targets")
+              raise TypeError, "targets: expected a list" unless targets.is_a?(Array)
+
+              new(
+                address: Deps::PackageAddress.from_json_hash(hash),
+                version: hash.fetch("version").to_s,
+                targets: targets.map(&:to_s),
+              )
+            end
+          end
+
+          # @return [Hash] the JSON shape: the address's members, then `version` and `targets`
+          sig { returns(JsonHash) }
+          def to_json_hash
+            address.to_json_hash.merge("version" => version, "targets" => targets)
+          end
+        end
+
         # One archive of the release: which build, the asset's name
-        # (`<target>-<version>.<ext>`), its digest and provenance.
+        # (`<target>-<version>.<ext>`), its digest and provenance, and the
+        # pins it exports.
         class Archive < T::Struct
           extend T::Sig
 
@@ -329,11 +398,13 @@ module Dev
           const :name, String
           const :sha256, String
           const :build_id, BuildId
+          const :exports, T::Array[Export], default: []
 
           class << self
             extend T::Sig
 
-            # @param hash [Hash] one entry of `archives`
+            # @param hash [Hash] one entry of `archives`; one written before
+            #   archives carried `exports` reads as exporting nothing
             # @param targets [Array<TargetDeclaration>]
             # @return [Archive]
             # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
@@ -344,6 +415,7 @@ module Dev
                 name: hash.fetch("name").to_s,
                 sha256: hash.fetch("sha256").to_s,
                 build_id: BuildId.new(hash.fetch("build_id").to_s),
+                exports: Release.exports_from_json_hash(hash),
               )
             end
           end
@@ -351,7 +423,10 @@ module Dev
           # @return [Hash] the JSON shape
           sig { returns(JsonHash) }
           def to_json_hash
-            { "build" => target.name, "name" => name, "sha256" => sha256, "build_id" => build_id.to_s }
+            {
+              "build" => target.name, "name" => name, "sha256" => sha256, "build_id" => build_id.to_s,
+              "exports" => exports.map(&:to_json_hash),
+            }
           end
         end
 
@@ -410,6 +485,35 @@ module Dev
               sha: hash.fetch("sha").to_s,
               archives: archives.map { |entry| Archive.from_json_hash(entry, targets:) },
             )
+          end
+
+          # The pins a release exports, read from another project's
+          # `release.json` — one dev released, which a consumer's gh row
+          # names — without that project's target grammar: the union over
+          # its archives, each pin once (two archives of one lock export
+          # the same pin at the same version). A document written before
+          # archives carried `exports` exports nothing.
+          #
+          # @param hash [Hash] the parsed document
+          # @return [Array<Export>] in archive then export order
+          # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
+          sig(:final) { params(hash: JsonHash).returns(T::Array[Export]) }
+          def exported_pins(hash)
+            archives = hash.fetch("archives")
+            raise TypeError, "archives: expected a list" unless archives.is_a?(Array)
+
+            archives.flat_map { |entry| exports_from_json_hash(entry) }.uniq(&:address)
+          end
+
+          # @param hash [Hash] one entry of `archives`
+          # @return [Array<Export>] its `exports`; none when the entry predates the key
+          # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
+          sig(:final) { params(hash: JsonHash).returns(T::Array[Export]) }
+          def exports_from_json_hash(hash)
+            exports = hash.fetch("exports", [])
+            raise TypeError, "exports: expected a list" unless exports.is_a?(Array)
+
+            exports.map { |entry| Export.from_json_hash(entry) }
           end
         end
 

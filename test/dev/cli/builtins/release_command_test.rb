@@ -27,6 +27,7 @@ require "open3"
 require "pathname"
 require "stringio"
 require "support/answering_ui"
+require "support/lifecycle_fixtures"
 require "support/release_forge_gh"
 require "time"
 require "tmpdir"
@@ -40,6 +41,7 @@ require "tmpdir"
 # the forge, not from the store.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
+  include LifecycleFixtures
   include SorbetHelper
 
   PLATFORM = Dev::Lifecycle::Platform
@@ -210,7 +212,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   def unit(release: release_builds)
     Dev::Cli::Builtins::ReleaseBuildCommand.new(
       release:, selector:, dispatcher:, package:, store:, out: @out,
-      upload: Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store:),
+      upload: Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store:, exports: empty_exports(targets, @project)),
     )
   end
 
@@ -360,9 +362,11 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     manifest.sha == head
     manifest.archives.map(&:to_json_hash) == [
       { "build" => "cellbound-3d-linux64-release", "name" => "cellbound-3d-linux64-release-1.2.0.zip",
-        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}" },
+        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
+        "exports" => [] },
       { "build" => "cellbound-3d-server-linux64", "name" => "cellbound-3d-server-linux64-1.2.0.zip",
-        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-server-linux64-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}" },
+        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-server-linux64-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
+        "exports" => [] },
     ]
 
     # the UI (dev#514): the plan frame with the base line, then the cut's steps, the publish's, the epilogue

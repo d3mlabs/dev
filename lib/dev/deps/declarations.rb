@@ -11,12 +11,17 @@ module Dev
     # [] would collapse "this version affirmatively requires nothing" into
     # "the ecosystem's own tool owns a closure dev never sees".
     #
-    # Exactly two variants, sealed so consumers can case-and-T.absurd:
+    # Exactly three variants, sealed so consumers can case-and-T.absurd:
     #
     # - Resolved(declarations): the repository reports the version's declared
     #   deps as facts dev can walk. Resolved([]) is the affirmative empty
     #   claim — including self-contained ecosystems (steam, gh artifacts)
     #   where the repository guarantees it by construction.
+    # - Published(reader): the version publishes its declared deps beside
+    #   its artifacts (a dev-released upstream's `release.json`), facts dev
+    #   can walk but has not fetched: the listing that enumerated the
+    #   universe did not carry them, and only the version the Resolver
+    #   picks is walked, so the fetch waits for the pick.
     # - ToolOwned: the ecosystem's tool (bundler, pip, luarocks, brew) owns
     #   transitive resolution; dev sees only the top-level asks.
     #
@@ -53,6 +58,38 @@ module Dev
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
           [declarations]
+        end
+      end
+
+      # The declared deps are facts dev can walk, published beside the
+      # version and read when it is picked. Two claims are the same when
+      # they read through the same reader: what is read is not known until
+      # it is.
+      class Published < Declarations
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        Reader = T.type_alias { T.proc.returns(T::Array[Declaration]) }
+
+        # @param reader [Proc] fetches and normalizes the version's declared
+        #   deps, integration-stamped by the reporting Repository; raises the
+        #   repository's own errors when the fetch fails
+        sig { params(reader: Reader).void }
+        def initialize(&reader)
+          @reader = reader
+          freeze
+        end
+
+        # @return [Array<Declaration>] the version's declared dependencies
+        sig { returns(T::Array[Declaration]) }
+        def read
+          @reader.call
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [@reader]
         end
       end
 

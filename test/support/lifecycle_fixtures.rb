@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "dev/deps/lockfile_store"
 require "dev/lifecycle"
 
 # The targets the lifecycle tests speak in: cellbound-3d's shape (a client
@@ -55,5 +56,21 @@ module LifecycleFixtures
   # @return [Dev::Lifecycle::Target]
   def target(name)
     Dev::Lifecycle::Target.parse(name, all_declarations)
+  end
+
+  # What a release records as exported when the project's lock pins
+  # nothing: the graph over +declarations+ with no lock groups, read
+  # against +dir+ (which carries no deps.lock), so every archive exports
+  # no pin.
+  #
+  # @param declarations [Array<Dev::Lifecycle::TargetDeclaration>]
+  # @param dir [Pathname] the project root
+  # @return [Dev::Lifecycle::ExportedPins]
+  def empty_exports(declarations, dir)
+    Dev::Lifecycle::ExportedPins.new(
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}),
+      lock_store: Dev::Deps::LockfileStore.new(dir:),
+      repositories: {},
+    )
   end
 end

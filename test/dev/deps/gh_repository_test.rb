@@ -233,6 +233,110 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     package.version("v1").declarations == Dev::Deps::Declarations::Resolved.new([])
   end
 
+  # A release dev cut: its archives and the `release.json` beside them,
+  # whose archives export a gh pin and a ficsit mod.
+  DEV_RELEASE = {
+    "tag_name" => "v1.1.2",
+    "draft" => false,
+    "assets" => [
+      { "id" => 4001, "name" => "ai-flow-1.1.2.zip", "size" => 194_869, "digest" => "sha256:e621" },
+      { "id" => 4002, "name" => "release.json", "size" => 397, "digest" => "sha256:20c6" },
+    ],
+  }.freeze
+
+  DEV_RELEASE_MANIFEST = {
+    "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+    "tag" => "v1.1.2", "sha" => "0b19a372029d",
+    "archives" => [
+      {
+        "build" => "ai-flow", "name" => "ai-flow-1.1.2.zip", "sha256" => "e6" * 32, "build_id" => "1.1.2+0b19a372029d",
+        "exports" => [
+          { "integration" => "gh", "name" => "dev", "coordinate" => { "repo" => "d3mlabs/dev" }, "version" => "v0.9.1", "targets" => [] },
+          { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64"] },
+        ],
+      },
+    ],
+  }.freeze
+
+  def dev_released_id
+    Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow"))
+  end
+
+  def release_json_asset_path
+    "repos/d3mlabs/ai-flow/releases/assets/4002"
+  end
+
+  test "a release carrying dev's release.json claims Published declarations: nothing is downloaded until the claim is read" do
+    Given
+    repo = Dev::Deps::GhRepository.new
+
+    When "finding"
+    package = repo.find(dev_released_id)
+
+    Then "the listing alone was asked; the version's claim is Published"
+    1 * Open3.capture3("gh", "api", releases_path(slug: "d3mlabs/ai-flow")) >> gh_ok([DEV_RELEASE])
+    1 * Open3.capture3("gh", "api", tags_path(slug: "d3mlabs/ai-flow")) >> gh_ok([tag_json("v1.1.2", "0b19a372029d")])
+    0 * Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", release_json_asset_path)
+    package.version("v1.1.2").declarations.is_a?(Dev::Deps::Declarations::Published)
+  end
+
+  test "reading the claim downloads release.json and lifts each exported pin into a declaration at its address and exact version — the consumer's closure admits them as depends_on admits a sibling's exports" do
+    Given
+    repo = Dev::Deps::GhRepository.new
+
+    When "the version is found and its claim read"
+    declarations = repo.find(dev_released_id).version("v1.1.2").declarations.read
+
+    Then
+    _ * Open3.capture3("gh", "api", releases_path(slug: "d3mlabs/ai-flow")) >> gh_ok([DEV_RELEASE])
+    _ * Open3.capture3("gh", "api", tags_path(slug: "d3mlabs/ai-flow")) >> gh_ok([tag_json("v1.1.2", "0b19a372029d")])
+    1 * Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", release_json_asset_path) >> gh_ok(DEV_RELEASE_MANIFEST)
+    declarations == [
+      Dev::Deps::Declaration.new(
+        name: "dev", integration: :gh, requirement: Dev::Deps::Requirement::Exact.new(version: "v0.9.1"),
+        coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"),
+      ),
+      Dev::Deps::Declaration.new(name: "SML", integration: :ficsit, requirement: Dev::Deps::Requirement::Exact.new(version: "3.11.1")),
+    ]
+  end
+
+  test "a release.json that does not read as one dev wrote refuses the claim naming the version — #{what}" do
+    Given
+    repo = Dev::Deps::GhRepository.new
+
+    When "the version is found and its claim read"
+    repo.find(dev_released_id).version("v1.1.2").declarations.read
+
+    Then
+    _ * Open3.capture3("gh", "api", releases_path(slug: "d3mlabs/ai-flow")) >> gh_ok([DEV_RELEASE])
+    _ * Open3.capture3("gh", "api", tags_path(slug: "d3mlabs/ai-flow")) >> gh_ok([tag_json("v1.1.2", "0b19a372029d")])
+    1 * Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", release_json_asset_path) >> [body, "", exit_status(0)]
+    error = raises(Dev::Deps::GhRepository::MalformedReleaseManifestError)
+    error.message.start_with?("d3mlabs/ai-flow@v1.1.2: its release.json does not read as one dev wrote: ")
+
+    Where
+    what                 | body
+    "not JSON"           | "<html>"
+    "not an object"      | "[]"
+    "no archives"        | JSON.generate({ "tag" => "v1.1.2" })
+    "an export of no version" | JSON.generate({ "archives" => [{ "exports" => [{ "integration" => "gh", "name" => "dev", "targets" => [] }] }] })
+  end
+
+  test "a release.json the API refuses to serve refuses the claim as an ApiError" do
+    Given
+    repo = Dev::Deps::GhRepository.new
+
+    When "the version is found and its claim read"
+    repo.find(dev_released_id).version("v1.1.2").declarations.read
+
+    Then
+    _ * Open3.capture3("gh", "api", releases_path(slug: "d3mlabs/ai-flow")) >> gh_ok([DEV_RELEASE])
+    _ * Open3.capture3("gh", "api", tags_path(slug: "d3mlabs/ai-flow")) >> gh_ok([tag_json("v1.1.2", "0b19a372029d")])
+    1 * Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", release_json_asset_path) >> gh_failure("gh: Internal Server Error (HTTP 500)")
+    error = raises(Dev::Deps::GhRepository::ApiError)
+    error.message.include?("reading release.json of d3mlabs/ai-flow@v1.1.2")
+  end
+
   test "find raises PackageNotFoundError for a repo with no tags or releases" do
     Given "an empty universe"
     repo = Dev::Deps::GhRepository.new

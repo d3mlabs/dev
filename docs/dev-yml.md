@@ -260,6 +260,14 @@ empty; an artifact, so `exports` is `[project]`. There is no finer
 visibility than these three: an edge carries the dependency's whole
 closure.
 
+`exports:` is also what a target's archive carries across the release
+boundary: `release.json` records, per archive, the pins of the groups the
+build's target exports and of those the targets it `depends_on:` export —
+never its `deps:`, since nothing of it is built on the consuming side —
+and a project consuming the release through a `gh` row gets them in its
+closure ([Groups](dependencies.md#groups)). The interpreters, the gems
+and pip pins under them, and images stay out whichever group holds them.
+
 The closure is derived, never declared. For a target `T`:
 
 ```

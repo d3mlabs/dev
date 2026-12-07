@@ -56,7 +56,7 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     (@gather / "cellbound-3d-win64-release-1.2.0.zip").read == "zip bytes"
     gathered.archive.to_json_hash == {
       "build" => "cellbound-3d-win64-release", "name" => "cellbound-3d-win64-release-1.2.0.zip",
-      "sha256" => Digest::SHA256.hexdigest("zip bytes"), "build_id" => "1.2.0+0123456789ab",
+      "sha256" => Digest::SHA256.hexdigest("zip bytes"), "build_id" => "1.2.0+0123456789ab", "exports" => [],
     }
   end
 

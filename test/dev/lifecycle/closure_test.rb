@@ -95,6 +95,21 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     closure.edges(target("lib", declarations)) == []
   end
 
+  test "exports: what a consumer of the artifact inherits across the release boundary — the declaration's exports and those of the targets it builds on, never its deps" do
+    Given "app builds on lib, which exports runtime; tests build on app with a private group"
+    declarations = [
+      DECLARATION.new(name: "lib", builder: BUILDER, exports: [:runtime]),
+      DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"], deps: [:build, :tooling]),
+      DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], deps: [:test], launcher: RUN, packager: NONE),
+    ]
+    closure = CLOSURE.new(declarations:, lock_groups: { runtime: [], test: [], tooling: [] })
+
+    Expect
+    closure.exports(target("lib", declarations)) == [:runtime]
+    closure.exports(target("app-linux64", declarations)) == [:project, :runtime]
+    closure.exports(target("tests", declarations)) == [:project, :runtime]
+  end
+
   test "the root and toolchain groups are admitted whether or not the lock pins anything in them: a builder's default always binds" do
     Given
     declarations = [DECLARATION.new(name: "app", builder: BUILDER)]

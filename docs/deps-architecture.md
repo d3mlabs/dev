@@ -28,9 +28,11 @@ Supporting types: `Artifact` (one downloadable file with an optional
 published digest), `Scope` (the walk-inherited context, projected onto
 pins as host/env metadata), and `Declarations` — a sealed sum type for a
 version's declared-deps claim: `Resolved([Declaration…])` (facts dev can
-walk; `Resolved([])` affirmatively requires nothing) or `ToolOwned` (the
-ecosystem's tool owns a closure dev never sees). A bare array could not
-keep those last two apart.
+walk; `Resolved([])` affirmatively requires nothing), `Published(reader)`
+(facts dev can walk, published beside the version — a dev-released
+upstream's `release.json` — and read when the version is picked) or
+`ToolOwned` (the ecosystem's tool owns a closure dev never sees). A bare
+array could not keep the first and last apart.
 
 ```mermaid
 flowchart LR
@@ -40,7 +42,7 @@ flowchart LR
   subgraph universe [Universe]
     PackageId --> PackageAddress --> Package --> PackageVersion
     PackageVersion --> Artifact
-    PackageVersion -->|"#declarations"| DeclADT["Declarations<br/>Resolved | ToolOwned"]
+    PackageVersion -->|"#declarations"| DeclADT["Declarations<br/>Resolved | Published | ToolOwned"]
   end
   subgraph outcome [Pin]
     Dep["Dependency"] --> Lockfile
@@ -199,7 +201,9 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      claim's declarations are queued as synthetic `ScopedDeclaration`s
      inheriting the parent's `Scope` as one unit (each already carries
      the integration its repository stamped — the resolved set is keyed
-     by `PackageId`); a `ToolOwned` claim has nothing to walk;
+     by `PackageId`); a `Published` claim is read first — the one
+     fetch, for the version picked — and walked the same; a `ToolOwned`
+     claim has nothing to walk;
    - queues the declaration's *integration's* needs — what that
      integration's own `dependencies.rb` exports (see [Integration
      manifests](#integration-manifests)) — under the declaration's `Scope`
@@ -287,7 +291,7 @@ sequenceDiagram
             res->>rep: find(PackageAddress)
             rep->>backing: query universe (registry API / Gemfile.lock / ls-remote / GraphQL)
             backing-->>rep: raw versions, platforms, declared deps, digests
-            Note over rep: translate upstream requirements into dev's language, stamp its integration, state its Declarations claim (Resolved | ToolOwned)
+            Note over rep: translate upstream requirements into dev's language, stamp its integration, state its Declarations claim (Resolved | Published | ToolOwned)
             rep-->>res: Package (PackageVersion facts) — or a failure (token refused, network down), which propagates and leaves deps.lock as it was
             res->>sch: refusal(name, requirement, versions), then satisfies?(version, requirement) each, then sort
             sch-->>res: ordered satisfying candidates
@@ -488,9 +492,10 @@ attribute, repository enum, or resolver guard to drift out of sync.
 | Regime | Integrations | Claim | How transitives happen |
 | --- | --- | --- | --- |
 | dev-resolved | ficsit | `Resolved(declarations)` | The resolver walks the declarations, inheriting the parent's `Scope`; every transitive becomes its own pin. |
+| dev-resolved, published | gh, for a release dev cut | `Published(reader)` | The release's `release.json` records the pins its archives export (`Lifecycle::Manifest::Release::Export`: address, exact version, locked targets). The listing that enumerates the universe does not carry them, and only the version picked is walked, so the claim is read on the pick — one asset download — and each export becomes a declaration at its address and exact version, walked as a Resolved edge under the row's `Scope`. |
 | tool-locked | bundler | `ToolOwned` | `BundlerLocker` makes the tool solve the whole set up front (`bundle lock`); the repository reads pinned versions back. |
 | tool-at-install | pip, luarocks, brew | `ToolOwned` | The tool resolves the closure when it installs; dev pins top-level packages only. |
-| self-contained | steam, git, xcode, wwise, url, egs — and gh | `Resolved([])` | Nothing to resolve: the artifact carries everything it needs. steam/git/xcode/wwise/url/egs guarantee it by construction; gh's is a usage contract (prebuilt assets are baked; a source build's needs are declared by the consuming project) until subproject resolution lands. |
+| self-contained | steam, git, xcode, wwise, url, egs — and gh, for a release without `release.json` | `Resolved([])` | Nothing to resolve: the artifact carries everything it needs. steam/git/xcode/wwise/url/egs guarantee it by construction; gh's is a usage contract (prebuilt assets are baked; a source build's needs are declared by the consuming project) until subproject resolution lands. |
 
 Two standing decisions:
 

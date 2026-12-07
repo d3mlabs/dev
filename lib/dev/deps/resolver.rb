@@ -34,7 +34,8 @@ module Dev
     #
     # Edges come from two places and ride one walk. A chosen version's
     # Resolved declarations claim is the universe's edge (a ficsit mod needs
-    # a mod). The *needs table* is the integration's edge: an integration's
+    # a mod; a dev-released upstream's exported pins, Published and read on
+    # the pick). The *needs table* is the integration's edge: an integration's
     # own dependencies.rb exports the tooling it shells to (xcode needs
     # `brew "xcodes"`), and every declaration of that integration pulls those
     # exports into the project's lock as ordinary pins in their channel, in
@@ -200,6 +201,9 @@ module Dev
         case (claim = chosen.declarations)
         when Declarations::Resolved
           claim.declarations.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
+        when Declarations::Published
+          # Fetched now, for the one version picked.
+          claim.read.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
         when Declarations::ToolOwned
           # The ecosystem's tool owns the closure; there is nothing to walk.
           []
