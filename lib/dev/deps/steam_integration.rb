@@ -30,6 +30,9 @@ module Dev
       class ProvisionError < StandardError; end
       class BuildMismatchError < StandardError; end
 
+      # The pin locks no target: resolved before targets were projected.
+      class MissingTargetsError < StandardError; end
+
       # A steam pin is one depot in one tree; a `targets:` block naming
       # several describes nothing SteamCMD installs at once.
       class SeveralTargetsError < StandardError; end
@@ -126,40 +129,21 @@ module Dev
       # The SteamCMD ForcePlatformType value the pin's depot is provisioned
       # for: the platform segment of its one target (`targets:` keyed by a
       # DependencyTarget, `SatisfactoryServer-linux64`), through
-      # {PLATFORM_TYPES}. A pin written before dev#837 carries the group's
-      # retired `platform:` under `platform` instead, in whatever spelling
-      # the group wrote (ficsit's `LinuxServer`); it is read as before
-      # ({#retired_platform_type}) until the relock the manifest's
-      # deprecation note asks for writes the target. Neither means the
+      # {PLATFORM_TYPES}; a target without a platform segment means the
       # default.
       #
       # @param dep [Dependency] a locked steam depot
       # @return [String] steam platform type ("linux" / "windows" / "macos")
+      # @raise [MissingTargetsError] if the pin locks no target
       # @raise [SeveralTargetsError] if the pin's `targets:` block names more than one
       sig { params(dep: Dependency).returns(String) }
       def platform_type(dep)
         targets = dep.metadata[Dependency::TARGETS]
-        return retired_platform_type(dep.metadata["platform"]) if targets.nil?
+        raise MissingTargetsError, "#{dep.name}@#{dep.version} has no locked target — run dev deps update" if targets.nil?
         raise SeveralTargetsError, "#{dep.name}: a steam pin is one depot, and its lock names #{targets.keys.join(", ")}" unless targets.one?
 
         platform = DependencyTarget.parse(targets.keys.fetch(0), dependency: dep.name).platform
         platform ? PLATFORM_TYPES.fetch(platform) : DEFAULT_PLATFORM_TYPE
-      end
-
-      # The platform type for a pre-dev#837 pin's `platform`: the names
-      # ficsit groups wrote (the only groups that named one), and any other
-      # word as SteamCMD's own, lowercased.
-      #
-      # @param platform [String, nil] the group's platform as the pin carries it
-      # @return [String] steam platform type
-      sig { params(platform: T.nilable(String)).returns(String) }
-      def retired_platform_type(platform)
-        case platform
-        when "LinuxServer" then "linux"
-        when "WindowsServer", "Windows" then "windows"
-        when nil then DEFAULT_PLATFORM_TYPE
-        else platform.downcase
-        end
       end
 
       # Confirm the installed depot matches the locked buildid. A mismatch means
