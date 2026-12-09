@@ -201,6 +201,37 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "an artifact's files are what a step uploads and a fetch brings back: the one archive, then the manifest" do
+    Given
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
+    artifact = Dev::Lifecycle::Artifact.new(dir: store.dir(target("rspock")), manifest: artifact_manifest("rspock"))
+
+    Expect
+    artifact.files == [artifact.dir / "rspock.zip", artifact.dir / "build-id.json"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a split artifact's files are the MANIFEST, the parts it lists in order, then the manifest" do
+    Given "a MANIFEST naming two parts"
+    root = Dir.mktmpdir("store-")
+    store = Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: root)
+    dir = store.dir(target("rspock")).tap(&:mkpath)
+    (dir / "rspock.tar.zst.00").write("a")
+    (dir / "rspock.tar.zst.01").write("b")
+    Dev::Lifecycle::PartList.of([dir / "rspock.tar.zst.00", dir / "rspock.tar.zst.01"]).write(dir / "rspock.MANIFEST")
+    manifest = artifact_manifest("rspock", archive: "rspock.MANIFEST")
+    artifact = Dev::Lifecycle::Artifact.new(dir:, manifest:)
+
+    Expect
+    artifact.files == [dir / "rspock.MANIFEST", dir / "rspock.tar.zst.00", dir / "rspock.tar.zst.01", dir / "build-id.json"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   test "orphans are the build directories no declared target accounts for; dot-directories and files are neither builds nor orphans" do
     Given "a stamped build, an unstamped one, two directories of renamed targets, a scratch, a release and a stray file"
     root = Dir.mktmpdir("store-")
@@ -302,7 +333,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
 
   private
 
-  def artifact_manifest(build_name)
+  def artifact_manifest(build_name, archive: "#{build_name}.zip")
     Dev::Lifecycle::Manifest::Artifact.new(
       stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
       target: target(build_name),
@@ -311,7 +342,7 @@ class Dev::Lifecycle::StoreTest < Minitest::Test
       builder: "script",
       builder_version: nil,
       build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
-      archive: "#{build_name}.zip",
+      archive:,
       archive_sha256: "ab" * 32,
     )
   end

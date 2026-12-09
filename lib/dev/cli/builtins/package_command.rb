@@ -43,7 +43,11 @@ module Dev
       # reports the artifact with any deprecation the ports that ran have
       # to tell, and names it to the enclosing Actions step when there is
       # one, which is how the generic workflow knows what `--fetch`
-      # uploads. The packed archive crosses from the seam to `after`
+      # uploads. A dispatch that carried the verb out with `--fetch` lands
+      # the artifact in this machine's store instead, and `before` names
+      # that one to the step the same way — a runner's dev packaging in its
+      # container is the case: the container's dev stamps, the job's dev
+      # reports. The packed archive crosses from the seam to `after`
       # through the env: the template's one channel between the stages.
       #
       # Before the archive is written, the packager presents the tree as
@@ -65,6 +69,11 @@ module Dev
 
         # `after` ran before the seam left an archive — a wiring bug.
         class NothingPackedError < StandardError; end
+
+        # `--fetch` returned and this machine's store holds no stamped
+        # artifact of the build: the dispatch reported success and landed
+        # nothing where `dev deploy` here would read it.
+        class ArtifactNotFetchedError < RuntimeError; end
 
         # What `before` resolves; the seam fills `packed` for `after`.
         class PackageEnv
@@ -208,14 +217,21 @@ module Dev
           @listing.completions(targets: packageable_targets)
         end
 
+        # A `--fetch` the dispatch carried out leaves the artifact in this
+        # machine's store, where a package here would have stamped it; the
+        # verb reads it back from there and names it to the enclosing step
+        # as `after` names one stamped here. The one place a verb reads the
+        # outcome: a fetch is the dispatch handing something back to this
+        # process, and what to do with it is the verb's.
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[PackageEnv]) }
         def before(args:, context:)
           target = @selector.select(args) { |candidates| packageable!(candidates) }
           no_build = args.flag?(NO_BUILD_FLAG)
+          fetch = args.flag?(FETCH_FLAG)
           dispatch = @dispatcher.dispatch_for(
             target, runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
-          dispatch.dispatch(invocation(target, no_build:, fetch: args.flag?(FETCH_FLAG))) do
+          outcome = dispatch.dispatch(invocation(target, no_build:, fetch:)) do
             state = Lifecycle::GitState.read(context.project!.root)
             PackageEnv.new(
               target:,
@@ -228,6 +244,15 @@ module Dev
               build_skipped: build_skipped(target, state, no_build:),
             )
           end
+          case outcome
+          when Dispatch::Outcome::Done
+            name_to_step(fetched!(target)) if fetch
+          when Dispatch::Outcome::Run
+            nil
+          else
+            T.absurd(outcome)
+          end
+          outcome
         end
 
         sig { override.params(env: PackageEnv, context: ExecutionContext).void }
@@ -260,10 +285,35 @@ module Dev
           @out.puts "build skipped: #{env.build_skipped}" if env.build_skipped
           @out.puts "packaged #{artifact.name} → #{artifact.archive} (#{artifact.manifest.build_id})"
           deprecations(env).each { |line| @out.puts line }
-          @step_outputs.artifact(artifact.name, files: packed.files + [artifact.dir / Lifecycle::Manifest::Artifact::FILE_NAME])
+          name_to_step(artifact)
         end
 
         private
+
+        # Name an artifact this machine's store holds to the enclosing
+        # Actions step, when there is one: what the generic workflow uploads
+        # for `--fetch`.
+        #
+        # @param artifact [Lifecycle::Artifact]
+        # @return [void]
+        sig { params(artifact: Lifecycle::Artifact).void }
+        def name_to_step(artifact)
+          @step_outputs.artifact(artifact.name, files: artifact.files)
+        end
+
+        # The artifact `--fetch` landed in this machine's store.
+        #
+        # @param target [Lifecycle::Target]
+        # @return [Lifecycle::Artifact]
+        # @raise [ArtifactNotFetchedError] when the store holds none
+        sig { params(target: Lifecycle::Target).returns(Lifecycle::Artifact) }
+        def fetched!(target)
+          @store.artifact(target) || raise(
+            ArtifactNotFetchedError,
+            "#{FETCH_FLAG} brought no artifact of #{target} into #{@store.dir(target)}: " \
+              "the dispatch succeeded and left nothing there; see its output for what it packaged and where",
+          )
+        end
 
         # What the ports that ran have to tell: the builder's only when it
         # ran (a skipped builder read nothing), the packager's always.
@@ -275,10 +325,13 @@ module Dev
           (env.build_skipped.nil? ? env.builder.deprecations : []) + env.packager.deprecations
         end
 
-        # The verb as a remote host runs it: the target fully qualified,
-        # the one flag the seam reads kept, and the artifact to bring back
-        # when `--fetch` asked — into the store directory the target has
-        # here.
+        # The verb as a remote host runs it: the target fully qualified and
+        # the verb's own flags kept — `--fetch` among them, so every dev in
+        # the chain brings the artifact one hop toward the operator (a
+        # runner's into its store for the job's upload, a host's out of its
+        # container; the last, native one has nowhere to bring it from and
+        # ignores it) — and, beside the words, where the artifact lands
+        # here: the store directory the target has on this machine.
         #
         # @param target [Lifecycle::Target]
         # @param no_build [Boolean]
@@ -288,6 +341,7 @@ module Dev
         def invocation(target, no_build:, fetch:)
           words = [NAME, target.name]
           words << NO_BUILD_FLAG if no_build
+          words << FETCH_FLAG if fetch
           Lifecycle::VerbInvocation.new(
             words:, fetch: fetch ? Lifecycle::ArtifactFetch.new(name: target.name, into: @store.dir(target)) : nil,
           )

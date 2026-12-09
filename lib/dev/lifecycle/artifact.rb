@@ -2,9 +2,11 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "archive"
 require_relative "target"
 require_relative "git_state"
 require_relative "manifest"
+require_relative "part_list"
 require_relative "../value_equality"
 
 module Dev
@@ -49,6 +51,35 @@ module Dev
       sig { returns(Pathname) }
       def archive
         @dir / @manifest.archive
+      end
+
+      # @return [Boolean] whether the archive is a split set's MANIFEST
+      sig { returns(T::Boolean) }
+      def split?
+        @manifest.archive.end_with?(".#{Archive::Form::Tar::MANIFEST_EXTENSION}")
+      end
+
+      # The parts of a split archive, in the MANIFEST's order; none for
+      # one file.
+      #
+      # @return [Array<Pathname>]
+      # @raise [PartList::MalformedPartListError]
+      sig { returns(T::Array[Pathname]) }
+      def parts
+        return [] unless split?
+
+        PartList.read(archive).parts.map { |part| @dir / part.name }
+      end
+
+      # Every file the artifact is: the archive (a split set's MANIFEST,
+      # then its parts) and `build-id.json` — what a job uploads for
+      # `--fetch` and what lands in the store it is fetched into.
+      #
+      # @return [Array<Pathname>]
+      # @raise [PartList::MalformedPartListError]
+      sig { returns(T::Array[Pathname]) }
+      def files
+        [archive, *parts, @dir / Manifest::Artifact::FILE_NAME]
       end
 
       # Whether the artifact is up to date with a working tree

@@ -602,20 +602,57 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     ["--no-build"] | " --no-build"
   end
 
-  test "`--fetch` asks the workflow to upload, then downloads the artifact by the build's name into the build's store directory" do
-    Given
+  test "`--fetch` crosses with the verb and asks the workflow to upload, then downloads the artifact by the build's name " \
+       "into the build's store directory" do
+    Given "a stamped artifact standing for what the download lands"
     @remote.install_workflow
     the_build = target("cellbound-3d-linux64-release")
+    execute(command, "cellbound-3d-release")
+
+    When
+    execute(command, "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
+
+    Then "the runner's dev runs the same `package … --fetch`, bringing the artifact into its own store for the upload"
+    _ * @ui.print_remote_crossing
+    @remote.dispatched_inputs == { "verbs" => "package cellbound-3d-linux64-release --fetch", "runner" => "linux-pool", "fetch" => "true" }
+    @remote.download == ["run", "download", "42", "--name", "cellbound-3d-linux64-release", "--dir", store.dir(the_build).to_s]
+    store.dir(the_build).directory?
+    @remote.out.string.lines.last == "fetched cellbound-3d-linux64-release → #{store.dir(the_build)}\n"
+  end
+
+  test "inside a job, a `--fetch` the dispatch carried out names the artifact it landed in this store to the step, " \
+       "as a package here names what it stamped" do
+    Given "a stamped artifact standing for what the fetch landed, and a GITHUB_OUTPUT file"
+    @remote.install_workflow
+    the_build = target("cellbound-3d-linux64-release")
+    execute(command, "cellbound-3d-release")
+    outputs = @root / "github-output"
+    outputs.write("")
+
+    When
+    execute(command(step_outputs: Dev::Lifecycle::StepOutputs.new(path: outputs)), "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
+
+    Then "the step's outputs name the build and the files the store holds for it: the archive, then the manifest"
+    _ * @ui.print_remote_crossing
+    artifact = store.artifact(the_build)
+    lines = outputs.read.lines(chomp: true)
+    lines.fetch(0) == "artifact=cellbound-3d-linux64-release"
+    lines.fetch(2) == artifact.archive.to_s
+    lines.fetch(3) == (artifact.dir / "build-id.json").to_s
+    lines.size == 5
+  end
+
+  test "a `--fetch` after which this store holds no artifact of the build is refused, naming the directory" do
+    Given "a download that lands nothing"
+    @remote.install_workflow
 
     When
     execute(command, "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
 
     Then
     _ * @ui.print_remote_crossing
-    @remote.dispatched_inputs == { "verbs" => "package cellbound-3d-linux64-release", "runner" => "linux-pool", "fetch" => "true" }
-    @remote.download == ["run", "download", "42", "--name", "cellbound-3d-linux64-release", "--dir", store.dir(the_build).to_s]
-    store.dir(the_build).directory?
-    @remote.out.string.lines.last == "fetched cellbound-3d-linux64-release → #{store.dir(the_build)}\n"
+    error = raises Dev::Cli::Builtins::PackageCommand::ArtifactNotFetchedError
+    error.message.include?(store.dir(target("cellbound-3d-linux64-release")).to_s)
   end
 
   test "a target declaring packager: none is refused before any dispatch, remote included" do
