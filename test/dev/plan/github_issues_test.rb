@@ -96,6 +96,41 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     nil
   end
 
+  test "sub_issues of a plan that was never split is an empty list — gh prints nothing for an empty paginated slurp" do
+    Given "an executor replaying an empty response"
+    executor = RecordingPlanExecutor.new([["", "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+
+    Expect
+    issues.sub_issues("d3mlabs/demo", 1) == []
+
+    Cleanup
+    nil
+  end
+
+  test "a failed, a malformed, and an incomplete sub-issues listing each raise the typed error" do
+    Expect
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([["", "gh: Not Found (HTTP 404)", false]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("gh api repos/d3mlabs/demo/issues/1/sub_issues failed")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([["not json", "", true]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("unexpected gh api response")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([[JSON.generate([[{ "number" => 2 }]]), "", true]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("unexpected gh api response")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([[JSON.generate([[{ "number" => 2 }]]), "", true]]))
+        .blocked_by("d3mlabs/demo", 4)
+    end.message.include?("unexpected gh api response")
+
+    Cleanup
+    nil
+  end
+
   test "repo_file fetches raw content from the repo's default branch" do
     Given "an executor replaying a raw-content response"
     executor = RecordingPlanExecutor.new([["## Problem\n", "", true]])
