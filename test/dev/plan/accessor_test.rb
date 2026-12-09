@@ -56,6 +56,18 @@ class FakePlanIssues
     update(owner_repo, number, body: body)
   end
 
+  # The native sub-issues of a plan, as `dev plan pull` renders them.
+  def add_sub_issue(owner_repo, number, ref:, title:, state: "open", assignees: [], blocked_by: [])
+    @sub_issues ||= {}
+    (@sub_issues[[owner_repo, number]] ||= []) << Dev::Plan::SubIssues::Entry.new(
+      ref: ref, title: title, state: state, assignees: assignees, blocked_by: blocked_by,
+    )
+  end
+
+  def sub_issues(owner_repo, number)
+    (@sub_issues || {}).fetch([owner_repo, number], [])
+  end
+
   private
 
   def tick
@@ -507,6 +519,90 @@ class Dev::Plan::AccessorTest < Minitest::Test
     header.issue_ref == "#{REPO}#1"
     body == "# Remote-born plan\n"
     ui.rows.last == [:note, "{{v}} pulled #{REPO}#1 into #{root / ".cursor" / "plans" / "gh-1-remote-born-plan.plan.md"}", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # ai-flow#200: after /split --apply the decomposition lives only in
+  # GitHub (sub-issues, blocked-by edges, assignees). pull renders it into
+  # the local file as a read-only layer; the body that syncs never holds it.
+  test "pull renders the issue's sub-issues under the body, read-only; push sends the body alone" do
+    Given "a linked plan whose issue has been split, with local edits to push afterwards"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#3", title: "Grant the bot read", assignees: ["jpduchesne"], blocked_by: ["#{REPO}#2"])
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+
+    When "pulling, then editing the body and pushing"
+    accessor.pull(1, merge: false, org: false)
+    pulled = path.read
+    plan = Dev::Plan::Content.parse(pulled)
+    path.write(plan.with_body(plan.body + "\nLocal addition.\n").render)
+    accessor.push(path.to_s, org: false)
+
+    Then "the file ends in the rendered section, the parsed body excludes it, and the issue body never saw it"
+    pulled.end_with?(<<~MARKDOWN)
+
+      #{Dev::Plan::SubIssues::MARKER}
+      ## Sub-issues (2 open, 0 closed)
+
+      - [ ] #{REPO}#2 Chunk streaming
+      - [ ] #{REPO}#3 Grant the bot read — @jpduchesne — blocked by #{REPO}#2
+    MARKDOWN
+    plan.body == "# Carve system\n"
+    issues.get(REPO, 1).body == "# Carve system\n\nLocal addition.\n"
+    !issues.get(REPO, 1).body.include?("Sub-issues")
+    path.read.include?(Dev::Plan::SubIssues::MARKER)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull refreshes the render — a sub-issue closed by hand shows on the next pull with no body change" do
+    Given "a pulled plan whose sub-issue then closes, the issue body untouched"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    accessor.pull(1, merge: false, org: false)
+    issues.sub_issues(REPO, 1).fetch(0).state = "closed"
+    ui.events.clear
+
+    When "pulling again"
+    accessor.pull(1, merge: false, org: false)
+
+    Then "the render shows it closed, and the note still says the body is up to date"
+    (root / ".cursor" / "plans" / "gh-1-carve-system.plan.md").read.include?("- [x] #{REPO}#2 Chunk streaming")
+    ui.rows.last == [:note, "{{v}} #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"} is already up to date.", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull --merge keeps the render under the merged body" do
+    Given "a diverged, split plan"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: false, org: false)
+    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    original = Dev::Plan::Content.parse(path.read)
+    path.write(original.with_body(original.body.sub("# Carve system", "# Carve system\n\nLocal first line.")).render)
+    issues.edit_remotely(REPO, 1, body: original.body + "\nRemote last line.\n")
+
+    When "pulling with --merge"
+    accessor.pull(1, merge: true, org: false)
+
+    Then "the merged body holds both edits and the render follows it"
+    merged = Dev::Plan::Content.parse(path.read)
+    merged.body.include?("Local first line.")
+    merged.body.include?("Remote last line.")
+    !merged.body.include?("Sub-issues")
+    merged.sub_issues.include?("- [ ] #{REPO}#2 Chunk streaming")
 
     Cleanup
     FileUtils.rm_rf(dir)

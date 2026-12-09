@@ -235,14 +235,16 @@ module Dev
       def pull(number, merge:, org:)
         owner_repo = target_repo(org:)
         @ui.frame("Pulling #{owner_repo}##{number}") do
-          issue = @ui.spin("Fetching #{owner_repo}##{number}") { @issues.get(owner_repo, number) }
+          issue, sub_issues = @ui.spin("Fetching #{owner_repo}##{number}") do
+            [@issues.get(owner_repo, number), SubIssues.render(@issues.sub_issues(owner_repo, number))]
+          end
           remote_body = Plan.from_issue_body(issue.body)
           path = find_linked_plan(owner_repo, number) || @workspace.plan_path(owner_repo, number, issue.title)
 
           if path.exist?
-            pull_into(path, issue, owner_repo, number, remote_body, merge:)
+            pull_into(path, issue, owner_repo, number, remote_body, sub_issues, merge:)
           else
-            write_linked_plan(owner_repo, issue, remote_body, path: path)
+            write_linked_plan(owner_repo, issue, remote_body, path: path, sub_issues: sub_issues)
             @ui.note("{{v}} pulled #{owner_repo}##{number} into #{path}")
           end
         end
@@ -250,12 +252,15 @@ module Dev
 
       # The pull against an existing local copy: overwrite a clean one, leave
       # one that is ahead, merge a diverged one when asked, refuse otherwise.
+      # The sub-issues render is refreshed whenever the file is written —
+      # it is GitHub's state, never the local side's.
       #
       # @param path [Pathname] the linked plan on disk
       # @param issue [Dev::Plan::GithubIssues::Issue]
       # @param owner_repo [String]
       # @param number [Integer]
       # @param remote_body [String] the issue's markdown body
+      # @param sub_issues [String, nil] the sub-issues render, as fetched
       # @param merge [Boolean] 3-way merge a diverged local copy
       # @return [void]
       sig do
@@ -265,10 +270,11 @@ module Dev
           owner_repo: String,
           number: Integer,
           remote_body: String,
+          sub_issues: T.nilable(String),
           merge: T::Boolean,
         ).void
       end
-      def pull_into(path, issue, owner_repo, number, remote_body, merge:)
+      def pull_into(path, issue, owner_repo, number, remote_body, sub_issues, merge:)
         plan = Content.parse(path.read)
         base = @merge_base.read(owner_repo, number)
         local_dirty = base.nil? ? false : plan.body != base
@@ -277,13 +283,13 @@ module Dev
         if !local_dirty
           write_linked_plan(
             owner_repo, issue, remote_body,
-            path: path, frontmatter: plan.frontmatter, session_comment: plan.session_comment
+            path: path, frontmatter: plan.frontmatter, session_comment: plan.session_comment, sub_issues: sub_issues
           )
           @ui.note(remote_dirty ? "{{v}} pulled #{owner_repo}##{number} into #{path}" : "{{v}} #{path} is already up to date.")
         elsif !remote_dirty
           @ui.note("local plan is ahead of #{owner_repo}##{number} — nothing to pull. Run `dev plan push`.")
         elsif merge
-          merge_pull(path, issue, owner_repo, number, plan, base, remote_body)
+          merge_pull(path, issue, owner_repo, number, plan.with_sub_issues(sub_issues), base, remote_body)
         else
           raise "both #{path} and #{owner_repo}##{number} changed since the last sync — " \
                 "run `dev plan pull #{number} --merge`."
@@ -307,7 +313,8 @@ module Dev
         end
         # The remote becomes the new base either way: the merged local copy is
         # now "ahead" of the issue, and `push` publishes it. Frontmatter is
-        # carried through from the local side untouched.
+        # carried through from the local side untouched; the sub-issues
+        # render the caller set is the fresh one.
         header = Header.new(owner_repo: owner_repo, number: number, synced_at: issue.updated_at)
         path.write(plan.with_header(header).with_body(result.content).render)
         @merge_base.write(owner_repo, number, remote_body)
@@ -456,8 +463,9 @@ module Dev
       end
 
       # Write the plan file (header + optional Cursor local layers + markdown
-      # body) and refresh the merge base — the single definition of "synced".
-      # The merge base stores the markdown body only.
+      # body + optional sub-issues render) and refresh the merge base — the
+      # single definition of "synced". The merge base stores the markdown
+      # body only.
       #
       # @param owner_repo [String]
       # @param issue [Dev::Plan::GithubIssues::Issue]
@@ -465,6 +473,7 @@ module Dev
       # @param path [Pathname, nil]
       # @param frontmatter [String, nil] Cursor YAML block to preserve locally
       # @param session_comment [String, nil] Cursor session comment to preserve locally
+      # @param sub_issues [String, nil] the sub-issues render, as pulled
       # @return [Pathname] the written path
       sig do
         params(
@@ -474,13 +483,16 @@ module Dev
           path: T.nilable(Pathname),
           frontmatter: T.nilable(String),
           session_comment: T.nilable(String),
+          sub_issues: T.nilable(String),
         ).returns(Pathname)
       end
-      def write_linked_plan(owner_repo, issue, body, path: nil, frontmatter: nil, session_comment: nil)
+      def write_linked_plan(owner_repo, issue, body, path: nil, frontmatter: nil, session_comment: nil, sub_issues: nil)
         path ||= @workspace.plan_path(owner_repo, issue.number, issue.title)
         header = Header.new(owner_repo: owner_repo, number: issue.number, synced_at: issue.updated_at)
         FileUtils.mkdir_p(path.dirname)
-        content = Content.new(header: header, session_comment: session_comment, frontmatter: frontmatter, body: body)
+        content = Content.new(
+          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+        )
         path.write(content.render)
         @merge_base.write(owner_repo, issue.number, body)
         path

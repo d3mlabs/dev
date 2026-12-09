@@ -13,8 +13,8 @@ The GitHub issue is the canonical plan; the local
 |---|---|
 | `dev plan new "<title>" [--blank] [--org]` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. |
 | `dev plan link <n> [<file>]` / `link <file>` | Attach a draft to an existing issue, or create an issue from it. |
-| `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. |
-| `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. |
+| `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
+| `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan init` | Write or refresh the plan template mirror at `.github/ISSUE_TEMPLATE/plan.md`. Only a mirror still carrying dev's marker comment is overwritten; drop the marker to customize. |
 

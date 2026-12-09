@@ -62,6 +62,75 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     nil
   end
 
+  test "sub_issues reads the native list with assignees, and the blocked-by edges of the open ones that have any" do
+    Given "a parent with three sub-issues: an agent step, a closed one, and a held one blocked by the other two"
+    sub = lambda do |number, title, state, assignees, blocked_by|
+      { "number" => number, "title" => title, "state" => state,
+        "repository_url" => "https://api.github.com/repos/d3mlabs/demo",
+        "assignees" => assignees.map { |login| { "login" => login } },
+        "issue_dependencies_summary" => { "blocked_by" => blocked_by, "blocking" => 0 } }
+    end
+    page = [sub.call(2, "Shard A", "open", [], 0), sub.call(3, "Shard B", "closed", [], 1), sub.call(4, "Relock", "open", ["jpduchesne"], 2)]
+    blockers = [
+      { "number" => 2, "title" => "Shard A", "state" => "open", "repository_url" => "https://api.github.com/repos/d3mlabs/demo" },
+      { "number" => 3, "title" => "Shard B", "state" => "closed", "repository_url" => "https://api.github.com/repos/d3mlabs/demo" },
+    ]
+    executor = RecordingPlanExecutor.new([[JSON.generate([page]), "", true], [JSON.generate([blockers]), "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+
+    When "listing"
+    entries = issues.sub_issues("d3mlabs/demo", 1)
+
+    Then "the list was paginated, only #4's edges were fetched (open and blocked), and the entries carry everything the render needs"
+    executor.calls.map { |call| call[:argv] } == [
+      ["gh", "api", "--paginate", "--slurp", "repos/d3mlabs/demo/issues/1/sub_issues?per_page=100"],
+      ["gh", "api", "--paginate", "--slurp", "repos/d3mlabs/demo/issues/4/dependencies/blocked_by?per_page=100"],
+    ]
+    entries.map(&:ref) == ["d3mlabs/demo#2", "d3mlabs/demo#3", "d3mlabs/demo#4"]
+    entries.map(&:state) == %w[open closed open]
+    entries.fetch(2).assignees == ["jpduchesne"]
+    entries.fetch(2).blocked_by == ["d3mlabs/demo#2", "d3mlabs/demo#3"]
+    entries.fetch(1).blocked_by == []
+
+    Cleanup
+    nil
+  end
+
+  test "sub_issues of a plan that was never split is an empty list — gh prints nothing for an empty paginated slurp" do
+    Given "an executor replaying an empty response"
+    executor = RecordingPlanExecutor.new([["", "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+
+    Expect
+    issues.sub_issues("d3mlabs/demo", 1) == []
+
+    Cleanup
+    nil
+  end
+
+  test "a failed, a malformed, and an incomplete sub-issues listing each raise the typed error" do
+    Expect
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([["", "gh: Not Found (HTTP 404)", false]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("gh api repos/d3mlabs/demo/issues/1/sub_issues failed")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([["not json", "", true]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("unexpected gh api response")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([[JSON.generate([[{ "number" => 2 }]]), "", true]]))
+        .sub_issues("d3mlabs/demo", 1)
+    end.message.include?("unexpected gh api response")
+    assert_raises(Dev::Plan::GithubIssues::Error) do
+      Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([[JSON.generate([[{ "number" => 2 }]]), "", true]]))
+        .blocked_by("d3mlabs/demo", 4)
+    end.message.include?("unexpected gh api response")
+
+    Cleanup
+    nil
+  end
+
   test "repo_file fetches raw content from the repo's default branch" do
     Given "an executor replaying a raw-content response"
     executor = RecordingPlanExecutor.new([["## Problem\n", "", true]])

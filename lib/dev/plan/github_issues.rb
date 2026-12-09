@@ -67,6 +67,33 @@ module Dev
         parse_issue(out)
       end
 
+      # The issue's native sub-issues, with what `dev plan pull` renders: state,
+      # assignees, and the blocked-by edges of each open one that has any
+      # (the list's `issue_dependencies_summary` says which, so the edges
+      # are one call per blocked sub-issue, none otherwise).
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @param number [Integer]
+      # @return [Array<Dev::Plan::SubIssues::Entry>] GitHub's order
+      # @raise [Error] when the list can't be fetched
+      sig { params(owner_repo: String, number: Integer).returns(T::Array[SubIssues::Entry]) }
+      def sub_issues(owner_repo, number)
+        gh_api_list("repos/#{owner_repo}/issues/#{number}/sub_issues").map { |data| to_entry(data) }
+      end
+
+      # @param owner_repo [String] "owner/repo"
+      # @param number [Integer]
+      # @return [Array<String>] "owner/repo#n" of each issue blocking this one
+      sig { params(owner_repo: String, number: Integer).returns(T::Array[String]) }
+      def blocked_by(owner_repo, number)
+        gh_api_list("repos/#{owner_repo}/issues/#{number}/dependencies/blocked_by").map do |data|
+          repo, blocking_number = repo_and_number(data)
+          "#{repo}##{blocking_number}"
+        end
+      rescue KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
       # Fetch a file's raw content from a repo's default branch — the same gh
       # boundary, used for org-plan template resolution. Absence and
       # unreachability both mean "no repo template here": the caller falls
@@ -103,6 +130,51 @@ module Dev
         raise Error, "gh is not authenticated — run: gh auth login" if err.include?("gh auth login")
 
         raise Error, "gh api #{path} failed: #{err.strip}"
+      end
+
+      # Every element of a paginated list endpoint, across pages.
+      #
+      # @param path [String] API path, without a page size
+      # @return [Array<Hash>] the elements, page order
+      # @raise [Error] on any gh failure
+      sig { params(path: String).returns(T::Array[T::Hash[String, T.untyped]]) }
+      def gh_api_list(path)
+        argv = ["gh", "api", "--paginate", "--slurp", "#{path}?per_page=100"]
+        out, err, ok = @executor.capture(*argv)
+        raise Error, "gh api #{path} failed: #{err.strip}" unless ok
+        return [] if out.strip.empty?
+
+        T.cast(JSON.parse(out), T::Array[T::Array[T::Hash[String, T.untyped]]]).flatten(1)
+      rescue JSON::ParserError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param data [Hash] a sub-issue object from the list endpoint
+      # @return [Dev::Plan::SubIssues::Entry]
+      # @raise [Error] when the object lacks a field the render needs
+      sig { params(data: T::Hash[String, T.untyped]).returns(SubIssues::Entry) }
+      def to_entry(data)
+        repo, sub_number = repo_and_number(data)
+        state = data.fetch("state").to_s
+        blocked = data.dig("issue_dependencies_summary", "blocked_by").to_i.positive?
+        SubIssues::Entry.new(
+          ref: "#{repo}##{sub_number}",
+          title: data.fetch("title").to_s,
+          state: state,
+          assignees: (data["assignees"] || []).map { |user| user.fetch("login").to_s },
+          blocked_by: blocked && state == "open" ? blocked_by(repo, sub_number) : [],
+        )
+      rescue KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param data [Hash] an issue object
+      # @return [Array(String, Integer)] its "owner/repo" and number —
+      #   sub-issues may live in another repo than their parent
+      # @raise [KeyError] when the object lacks either field
+      sig { params(data: T::Hash[String, T.untyped]).returns([String, Integer]) }
+      def repo_and_number(data)
+        [data.fetch("repository_url").to_s.split("/repos/").fetch(-1), Integer(data.fetch("number"))]
       end
 
       # @param json [String]

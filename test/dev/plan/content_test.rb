@@ -31,6 +31,29 @@ class Dev::Plan::ContentTest < Minitest::Test
     nil
   end
 
+  test "parse peels the pulled sub-issues render off the body, and render puts it back last (ai-flow#200)" do
+    Given "a linked plan whose pull rendered the sub-issues under the body"
+    header = Dev::Plan::Header.new(owner_repo: "d3mlabs/demo", number: 1, synced_at: "2026-01-01T00:00:00Z")
+    body = "# Plan title\n\nprose\n"
+    render = Dev::Plan::SubIssues.render([
+      Dev::Plan::SubIssues::Entry.new(ref: "d3mlabs/demo#2", title: "Shard", state: "open", assignees: [], blocked_by: []),
+    ])
+    raw = "#{header.render}#{FRONTMATTER}#{body}#{render}"
+
+    When "parsing it"
+    plan = Dev::Plan::Content.parse(raw)
+
+    Then "the body is the markdown alone — what syncs — and the render is its own layer, kept through a body swap"
+    plan.body == body
+    plan.sub_issues == render
+    plan.render == raw
+    plan.with_body("# New\n").render == "#{header.render}#{FRONTMATTER}# New\n#{render}"
+    plan.with_sub_issues(nil).render == "#{header.render}#{FRONTMATTER}#{body}"
+
+    Cleanup
+    nil
+  end
+
   test "render writes canonical header-then-frontmatter-then-body order" do
     Given "frontmatter sitting above the ai-flow header"
     header = Dev::Plan::Header.new(owner_repo: "d3mlabs/demo", number: 2, synced_at: "2026-01-01T00:00:00Z")
