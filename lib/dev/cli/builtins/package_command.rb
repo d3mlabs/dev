@@ -275,10 +275,13 @@ module Dev
           (env.build_skipped.nil? ? env.builder.deprecations : []) + env.packager.deprecations
         end
 
-        # The verb as a remote host runs it: the target fully qualified,
-        # the one flag the seam reads kept, and the artifact to bring back
-        # when `--fetch` asked — into the store directory the target has
-        # here.
+        # The verb as a remote host runs it: the target fully qualified and
+        # the verb's own flags kept — `--fetch` among them, so every dev in
+        # the chain brings the artifact one hop toward the operator (a
+        # runner's into its store for the job's upload, a host's out of its
+        # container; the last, native one has nowhere to bring it from and
+        # ignores it) — and, beside the words, where the artifact lands
+        # here: the store directory the target has on this machine.
         #
         # @param target [Lifecycle::Target]
         # @param no_build [Boolean]
@@ -288,6 +291,7 @@ module Dev
         def invocation(target, no_build:, fetch:)
           words = [NAME, target.name]
           words << NO_BUILD_FLAG if no_build
+          words << FETCH_FLAG if fetch
           Lifecycle::VerbInvocation.new(
             words:, fetch: fetch ? Lifecycle::ArtifactFetch.new(name: target.name, into: @store.dir(target)) : nil,
           )

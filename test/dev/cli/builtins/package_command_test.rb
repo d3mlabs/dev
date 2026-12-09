@@ -602,7 +602,8 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     ["--no-build"] | " --no-build"
   end
 
-  test "`--fetch` asks the workflow to upload, then downloads the artifact by the build's name into the build's store directory" do
+  test "`--fetch` crosses with the verb and asks the workflow to upload, then downloads the artifact by the build's name " \
+       "into the build's store directory" do
     Given
     @remote.install_workflow
     the_build = target("cellbound-3d-linux64-release")
@@ -610,9 +611,9 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
     When
     execute(command, "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
 
-    Then
+    Then "the runner's dev runs the same `package … --fetch`, bringing the artifact into its own store for the upload"
     _ * @ui.print_remote_crossing
-    @remote.dispatched_inputs == { "verbs" => "package cellbound-3d-linux64-release", "runner" => "linux-pool", "fetch" => "true" }
+    @remote.dispatched_inputs == { "verbs" => "package cellbound-3d-linux64-release --fetch", "runner" => "linux-pool", "fetch" => "true" }
     @remote.download == ["run", "download", "42", "--name", "cellbound-3d-linux64-release", "--dir", store.dir(the_build).to_s]
     store.dir(the_build).directory?
     @remote.out.string.lines.last == "fetched cellbound-3d-linux64-release → #{store.dir(the_build)}\n"
