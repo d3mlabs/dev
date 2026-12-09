@@ -112,8 +112,8 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     builder = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
 
     Expect
-    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:).deps == [:build, :project]
-    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests").deps == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:).edges_for(nil).deps == [:build, :project]
+    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests").edges_for(nil).deps == []
     Dev::Lifecycle::TargetDeclaration.default_deps(builder) == [:build, :project]
     Dev::Lifecycle::TargetDeclaration.default_deps(nil) == []
   end
@@ -123,18 +123,100 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     builder = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
 
     Expect
-    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: []).deps == []
-    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: [:project, :extra]).deps == [:project, :extra]
-    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests", deps: [:shell]).deps == [:shell]
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: []).edges_for(nil).deps == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", builder:, deps: [:project, :extra]).edges_for(nil).deps == [:project, :extra]
+    Dev::Lifecycle::TargetDeclaration.new(name: "mod-base-tests", deps: [:shell]).edges_for(nil).deps == [:shell]
   end
 
   test "a declaration exports the root group unless it says otherwise, and depends on nothing" do
     Expect
-    Dev::Lifecycle::TargetDeclaration.new(name: "rspock").exports == [:project]
-    Dev::Lifecycle::TargetDeclaration.new(name: "rspock").depends_on == []
-    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: [:runtime, :skills]).exports == [:runtime, :skills]
-    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: []).exports == []
-    Dev::Lifecycle::TargetDeclaration.new(name: "snappy-tests", depends_on: ["snappy-editor-linux64"]).depends_on == ["snappy-editor-linux64"]
+    Dev::Lifecycle::TargetDeclaration.new(name: "rspock").edges_for(nil) == Dev::Lifecycle::TargetEdges.new(exports: [:project])
+    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: [:runtime, :skills]).edges_for(nil).exports == [:runtime, :skills]
+    Dev::Lifecycle::TargetDeclaration.new(name: "dev", exports: []).edges_for(nil).exports == []
+    Dev::Lifecycle::TargetDeclaration.new(name: "snappy-tests", depends_on: ["snappy-editor-linux64"]).edges_for(nil).depends_on ==
+      ["snappy-editor-linux64"]
+  end
+
+  test "the flat form's edges are every platform's: one set, shared, with the environment inside it" do
+    Given
+    target = Dev::Lifecycle::TargetDeclaration.new(
+      name: "cellbound-3d", platforms: [PLATFORM::Win64, PLATFORM::Linux64], environment: LINUX, deps: [:build, :project, :game],
+    )
+
+    Expect
+    target.shared_edges?
+    target.edges == {
+      PLATFORM::Win64 => Dev::Lifecycle::TargetEdges.new(environment: LINUX, deps: [:build, :project, :game], exports: [:project]),
+      PLATFORM::Linux64 => Dev::Lifecycle::TargetEdges.new(environment: LINUX, deps: [:build, :project, :game], exports: [:project]),
+    }
+    target.edges_for(PLATFORM::Win64) == target.edges_for(PLATFORM::Linux64)
+  end
+
+  test "platforms: as a map is one edge set per platform, the map's keys being the platforms in order (dev#877)" do
+    Given "the editor: built in the Linux image on linux64 with the game's groups, on the host on macos with the editor's"
+    linux_edges = Dev::Lifecycle::TargetEdges.new(environment: LINUX, deps: [:build, :project, :game], exports: [:project])
+    mac_edges = Dev::Lifecycle::TargetEdges.new(environment: HOST, deps: [:editor, :project], exports: [:project, :editor])
+    target = Dev::Lifecycle::TargetDeclaration.new(
+      name: "cellbound-3d-editor",
+      builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build-editor"),
+      platforms: { PLATFORM::Linux64 => linux_edges, PLATFORM::Macos => mac_edges },
+    )
+
+    Expect
+    target.platforms == [PLATFORM::Linux64, PLATFORM::Macos]
+    target.platforms?
+    !target.shared_edges?
+    target.edges_for(PLATFORM::Linux64) == linux_edges
+    target.edges_for(PLATFORM::Macos) == mac_edges
+    target.environment_for(PLATFORM::Linux64) == LINUX
+    target.environment_for(PLATFORM::Macos) == HOST
+    target.targets.map(&:name) == ["cellbound-3d-editor-linux64", "cellbound-3d-editor-macos"]
+  end
+
+  test "a platforms: map whose blocks agree is shared, as the flat form is; an empty map declares no platform, as an empty list does" do
+    Given
+    edges = Dev::Lifecycle::TargetEdges.new(environment: LINUX, deps: [:build, :project], exports: [:project])
+
+    Expect
+    Dev::Lifecycle::TargetDeclaration.new(name: "app", platforms: { PLATFORM::Win64 => edges, PLATFORM::Linux64 => edges }).shared_edges?
+    Dev::Lifecycle::TargetDeclaration.new(name: "app", platforms: {}) == Dev::Lifecycle::TargetDeclaration.new(name: "app", platforms: [])
+    !Dev::Lifecycle::TargetDeclaration.new(name: "app", platforms: {}).platforms?
+  end
+
+  test "an edge keyword beside a platforms: map is refused naming the keys and the move — the either/or rule: #{given.keys.join(", ")}" do
+    When
+    Dev::Lifecycle::TargetDeclaration.new(name: "app-tests", platforms: { PLATFORM::Win64 => Dev::Lifecycle::TargetEdges.new }, **given)
+
+    Then
+    error = raises(Dev::Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError)
+    error.message.include?("target 'app-tests': #{given.keys.map { |key| "`#{key}:`" }.join(", ")} beside a `platforms:` map")
+    error.message.include?("every edge key (environment, deps, exports, depends_on) lives inside each platform's block; move it there")
+
+    Where
+    given
+    { environment: LINUX }
+    { deps: [:build] }
+    { exports: [] }
+    { depends_on: ["app-win64"] }
+    { deps: [:build], depends_on: ["app-win64"] }
+  end
+
+  test "the edges of a platform the declaration does not declare are refused: #{fault}" do
+    Given
+    declaration = Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", platforms:)
+
+    When
+    declaration.edges_for(platform)
+
+    Then
+    error = raises(Dev::Lifecycle::TargetDeclaration::UndeclaredPlatformError)
+    error.message == says
+
+    Where
+    fault                                   | platforms                            | platform        | says
+    "a platform on a platform-less target"  | []                                   | PLATFORM::Win64 | "target 'cellbound-3d' has no edges for platform 'win64': it declares no platforms"
+    "no platform on a platformed target"    | [PLATFORM::Win64, PLATFORM::Linux64] | nil             | "target 'cellbound-3d' has no edges for no platform: its platforms are win64, linux64"
+    "an undeclared platform"                | [PLATFORM::Win64, PLATFORM::Linux64] | PLATFORM::Macos | "target 'cellbound-3d' has no edges for platform 'macos': its platforms are win64, linux64"
   end
 
   test "an edge list may not name a value twice: #{key}" do
@@ -150,6 +232,21 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     :deps       | :shell
     :exports    | :runtime
     :depends_on | "snappy-editor-linux64"
+  end
+
+  test "an edge list in one platform's block may not name a value twice, and the refusal names the block" do
+    Given
+    blocks = {
+      PLATFORM::Win64 => Dev::Lifecycle::TargetEdges.new(deps: [:build, :project]),
+      PLATFORM::Linux64 => Dev::Lifecycle::TargetEdges.new(deps: [:build, :build]),
+    }
+
+    When
+    Dev::Lifecycle::TargetDeclaration.new(name: "app", platforms: blocks)
+
+    Then
+    error = raises(Dev::Lifecycle::TargetDeclaration::DuplicateEdgeError)
+    error.message == "target 'app': linux64: deps lists build more than once"
   end
 
   test "targets are values: equal by name, desc, axes, builder, launcher, packager, environment and edges" do
@@ -170,7 +267,7 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
       name: "cellbound-3d", desc: "Client", platforms: client_declaration.platforms, configs: client_declaration.configs,
       packager: Dev::Lifecycle::PackagerSpec::None.new,
     )
-    client_declaration != with_environment(client_declaration, single(LINUX))
+    client_declaration != with_environment(client_declaration, LINUX)
     client_declaration != Dev::Lifecycle::TargetDeclaration.new(
       name: "cellbound-3d", desc: "Client", platforms: client_declaration.platforms, configs: client_declaration.configs, deps: [:project],
     )
@@ -228,60 +325,21 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
 
   test "a target declaring no environment leaves every build to the project's default, as a command does" do
     Expect
-    client_declaration.environment.nil?
     client_declaration.environment_for(PLATFORM::Win64).nil?
     gem_declaration.environment_for(nil).nil?
   end
 
-  test "a single environment is every build's, whatever its platform" do
+  test "a flat environment is every build's, whatever its platform" do
     Given
-    target = with_environment(client_declaration, single(LINUX))
+    target = with_environment(client_declaration, LINUX)
 
     Expect
     target.environment_for(PLATFORM::Win64) == LINUX
     target.environment_for(PLATFORM::Linux64) == LINUX
-    with_environment(gem_declaration, single(HOST)).environment_for(nil) == HOST
-  end
-
-  test "a per-platform environment answers each declared platform with its own reference" do
-    Given "the editor: built in the Linux image on linux64, on the host on macos"
-    target = Dev::Lifecycle::TargetDeclaration.new(
-      name: "cellbound-3d-editor",
-      platforms: [PLATFORM::Linux64, PLATFORM::Macos],
-      environment: per_platform(PLATFORM::Linux64 => LINUX, PLATFORM::Macos => HOST),
-    )
-
-    Expect
-    target.environment_for(PLATFORM::Linux64) == LINUX
-    target.environment_for(PLATFORM::Macos) == HOST
-  end
-
-  test "a per-platform environment must name exactly the declared platforms: #{fault}" do
-    When
-    Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d", platforms: platforms, environment: per_platform(references))
-
-    Then
-    error = raises(Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError)
-    error.message.include?("target 'cellbound-3d'")
-    error.message.include?(says)
-
-    Where
-    fault               | platforms                            | references                                            | says
-    "an undeclared one" | [PLATFORM::Win64]                    | { PLATFORM::Win64 => LINUX, PLATFORM::Macos => HOST } | "names macos, which the target does not declare"
-    "a missing one"     | [PLATFORM::Win64, PLATFORM::Linux64] | { PLATFORM::Win64 => LINUX }                          | "leaves out linux64"
-    "both at once"      | [PLATFORM::Win64, PLATFORM::Linux64] | { PLATFORM::Win64 => LINUX, PLATFORM::Macos => HOST } | "names macos, which the target does not declare and leaves out linux64"
-    "no platforms"      | []                                   | { PLATFORM::Win64 => LINUX }                          | "declares no platforms, so `environment:` takes one value"
+    with_environment(gem_declaration, HOST).environment_for(nil) == HOST
   end
 
   private
-
-  def single(reference)
-    Dev::Lifecycle::TargetEnvironment::Single.new(reference:)
-  end
-
-  def per_platform(references)
-    Dev::Lifecycle::TargetEnvironment::PerPlatform.new(references:)
-  end
 
   def with_environment(target, environment)
     Dev::Lifecycle::TargetDeclaration.new(

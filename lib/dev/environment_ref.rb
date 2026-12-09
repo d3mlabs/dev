@@ -14,7 +14,7 @@ module Dev
   #
   # A standalone value rather than a field private to ProjectCommand: a
   # lifecycle target names its environment with the same key and the same
-  # two shapes (Lifecycle::TargetEnvironment), and binds through
+  # two values, per platform (Lifecycle::TargetEdges), and binds through
   # the same seam — which is why it lives in lib beside EnvironmentImage,
   # where the lifecycle vocabulary can reach it, and not in the CLI core.
   #

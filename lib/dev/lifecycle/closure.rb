@@ -2,8 +2,10 @@
 # frozen_string_literal: true
 
 require "dev/deps/scope"
+require_relative "platform"
 require_relative "target"
 require_relative "target_declaration"
+require_relative "target_edges"
 require_relative "target_pattern"
 require_relative "../value_equality"
 
@@ -19,8 +21,13 @@ module Dev
     #
     # A group named only in `exports:` enters a closure along an edge and
     # never otherwise; a declaration without edges has its own `deps` and
-    # nothing to build first. The image a target runs in is not here: it
-    # is the target's placement, bound beside this (Cli::PlacementBinder).
+    # nothing to build first. Edges are declared per platform
+    # (TargetDeclaration#edges_for — one set shared by every platform in
+    # the flat form, one per block in the `platforms:` map form), so the
+    # graph's nodes are a declaration's targets on one platform; the
+    # config axis never enters, since configs multiply targets, not edges.
+    # The image a target runs in is not here: it is the target's
+    # placement, bound beside this (Cli::PlacementBinder).
     #
     # Built once at load and refused there: a group the lock does not
     # declare (the root and toolchain groups are always admitted — a
@@ -70,6 +77,10 @@ module Dev
       # `deps` carries.
       NAMED_GROUPS = T.let([Deps::Scope::ROOT_GROUP, Deps::Scope::BUILD_GROUP].freeze, T::Array[Symbol])
 
+      # A node of the graph: a declaration's targets on one platform (nil
+      # for a platform-less declaration) — what one edge set belongs to.
+      Node = T.type_alias { [TargetDeclaration, T.nilable(Platform)] }
+
       # @param declarations [Array<TargetDeclaration>] the project's, in declaration order
       # @param lock_groups [Hash{Symbol => Array<Symbol>}] the groups the lock pins anything in, each to the
       #   integrations of its pins (Deps::Lockfile#integrations_by_group)
@@ -83,7 +94,7 @@ module Dev
         @declarations = T.let(declarations.freeze, T::Array[TargetDeclaration])
         @lock_groups = T.let(lock_groups.freeze, T::Hash[Symbol, T::Array[Symbol]])
         @admitted = T.let((NAMED_GROUPS + lock_groups.keys).uniq.freeze, T::Array[Symbol])
-        @edges = T.let(resolve_edges.freeze, T::Hash[TargetDeclaration, T::Array[Target]])
+        @edges = T.let(resolve_edges.freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
         validate_groups!
         validate_acyclic!
         validate_interpreters!
@@ -91,7 +102,7 @@ module Dev
       end
 
       # The groups whose pins install before a verb acts on +target+: its
-      # declaration's `deps`, then along every edge the dependency's `deps`
+      # platform's `deps`, then along every edge the dependency's `deps`
       # and `exports`, transitively. Each once, in first-reached order.
       #
       # @param target [Target] a target of one of the declarations
@@ -99,10 +110,10 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Symbol]) }
       def groups(target)
-        groups_of(target.declaration)
+        groups_of(target.declaration, target.platform)
       end
 
-      # The targets built before +target+: its declaration's `depends_on`,
+      # The targets built before +target+: its platform's `depends_on`,
       # transitively, each once, in dependency order — a target before every
       # target that builds on it, so a verb builds them front to back.
       #
@@ -112,12 +123,12 @@ module Dev
       sig { params(target: Target).returns(T::Array[Target]) }
       def dependencies(target)
         ordered = T.let([], T::Array[Target])
-        collect(target.declaration, ordered)
+        collect(target.declaration, target.platform, ordered)
         ordered
       end
 
       # The groups a consumer of +target+'s artifact inherits across the
-      # release boundary: its declaration's `exports`, then those of every
+      # release boundary: its platform's `exports`, then those of every
       # target it builds on — the artifact carries theirs, as a dependent
       # in this project gets them along the edge. Each once, in the order
       # of `dependencies`. Not its `deps`: nothing of +target+ is built on
@@ -128,11 +139,11 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Symbol]) }
       def exports(target)
-        reached = dependencies(target).flat_map { |dependency| dependency.declaration.exports }
-        (target.declaration.exports + reached).uniq
+        reached = dependencies(target).flat_map { |dependency| edge_set(dependency).exports }
+        (edge_set(target).exports + reached).uniq
       end
 
-      # The targets +target+'s declaration builds on directly: its
+      # The targets +target+ builds on directly: its platform's
       # `depends_on`, resolved, in declaration order. What a verb building
       # +target+ builds first, each by its own edges in turn.
       #
@@ -141,7 +152,7 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Target]) }
       def edges(target)
-        edges_of(target.declaration)
+        edges_of(target.declaration, target.platform)
       end
 
       # @return [Array] the members that constitute identity
@@ -152,31 +163,44 @@ module Dev
 
       private
 
-      # The groups a declaration's targets install — the closure is the
-      # declaration's: edges are declared per declaration, so every target
-      # of one has the same.
+      # The groups a declaration's targets on +platform+ install — the
+      # closure is the node's: edges are declared per platform, so every
+      # config of one has the same.
       #
       # @param declaration [TargetDeclaration]
+      # @param platform [Platform, nil] nil for a platform-less declaration
       # @return [Array<Symbol>]
       # @raise [ForeignTargetError]
-      sig { params(declaration: TargetDeclaration).returns(T::Array[Symbol]) }
-      def groups_of(declaration)
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform)).returns(T::Array[Symbol]) }
+      def groups_of(declaration, platform)
         ordered = T.let([], T::Array[Target])
-        collect(declaration, ordered)
-        reached = ordered.flat_map { |dependency| dependency.declaration.deps + dependency.declaration.exports }
-        (declaration.deps + reached).uniq
+        collect(declaration, platform, ordered)
+        reached = ordered.flat_map do |dependency|
+          set = edge_set(dependency)
+          set.deps + set.exports
+        end
+        (declaration.edges_for(platform).deps + reached).uniq
       end
 
-      # Every declaration's edges, each entry resolved to the one target it
-      # names.
+      # @param target [Target]
+      # @return [TargetEdges] the edges of the target's platform
+      sig { params(target: Target).returns(TargetEdges) }
+      def edge_set(target)
+        target.declaration.edges_for(target.platform)
+      end
+
+      # Every node's edges, each entry resolved to the one target it names.
       #
-      # @return [Hash{TargetDeclaration => Array<Target>}] in declaration order
+      # @return [Hash{TargetDeclaration => Hash{Platform, nil => Array<Target>}}] in declaration order
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
-      sig { returns(T::Hash[TargetDeclaration, T::Array[Target]]) }
+      sig { returns(T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]]) }
       def resolve_edges
         @declarations.to_h do |declaration|
-          [declaration, declaration.depends_on.map { |name| resolve_edge(declaration, name) }]
+          per_platform = declaration.edges.transform_values do |set|
+            set.depends_on.map { |name| resolve_edge(declaration, name) }
+          end
+          [declaration, per_platform]
         end
       end
 
@@ -195,33 +219,38 @@ module Dev
         raise InvalidDependencyError, "target '#{declaration}': `depends_on:` #{e.message}"
       end
 
-      # Walk +declaration+'s edges depth first, appending each dependency
-      # after its own; terminates because the graph was proven acyclic.
+      # Walk the node's edges depth first, appending each dependency after
+      # its own; terminates because the graph was proven acyclic.
       #
       # @param declaration [TargetDeclaration]
+      # @param platform [Platform, nil]
       # @param ordered [Array<Target>] mutated: the dependencies so far
       # @return [void]
       # @raise [ForeignTargetError]
-      sig { params(declaration: TargetDeclaration, ordered: T::Array[Target]).void }
-      def collect(declaration, ordered)
-        edges_of(declaration).each do |dependency|
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform), ordered: T::Array[Target]).void }
+      def collect(declaration, platform, ordered)
+        edges_of(declaration, platform).each do |dependency|
           next if ordered.include?(dependency)
 
-          collect(dependency.declaration, ordered)
+          collect(dependency.declaration, dependency.platform, ordered)
           ordered << dependency
         end
       end
 
       # @param declaration [TargetDeclaration]
-      # @return [Array<Target>] its resolved edges
+      # @param platform [Platform, nil]
+      # @return [Array<Target>] the node's resolved edges
       # @raise [ForeignTargetError]
-      sig { params(declaration: TargetDeclaration).returns(T::Array[Target]) }
-      def edges_of(declaration)
-        @edges.fetch(declaration) do
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform)).returns(T::Array[Target]) }
+      def edges_of(declaration, platform)
+        per_platform = @edges.fetch(declaration) do
           raise ForeignTargetError,
             "target '#{declaration}' is not among the declarations this closure was built over " \
               "(#{@declarations.map(&:name).join(", ")})"
         end
+        # A Target's platform is one of its declaration's, and the
+        # declaration keyed one edge set per platform.
+        per_platform.fetch(platform)
       end
 
       # @return [void]
@@ -229,15 +258,17 @@ module Dev
       sig { void }
       def validate_groups!
         @declarations.each do |declaration|
-          { "deps" => declaration.deps, "exports" => declaration.exports }.each do |key, named|
-            unknown = named - @admitted
-            next if unknown.empty?
+          declaration.edges.each do |platform, set|
+            { "deps" => set.deps, "exports" => set.exports }.each do |key, named|
+              unknown = named - @admitted
+              next if unknown.empty?
 
-            raise UnknownGroupError,
-              "targets.#{declaration}.#{key} names #{unknown.one? ? "group" : "groups"} " \
-                "#{unknown.map { |group| "'#{group}'" }.join(", ")}, which the lock does not declare " \
-                "(the groups are: #{@admitted.join(", ")}) — declare it in dependencies.rb and `dev deps update`, " \
-                "or name one of these"
+              raise UnknownGroupError,
+                "#{subject(declaration, platform)}.#{key} names #{unknown.one? ? "group" : "groups"} " \
+                  "#{unknown.map { |group| "'#{group}'" }.join(", ")}, which the lock does not declare " \
+                  "(the groups are: #{@admitted.join(", ")}) — declare it in dependencies.rb and `dev deps update`, " \
+                  "or name one of these"
+            end
           end
         end
       end
@@ -251,17 +282,34 @@ module Dev
       sig { void }
       def validate_interpreters!
         @declarations.each do |declaration|
-          groups = groups_of(declaration)
-          kinds = groups.flat_map { |group| @lock_groups.fetch(group, []) }
-          INTERPRETER_OF.each do |tool, interpreter|
-            next if !kinds.include?(tool) || kinds.include?(interpreter)
+          declaration.edges.each_key do |platform|
+            groups = groups_of(declaration, platform)
+            kinds = groups.flat_map { |group| @lock_groups.fetch(group, []) }
+            INTERPRETER_OF.each do |tool, interpreter|
+              next if !kinds.include?(tool) || kinds.include?(interpreter)
 
-            tool_group = T.must(groups.find { |group| @lock_groups.fetch(group, []).include?(tool) })
-            raise MissingInterpreterError,
-              "targets.#{declaration} consumes group '#{tool_group}', whose #{tool} pins install under a `#{interpreter}` pin, " \
-                "and no group in its closure (#{groups.join(", ")}) pins one — #{interpreter_remedy(interpreter, tool_group)}"
+              tool_group = T.must(groups.find { |group| @lock_groups.fetch(group, []).include?(tool) })
+              raise MissingInterpreterError,
+                "#{subject(declaration, platform)} consumes group '#{tool_group}', whose #{tool} pins install under a " \
+                  "`#{interpreter}` pin, and no group in its closure (#{groups.join(", ")}) pins one — " \
+                  "#{interpreter_remedy(interpreter, tool_group)}"
+            end
           end
         end
+      end
+
+      # The dev.yml path of a node's edges, for a message: the
+      # declaration's when every platform shares them, the platform's
+      # block otherwise.
+      #
+      # @param declaration [TargetDeclaration]
+      # @param platform [Platform, nil]
+      # @return [String] `targets.<name>` or `targets.<name>.platforms.<platform>`
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform)).returns(String) }
+      def subject(declaration, platform)
+        return "targets.#{declaration}" if platform.nil? || declaration.shared_edges?
+
+        "targets.#{declaration}.platforms.#{platform}"
       end
 
       # @param interpreter [Symbol] the interpreter integration wanted
@@ -277,35 +325,49 @@ module Dev
         end
       end
 
-      # A depth-first walk over the declarations; an edge back into the
-      # path is a cycle, reported as the path from where it closes.
+      # A depth-first walk over the nodes; an edge back into the path is a
+      # cycle, reported as the path from where it closes.
       #
       # @return [void]
       # @raise [DependencyCycleError]
       sig { void }
       def validate_acyclic!
-        state = T.let({}, T::Hash[TargetDeclaration, Symbol])
-        @declarations.each { |declaration| visit(declaration, [], state) }
+        state = T.let({}, T::Hash[Node, Symbol])
+        @declarations.each do |declaration|
+          declaration.edges.each_key { |platform| visit([declaration, platform], [], state) }
+        end
       end
 
-      # @param declaration [TargetDeclaration] the node being entered
-      # @param path [Array<TargetDeclaration>] the declarations the walk is inside, root first
-      # @param state [Hash{TargetDeclaration => Symbol}] mutated: `:visiting` while inside a node, `:done` after
+      # @param node [Node] the node being entered
+      # @param path [Array<Node>] the nodes the walk is inside, root first
+      # @param state [Hash{Node => Symbol}] mutated: `:visiting` while inside a node, `:done` after
       # @return [void]
       # @raise [DependencyCycleError]
-      sig { params(declaration: TargetDeclaration, path: T::Array[TargetDeclaration], state: T::Hash[TargetDeclaration, Symbol]).void }
-      def visit(declaration, path, state)
-        case state[declaration]
+      sig { params(node: Node, path: T::Array[Node], state: T::Hash[Node, Symbol]).void }
+      def visit(node, path, state)
+        case state[node]
         when :done then return
         when :visiting
-          cycle = path.drop_while { |node| node != declaration } + [declaration]
+          cycle = path.drop_while { |entry| entry != node } + [node]
           raise DependencyCycleError,
-            "`depends_on:` forms a cycle: #{cycle.map(&:name).join(" → ")} — a target cannot build on one that builds on it"
+            "`depends_on:` forms a cycle: #{cycle.map { |entry| node_name(entry) }.join(" → ")} — " \
+              "a target cannot build on one that builds on it"
         end
 
-        state[declaration] = :visiting
-        edges_of(declaration).each { |dependency| visit(dependency.declaration, path + [declaration], state) }
-        state[declaration] = :done
+        state[node] = :visiting
+        declaration, platform = node
+        edges_of(declaration, platform).each do |dependency|
+          visit([dependency.declaration, dependency.platform], path + [node], state)
+        end
+        state[node] = :done
+      end
+
+      # @param node [Node]
+      # @return [String] the declaration's name with the platform segment, as a target spells it
+      sig { params(node: Node).returns(String) }
+      def node_name(node)
+        declaration, platform = node
+        [declaration.name, platform&.serialize].compact.join("-")
       end
     end
   end

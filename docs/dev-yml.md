@@ -172,8 +172,9 @@ A declaration with neither axis is its one target. A **build** is what
 targets:
   cellbound-3d-editor:
     desc: Editor (dev test, the fast loop)
-    platforms: [linux64, macos]
-    environment: { linux64: cellbound-3d-linux, macos: host }
+    platforms:
+      linux64: { environment: cellbound-3d-linux }
+      macos: { environment: host, deps: [editor, project], exports: [project, editor] }
     builder: ./bin/build-editor
     run: ./bin/editor.sh
     packager: none
@@ -208,18 +209,73 @@ says how the port is filled: a string is a **script** (a shell command
 run from the repo root), a built-in's name or a map of one built-in's
 name to its options is that **built-in**.
 
+A declaration has four **edge keys** — `environment`, `deps`, `exports`
+and `depends_on` — that say where its targets are placed and what they
+consume, export and build on. They live in one of two places: at the
+declaration level, shared by every target (`cellbound-3d` above), or
+inside each platform's block when `platforms:` is a map (the editor
+above). See [Edges per platform](#edges-per-platform).
+
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `platforms` | list of `win64` \| `linux64` \| `macos` | no | none: the targets carry no platform segment | no id twice | The platforms the declaration builds for. Order carries no meaning. |
+| `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports` or `depends_on` beside it | The platforms the declaration builds for. Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
 | `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. Order carries no meaning. |
-| `environment` | image name \| `host` \| map of platform → the same | no | the project's default, as for a command | the map form requires `platforms` and names exactly them | Where the targets run: one value for every target, or one per platform (`{ linux64: img, macos: host }`). |
+| `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets run: one value for every target here, or one per platform inside each `platforms:` block. |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 | `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
 | `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice | The targets built before these: their stage is in place and their `exports` installed. A name admitting several targets (`snappy-editor` over two platforms) is refused with the targets to pick. |
+
+### Edges per platform
+
+A declaration's platforms may differ in where they build, what they
+consume, what they export, or what they build on: the editor runs in the
+Linux image on linux64 and on the host on macos; a test runner's win64
+target consumes the Windows SDK group and builds on the win64 app, its
+linux64 target the Linux SDK group and the linux64 app. `platforms:`
+written as a map gives each platform a block of the four edge keys:
+
+```yaml
+targets:
+  app-tests:
+    desc: The app's tests, each platform against its own build
+    platforms:
+      win64:
+        environment: cellbound-3d-win
+        deps: [build, project, test, sdk_win]
+        depends_on: [app-win64]
+      linux64:
+        environment: cellbound-3d-linux
+        deps: [build, project, test, sdk_linux]
+        depends_on: [app-linux64]
+    builder: ./bin/build-tests
+    run: ./bin/run-tests.sh
+    packager: none
+```
+
+The two forms are exclusive: with the map, every edge key lives inside
+a platform's block, and `deps:` (or any of the four) beside the map is
+refused at load naming the move. A block may leave any key out and gets
+the key's default — `deps` is `[build, project]` when the declaration
+has a `builder`, `environment` the project's default — so
+`linux64: {}` is a platform with the defaults. The declaration's name,
+`desc`, `builder`, `run`, `packager` and `configs` are never per
+platform; one inside a block is refused.
+
+A load error inside a block names it: a group the lock does not declare
+in the linux64 block is reported as `targets.app-tests.platforms.linux64.deps`,
+a cycle through one platform's `depends_on:` with the target names it
+runs through (`app-win64 → tool-win64 → app-win64`).
+
+The earlier spelling of a per-platform environment alone —
+`environment: { linux64: cellbound-3d-linux, macos: host }` beside a
+`platforms:` list — is retired. A `dev.yml` still carrying it loads as the
+equivalent blocks and every run prints a `deprecated:` note naming the
+block form, as a retired `dependencies.rb` keyword is noted; it is read
+until the cleanup release.
 
 ### Edges between targets
 

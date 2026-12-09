@@ -362,6 +362,24 @@ class RunnerTest < Minitest::Test
     "down"      | ["down"]
   end
 
+  test "a dev.yml spelling a target's environment: as a map still loads, and every run notes the retired spelling once through the Ui (dev#877)" do
+    Given "a Runner over a project whose editor declares its environment per platform the retired way"
+    out = StringIO.new
+    ui = RecordingUi.new
+    runner = build_runner(out: out, ui: ui, targets: {
+      "editor" => { "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "host", "macos" => "host" }, "builder" => "true" },
+    })
+
+    When "we print usage"
+    runner.run([])
+
+    Then "the tree is served, and the Ui carries one deprecated: note naming the block form"
+    out.string.include?("Lifecycle:")
+    notes = ui.events.select { |event| event.kind == :note }.map(&:text)
+    notes.count { |note| note.start_with?("deprecated: target 'editor' spells `environment:` as a map") } == 1
+    notes.first.include?("`platforms: { linux64: { environment: host, … }, macos: { environment: host, … } }`")
+  end
+
   test "build, run and package are registered in Lifecycle iff the project declares targets" do
     Given "a Runner over a project with two targets, and one without"
     out = StringIO.new

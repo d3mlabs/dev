@@ -51,6 +51,11 @@ module Dev
       # this when asked (LifecycleFault). Nil when the lifecycle half read,
       # or when the project declares none.
       const :lifecycle_fault, T.nilable(LifecycleFault), default: nil
+      # The retired spellings dev.yml still uses that this dev reads as
+      # written, one `deprecated:` line each naming the replacement (a
+      # target's `environment:` map). The composition root prints them
+      # once at load; empty when the file spells everything the current way.
+      const :deprecations, T::Array[String], default: []
       # The engine floor this project's build was tuned for (`engine:`); nil
       # means the provisioner's defaults and no check.
       const :engine, T.nilable(Dev::EngineResources::Hint), default: nil

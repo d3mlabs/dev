@@ -8,6 +8,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::ClosureTest < Minitest::Test
   CLOSURE = Dev::Lifecycle::Closure
   DECLARATION = Dev::Lifecycle::TargetDeclaration
+  EDGES = Dev::Lifecycle::TargetEdges
   PLATFORM = Dev::Lifecycle::Platform
   BUILDER = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
   RUN = Dev::Lifecycle::LauncherSpec::Script.new(command: "./bin/test.sh")
@@ -108,6 +109,103 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     closure.exports(target("lib", declarations)) == [:runtime]
     closure.exports(target("app-linux64", declarations)) == [:project, :runtime]
     closure.exports(target("tests", declarations)) == [:project, :runtime]
+  end
+
+  # The plan's app-tests: one environment per platform, each platform's
+  # deps naming its own SDK group, each building on its own platform's
+  # app, written as the `platforms:` map.
+  def per_platform_declarations
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, exports: [:project, :runtime])
+    tests = DECLARATION.new(
+      name: "app-tests",
+      builder: BUILDER,
+      launcher: RUN,
+      packager: NONE,
+      platforms: {
+        PLATFORM::Win64 => EDGES.new(deps: [:build, :project, :test, :sdk_win], exports: [:project], depends_on: ["app-win64"]),
+        PLATFORM::Linux64 => EDGES.new(deps: [:build, :project, :test, :sdk_linux], exports: [:project], depends_on: ["app-linux64"]),
+      },
+    )
+    [app, tests]
+  end
+
+  test "edges are per platform: each target of a platforms: map resolves its own block's deps and depends_on (dev#877)" do
+    Given
+    declarations = per_platform_declarations
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], sdk_win: [], sdk_linux: [], runtime: [] })
+
+    Expect "win64 reaches the Windows SDK and app-win64, linux64 the Linux SDK and app-linux64, neither the other's"
+    closure.groups(target("app-tests-win64", declarations)) == [:build, :project, :test, :sdk_win, :runtime]
+    closure.groups(target("app-tests-linux64", declarations)) == [:build, :project, :test, :sdk_linux, :runtime]
+    closure.dependencies(target("app-tests-win64", declarations)) == [target("app-win64", declarations)]
+    closure.dependencies(target("app-tests-linux64", declarations)) == [target("app-linux64", declarations)]
+    closure.edges(target("app-tests-win64", declarations)) == [target("app-win64", declarations)]
+    closure.exports(target("app-tests-win64", declarations)) == [:project, :runtime]
+  end
+
+  test "exports differing per platform are the platform's: a consumer of the macos editor inherits the editor group, of the linux64 one only the root" do
+    Given "cellbound-3d's editor, exporting its Mac-only group from the macos block"
+    editor = DECLARATION.new(
+      name: "cellbound-3d-editor",
+      builder: BUILDER,
+      platforms: {
+        PLATFORM::Linux64 => EDGES.new(deps: [:build, :project], exports: [:project]),
+        PLATFORM::Macos => EDGES.new(deps: [:editor, :project], exports: [:project, :editor]),
+      },
+    )
+    check = DECLARATION.new(name: "editor-check", depends_on: ["cellbound-3d-editor-macos"], deps: [:asset], launcher: RUN, packager: NONE)
+    declarations = [editor, check]
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], editor: [], asset: [] })
+
+    Expect
+    closure.exports(target("cellbound-3d-editor-linux64", declarations)) == [:project]
+    closure.exports(target("cellbound-3d-editor-macos", declarations)) == [:project, :editor]
+    closure.groups(target("editor-check", declarations)) == [:asset, :editor, :project]
+  end
+
+  test "a group a platform's block names that the lock does not declare is refused naming the block" do
+    Given
+    declarations = [DECLARATION.new(
+      name: "app-tests",
+      platforms: { PLATFORM::Win64 => EDGES.new(deps: [:test]), PLATFORM::Linux64 => EDGES.new(deps: [:tset]) },
+    )]
+
+    When
+    CLOSURE.new(declarations:, lock_groups: { test: [] })
+
+    Then
+    error = raises(CLOSURE::UnknownGroupError)
+    error.message.include?("targets.app-tests.platforms.linux64.deps names group 'tset', which the lock does not declare")
+  end
+
+  test "a flat declaration over several platforms is reported once, by its name, as before the map form" do
+    When
+    CLOSURE.new(declarations: [DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], deps: [:tset])], lock_groups: { test: [] })
+
+    Then
+    error = raises(CLOSURE::UnknownGroupError)
+    error.message.include?("targets.app.deps names group 'tset'")
+  end
+
+  test "a cycle through one platform's block is reported with the platform segments, as targets spell them" do
+    Given "tool-win64 builds on app-win64, which builds on tool-win64; the linux64 blocks are acyclic"
+    declarations = [
+      DECLARATION.new(
+        name: "app",
+        platforms: { PLATFORM::Win64 => EDGES.new(depends_on: ["tool-win64"]), PLATFORM::Linux64 => EDGES.new },
+      ),
+      DECLARATION.new(
+        name: "tool",
+        platforms: { PLATFORM::Win64 => EDGES.new(depends_on: ["app-win64"]), PLATFORM::Linux64 => EDGES.new },
+      ),
+    ]
+
+    When
+    CLOSURE.new(declarations:, lock_groups: {})
+
+    Then
+    error = raises(CLOSURE::DependencyCycleError)
+    error.message.include?("`depends_on:` forms a cycle: app-win64 → tool-win64 → app-win64")
   end
 
   test "the root and toolchain groups are admitted whether or not the lock pins anything in them: a builder's default always binds" do
@@ -232,7 +330,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     Where
     fault              | declarations                                                                                                                                                                         | path
     "two declarations" | [DECLARATION.new(name: "a", depends_on: ["b"]), DECLARATION.new(name: "b", depends_on: ["a"])]                                                                                       | "a → b → a"
-    "a self edge"      | [DECLARATION.new(name: "a", platforms: [PLATFORM::Linux64, PLATFORM::Macos], depends_on: ["a-linux64"])]                                                                             | "a → a"
+    "a self edge"      | [DECLARATION.new(name: "a", platforms: [PLATFORM::Linux64, PLATFORM::Macos], depends_on: ["a-linux64"])]                                                                             | "a-linux64 → a-linux64"
     "three, closing on the second" | [DECLARATION.new(name: "a", depends_on: ["b"]), DECLARATION.new(name: "b", depends_on: ["c"]), DECLARATION.new(name: "c", depends_on: ["b"])] | "b → c → b"
   end
 
