@@ -55,7 +55,7 @@ class Dev::Cli::TargetDispatcherTest < Minitest::Test
         name: "cellbound-3d-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
         metadata: {
           "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
-          "registry" => "ghcr.io/d3mlabs", "apt" => [], "target_platforms" => ["win64", "linux64"],
+          "registry" => "ghcr.io/d3mlabs", "apt" => [],
         },
       ),
     )

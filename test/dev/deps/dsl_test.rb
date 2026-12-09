@@ -1562,7 +1562,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::EnvironmentRows::NestedEnvironmentError
     Dev::Deps::Environment::UnknownHostError
     Dev::Deps::ImageDSL::InvalidPackageNameError
-    Dev::Deps::ImageDSL::UnknownTargetPlatformError
     Dev::Deps::BrewAsk::TwoRequirementsError
     Dev::Deps::EnvDSL::EmptyNameError
     Dev::Deps::GroupDSL::EmptyNameError

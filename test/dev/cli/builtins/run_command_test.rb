@@ -140,15 +140,15 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     end
   end
 
-  # A Linux image that cross-produces win64: it builds the client's win64
-  # build and cannot run it.
+  # A Linux image the client's win64 build is placed in: it cross-builds
+  # the client and cannot run it.
   def linux_image
     Dev::EnvironmentImage.from_pin(
       Dev::Deps::Dependency.new(
         name: "cellbound-3d-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
         metadata: {
           "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
-          "registry" => "ghcr.io/d3mlabs", "apt" => [], "target_platforms" => ["linux64", "win64"],
+          "registry" => "ghcr.io/d3mlabs", "apt" => [],
         },
       ),
     )

@@ -14,20 +14,19 @@ module Dev
     # config axis never enters: an environment builds a platform, and every
     # config of it.
     #
-    # Capability against placement has two halves. An image's is a
-    # declaration (`target_platforms`) checked against a declaration
-    # (`environment:`), true on every machine or none, so the binder refuses
-    # it at load and no TargetPlacement ever holds an image that does not
-    # produce its platform. The host's is this machine's platform, so it
-    # holds on one machine and not another — a Mac builds the editor's macos
-    # target on the host, the Linux box cannot — and a dev.yml valid on both
-    # must load on both: that half is answered here, per target, when a verb
-    # asks (#buildable_here?, #assert_buildable_here!) and never at load.
+    # Whether a placement produces a target's platform is asked of the host
+    # alone. An image produces what the project placed in it, a claim the
+    # build proves, so an image placement is always buildable. The host
+    # produces this machine's platform, which holds on one machine and not
+    # another — a Mac builds the editor's macos target on the host, the
+    # Linux box cannot — and a dev.yml valid on both must load on both:
+    # that question is answered here, per target, when a verb asks
+    # (#buildable_here?, #assert_buildable_here!) and never at load.
     #
-    # Executing a target (`dev run`) is a third question of the same
+    # Executing a target (`dev run`) is another question of the same
     # placement: producing a platform and running its binaries differ for
     # an image that cross-compiles, so #executes? asks the placement's
-    # environment what it runs rather than what it emits.
+    # environment what OS it runs rather than what the project builds in it.
     #
     # The value the lifecycle verbs dispatch by and `dev help build` prints
     # the environment column from, so neither re-reads the lock.
@@ -87,8 +86,8 @@ module Dev
       end
 
       # Whether this machine can produce +target+ where it is placed: always
-      # in an image (the binder refused the alternative at load) and for a
-      # platform-less target; on the host, only when the host is the
+      # in an image (what the image produces is the project's claim) and
+      # for a platform-less target; on the host, only when the host is the
       # target's platform.
       #
       # @param target [Lifecycle::Target] a target of #declaration
@@ -148,7 +147,7 @@ module Dev
 
         raise HostDoesNotProduceError,
           "`#{target}` builds on the host, and this host is #{@host_platform}, which does not produce #{target.platform}; " \
-            "build it on a #{target.platform} host, or name an image whose `target_platforms` has #{target.platform} " \
+            "build it on a #{target.platform} host, or name an image whose toolchain produces #{target.platform} " \
             "under `environment:`"
       end
 

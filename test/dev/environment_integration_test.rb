@@ -188,43 +188,18 @@ class EnvironmentIntegrationTest < Minitest::Test
     ["build"] | 0
   end
 
-  test "a target's build pointed at an image that does not produce its platform is reported at load with the fix named; help lists it unbound and the build refuses until the re-lock (dev#192 K8, dev#450)" do
-    Given "the Linux image declares linux64 only; the client asks it for win64"
-    lock(image_pin("snappy-linux", "target_platforms" => ["linux64"]), image_pin("snappy-server"))
+  test "an image block without platform locks the platform read from the floor, and the lock places every platform's build in it (dev#876)" do
+    Given "the image block as cellbound-3d writes it after the retirement, locked through the real DSL materialization over a manifest list"
+    config = Dev::Deps.define do
+      image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
+        apt "winbind"
+      end
+    end
+    lock(image_pin("snappy-linux", config.declarations[0].materialization.merge("platforms" => ["linux/arm64", "linux/amd64"])))
     out = StringIO.new
     runner = runner(
       COMMANDS.slice("editor"),
       out:,
-      targets: { "snappy" => { "platforms" => ["win64", "linux64"], "environment" => "snappy-linux" } },
-    )
-    runner.run(["help", "build"])
-
-    When "the unbound build is asked to run"
-    runner.run(["build", "snappy-linux64"])
-
-    Then "the mismatch is on stderr once per load, the builds list without a column, and the build asked to run is refused as unbound"
-    0 * Kernel.exec
-    exit = raises SystemExit
-    exit.status == 1
-    @stderr.string.scan("dev: `snappy-win64` builds in snappy-linux, which does not produce win64").size == 2
-    @stderr.string.include?("add `target_platforms :win64` to its image block in dependencies.rb")
-    out.string.include?("snappy-win64")
-    out.string.include?("snappy-linux64")
-    !out.string.include?("snappy-linux ")
-    @stderr.string.include?("`snappy-linux64` has no environment bound")
-  end
-
-  test "target_platforms declared in the image block reach the lock and satisfy the check, so the project loads and runs" do
-    Given "the image block as cellbound-3d writes it, locked through the real DSL materialization"
-    declaration = Dev::Deps.define do
-      image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
-        platform "linux/amd64"
-        target_platforms :win64, :linux64
-      end
-    end.declarations[0]
-    lock(image_pin("snappy-linux", declaration.materialization))
-    runner = runner(
-      COMMANDS.slice("editor"),
       targets: {
         "snappy" => { "platforms" => ["win64", "linux64"], "environment" => "snappy-linux" },
         "snappy-editor" => { "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "snappy-linux", "macos" => "host" } },
@@ -232,13 +207,42 @@ class EnvironmentIntegrationTest < Minitest::Test
     )
 
     When
+    runner.run(["help", "build"])
+
+    Then "the lock records linux/amd64; both of the client's builds list placed in the image; nothing refused"
+    config.deprecations.empty?
+    Dev::Deps::LockfileStore.new(dir: @root).read.pins.find { |pin| pin.name == "snappy-linux" }.metadata["platform"] == "linux/amd64"
+    out.string.include?("snappy-win64")
+    out.string.include?("snappy-linux64")
+    out.string.scan("snappy-linux ").size >= 2
+    @stderr.string.empty?
+  end
+
+  test "platform and target_platforms in the image block are read with a deprecated: line each and reach no lock; the project loads and runs (dev#876)" do
+    Given "the image block as cellbound-3d wrote it before the retirement"
+    config = Dev::Deps.define do
+      image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
+        platform "linux/amd64"
+        target_platforms :win64, :linux64
+      end
+    end
+    lock(image_pin("snappy-linux", config.declarations[0].materialization))
+    runner = runner(
+      COMMANDS.slice("editor"),
+      targets: { "snappy" => { "platforms" => ["win64", "linux64"], "environment" => "snappy-linux" } },
+    )
+
+    When
     exec!(runner, ["editor"])
 
-    Then "no refusal: the lock carries the capability and the command ran"
+    Then "one note per line names the drop; the lock carries no target_platforms; the command ran"
+    config.deprecations.size == 2
+    config.deprecations[0].include?("`platform \"linux/amd64\"` on image \"snappy-linux\" is retired")
+    config.deprecations[1].include?("`target_platforms :win64, :linux64` on image \"snappy-linux\" is retired")
     1 * Kernel.exec(anything, "shadowenv", "exec", "--dir", @root.to_s, "--", "sh", "-c", includes("./bin/editor.sh"))
+    !Dev::Deps::LockfileStore.new(dir: @root).read.pins.find { |pin| pin.name == "snappy-linux" }.metadata.key?("target_platforms")
     !@stderr.string.include?("does not produce")
     !@stderr.string.include?("the lock does not pin")
-    Dev::Deps::LockfileStore.new(dir: @root).read.pins.find { |pin| pin.name == "snappy-linux" }.metadata["target_platforms"] == ["win64", "linux64"]
   end
 
   test "a lock another dev locked keeps its remediation reachable: the message once on stderr, help without the column, a project command refused" do

@@ -42,11 +42,42 @@ class Dev::Deps::ImageIntegrationTest < Minitest::Test
     stamped[0].metadata["digest"] == Dev::EnvironmentImage.from_pin(pin).digest
   end
 
+  test "lock records the platform read from the floor: #{why} (dev#876)" do
+    When "the resolver's pin: the floor's platforms, no platform recorded yet"
+    stamped = @integration.lock(Dev::Deps::Lockfile.new([pin(platform: nil, platforms: published)])).pins
+
+    Then "the lock says which platform the image is, and keeps what the floor publishes beside it"
+    stamped[0].metadata["platform"] == resolved
+    stamped[0].metadata["platforms"] == published
+
+    Where
+    why                                     | published                      | resolved
+    "the one platform of a lone manifest"   | ["linux/arm64/v8"]             | "linux/arm64/v8"
+    "dev's Linux platform out of a list"    | ["linux/arm64", "linux/amd64"] | "linux/amd64"
+  end
+
+  test "lock re-reads the platform from the floor, replacing what a pin recorded — a lock written under the retired `platform` line relocks to the floor's" do
+    When
+    stamped = @integration.lock(Dev::Deps::Lockfile.new([pin(platform: "linux/arm64", platforms: ["linux/amd64", "linux/arm64"])])).pins
+
+    Then
+    stamped[0].metadata["platform"] == "linux/amd64"
+  end
+
+  test "lock refuses a manifest list without dev's Linux platform — the relock names a floor that publishes it" do
+    When
+    @integration.lock(Dev::Deps::Lockfile.new([pin(platform: nil, platforms: ["linux/arm64", "linux/ppc64le"])]))
+
+    Then
+    error = raises(Dev::EnvironmentImage::PlatformError)
+    error.message.include?("a floor that publishes linux/amd64")
+  end
+
   private
 
-  def pin(name: "snappy-linux", digest: nil)
+  def pin(name: "snappy-linux", digest: nil, platform: "linux/amd64", platforms: ["linux/amd64"])
     metadata = {
-      "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
+      "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => platform, "platforms" => platforms,
       "registry" => "ghcr.io/d3mlabs", "apt" => ["dos2unix"],
     }
     metadata["digest"] = digest if digest

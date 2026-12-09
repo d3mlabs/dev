@@ -50,9 +50,7 @@ Dev::Deps.define do
   tap "d3mlabs/d3mlabs"        # a brew tap formulae below may come from
 
   image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
-    platform "linux/amd64"
     apt "winbind", "dos2unix"
-    target_platforms :win64, :linux64
   end
 
   group :build do
@@ -292,9 +290,7 @@ host and env ([gh](#gh-steam-cmake-ficsit-egs)).
 
 ```ruby
 image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
-  platform "linux/amd64"                  # optional when the floor publishes one
   apt "winbind", "dos2unix"               # OS packages on top of the floor
-  target_platforms :win64, :linux64       # what this environment's toolchain can build
   persist true                            # keep one container per checkout
   volume "~/.dev/engines/ue:/ue"          # extra host:container mounts
   run_env "WWISE_TOKEN" => "wwise/token"  # credentials injected as -e, from dev cred
@@ -304,10 +300,27 @@ end
 `from:` is the base image, resolved to its digest at lock time. `apt` lines
 are the only OS packages a project declares. dev generates the Dockerfile
 and the image's tag is the Dockerfile's SHA-256, so a changed floor or
-package set is a lock diff and a new tag. `target_platforms`, `persist`,
-`volume` and `run_env` do not enter the image; they describe what it can
-build and how its container starts. How the image is resolved, published
-and run: [Containers](containers.md).
+package set is a lock diff and a new tag. `persist`, `volume` and
+`run_env` do not enter the image; they describe how its container starts.
+How the image is resolved, published and run: [Containers](containers.md).
+
+The image's platform — where its builds run, the OS its containers
+execute — is read from the base at `dev deps update`: the base's one
+platform, or `linux/amd64` out of a manifest list, since dev's one Linux
+platform is x86_64. It is a fact of the base, not the author: a manifest
+list without `linux/amd64` is refused at `dev deps update` naming a base
+that publishes it.
+
+What the image can *build* is nothing it declares. A target placed in it
+with the rows its build needs is the project's claim, proven by the
+build: `cellbound-3d-win64` builds in the Linux image because the MSVC
+toolchain row is in its block, not because the image lists `win64`.
+
+Two lines are retired: `platform "linux/amd64"` (the base's platform,
+once the author's word) and `target_platforms :win64, :linux64`. Each is
+read with a `deprecated:` line naming the drop and written to no lock —
+a lock written under a `platform` line relocks to the base's at the next
+`dev deps update`; a coming release refuses both.
 
 The block also holds dependency rows and groups (`gh "ue", …`, `group
 :build do … end`): they are installed in the image's environment — its
@@ -401,10 +414,12 @@ A ficsit pin written before dev#837 carries the same block as `platforms:`
 keyed by ficsit.app's names; it still installs, and `dev up` notes the
 relock that moves it, until the shape is refused.
 
-An `image` pin carries the floor's tag and digest, the platform, the sorted
-`apt` set, `target_platforms` when declared, and the generated Dockerfile's
-digest. A dev that computes a different digest for the lock on disk refuses
-to run and names `dev deps update`.
+An `image` pin carries the floor's tag and digest, the platforms the floor
+publishes and the one the image is (`platform:`, read from the floor),
+the sorted `apt` set, and the generated Dockerfile's digest. A dev that computes a different digest for the lock
+on disk refuses to run and names `dev deps update`. A pin written before
+dev#876 may carry a `target_platforms:` list; it is not read, and the next
+`dev deps update` drops it.
 
 A pin declared inside environment blocks carries where it is held, under
 `environments:` — the hosts by OS and the images by name, sorted:
@@ -423,9 +438,11 @@ or provisioned host came from.
 Platform words mean different things in different places: a dependency's
 `targets:` block is keyed in dev's target grammar (`SML-server-linux64`);
 a brew pin's `platforms:` block by the publisher's names (`arm64_tahoe`,
-`x86_64_linux`); an image's `platform:` is docker's (`linux/amd64`);
-`host :darwin` / `host :linux` is the OS a block's rows install on;
-`target_platforms` is dev's build set (`win64`, `linux64`, `macos`).
+`x86_64_linux`); an image's `platform:` is docker's (`linux/amd64`), the
+environment platform its builds run on; `host :darwin` / `host :linux`
+is the OS a block's rows install on; a dev.yml target's `platforms:` is
+dev's build set (`win64`, `linux64`, `macos`), the target platform its
+output is for.
 
 ## Commands
 

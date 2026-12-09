@@ -101,9 +101,9 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     error.message.include?("add `environment: <name>`")
   end
 
-  test "bind_targets binds each target's environment per platform and checks every image produces its platform (dev#192 K8)" do
-    Given "a Linux image producing both desktop platforms, a server image producing none, and cellbound-3d's targets"
-    lock(image_pin("cellbound-3d-linux", target_platforms: ["win64", "linux64"]), image_pin("cellbound-3d-server"))
+  test "bind_targets binds each target's environment per platform (dev#192 K8); what an image produces is not checked (dev#876)" do
+    Given "a Linux image the client and the editor's linux64 build are placed in, a server image, and cellbound-3d's targets"
+    lock(image_pin("cellbound-3d-linux"), image_pin("cellbound-3d-server"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
         "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
@@ -130,9 +130,9 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     bound["cellbound-3d"].host_platform == Dev::Lifecycle::Platform::Macos
   end
 
-  test "a target naming no environment takes the project's default, which must still produce its platforms" do
+  test "a target naming no environment takes the project's default for every platform it declares" do
     Given "snappy's shape: one image, targets name none"
-    lock(image_pin("snappy-linux", target_platforms: ["win64", "linux64"]))
+    lock(image_pin("snappy-linux"))
     targets = parse_targets("snappy-steam" => { "platforms" => ["win64"] }, "snappy-server" => { "platforms" => ["linux64"] })
 
     Expect
@@ -140,38 +140,24 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
       { "snappy-steam" => ["snappy-linux"], "snappy-server" => ["snappy-linux"] }
   end
 
-  test "a build pointed at an image that does not produce its platform fails at load, naming the fix" do
-    Given "an image without msvc-wine asked for a win64 build"
-    lock(image_pin("cellbound-3d-linux", target_platforms: ["linux64"]))
+  test "a build of any platform binds to the image it names: what the image produces is the project's claim, proven by the build (dev#876)" do
+    Given "a Linux image whose lock written before the retirement still lists what it produced, asked for a win64 build"
+    lock(image_pin("cellbound-3d-linux", extra: { "target_platforms" => ["linux64"] }))
     targets = parse_targets(
       "cellbound-3d" => { "platforms" => ["linux64", "win64"], "configs" => ["dev"], "environment" => "cellbound-3d-linux" },
     )
 
     When
-    binder.bind_targets(targets)
+    bound = binder.bind_targets(targets)
 
-    Then
-    error = raises(Dev::Cli::PlacementBinder::ImageDoesNotProduceError)
-    error.message.include?("`cellbound-3d-win64` builds in cellbound-3d-linux, which does not produce win64")
-    error.message.include?("add `target_platforms :win64` to its image block")
-    error.message.include?("or name another environment")
+    Then "both platforms are placed in the image, and each is buildable here"
+    bound["cellbound-3d"].placements.values.all? { |placement| placement.name == "cellbound-3d-linux" }
+    bound["cellbound-3d"].buildable_here?(Dev::Lifecycle::Target.parse("cellbound-3d-win64-dev", targets.values))
   end
 
-  test "an image declaring no target_platforms produces nothing, so no platform build may name it" do
-    Given
-    lock(image_pin("cellbound-3d-linux"))
-    targets = parse_targets("cellbound-3d" => { "platforms" => ["linux64"], "environment" => "cellbound-3d-linux" })
-
-    When
-    binder.bind_targets(targets)
-
-    Then
-    raises Dev::Cli::PlacementBinder::ImageDoesNotProduceError
-  end
-
-  test "a host placement on a platform this machine is not binds: the host half is per machine, answered when a verb asks" do
+  test "a host placement on a platform this machine is not binds: the host question is per machine, answered when a verb asks" do
     Given "the editor's macos build on the Linux box — the same dev.yml must load there"
-    lock(image_pin("cellbound-3d-linux", target_platforms: ["linux64"]))
+    lock(image_pin("cellbound-3d-linux"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
         "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
@@ -300,12 +286,11 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
   end
 
-  def image_pin(name, target_platforms: nil)
+  def image_pin(name, extra: {})
     metadata = {
       "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64",
       "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
-    }
-    metadata["target_platforms"] = target_platforms if target_platforms
+    }.merge(extra)
     Dev::Deps::Dependency.new(
       name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: metadata,
     )

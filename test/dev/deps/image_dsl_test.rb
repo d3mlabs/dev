@@ -12,7 +12,6 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     When "declaring an image block"
     config = Dev::Deps.define do
       image "snappy-linux", from: FLOOR do
-        platform "linux/amd64"
         apt "winbind", "dos2unix"
         apt "lib32stdc++6", "dos2unix"
       end
@@ -29,7 +28,6 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     decl.options == {}
     decl.scope.group == Dev::Deps::Scope::ROOT_GROUP
     decl.materialization == {
-      "platform" => "linux/amd64",
       "apt" => ["dos2unix", "lib32stdc++6", "winbind"],
       "registry" => "ghcr.io/d3mlabs",
     }
@@ -48,12 +46,12 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     config.declarations.map { |d| d.materialization["registry"] } == ["ghcr.io/d3mlabs", "registry.example.com/team"]
   end
 
-  test "a block without platform or apt is the floor alone: nil platform, no packages" do
+  test "a block without apt is the floor alone: no packages, and no platform — the lock records the floor's at `dev deps update`" do
     When
     config = Dev::Deps.define { image "bare", from: FLOOR }
 
     Then
-    config.declarations[0].materialization == { "platform" => nil, "apt" => [], "registry" => "ghcr.io/d3mlabs" }
+    config.declarations[0].materialization == { "apt" => [], "registry" => "ghcr.io/d3mlabs" }
   end
 
   test "persist, volume and run_env shape the image's container and ride the materialization (dev#307)" do
@@ -90,52 +88,33 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     !materialization.key?("run_env")
   end
 
-  test "target_platforms declares what the image's toolchain emits and rides the materialization beside apt (dev#192)" do
-    When "declaring the capability, repeatably, in any order and spelling"
+  test "platform and target_platforms are retired: each read with a deprecated: line naming the drop, and reaching no lock (dev#876)" do
+    When "the block as cellbound-3d wrote it before the retirement"
     config = Dev::Deps.define do
       image "cellbound-3d-linux", from: FLOOR do
         platform "linux/amd64"
-        target_platforms :linux64
-        target_platforms :win64, "linux64"
+        target_platforms :win64, :linux64
         apt "winbind"
       end
     end
 
-    Then "the ids in the platform set's own order, unique, between apt and registry"
+    Then "the materialization is as if the lines were not there; each note names the image and says to drop the line"
     config.declarations[0].materialization == {
-      "platform" => "linux/amd64",
       "apt" => ["winbind"],
-      "target_platforms" => ["win64", "linux64"],
       "registry" => "ghcr.io/d3mlabs",
     }
+    config.deprecations == [
+      "deprecated: `platform \"linux/amd64\"` on image \"cellbound-3d-linux\" is retired — the platform is the floor's, " \
+        "read from the registry and recorded in the lock at `dev deps update`; drop the line. A coming dev release refuses it.",
+      "deprecated: `target_platforms :win64, :linux64` on image \"cellbound-3d-linux\" is retired — what an environment " \
+        "builds is said by the dev.yml targets placed in it, and nothing checks the list; drop the line. " \
+        "A coming dev release refuses it.",
+    ]
   end
 
-  test "a block declaring no target_platforms carries no key: an image that says nothing produces nothing" do
-    When
-    config = Dev::Deps.define { image "x", from: FLOOR }
-
-    Then
-    !config.declarations[0].materialization.key?("target_platforms")
-  end
-
-  test "a target_platforms id outside dev's set is a load error listing the set: #{id.inspect}" do
-    When
-    Dev::Deps.define do
-      image "x", from: FLOOR do
-        target_platforms id
-      end
-    end
-
-    Then
-    error = raises(Dev::Deps::ImageDSL::UnknownTargetPlatformError)
-    error.message.include?("target_platforms")
-    error.message.include?("win64, linux64, macos")
-
-    Where
-    id
-    :Win64
-    "linux/amd64"
-    :ps5
+  test "a block without platform or target_platforms tells no deprecation" do
+    Expect
+    Dev::Deps.define { image "x", from: FLOOR }.deprecations.empty?
   end
 
   test "several blocks declare several images: the design assumes none is the only one" do

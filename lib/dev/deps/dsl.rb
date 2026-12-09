@@ -75,9 +75,10 @@ module Dev
 
       # @return [Array<String>] one `deprecated:` line per retired keyword
       #   the manifest still uses (a group's `platform:` or `host:`, a
-      #   row's `host:`, ficsit's `target:`, `gh build:`, `post_install:`),
-      #   in declaration order (GroupDSL#deprecations), each naming its
-      #   replacement — what the verb that loaded the manifest prints
+      #   row's `host:`, an image's `platform` or `target_platforms`, ficsit's `target:`,
+      #   `gh build:`, `post_install:`), in declaration order
+      #   (GroupDSL#deprecations), each naming its replacement — what the
+      #   verb that loaded the manifest prints
       sig { abstract.returns(T::Array[String]) }
       def deprecations; end
 
@@ -424,27 +425,27 @@ module Dev
           declaration: Declaration.new(name: name_str, integration: :image, coordinate: ImageRef.parse(from)),
           scope: Scope.new(group: Scope::ROOT_GROUP),
           materialization: {
-            "platform" => image_dsl.platform_value,
             "apt" => image_dsl.packages,
-          }.merge(image_dsl.capability).merge(
             "registry" => registry || ImageDSL.registry_of(from),
-          ).merge(image_dsl.container_shape),
+          }.merge(image_dsl.container_shape),
         )
         merge(image_dsl)
       end
     end
 
     # DSL inside an `image` block: what the environment image is made of
-    # beyond its floor, the rows its environment holds, what it can build,
-    # and how its container is shaped. `platform` and `apt` make the image,
-    # since exactly that much can be locked and compared. Groups and
-    # declaration lines (EnvironmentRows) are the rows a `dev up` inside the
-    # image installs into its data root — they enter no layer and no
-    # digest. `target_platforms` states the build platforms the image's
-    # toolchain emits, locked with the image and checked against each
-    # target's `environment:` at load. `persist`, `volume` and `run_env`
-    # shape the container the image runs as. None of the last four enters
-    # the image or its digest.
+    # beyond its floor, the rows its environment holds, and how its
+    # container is shaped. `apt` makes the image, since exactly that much
+    # can be locked and compared; the image's platform is the floor's,
+    # read from the registry at `dev deps update` and recorded in the
+    # lock, nothing the block says. Groups and declaration lines
+    # (EnvironmentRows) are the rows a `dev up` inside the image installs
+    # into its data root — they enter no layer and no digest. `persist`,
+    # `volume` and `run_env` shape the container the image runs as; none
+    # of the three enters the image or its digest. What the image can
+    # build is nothing it declares: a target placed in it with the rows it
+    # needs is the project's claim, proven by the build. `platform` and
+    # `target_platforms` are retired, each read with a note.
     class ImageDSL
       extend T::Sig
       include EnvironmentRows
@@ -453,9 +454,6 @@ module Dev
       # `name=version`: a distro package cannot be pinned, the image is the
       # pin.
       class InvalidPackageNameError < ManifestError; end
-
-      # A `target_platforms` argument outside dev's platform ids.
-      class UnknownTargetPlatformError < ManifestError; end
 
       # Debian policy §5.6.1: lower-case alphanumerics, `+ - .`, at least
       # two characters, starting alphanumeric.
@@ -479,28 +477,10 @@ module Dev
       sig { override.returns(T::Array[Symbol]) }
       attr_reader :registered_methods
 
-      # @return [String, nil] the docker platform the block named
-      sig { returns(T.nilable(String)) }
-      attr_reader :platform_value
-
       # @return [Array<String>] the apt packages, sorted and unique
       sig { returns(T::Array[String]) }
       def packages
         @packages.sort.uniq
-      end
-
-      # What the image can build, as lock metadata: `target_platforms`, the
-      # ids in the platform set's own order and unique, only when the block
-      # declared any. An image that declares nothing produces no build
-      # platform, and no cross-platform build may name it.
-      #
-      # @return [Hash{String => Array<String>}] `target_platforms`, only when declared
-      sig { returns(T::Hash[String, T::Array[String]]) }
-      def capability
-        return {} if @target_platforms.empty?
-
-        declared = Lifecycle::Platform.values.select { |platform| @target_platforms.include?(platform) }
-        { "target_platforms" => declared.map(&:serialize) }
       end
 
       # The container's shape as lock metadata: only what the block said —
@@ -527,22 +507,27 @@ module Dev
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @exports = T.let([], T::Array[ScopedDeclaration])
         @deprecations = T.let([], T::Array[String])
-        @platform_value = T.let(nil, T.nilable(String))
         @packages = T.let([], T::Array[String])
-        @target_platforms = T.let([], T::Array[Lifecycle::Platform])
         @persist = T.let(false, T::Boolean)
         @volumes = T.let([], T::Array[String])
         @run_env = T.let({}, T::Hash[String, String])
       end
 
-      # Name the image's platform (`os/arch[/variant]`). Required only when
-      # the floor is multi-arch; inferred from the floor otherwise.
+      # Retired: the image's platform, once the author's word. It is the
+      # floor's — its one platform, or dev's Linux one
+      # (EnvironmentImage::LINUX_PLATFORM) out of a manifest list — read
+      # from the registry and recorded in the lock at `dev deps update`,
+      # so nothing reads the line any more: it is noted with a
+      # `deprecated:` line naming the drop (#deprecations) and reaches no
+      # lock. A coming release refuses it.
       #
-      # @param docker_platform [String]
+      # @param docker_platform [String] as written
       # @return [void]
       sig { params(docker_platform: String).void }
       def platform(docker_platform)
-        @platform_value = docker_platform
+        @deprecations << "deprecated: `platform #{docker_platform.inspect}` on #{environment} is retired — " \
+          "the platform is the floor's, read from the registry and recorded in the lock at `dev deps update`; " \
+          "drop the line. A coming dev release refuses it."
       end
 
       # Add distro packages to the image's OS layer.
@@ -562,17 +547,20 @@ module Dev
         @packages.concat(names)
       end
 
-      # Declare the build platforms this image's toolchain emits, the
-      # capability a target's `environment:` is checked against for each of
-      # its builds. dev's platform ids, as symbols (`target_platforms :win64,
-      # :linux64`). Repeatable.
+      # Retired: the build platforms the image's toolchain emits, once
+      # checked against each target's `environment:` at load. What an
+      # environment produces is the project's claim, made by placing a
+      # target in it with the rows it needs, so nothing reads the list any
+      # more: the line is noted with a `deprecated:` line naming the drop
+      # (#deprecations) and reaches no lock. A coming release refuses it.
       #
-      # @param ids [Array<Symbol, String>] platform ids
+      # @param ids [Array<Symbol, String>] the platform ids as written
       # @return [void]
-      # @raise [UnknownTargetPlatformError]
       sig { params(ids: T.any(Symbol, String)).void }
       def target_platforms(*ids)
-        @target_platforms.concat(ids.map { |id| parse_target_platform(id.to_s) })
+        @deprecations << "deprecated: `target_platforms #{ids.map(&:inspect).join(", ")}` on #{environment} is retired — " \
+          "what an environment builds is said by the dev.yml targets placed in it, and nothing checks the list; " \
+          "drop the line. A coming dev release refuses it."
       end
 
       # Run this image's commands in one long-lived container (a `docker
@@ -633,18 +621,6 @@ module Dev
           segments = from.split("/")
           segments.take(segments.size - 1).join("/")
         end
-      end
-
-      private
-
-      # @param id [String] one `target_platforms` argument
-      # @return [Lifecycle::Platform]
-      # @raise [UnknownTargetPlatformError] listing the set
-      sig { params(id: String).returns(Lifecycle::Platform) }
-      def parse_target_platform(id)
-        Lifecycle::Platform.parse(id)
-      rescue Lifecycle::UnknownPlatformError => e
-        raise UnknownTargetPlatformError, "`target_platforms` takes dev's platform ids: #{e.message}"
       end
     end
 

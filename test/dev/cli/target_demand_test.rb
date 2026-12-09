@@ -135,7 +135,7 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
       name: "snappy-linux", integration: :image, group: :project, version: "1", hash: "SHA256=#{"a" * 64}",
       metadata: {
         "from" => "ghcr.io/d3mlabs/build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
-        "registry" => "ghcr.io/d3mlabs", "apt" => [], "target_platforms" => ["linux64"],
+        "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
   end
