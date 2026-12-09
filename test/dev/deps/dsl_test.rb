@@ -414,7 +414,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "a manifest using no retired keyword has nothing deprecated to tell" do
     When
     config = Dev::Deps.define do
-      group :integration, host: :linux do
+      group :integration do
         ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]
         steam "SatisfactoryServer", app: 1690800
       end
@@ -1425,6 +1425,130 @@ class Dev::Deps::DSLTest < Minitest::Test
     raises NoMethodError
   end
 
+  test "a `host :<os>` block: its rows and groups exist in that host's environment; rows outside every block are universal (dev#875)" do
+    When "a manifest with a Mac host block beside universal rows"
+    config = Dev::Deps.define do
+      brew "zstd"
+      host :darwin do
+        xcode "26.1.1"
+        group :editor do
+          gh "UnrealEngineMac", github: "o/ue", tag: "5.8-mac-1", assets: "UE-Editor-Mac.tar.zst.*"
+          env :ci do
+            brew "jq"
+          end
+        end
+      end
+      group :build do
+        brew "cmake"
+      end
+    end
+
+    Then "each row carries the block it is written in, in declaration order; the retired host stamp stays nil"
+    darwin = Dev::Deps::Environment::Host.new(os: :darwin)
+    config.declarations.map { |d| [d.name, d.scope.group, d.scope.environment, d.scope.env] } == [
+      ["zstd", :project, nil, nil],
+      ["xcode", :project, darwin, nil],
+      ["UnrealEngineMac", :editor, darwin, nil],
+      ["jq", :editor, darwin, "ci"],
+      ["cmake", :build, nil, nil],
+    ]
+    config.declarations.all? { |d| d.scope.host.nil? }
+    config.exports.map(&:name) == ["zstd", "xcode"]
+    config.deprecations == []
+  end
+
+  test "a `host` block names an OS dev runs on as a host" do
+    When
+    Dev::Deps.define { host :windows do brew "jq" end }
+
+    Then
+    error = raises(Dev::Deps::Environment::UnknownHostError)
+    error.message.include?("`host :windows`")
+  end
+
+  test "rows and groups inside an `image` block exist in the image's environment; `apt` still makes the image" do
+    When
+    config = Dev::Deps.define do
+      image "app-linux", from: "ghcr.io/o/base:1" do
+        apt "lib32gcc-s1"
+        group :build do
+          gh "MsvcWine", github: "o/toolchains", tag: "t2", assets: "msvc-wine-linux-x86_64.tar.zst.*"
+        end
+        ruby "4.0.6"
+      end
+    end
+
+    Then
+    image = config.declarations.find { |d| d.integration == :image }
+    image.materialization["apt"] == ["lib32gcc-s1"]
+    image.scope.environment.nil?
+    rows = config.declarations.reject { |d| d.integration == :image }
+    rows.map { |d| [d.name, d.scope.group, d.scope.environment] } == [
+      ["MsvcWine", :build, Dev::Deps::Environment::Image.new(name: "app-linux")],
+      ["ruby", :project, Dev::Deps::Environment::Image.new(name: "app-linux")],
+    ]
+    config.taps.map(&:name) == [Dev::Deps::GroupDSL::RUBY_TAP]
+  end
+
+  test "environment blocks are top level: `#{inner}` inside `#{outer}` is refused" do
+    When
+    Dev::Deps.define do
+      send(outer, *outer_args, **outer_kwargs) do
+        send(inner, *inner_args, **inner_kwargs) { brew "jq" }
+      end
+    end
+
+    Then
+    error = raises(Dev::Deps::EnvironmentRows::NestedEnvironmentError)
+    error.message.include?("top level")
+
+    Where
+    outer  | outer_args    | outer_kwargs                      | inner  | inner_args | inner_kwargs
+    :host  | [:darwin]     | {}                                | :host  | [:linux]   | {}
+    :host  | [:darwin]     | {}                                | :image | ["x"]      | { from: "ghcr.io/o/b:1" }
+    :image | ["x"]         | { from: "ghcr.io/o/b:1" }         | :host  | [:linux]   | {}
+    :image | ["x"]         | { from: "ghcr.io/o/b:1" }         | :image | ["y"]      | { from: "ghcr.io/o/b:1" }
+  end
+
+  test "the `host:` keyword is read for one release more with a note naming the block form: #{where}" do
+    When
+    config = case where
+    when :group then Dev::Deps.define { group(:build, host: :linux) { brew "cmake" } }
+    when :row then Dev::Deps.define { gh "SML", github: "o/sml", tag: "v1", host: :linux }
+    when :brew_row then Dev::Deps.define { brew "xcodes", host: :linux }
+    end
+
+    Then "the row still carries the stamp, and the manifest has the note"
+    config.declarations[0].scope.host == :linux
+    config.deprecations == [note]
+
+    Where
+    where | note
+    :group | "deprecated: group :build's host: :linux is retired — a row is installed where it is written: wrap the group in `host :linux do … end`, or in the `image \"<name>\" do … end` block of the environment that needs it"
+    :row | "deprecated: host: :linux on gh \"SML\" is retired — write the row inside `host :linux do … end`, or inside the `image \"<name>\" do … end` block of the environment that needs it"
+    :brew_row | "deprecated: host: :linux on brew \"xcodes\" is retired — write the row inside `host :linux do … end`, or inside the `image \"<name>\" do … end` block of the environment that needs it"
+  end
+
+  test "the `host:` keyword inside an environment block is refused: the block places the row" do
+    When
+    Dev::Deps.define do
+      host :darwin do
+        send(verb, *args, **kwargs)
+      end
+    end
+
+    Then
+    error = raises(Dev::Deps::GroupDSL::HostKeywordInBlockError)
+    error.message.include?("host :darwin")
+    error.message.include?("host: :linux")
+
+    Where
+    verb   | args      | kwargs
+    :gh    | ["SML"]   | { github: "o/sml", tag: "v1", host: :linux }
+    :brew  | ["jq"]    | { host: :linux }
+    :group | [:build]  | { host: :linux }
+  end
+
   test "#{error} is a Deps::ManifestError: what dependencies.rb says wrong reaches the CLI boundary as a `dev:` line, never a backtrace (dev#886)" do
     Expect "ManifestError is a RuntimeError, the class Runner#exit_for prints and exits 1 on"
     error.ancestors.include?(Dev::Deps::ManifestError)
@@ -1435,7 +1559,8 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::ManifestNotFoundError
     Dev::Deps::UndefinedManifestError
     Dev::Deps::DSL::ReservedImageNameError
-    Dev::Deps::ImageDSL::StoreVerbInImageError
+    Dev::Deps::EnvironmentRows::NestedEnvironmentError
+    Dev::Deps::Environment::UnknownHostError
     Dev::Deps::ImageDSL::InvalidPackageNameError
     Dev::Deps::ImageDSL::UnknownTargetPlatformError
     Dev::Deps::BrewAsk::TwoRequirementsError
@@ -1449,6 +1574,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::GroupDSL::SpellingWithoutAssetsError
     Dev::Deps::GroupDSL::InstallDirRemovedError
     Dev::Deps::GroupDSL::AptOutsideImageError
+    Dev::Deps::GroupDSL::HostKeywordInBlockError
     Dev::Deps::GroupDSL::TargetNotOfDependencyError
     Dev::Deps::GroupDSL::SeveralDepotTargetsError
     Dev::Deps::GroupDSL::UnknownPlatformSpellingError

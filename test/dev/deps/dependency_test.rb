@@ -217,6 +217,32 @@ class Dev::Deps::DependencyTest < Minitest::Test
     bare.scope == Dev::Deps::Scope.new(group: :build)
   end
 
+  test "environments reads the lock's `environments` block: the set holding the pin, nil for a universal pin (dev#875)" do
+    Given "a pin two blocks hold and a universal one"
+    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, group: :build, version: "1.5.7", hash: nil,
+      metadata: { "environments" => { "host" => ["darwin"], "image" => ["app-linux"] } })
+    universal = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
+
+    Expect
+    held.environments == Set[Dev::Deps::Environment::Host.new(os: :darwin), Dev::Deps::Environment::Image.new(name: "app-linux")]
+    universal.environments.nil?
+  end
+
+  test "held_in? is whether an install in an environment places the pin: a universal pin everywhere, a held one only where held" do
+    Given
+    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, group: :build, version: "1.5.7", hash: nil,
+      metadata: { "environments" => { "image" => ["app-linux"] } })
+    universal = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
+    linux_image = Dev::Deps::Environment::Image.new(name: "app-linux")
+    mac = Dev::Deps::Environment::Host.new(os: :darwin)
+
+    Expect
+    held.held_in?(linux_image)
+    !held.held_in?(mac)
+    universal.held_in?(linux_image)
+    universal.held_in?(mac)
+  end
+
   test "id is the pin's identity in the lock: its integration and name" do
     Given
     dep = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})

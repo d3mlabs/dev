@@ -61,10 +61,43 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
 
     Then
     _ * trust.ensure! >> true
-    1 * installer.install(env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, selection:)
+    1 * installer.install(
+      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host,
+      environment: Dev::Deps::Environment::Host.new(os: Dev::Deps.detect_host.to_sym), selection:,
+    )
 
     Cleanup
     FileUtils.rm_rf(root)
+  end
+
+  test "install names the environment it runs in: the image this machine was provisioned from, else this OS's host (dev#875)" do
+    Given "a project lock and a #{what}"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
+    lock(root, gem_dep)
+    marker = root / "environment"
+    File.write(marker, "name=app-linux\ndigest=#{"a" * 64}\n") if provisioned
+    installer = typed_mock(Dev::Deps::Installer)
+    trust = typed_mock(Dev::ShadowenvTrust)
+    lock_installer = Dev::Cli::LockInstaller.new(
+      installer_factory: ->(_lockfile, _integrations, _ui) { installer },
+      shadowenv_trust: trust,
+      host_environment: Dev::HostEnvironment.new(path: marker.to_s),
+    )
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: RecordingUi.new)
+
+    Then
+    _ * trust.ensure! >> true
+    1 * installer.install(env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, environment:, selection: Dev::Deps::Selection::ALL)
+
+    Cleanup
+    FileUtils.rm_rf(root)
+
+    Where
+    what                                 | provisioned | environment
+    "machine provisioned from app-linux" | true        | Dev::Deps::Environment::Image.new(name: "app-linux")
+    "bare host"                          | false       | Dev::Deps::Environment::Host.new(os: Dev::Deps.detect_host.to_sym)
   end
 
   test "install builds the installer over the project's lockfile, the host integration set and the Ui handed in (dev#573)" do
@@ -162,8 +195,13 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
 
   private
 
+  # A bare host: no /etc/dev/environment marker, whatever this machine has.
   def build_lock_installer(installer:, trust:)
-    Dev::Cli::LockInstaller.new(installer_factory: ->(_lockfile, _integrations, _ui) { installer }, shadowenv_trust: trust)
+    Dev::Cli::LockInstaller.new(
+      installer_factory: ->(_lockfile, _integrations, _ui) { installer },
+      shadowenv_trust: trust,
+      host_environment: Dev::HostEnvironment.new(path: "/nonexistent/dev/environment"),
+    )
   end
 
   # Writes a real deps.lock under the project root — the lockfile is a

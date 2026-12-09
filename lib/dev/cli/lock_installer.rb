@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "dev/deps"
 require "dev/deps/dependency_target_selection"
+require "dev/deps/environment"
 require "dev/deps/installer"
 require "dev/deps/integration"
 require "dev/deps/local_store"
@@ -11,6 +12,7 @@ require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/selection"
+require "dev/host_environment"
 require "dev/lifecycle/platform"
 require "dev/shadowenv_trust"
 require "dev/ui"
@@ -47,19 +49,31 @@ module Dev
       # @param installer_factory [InstallerFactory]
       # @param shadowenv_trust [Dev::ShadowenvTrust] trusts the project's
       #   shadowenv for the running user before the integrations spawn under it
-      sig { params(installer_factory: InstallerFactory, shadowenv_trust: Dev::ShadowenvTrust).void }
+      # @param host_environment [Dev::HostEnvironment] what this machine was
+      #   provisioned from — the image whose environment this install is,
+      #   when there is one
+      sig do
+        params(
+          installer_factory: InstallerFactory,
+          shadowenv_trust: Dev::ShadowenvTrust,
+          host_environment: Dev::HostEnvironment,
+        ).void
+      end
       def initialize(
         installer_factory: ->(lockfile, integrations, ui) { Dev::Deps::Installer.new(lockfile:, integrations:, ui:) },
-        shadowenv_trust: Dev::ShadowenvTrust.new
+        shadowenv_trust: Dev::ShadowenvTrust.new,
+        host_environment: Dev::HostEnvironment.new
       )
         @installer_factory = installer_factory
         @shadowenv_trust = shadowenv_trust
+        @host_environment = host_environment
       end
 
       # Install what the project's lock pins for this machine, inside the
       # selection: filtered to the detected env and host OS so e.g. a Mac
-      # never downloads the Linux engine, then to what the ask names; and
-      # within a pin locking several targets, to the ones this machine
+      # never downloads the Linux engine, to the pins the environment this
+      # install runs in holds (#environment), then to what the ask names;
+      # and within a pin locking several targets, to the ones this machine
       # executes and the ask's targets build for.
       #
       # @param project [ProjectContext] the project whose lock installs
@@ -83,10 +97,24 @@ module Dev
           project, ui:, pin_taps: selection.pinned_taps, target_selection: target_selection(host:, selection:),
         )
         installer = @installer_factory.call(lockfile, integrations, ui)
-        installer.install(env: Dev::Deps.detect_env, host:, selection:)
+        installer.install(env: Dev::Deps.detect_env, host:, environment: environment(host), selection:)
       end
 
       private
+
+      # The environment this install runs in: the image this machine was
+      # provisioned from (its `/etc/dev/environment` marker — a container
+      # of the image, or a host baked from it), else the host of this OS.
+      #
+      # @param host [String] the detected host OS ("darwin" / "linux")
+      # @return [Dev::Deps::Environment]
+      sig { params(host: String).returns(Dev::Deps::Environment) }
+      def environment(host)
+        image = @host_environment.name
+        return Dev::Deps::Environment::Image.new(name: image) if image
+
+        Dev::Deps::Environment::Host.new(os: host.to_sym)
+      end
 
       # Which of a pin's locked targets this install fetches: the ones for
       # the platform this side executes — the host's own OS, which inside

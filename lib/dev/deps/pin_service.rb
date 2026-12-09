@@ -48,12 +48,30 @@ module Dev
       def satisfies?(pin, declaration)
         [
           @repositories.fetch(pin.integration).address_of(pin) == declaration.address,
-          pin.scope == declaration.scope,
+          pin.scope == declaration.scope.universal,
+          held_for?(pin, declaration),
           still_asked?(pin, declaration),
         ].all?
       end
 
       private
+
+      # Whether the pin is held where the row is written: a universal pin
+      # answers every row (another row may have made it universal), a held
+      # pin answers a row in one of its environments and never a universal
+      # row. The pin's environments are the union over its rows
+      # (Resolver#stamp_environments), so the row's one is looked up in it.
+      #
+      # @param pin [Dependency] the lock's pin
+      # @param ask [ScopedDeclaration] the declaration
+      # @return [Boolean]
+      sig { params(pin: Dependency, ask: ScopedDeclaration).returns(T::Boolean) }
+      def held_for?(pin, ask)
+        environment = ask.scope.environment
+        return pin.environments.nil? if environment.nil?
+
+        pin.held_in?(environment)
+      end
 
       # Whether the locked version is what the declaration asks for: the
       # revision it addresses, or a version its requirement admits.
