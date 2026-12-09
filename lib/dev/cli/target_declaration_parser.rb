@@ -20,18 +20,28 @@ module Dev
     # no built-in builder or launcher; its packagers are `archive` (the default,
     # `{ archive: { format: tar, split: 2GiB, files: [bin, lib], vendor:
     # true } }` with options), `as-is` and `none`. The rules a single target
-    # owns (its name's shape and suffix, duplicate axis values, a
-    # per-platform environment's fit with its platforms) are Target's and
-    # surface from its constructor; the rules that span targets and
-    # commands are ProjectManifestLoader's.
+    # owns (its name's shape and suffix, duplicate axis values, an edge key
+    # beside a `platforms:` map) are TargetDeclaration's and surface from
+    # its constructor; the rules that span targets and commands are
+    # ProjectManifestLoader's.
     #
-    # The edges — `deps:` and `exports:` as lists of group names, `depends_on:`
-    # as a list of target names — are read as declared and left unresolved:
-    # a group is the lock's to admit and a target name resolves only over
-    # every declaration, so both are Lifecycle::Closure's, built by the
-    # composition root. `deps:` and `exports:` absent take the declaration's
-    # own defaults (TargetDeclaration.default_deps, DEFAULT_EXPORTS); declared
-    # empty they are empty.
+    # The edges — `environment:` as a name, `deps:` and `exports:` as lists
+    # of group names, `depends_on:` as a list of target names — are read as
+    # declared and left unresolved: a group is the lock's to admit and a
+    # target name resolves only over every declaration, so both are
+    # Lifecycle::Closure's, built by the composition root. They live at the
+    # declaration level when `platforms:` is absent or a list, shared by
+    # every platform, or inside each block when `platforms:` is a map of
+    # platform id to the four keys (Lifecycle::TargetEdges). Absent, the
+    # declaration's defaults apply wherever the keys live
+    # (TargetDeclaration.default_deps, DEFAULT_EXPORTS): the declaration
+    # fills the flat form's, this parser a block's; declared empty they
+    # are empty.
+    #
+    # `environment:` as a mapping of platform id → name is the retired
+    # spelling of the block form, read for one release: it becomes one
+    # block per platform carrying the declaration's other three keys, and
+    # #deprecations names the move. Delete with the cleanup release.
     #
     # Stateless: reusable across manifests, inputs arrive as method arguments.
     class TargetDeclarationParser
@@ -46,9 +56,14 @@ module Dev
       # `platforms:` or `configs:` not a list of ids, or an id outside the set.
       class InvalidAxisError < ArgumentError; end
 
-      # `environment:` that is neither a name nor a mapping of platform id →
-      # name, or a mapping whose key is no platform id or whose value is no
-      # name.
+      # A `platforms:` map whose block is not a mapping of the four edge
+      # keys — a bare value, or a key that is the declaration's.
+      class InvalidPlatformBlockError < ArgumentError; end
+
+      # `environment:` that is neither a name nor, in the retired spelling,
+      # a mapping of platform id → name; a mapping whose key is no platform
+      # id, whose value is no name, or whose platforms are not exactly the
+      # declaration's.
       class InvalidEnvironmentError < ArgumentError; end
 
       # `builder:` that is not a script's non-empty command line — a
@@ -90,8 +105,22 @@ module Dev
         [ARCHIVE_FORMAT_KEY, ARCHIVE_SPLIT_KEY, ARCHIVE_VENDOR_KEY, ARCHIVE_FILES_KEY].freeze,
         T::Array[String],
       )
+      # What a `platforms:` block holds: the four edge keys and nothing else.
+      BLOCK_KEYS = T.let([ENVIRONMENT_KEY, DEPS_KEY, EXPORTS_KEY, DEPENDS_ON_KEY].freeze, T::Array[String])
 
       TargetHash = T.type_alias { T::Hash[String, T.untyped] }
+      PlatformBlocks = T.type_alias { T::Hash[Lifecycle::Platform, Lifecycle::TargetEdges] }
+
+      # The four edge keys at the declaration level, as read: nil where
+      # the key is absent, for the declaration to fill with its default —
+      # or to refuse beside a `platforms:` map, where a value means the
+      # key was spelled.
+      class FlatEdges < T::Struct
+        const :environment, T.nilable(EnvironmentRef), default: nil
+        const :deps, T.nilable(T::Array[Symbol]), default: nil
+        const :exports, T.nilable(T::Array[Symbol]), default: nil
+        const :depends_on, T.nilable(T::Array[String]), default: nil
+      end
 
       # Parse the whole `targets:` mapping; absent means none declared.
       #
@@ -100,6 +129,7 @@ module Dev
       # @raise [InvalidTargetsError]
       # @raise [InvalidTargetError]
       # @raise [InvalidAxisError]
+      # @raise [InvalidPlatformBlockError]
       # @raise [InvalidBuilderError]
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
@@ -110,7 +140,7 @@ module Dev
       # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateEdgeError]
-      # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
+      # @raise [Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError]
       sig { params(raw: T.untyped).returns(T::Hash[String, Lifecycle::TargetDeclaration]) }
       def parse_all(raw)
         return {} if raw.nil?
@@ -134,6 +164,7 @@ module Dev
       # @param target_hash [TargetHash] the entry
       # @return [Lifecycle::TargetDeclaration]
       # @raise [InvalidAxisError]
+      # @raise [InvalidPlatformBlockError]
       # @raise [InvalidBuilderError]
       # @raise [InvalidRunError]
       # @raise [InvalidPackagerError]
@@ -144,28 +175,235 @@ module Dev
       # @raise [Lifecycle::TargetDeclaration::ReservedTargetSuffixError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateAxisValueError]
       # @raise [Lifecycle::TargetDeclaration::DuplicateEdgeError]
-      # @raise [Lifecycle::TargetDeclaration::EnvironmentPlatformsError]
+      # @raise [Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError]
       sig { params(name: String, target_hash: TargetHash).returns(Lifecycle::TargetDeclaration) }
       def parse(name, target_hash)
         # Coerces NilClass, TrueClass and FalseClass to String, as CommandParser does.
         desc = target_hash["desc"].to_s
         builder = parse_builder(name, target_hash)
+        # In the retired spelling the declaration's four keys became the
+        # blocks, so none is left at the declaration level. Otherwise as
+        # read — absent is nil, and the declaration fills its own
+        # defaults, or refuses a key beside a `platforms:` map.
+        flat = retired_environment_map?(target_hash) ? FlatEdges.new : parse_flat_edges(name, target_hash)
         Lifecycle::TargetDeclaration.new(
           name:,
           desc: desc.empty? ? "(no description)" : desc,
-          platforms: axis_ids(name, PLATFORMS_KEY, target_hash[PLATFORMS_KEY]).map { |id| parse_platform(name, id) },
+          platforms: parse_platforms(name, target_hash, builder),
           configs: axis_ids(name, CONFIGS_KEY, target_hash[CONFIGS_KEY]).map { |id| parse_config(name, id) },
           builder:,
           launcher: parse_launcher(name, target_hash),
           packager: parse_packager(name, target_hash),
-          environment: parse_environment(name, target_hash),
-          deps: parse_groups(name, DEPS_KEY, target_hash) || Lifecycle::TargetDeclaration.default_deps(builder),
-          exports: parse_groups(name, EXPORTS_KEY, target_hash) || Lifecycle::TargetDeclaration::DEFAULT_EXPORTS,
-          depends_on: parse_depends_on(name, target_hash),
+          environment: flat.environment,
+          deps: flat.deps,
+          exports: flat.exports,
+          depends_on: flat.depends_on,
         )
       end
 
+      # One `deprecated:` line per target still spelling `environment:` as
+      # a mapping of platform id → name, naming the block form it became.
+      # Read on the raw entries, so the note stands whether or not the
+      # block parses on this dev.
+      #
+      # @param raw [Object] the `targets` value as YAML delivered it
+      # @return [Array<String>] in declaration order; empty when none does
+      sig { params(raw: T.untyped).returns(T::Array[String]) }
+      def deprecations(raw)
+        return [] unless raw.is_a?(Hash)
+
+        raw.filter_map do |name, entry|
+          next unless entry.is_a?(Hash) && retired_environment_map?(entry)
+
+          blocks = entry[ENVIRONMENT_KEY].map { |platform, value| "#{platform}: { #{ENVIRONMENT_KEY}: #{value}, … }" }
+          "deprecated: target '#{name}' spells `#{ENVIRONMENT_KEY}:` as a map of platform to name, which is retired — " \
+            "a platform's edges live in its `#{PLATFORMS_KEY}:` block: `#{PLATFORMS_KEY}: { #{blocks.join(", ")} }`, " \
+            "each block holding its #{DEPS_KEY}, #{EXPORTS_KEY} and #{DEPENDS_ON_KEY}; the map is read until the cleanup release"
+        end
+      end
+
       private
+
+      # The `platforms:` key in either shape: a list of ids, the edges
+      # being the declaration's (or, in the retired spelling, one block
+      # per id carrying the `environment:` map's entry beside the
+      # declaration's other three keys); or a map of id → block.
+      #
+      # @param name [String] the target, for messages
+      # @param target_hash [TargetHash]
+      # @param builder [Lifecycle::BuilderSpec, nil] what a block's absent `deps:` defaults by
+      # @return [Array<Lifecycle::Platform>, PlatformBlocks]
+      # @raise [InvalidAxisError]
+      # @raise [InvalidPlatformBlockError]
+      # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
+      sig do
+        params(name: String, target_hash: TargetHash, builder: T.nilable(Lifecycle::BuilderSpec))
+          .returns(T.any(T::Array[Lifecycle::Platform], PlatformBlocks))
+      end
+      def parse_platforms(name, target_hash, builder)
+        raw = target_hash[PLATFORMS_KEY]
+        return parse_platform_blocks(name, raw, builder) if raw.is_a?(Hash)
+
+        platforms = axis_ids(name, PLATFORMS_KEY, raw).map { |id| parse_platform(name, id) }
+        return platforms unless retired_environment_map?(target_hash)
+
+        environment_map_blocks(name, platforms, target_hash, builder)
+      end
+
+      # The map form: each platform id to the block of its edges, a
+      # block's absent keys filled with the declaration's defaults.
+      #
+      # @param name [String] the target, for messages
+      # @param raw [Hash] the `platforms:` mapping
+      # @param builder [Lifecycle::BuilderSpec, nil] what a block's absent `deps:` defaults by
+      # @return [PlatformBlocks] in declaration order
+      # @raise [InvalidAxisError] a key that is no platform id
+      # @raise [InvalidPlatformBlockError]
+      # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
+      sig { params(name: String, raw: T::Hash[T.untyped, T.untyped], builder: T.nilable(Lifecycle::BuilderSpec)).returns(PlatformBlocks) }
+      def parse_platform_blocks(name, raw, builder)
+        raw.to_h do |id, block|
+          platform = parse_platform(name, id.to_s)
+          where = "`#{PLATFORMS_KEY}: #{id}:` "
+          unless block.is_a?(Hash)
+            raise InvalidPlatformBlockError,
+              "target '#{name}': #{where}is a mapping of the platform's edges " \
+                "(`{ #{ENVIRONMENT_KEY}: <name>, #{DEPS_KEY}: [build, project] }`; `{}` for the defaults), got #{block.inspect}"
+          end
+
+          unknown = block.keys.map(&:to_s) - BLOCK_KEYS
+          unless unknown.empty?
+            raise InvalidPlatformBlockError,
+              "target '#{name}': #{where}takes #{BLOCK_KEYS.join(", ")}, not #{unknown.join(", ")} — " \
+                "desc, #{BUILDER_KEY}, #{RUN_KEY}, #{PACKAGER_KEY} and #{CONFIGS_KEY} are the declaration's, never one platform's"
+          end
+
+          [platform, parse_block_edges(name, block, builder, where:)]
+        end
+      end
+
+      # The retired spelling: `platforms:` as a list beside `environment:`
+      # as a map — one block per platform, the map's entry for it beside
+      # the declaration's `deps:`, `exports:` and `depends_on:`. The map
+      # must name exactly the declared platforms: a target on an unnamed
+      # platform would have no environment, and a named platform the
+      # declaration lacks is a typo or a stale line — dev never guesses
+      # which.
+      #
+      # @param name [String] the target, for messages
+      # @param platforms [Array<Lifecycle::Platform>] the declared list
+      # @param target_hash [TargetHash]
+      # @param builder [Lifecycle::BuilderSpec, nil] what an absent `deps:` defaults by
+      # @return [PlatformBlocks] in the list's order
+      # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
+      sig do
+        params(name: String, platforms: T::Array[Lifecycle::Platform], target_hash: TargetHash, builder: T.nilable(Lifecycle::BuilderSpec))
+          .returns(PlatformBlocks)
+      end
+      def environment_map_blocks(name, platforms, target_hash, builder)
+        references = T.cast(target_hash[ENVIRONMENT_KEY], T::Hash[T.untyped, T.untyped]).to_h do |platform_id, value|
+          [parse_environment_platform(name, platform_id.to_s), parse_environment_reference(name, value)]
+        end
+        assert_environment_map_fits!(name, platforms, references)
+        shared = parse_block_edges(name, target_hash.slice(DEPS_KEY, EXPORTS_KEY, DEPENDS_ON_KEY), builder, where: "")
+        platforms.to_h do |platform|
+          [platform, Lifecycle::TargetEdges.new(
+            environment: references.fetch(platform),
+            deps: shared.deps,
+            exports: shared.exports,
+            depends_on: shared.depends_on,
+          )]
+        end
+      end
+
+      # @param name [String] the target, for messages
+      # @param platforms [Array<Lifecycle::Platform>] the declared list
+      # @param references [Hash{Lifecycle::Platform => EnvironmentRef}] the map as parsed
+      # @return [void]
+      # @raise [InvalidEnvironmentError]
+      sig { params(name: String, platforms: T::Array[Lifecycle::Platform], references: T::Hash[Lifecycle::Platform, EnvironmentRef]).void }
+      def assert_environment_map_fits!(name, platforms, references)
+        if platforms.empty?
+          raise InvalidEnvironmentError,
+            "target '#{name}' declares no platforms, so `#{ENVIRONMENT_KEY}:` takes one value, not one per platform " \
+              "(got #{references.map { |platform, reference| "#{platform}: #{reference}" }.join(", ")})"
+        end
+
+        undeclared = references.keys - platforms
+        missing = platforms - references.keys
+        return if undeclared.empty? && missing.empty?
+
+        faults = []
+        faults << "names #{ids(undeclared)}, which the target does not declare" unless undeclared.empty?
+        faults << "leaves out #{ids(missing)}" unless missing.empty?
+        raise InvalidEnvironmentError,
+          "target '#{name}': the per-platform `#{ENVIRONMENT_KEY}:` #{faults.join(" and ")} — name exactly its platforms " \
+            "(#{ids(platforms)})"
+      end
+
+      # @param platforms [Array<Lifecycle::Platform>]
+      # @return [String] the ids, comma-separated
+      sig { params(platforms: T::Array[Lifecycle::Platform]).returns(String) }
+      def ids(platforms)
+        platforms.map(&:serialize).join(", ")
+      end
+
+      # Whether the entry spells its edges in the retired form: `platforms:`
+      # as a list (or absent) beside `environment:` as a map. A map beside
+      # a `platforms:` map is not it — that is an edge key beside the map,
+      # refused as one.
+      #
+      # @param target_hash [TargetHash]
+      # @return [Boolean]
+      sig { params(target_hash: TargetHash).returns(T::Boolean) }
+      def retired_environment_map?(target_hash)
+        target_hash[ENVIRONMENT_KEY].is_a?(Hash) && !target_hash[PLATFORMS_KEY].is_a?(Hash)
+      end
+
+      # The four edge keys at the declaration level, as read.
+      #
+      # @param name [String] the target, for messages
+      # @param target_hash [TargetHash]
+      # @return [FlatEdges]
+      # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
+      sig { params(name: String, target_hash: TargetHash).returns(FlatEdges) }
+      def parse_flat_edges(name, target_hash)
+        FlatEdges.new(
+          environment: parse_environment(name, target_hash, where: ""),
+          deps: parse_groups(name, DEPS_KEY, target_hash, where: ""),
+          exports: parse_groups(name, EXPORTS_KEY, target_hash, where: ""),
+          depends_on: parse_depends_on(name, target_hash, where: ""),
+        )
+      end
+
+      # One block's edges, settled: a key the block leaves out takes the
+      # declaration's default, as the flat form's would.
+      #
+      # @param name [String] the target, for messages
+      # @param block [TargetHash] the block's mapping
+      # @param builder [Lifecycle::BuilderSpec, nil] what an absent `deps:` defaults by
+      # @param where [String] the block, for messages
+      # @return [Lifecycle::TargetEdges]
+      # @raise [InvalidEnvironmentError]
+      # @raise [InvalidGroupsError]
+      # @raise [InvalidDependsOnError]
+      sig { params(name: String, block: TargetHash, builder: T.nilable(Lifecycle::BuilderSpec), where: String).returns(Lifecycle::TargetEdges) }
+      def parse_block_edges(name, block, builder, where:)
+        Lifecycle::TargetEdges.new(
+          environment: parse_environment(name, block, where:),
+          deps: parse_groups(name, DEPS_KEY, block, where:) || Lifecycle::TargetDeclaration.default_deps(builder),
+          exports: parse_groups(name, EXPORTS_KEY, block, where:) || Lifecycle::TargetDeclaration::DEFAULT_EXPORTS,
+          depends_on: parse_depends_on(name, block, where:) || [],
+        )
+      end
 
       # A list of group names under +key+ (`deps:` or `exports:`), as
       # Deps::Scope names groups; absent is nil, for the caller to fill
@@ -173,36 +411,38 @@ module Dev
       #
       # @param name [String] the target, for messages
       # @param key [String] DEPS_KEY or EXPORTS_KEY
-      # @param target_hash [TargetHash]
+      # @param target_hash [TargetHash] the entry, or one platform's block
+      # @param where [String] the block, for messages; empty at the declaration level
       # @return [Array<Symbol>, nil]
       # @raise [InvalidGroupsError]
-      sig { params(name: String, key: String, target_hash: TargetHash).returns(T.nilable(T::Array[Symbol])) }
-      def parse_groups(name, key, target_hash)
+      sig { params(name: String, key: String, target_hash: TargetHash, where: String).returns(T.nilable(T::Array[Symbol])) }
+      def parse_groups(name, key, target_hash, where:)
         return nil unless target_hash.key?(key)
 
         raw = target_hash[key]
         return raw.map(&:to_sym) if raw.is_a?(Array) && raw.all? { |group| group.is_a?(String) && !group.empty? }
 
         raise InvalidGroupsError,
-          "target '#{name}': `#{key}:` is a list of group names from dependencies.rb (`[build, project]`), got #{raw.inspect}"
+          "target '#{name}': #{where}`#{key}:` is a list of group names from dependencies.rb (`[build, project]`), got #{raw.inspect}"
       end
 
-      # The `depends_on:` list of target names, as declared; absent is none.
+      # The `depends_on:` list of target names, as declared; absent is nil.
       # Whether each names one declared target is Lifecycle::Closure's to say.
       #
       # @param name [String] the target, for messages
-      # @param target_hash [TargetHash]
-      # @return [Array<String>]
+      # @param target_hash [TargetHash] the entry, or one platform's block
+      # @param where [String] the block, for messages; empty at the declaration level
+      # @return [Array<String>, nil]
       # @raise [InvalidDependsOnError]
-      sig { params(name: String, target_hash: TargetHash).returns(T::Array[String]) }
-      def parse_depends_on(name, target_hash)
-        return [] unless target_hash.key?(DEPENDS_ON_KEY)
+      sig { params(name: String, target_hash: TargetHash, where: String).returns(T.nilable(T::Array[String])) }
+      def parse_depends_on(name, target_hash, where:)
+        return nil unless target_hash.key?(DEPENDS_ON_KEY)
 
         raw = target_hash[DEPENDS_ON_KEY]
         return raw if raw.is_a?(Array) && raw.all? { |target| target.is_a?(String) && !target.empty? }
 
         raise InvalidDependsOnError,
-          "target '#{name}': `#{DEPENDS_ON_KEY}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
+          "target '#{name}': #{where}`#{DEPENDS_ON_KEY}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
       end
 
       # The builder declaration: `builder: <command>`, or none. A mapping is
@@ -309,29 +549,21 @@ module Dev
         end
       end
 
-      # The `environment:` value as declared — one reference, or one per
-      # platform id — unresolved: the lock is the composition root's to
-      # consult. Whether a per-platform mapping fits the target's platforms
-      # is Target's to say; here each key is only required to be an id.
+      # The `environment:` value as declared — one reference, unresolved:
+      # the lock is the composition root's to consult. The retired map
+      # form never reaches here (parse_platforms reads it into blocks), so
+      # a mapping is refused as any other non-name is.
       #
       # @param name [String] the target, for messages
-      # @param target_hash [TargetHash]
-      # @return [Lifecycle::TargetEnvironment, nil] nil when absent
+      # @param target_hash [TargetHash] the entry, or one platform's block
+      # @param where [String] the block, for messages; empty at the declaration level
+      # @return [EnvironmentRef, nil] nil when absent
       # @raise [InvalidEnvironmentError]
-      sig { params(name: String, target_hash: TargetHash).returns(T.nilable(Lifecycle::TargetEnvironment)) }
-      def parse_environment(name, target_hash)
+      sig { params(name: String, target_hash: TargetHash, where: String).returns(T.nilable(EnvironmentRef)) }
+      def parse_environment(name, target_hash, where:)
         return nil unless target_hash.key?(ENVIRONMENT_KEY)
 
-        raw = target_hash[ENVIRONMENT_KEY]
-        case raw
-        when Hash
-          references = raw.to_h do |platform_id, value|
-            [parse_environment_platform(name, platform_id.to_s), parse_environment_reference(name, value)]
-          end
-          Lifecycle::TargetEnvironment::PerPlatform.new(references:)
-        else
-          Lifecycle::TargetEnvironment::Single.new(reference: parse_environment_reference(name, raw))
-        end
+        parse_environment_reference(name, target_hash[ENVIRONMENT_KEY], where:)
       end
 
       # @param name [String] the target, for messages
@@ -429,21 +661,22 @@ module Dev
       end
 
       # @param name [String] the target, for messages
-      # @param raw [Object] one `environment:` value, or one of a mapping's values
+      # @param raw [Object] one `environment:` value, or one of the retired mapping's values
+      # @param where [String] the block, for messages; empty at the declaration level
       # @return [EnvironmentRef]
       # @raise [InvalidEnvironmentError]
-      sig { params(name: String, raw: T.untyped).returns(EnvironmentRef) }
-      def parse_environment_reference(name, raw)
+      sig { params(name: String, raw: T.untyped, where: String).returns(EnvironmentRef) }
+      def parse_environment_reference(name, raw, where: "")
         unless raw.is_a?(String) && !raw.empty?
           raise InvalidEnvironmentError,
-            "target '#{name}': '#{ENVIRONMENT_KEY}' must name an image block or be '#{EnvironmentRef::HOST}' — " \
-              "one value, or one per platform (`{ linux64: <name>, macos: #{EnvironmentRef::HOST} }`) — got #{raw.inspect}"
+            "target '#{name}': #{where}'#{ENVIRONMENT_KEY}' must name an image block or be '#{EnvironmentRef::HOST}' — " \
+              "one value, at the declaration level or inside each `#{PLATFORMS_KEY}:` block — got #{raw.inspect}"
         end
         EnvironmentRef.parse(raw)
       end
 
       # @param name [String] the target, for messages
-      # @param id [String] a key of the per-platform mapping
+      # @param id [String] a key of the retired per-platform mapping
       # @return [Lifecycle::Platform]
       # @raise [InvalidEnvironmentError] naming the target and listing the set
       sig { params(name: String, id: String).returns(Lifecycle::Platform) }

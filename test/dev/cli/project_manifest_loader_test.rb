@@ -405,8 +405,9 @@ class ProjectManifestLoaderTest < Minitest::Test
       targets:
         cellbound-3d-editor:
           desc: Editor
-          platforms: [linux64, macos]
-          environment: { linux64: cellbound-3d-linux, macos: host }
+          platforms:
+            linux64: { environment: cellbound-3d-linux }
+            macos: { environment: host }
         cellbound-3d:
           desc: Client
           platforms: [win64, linux64]
@@ -432,9 +433,47 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.targets["cellbound-3d-editor"].environment_for(Dev::Lifecycle::Platform::Linux64) == Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
     manifest.targets["cellbound-3d-editor"].environment_for(Dev::Lifecycle::Platform::Macos) == Dev::EnvironmentRef::Host.new
     manifest.targets["opencell"].targets.map(&:name) == ["opencell"]
-    manifest.targets["opencell"].environment.nil?
+    manifest.targets["opencell"].environment_for(nil).nil?
     manifest.commands == {}
     manifest.channels.keys == ["staging"]
+    manifest.deprecations == []
+
+    Cleanup
+    tmp.close!
+  end
+
+  test "#load reads a target's environment: map — the retired spelling of the platforms: blocks — as written, with a deprecation line naming the move (dev#877)" do
+    Given "cellbound-3d's editor as its dev.yml spelled it before the block form, beside a target spelled the current way"
+    tmp = write_dev_yml(<<~YAML)
+      name: cellbound-3d
+      targets:
+        cellbound-3d-editor:
+          platforms: [linux64, macos]
+          environment: { linux64: cellbound-3d-linux, macos: host }
+          builder: ./bin/build-editor
+          deps: [editor, project]
+        cellbound-3d:
+          platforms: [win64, linux64]
+          environment: cellbound-3d-linux
+    YAML
+
+    When
+    manifest = build_loader.load(Pathname.new(tmp.path))
+
+    Then "the map is one block per platform, each carrying the declaration's other edges, and one deprecated: line names the block form"
+    manifest.lifecycle_fault.nil?
+    manifest.targets["cellbound-3d-editor"].edges == {
+      Dev::Lifecycle::Platform::Linux64 => Dev::Lifecycle::TargetEdges.new(
+        environment: Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"), deps: [:editor, :project], exports: [:project],
+      ),
+      Dev::Lifecycle::Platform::Macos => Dev::Lifecycle::TargetEdges.new(
+        environment: Dev::EnvironmentRef::Host.new, deps: [:editor, :project], exports: [:project],
+      ),
+    }
+    manifest.deprecations.size == 1
+    manifest.deprecations.first.start_with?("deprecated: target 'cellbound-3d-editor' spells `environment:` as a map")
+    manifest.deprecations.first.include?("platforms: { linux64: { environment: cellbound-3d-linux, … }, macos: { environment: host, … } }")
+    manifest.deprecations.first.include?("read until the cleanup release")
 
     Cleanup
     tmp.close!
@@ -731,8 +770,8 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.commands.keys == ["style"]
     manifest.checks.keys == ["test"]
     manifest.checks["test"] == Dev::Lifecycle::TargetPattern.parse("snappy-tests", manifest.targets.values)
-    manifest.targets["snappy-tests"].depends_on == ["snappy-editor-linux64"]
-    manifest.targets["snappy-tests"].deps == [:test]
+    manifest.targets["snappy-tests"].edges_for(nil).depends_on == ["snappy-editor-linux64"]
+    manifest.targets["snappy-tests"].edges_for(nil).deps == [:test]
     manifest.lifecycle_fault.nil?
 
     Cleanup
@@ -898,7 +937,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     fault                       | environment_yaml                        | error_class
     "not a name"                | "[cellbound-3d-linux]"                  | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError
     "a key outside the id set"  | "{ Win64: cellbound-3d-linux }"         | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError
-    "a platform left out"       | "{ win64: cellbound-3d-linux }"         | Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError
+    "a platform left out"       | "{ win64: cellbound-3d-linux }"         | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError
   end
 
   test "#load leaves targets empty when the key is absent, and project build:, run: and package: commands are then plain commands" do

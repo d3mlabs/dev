@@ -347,7 +347,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     "cellbound-3d-win64" | {}                                                                                 | Dev::Lifecycle::TargetDeclaration::ReservedTargetSuffixError
     "Cellbound"          | {}                                                                                 | Dev::Lifecycle::TargetDeclaration::InvalidTargetNameError
     "opencell"           | { "configs" => ["release", "release"] }                                            | Dev::Lifecycle::TargetDeclaration::DuplicateAxisValueError
-    "opencell"           | { "platforms" => ["win64"], "environment" => { "linux64" => "cellbound-3d-linux" } } | Dev::Lifecycle::TargetDeclaration::EnvironmentPlatformsError
+    "opencell"           | { "platforms" => { "win64" => {} }, "deps" => ["build"] }                          | Dev::Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError
   end
 
   test "deps:, exports: and depends_on: are read as declared — group names as symbols, target names as spelled (dev#795)" do
@@ -369,14 +369,113 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     When
     targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
-    Then "an absent deps: leaves the declaration its shape's default; a declared one, empty included, is the list"
-    targets["snappy-editor"].deps == [:build, :project]
-    targets["snappy-editor"].exports == [:project, :runtime]
-    targets["snappy-editor"].depends_on == []
-    targets["snappy-tests"].deps == [:test]
-    targets["snappy-tests"].exports == [:project]
-    targets["snappy-tests"].depends_on == ["snappy-editor-linux64"]
-    targets["snappy-format"].deps == []
+    Then "an absent deps: leaves the declaration its shape's default; a declared one, empty included, is the list; the flat form is every platform's"
+    targets["snappy-editor"].edges_for(Dev::Lifecycle::Platform::Linux64) ==
+      Dev::Lifecycle::TargetEdges.new(deps: [:build, :project], exports: [:project, :runtime])
+    targets["snappy-editor"].edges_for(Dev::Lifecycle::Platform::Macos) == targets["snappy-editor"].edges_for(Dev::Lifecycle::Platform::Linux64)
+    targets["snappy-tests"].edges_for(nil) ==
+      Dev::Lifecycle::TargetEdges.new(deps: [:test], exports: [:project], depends_on: ["snappy-editor-linux64"])
+    targets["snappy-format"].edges_for(nil).deps == []
+  end
+
+  test "platforms: as a map holds each platform's edges in its block — the four keys, each defaulting as the flat form's would (dev#877)" do
+    Given "the plan's app-tests, and an editor whose exports differ per platform beside a block left to the defaults"
+    raw = YAML.safe_load(<<~YAML)
+      app-tests:
+        builder: ./bin/build-tests.sh
+        run: ./bin/test.sh
+        platforms:
+          win64:
+            environment: app-win
+            deps: [build, project, test, sdk_win]
+            depends_on: [app-win64]
+          linux64:
+            environment: app-linux
+            deps: [build, project, test, sdk_linux]
+            depends_on: [app-linux64]
+      cellbound-3d-editor:
+        builder: ./bin/build-editor
+        platforms:
+          macos: { environment: host, deps: [editor, project], exports: [project, editor] }
+          linux64: {}
+      mod-base-lint:
+        run: ./bin/lint.sh
+        platforms:
+          linux64: { deps: [shell] }
+    YAML
+
+    When
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
+
+    Then "the platforms are the map's keys, in order, and each block is its platform's edges"
+    targets["app-tests"].platforms == [Dev::Lifecycle::Platform::Win64, Dev::Lifecycle::Platform::Linux64]
+    targets["app-tests"].edges_for(Dev::Lifecycle::Platform::Win64) == Dev::Lifecycle::TargetEdges.new(
+      environment: Dev::EnvironmentRef::Image.new(name: "app-win"),
+      deps: [:build, :project, :test, :sdk_win],
+      exports: [:project],
+      depends_on: ["app-win64"],
+    )
+    targets["app-tests"].edges_for(Dev::Lifecycle::Platform::Linux64) == Dev::Lifecycle::TargetEdges.new(
+      environment: Dev::EnvironmentRef::Image.new(name: "app-linux"),
+      deps: [:build, :project, :test, :sdk_linux],
+      exports: [:project],
+      depends_on: ["app-linux64"],
+    )
+    targets["app-tests"].builder == Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build-tests.sh")
+    targets["app-tests"].runnable?
+    targets["cellbound-3d-editor"].edges_for(Dev::Lifecycle::Platform::Macos) == Dev::Lifecycle::TargetEdges.new(
+      environment: Dev::EnvironmentRef::Host.new, deps: [:editor, :project], exports: [:project, :editor],
+    )
+    targets["cellbound-3d-editor"].edges_for(Dev::Lifecycle::Platform::Linux64) ==
+      Dev::Lifecycle::TargetEdges.new(deps: [:build, :project], exports: [:project])
+    targets["mod-base-lint"].edges_for(Dev::Lifecycle::Platform::Linux64) ==
+      Dev::Lifecycle::TargetEdges.new(deps: [:shell], exports: [:project])
+  end
+
+  test "an edge key beside a platforms: map is refused naming the move: #{key}" do
+    Given
+    raw = YAML.safe_load(<<~YAML)
+      platforms:
+        win64: { environment: app-win }
+        linux64: { environment: app-linux }
+      #{key}: #{value}
+    YAML
+
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("app-tests", raw)
+
+    Then
+    error = raises(Dev::Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError)
+    error.message.include?("target 'app-tests': `#{key}:` beside a `platforms:` map")
+    error.message.include?("lives inside each platform's block; move it there")
+
+    Where
+    key           | value
+    "environment" | "app-linux"
+    "deps"        | "[build, project]"
+    "exports"     | "[project]"
+    "depends_on"  | "[app-win64]"
+  end
+
+  test "a platforms: block must be a mapping of the four edge keys: #{fault}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("app-tests", { "platforms" => YAML.safe_load(platforms) })
+
+    Then
+    error = raises(error_class)
+    error.message.include?("target 'app-tests'")
+    error.message.include?(says)
+
+    Where
+    fault                            | platforms                                | error_class                                                  | says
+    "a bare value"                   | "{ win64: app-win }"                     | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`platforms: win64:` is a mapping of the platform's edges"
+    "a null block"                   | "{ win64: ~ }"                           | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`{}` for the defaults), got nil"
+    "a port in a block"              | "{ win64: { builder: ./bin/build.sh } }" | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`platforms: win64:` takes environment, deps, exports, depends_on, not builder"
+    "configs in a block"             | "{ win64: { configs: [dev] } }"          | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "never one platform's"
+    "a key outside the id set"       | "{ Win64: {} }"                          | Dev::Cli::TargetDeclarationParser::InvalidAxisError          | "platforms: unknown platform \"Win64\""
+    "a malformed deps inside"        | "{ win64: { deps: build } }"             | Dev::Cli::TargetDeclarationParser::InvalidGroupsError        | "`platforms: win64:` `deps:` is a list of group names"
+    "a malformed depends_on inside"  | "{ win64: { depends_on: app } }"         | Dev::Cli::TargetDeclarationParser::InvalidDependsOnError     | "`platforms: win64:` `depends_on:` is a list of target names"
+    "a malformed environment inside" | "{ win64: { environment: [app-win] } }"  | Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError   | "`platforms: win64:` 'environment' must name an image block"
   end
 
   test "deps: and exports: must be a list of group names: #{key}: #{raw.inspect}" do
@@ -443,37 +542,87 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then
-    targets["cellbound-3d"].environment == Dev::Lifecycle::TargetEnvironment::Single.new(
-      reference: Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"),
-    )
-    targets["opencell"].environment == Dev::Lifecycle::TargetEnvironment::Single.new(reference: Dev::EnvironmentRef::Host.new)
+    targets["cellbound-3d"].environment_for(Dev::Lifecycle::Platform::Win64) == Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
+    targets["cellbound-3d"].environment_for(Dev::Lifecycle::Platform::Linux64) == Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
+    targets["opencell"].environment_for(nil) == Dev::EnvironmentRef::Host.new
   end
 
-  test "environment: as a mapping is one reference per platform id, in declaration order" do
-    Given "the editor, as cellbound-3d's dev.yml spells it"
+  test "environment: as a mapping — the retired spelling — is read as one block per platform carrying the declaration's other edges (dev#877)" do
+    Given "the editor, as cellbound-3d's dev.yml spelled it before the block form"
     raw = YAML.safe_load(<<~YAML)
       platforms: [linux64, macos]
       environment: { linux64: cellbound-3d-linux, macos: host }
+      builder: ./bin/build-editor
+      exports: [project, editor]
+      depends_on: [opencell]
     YAML
 
     When
     target = Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d-editor", raw)
 
     Then
-    target.environment == Dev::Lifecycle::TargetEnvironment::PerPlatform.new(
-      references: {
-        Dev::Lifecycle::Platform::Linux64 => Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"),
-        Dev::Lifecycle::Platform::Macos => Dev::EnvironmentRef::Host.new,
-      },
-    )
+    target.platforms == [Dev::Lifecycle::Platform::Linux64, Dev::Lifecycle::Platform::Macos]
+    target.edges == {
+      Dev::Lifecycle::Platform::Linux64 => Dev::Lifecycle::TargetEdges.new(
+        environment: Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"),
+        deps: [:build, :project], exports: [:project, :editor], depends_on: ["opencell"],
+      ),
+      Dev::Lifecycle::Platform::Macos => Dev::Lifecycle::TargetEdges.new(
+        environment: Dev::EnvironmentRef::Host.new,
+        deps: [:build, :project], exports: [:project, :editor], depends_on: ["opencell"],
+      ),
+    }
+  end
+
+  test "deprecations names each target still spelling environment: as a map, with the block form it became; none otherwise" do
+    Given
+    raw = YAML.safe_load(<<~YAML)
+      cellbound-3d-editor:
+        platforms: [linux64, macos]
+        environment: { linux64: cellbound-3d-linux, macos: host }
+      cellbound-3d:
+        platforms: [win64, linux64]
+        environment: cellbound-3d-linux
+      app-tests:
+        platforms:
+          win64: { environment: app-win }
+    YAML
+
+    When
+    lines = Dev::Cli::TargetDeclarationParser.new.deprecations(raw)
+
+    Then
+    lines.size == 1
+    lines.first.start_with?("deprecated: target 'cellbound-3d-editor' spells `environment:` as a map of platform to name, which is retired")
+    lines.first.include?("`platforms: { linux64: { environment: cellbound-3d-linux, … }, macos: { environment: host, … } }`")
+    lines.first.include?("each block holding its deps, exports and depends_on; the map is read until the cleanup release")
+    Dev::Cli::TargetDeclarationParser.new.deprecations(nil) == []
+    Dev::Cli::TargetDeclarationParser.new.deprecations(raw.slice("cellbound-3d", "app-tests")) == []
+  end
+
+  test "the retired environment: map must name exactly the declared platforms: #{fault}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "platforms" => platforms, "environment" => references })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
+    error.message.include?("target 'cellbound-3d'")
+    error.message.include?(says)
+
+    Where
+    fault               | platforms            | references                                                | says
+    "an undeclared one" | ["win64"]            | { "win64" => "cb-linux", "macos" => "host" }              | "names macos, which the target does not declare"
+    "a missing one"     | ["win64", "linux64"] | { "win64" => "cb-linux" }                                 | "leaves out linux64"
+    "both at once"      | ["win64", "linux64"] | { "win64" => "cb-linux", "macos" => "host" }              | "names macos, which the target does not declare and leaves out linux64"
+    "no platforms"      | nil                  | { "win64" => "cb-linux" }                                 | "declares no platforms, so `environment:` takes one value"
   end
 
   test "environment: omitted leaves the target to the project's default" do
     Expect
-    Dev::Cli::TargetDeclarationParser.new.parse("opencell", {}).environment.nil?
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", {}).environment_for(nil).nil?
   end
 
-  test "environment: must be a name or a mapping of platform id to name: #{raw.inspect}" do
+  test "environment: must be a name, or in the retired spelling a mapping of platform id to name: #{raw.inspect}" do
     When
     Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "platforms" => ["win64"], "environment" => raw })
 
@@ -491,5 +640,17 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     { "win64" => nil }         | "got nil"
     { "win64" => "" }          | 'got ""'
     { "Win64" => "cb-linux" }  | "unknown platform \"Win64\" (expected win64, linux64, macos)"
+  end
+
+  test "an environment: map beside a platforms: map is an edge key beside the map, not the retired spelling" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse(
+      "app-tests",
+      { "platforms" => { "win64" => {} }, "environment" => { "win64" => "app-win" } },
+    )
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
+    error.message.include?("target 'app-tests': 'environment' must name an image block or be 'host'")
   end
 end
