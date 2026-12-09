@@ -1300,7 +1300,9 @@ archive, a split set's parts and `build-id.json` back into this
 machine's store directory for the build: from a runner, as the workflow
 artifact the job uploaded; from the container on a Mac, by `docker cp`.
 On a Linux host the container's data root is the host's, so the
-artifact is already there. A release needs none of this: `release
+artifact is already there. The fetched files replace those of the same
+name the directory already held, so fetching a build again brings the
+latest package of it; a staged tree there stays. A release needs none of this: `release
 <version> <target>` puts the archive on the GitHub release from the
 host that packaged it, and the cut reads the forge.
 
