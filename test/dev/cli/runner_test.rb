@@ -1019,7 +1019,7 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
-  test "a depends_on: edge admitting several targets, or closing a cycle, fails at load: #{fault}" do
+  test "a depends_on: edge admitting several targets, closing a cycle, or crossing to a platform its environment cannot run, fails at load: #{fault}" do
     Given
     out = StringIO.new
     runner = build_runner(out: out, targets: targets, commands: { "up" => { "run" => "./bin/setup.rb" } })
@@ -1039,8 +1039,29 @@ class RunnerTest < Minitest::Test
 
     Where
     fault                | targets | refusal
-    "an ambiguous edge"  | { "snappy-editor" => { "platforms" => ["linux64", "macos"], "builder" => "true" }, "snappy-tests" => { "run" => "t", "depends_on" => ["snappy-editor"], "packager" => "none" } } | "dev: target 'snappy-tests': `depends_on:` 'snappy-editor' omits a declared axis"
+    "an ambiguous edge"  | { "snappy-editor" => { "platforms" => ["linux64", "macos"], "builder" => "true" }, "snappy-tests" => { "run" => "t", "depends_on" => ["snappy-editor"], "packager" => "none" } } | "dev: targets.snappy-tests.depends_on: 'snappy-editor' omits a declared axis"
     "a cycle"            | { "a" => { "builder" => "true", "depends_on" => ["b"] }, "b" => { "builder" => "true", "depends_on" => ["a"] } } | "dev: `depends_on:` forms a cycle: a → b → a"
+    "a cross edge the host cannot run (dev#878)" | { "pak-tool" => { "platforms" => ["linux64"], "builder" => "true" }, "app" => { "platforms" => ["win64"], "builder" => "true", "depends_on" => ["pak-tool-linux64"] } } | "dev: `app-win64` depends on `pak-tool-linux64` across platforms, and the win64 host, where `app-win64` builds, does not execute linux64"
+  end
+
+  test "a bare depends_on: name from a target with a platform is the same-platform target, so the flat form builds each platform's own (dev#878)" do
+    Given "lib and app over two platforms, app on lib by its bare name"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    data_root = root / "data"
+    ENV["DEV_DATA_ROOT"] = data_root.to_s
+    out = StringIO.new
+    runner = build_runner(out: out, root: root, targets: {
+      "lib" => { "desc" => "Lib", "platforms" => ["linux64", "macos"], "builder" => "echo lib > \"$DEV_STAGE/built\"" },
+      "app" => { "desc" => "App", "platforms" => ["linux64", "macos"], "builder" => "echo app > \"$DEV_STAGE/built\"", "depends_on" => ["lib"] },
+    })
+
+    When
+    runner.run(["build", "app-macos"])
+
+    Then "the macos lib is built first, and nothing of linux64"
+    artifacts = data_root / "artifacts" / "testproject"
+    out.string == "built lib-macos → #{artifacts / "lib-macos" / "stage"}\nbuilt app-macos → #{artifacts / "app-macos" / "stage"}\n"
   end
 
   # dev#689: the installed dev predates every grammar change dev's own

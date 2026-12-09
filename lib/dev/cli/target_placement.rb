@@ -27,6 +27,10 @@ module Dev
     # placement: producing a platform and running its binaries differ for
     # an image that cross-compiles, so #executes? asks the placement's
     # environment what OS it runs rather than what the project builds in it.
+    # Whether that environment runs another platform's binaries — a cross
+    # edge's dependency, a build-host tool — is the same question asked of
+    # wherever the build lands rather than of this machine
+    # (#environment_executes?), and so is answerable at load.
     #
     # The value the lifecycle verbs dispatch by and `dev help build` prints
     # the environment column from, so neither re-reads the lock.
@@ -126,6 +130,34 @@ module Dev
         placement = placement_for(target)
         case placement
         when Placement::Host then @host_platform == platform
+        when Placement::Image then placement.image.executes?(platform)
+        else
+          # simplecov:disable — the sealed placement has no third shape;
+          # T.absurd keeps the static proof.
+          T.absurd(placement)
+          # simplecov:enable
+        end
+      end
+
+      # Whether the environment +target+ is placed in executes binaries of
+      # +platform+, wherever the build lands: in an image, when the
+      # image's OS is +platform+ (EnvironmentImage#executes?); on the
+      # host, when the host a build of +target+ lands on is — a host
+      # produces only its own platform (#buildable_here?), so a
+      # platform-bound build lands on a host of its platform, and a
+      # platform-less one on any host, this machine included. The same
+      # answer on every machine for a platform-bound target, which is
+      # what lets a cross edge be checked at load (CrossEdgeCheck).
+      #
+      # @param target [Lifecycle::Target] a target of #declaration
+      # @param platform [Lifecycle::Platform] the platform of what the build would run
+      # @return [Boolean]
+      # @raise [ForeignTargetError]
+      sig { params(target: Lifecycle::Target, platform: Lifecycle::Platform).returns(T::Boolean) }
+      def environment_executes?(target, platform)
+        placement = placement_for(target)
+        case placement
+        when Placement::Host then (target.platform || @host_platform) == platform
         when Placement::Image then placement.image.executes?(platform)
         else
           # simplecov:disable — the sealed placement has no third shape;

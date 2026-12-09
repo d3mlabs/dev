@@ -16,12 +16,13 @@ module Dev
     # What a target asks of the lock before a verb acts on it, read off the
     # project's bindings: the groups its dependency closure names
     # (Lifecycle::Closure — its own `deps:`, and along every edge the
-    # dependency's `deps:` and `exports:`), the environment image its
-    # bound placement puts the build in, demanded by identity since the
-    # image's group is the lock's business, not the target's, and the
-    # platforms the target and the targets it builds on are for — what a
-    # pin's dependency targets in those groups are fetched for (a
-    # `snappy-server-linux64` build wants `SML-server-linux64`). One
+    # dependency's `deps:` and `exports:`), each at the platform of the
+    # target consuming it — what a pin's dependency targets in the group
+    # are fetched for: a `snappy-server-linux64` build wants
+    # `SML-server-linux64`, and a win64 build running the linux64 pak tool
+    # wants the tool's runtime pins for linux64 — and the environment image
+    # its bound placement puts the build in, demanded by identity since the
+    # image's group is the lock's business, not the target's. One
     # instance per run, built by the composition root over the manifest's
     # declarations and bindings; what `dev up --target X`, `dev deps
     # install --target X` and the working verbs (`build`, `run`, `package`)
@@ -56,20 +57,18 @@ module Dev
         @placements = placements
       end
 
-      # What one target demands: its closure's groups, when its build is
-      # placed in an environment image that image's pin, and the platforms
-      # of its own build and of every build it depends on — the groups
-      # reached along an edge are consumed by the edge's target, so its
-      # platform is what their dependency targets are fetched for.
+      # What one target demands: its closure's groups, each at the
+      # platforms of the targets consuming it — its own for its `deps:`,
+      # the edge's target's for the groups reached along an edge
+      # (Lifecycle::Closure#platforms_by_group) — and, when its build is
+      # placed in an environment image, that image's pin.
       #
       # @param target [Lifecycle::Target]
       # @return [Deps::Demand]
       # @raise [UnresolvedGraphError]
       sig { params(target: Lifecycle::Target).returns(Deps::Demand) }
       def demand_of(target)
-        closure = closure!
-        platforms = [target, *closure.dependencies(target)].filter_map(&:platform)
-        Deps::Demand.new(groups: closure.groups(target), pins: image_pins(target), platforms:)
+        Deps::Demand.new(groups: closure!.platforms_by_group(target), pins: image_pins(target))
       end
 
       # The union of what the targets the patterns admit demand: an

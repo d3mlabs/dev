@@ -60,6 +60,21 @@ class Dev::Lifecycle::TargetPatternTest < Minitest::Test
     "cellbound-3d-steamworks" | "'cellbound-3d-steamworks' omits a declared axis: it is a pattern over 1 target (cellbound-3d-steamworks-win64-release)"
   end
 
+  test "on_platform supplies the platform a bare name omits when the declaration declares it — what a `depends_on:` name means from a target on that platform (dev#878): #{name} from #{platform&.serialize || "no platform"}" do
+    Expect
+    Dev::Lifecycle::TargetPattern.parse(name, all_declarations).on_platform(platform).name == narrowed
+
+    Where
+    name                      | platform          | narrowed
+    "cellbound-3d-dev"        | PLATFORM::Win64   | "cellbound-3d-win64-dev"
+    "cellbound-3d-dev"        | PLATFORM::Linux64 | "cellbound-3d-linux64-dev"
+    "cellbound-3d-server-dev" | PLATFORM::Linux64 | "cellbound-3d-server-linux64-dev"
+    "cellbound-3d-win64-dev"  | PLATFORM::Linux64 | "cellbound-3d-win64-dev"
+    "cellbound-3d-dev"        | PLATFORM::Macos   | "cellbound-3d-dev"
+    "cellbound-3d-dev"        | nil               | "cellbound-3d-dev"
+    "rspock"                  | PLATFORM::Macos   | "rspock"
+  end
+
   test "matches? admits a build of the same target whose given axes agree" do
     Given
     pattern = Dev::Lifecycle::TargetPattern.parse("cellbound-3d-release", all_declarations)

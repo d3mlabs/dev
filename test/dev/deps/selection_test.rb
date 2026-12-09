@@ -41,7 +41,7 @@ class Dev::Deps::SelectionTest < Minitest::Test
   test "targets narrow the ask to what they demand: a demanded group, an image pin by identity; a named group joins; except still wins" do
     Given
     image = Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")
-    demand = Dev::Deps::Demand.new(groups: [:test, :build], pins: [image])
+    demand = Dev::Deps::Demand.new(groups: { test: [], build: [] }, pins: [image])
 
     When
     alone = Dev::Deps::Selection.new(targets: ["snappy-tests"], demand:)
@@ -65,7 +65,7 @@ class Dev::Deps::SelectionTest < Minitest::Test
     Dev::Deps::Selection.new(groups: [:build, :test], except: [:app], integration_types: [:brew], pinned_taps: true).argv ==
       ["--group", "build", "--group", "test", "--except", "app", "--integration", "brew", "--pinned-taps"]
     Dev::Deps::Selection.new(except: [:app]).argv == ["--except", "app"]
-    Dev::Deps::Selection.new(targets: ["snappy-tests", "snappy-format"], demand: Dev::Deps::Demand.new(groups: [:test])).argv ==
+    Dev::Deps::Selection.new(targets: ["snappy-tests", "snappy-format"], demand: Dev::Deps::Demand.new(groups: { test: [] })).argv ==
       ["--target", "snappy-tests", "--target", "snappy-format"]
   end
 end

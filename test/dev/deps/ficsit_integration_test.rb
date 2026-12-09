@@ -225,6 +225,38 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a target is fetched for the platforms the pin's own group is consumed at, not another group's: the exporter's platform along a cross edge (dev#878)" do
+    Given "an SML pin in the app group, a Linux install whose ask consumes app at linux64 and another group at win64"
+    dir = Dir.mktmpdir("dev-ficsit-int-test-")
+    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
+    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
+    dep = build_dependency(
+      "SML-win64" => { "hash" => win_hash },
+      "SML-server-linux64" => { "hash" => lin_hash },
+    )
+    ui = RecordingUi.new
+    demand = Dev::Deps::Demand.new(groups: { app: [PLATFORM::Linux64], sdk_win: [PLATFORM::Win64] })
+    integration = build_integration(
+      dir, ui: ui, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path },
+      target_selection: SELECTION.for(executes: PLATFORM::Linux64, demand:),
+    )
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "the client zip stays in the lock: win64 is another group's platform; the note names what app is fetched for"
+    integration.downloads == [LIN_LINK]
+    ui.rows.first == [
+      :note,
+      "{{i}} SML@3.12.0: SML-win64 left in the lock — " \
+        "this install fetches targets for linux64; `dev up --target <t>` for a target that builds for another",
+      0,
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a lock in the retired platforms shape is selected the same way, through the integration's table (dev#839)" do
     Given "an SML pin keyed by SMR's names, installing on a Mac asked for nothing"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")

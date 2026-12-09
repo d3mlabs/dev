@@ -163,8 +163,8 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "the ficsit integration fetches the targets for the platform this host executes and the ones the ask's targets build for (dev#839)" do
-    Given "a factory that records its integrations, and an ask whose target builds for win64"
+  test "the ficsit integration fetches the targets for the platform this host executes and the ones the ask's targets build for, per group (dev#839, dev#878)" do
+    Given "a factory that records its integrations, and an ask whose target consumes the root group for win64"
     root = Pathname.new(Dir.mktmpdir("lock-installer-targets-"))
     installer = typed_mock(Dev::Deps::Installer)
     factory_inputs = []
@@ -176,17 +176,17 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
       },
       shadowenv_trust: trust,
     )
-    demand = Dev::Deps::Demand.new(groups: [:project], platforms: [Dev::Lifecycle::Platform::Win64])
+    demand = Dev::Deps::Demand.new(groups: { project: [Dev::Lifecycle::Platform::Win64] })
 
     When
     lock_installer.install(project: project(root), selection: Dev::Deps::Selection.new(targets: ["snappy-win64"], demand:), ui: RecordingUi.new)
 
-    Then "the selection is this host's platform first, then the demand's"
+    Then "the selection is this host's platform, then the demand's per group"
     _ * trust.ensure! >> true
     _ * installer.install
     _, integrations, _ = factory_inputs.fetch(0)
     integrations.fetch(:ficsit).target_selection == Dev::Deps::DependencyTargetSelection.new(
-      platforms: [Dev::Lifecycle::Platform.for_host_os(Dev::Deps.detect_host), Dev::Lifecycle::Platform::Win64],
+      platforms: [Dev::Lifecycle::Platform.for_host_os(Dev::Deps.detect_host)], groups: { project: [Dev::Lifecycle::Platform::Win64] },
     )
 
     Cleanup

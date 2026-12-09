@@ -15,6 +15,7 @@ require "dev/cli/command"
 require "dev/cli/command_executor"
 require "dev/cli/command_parser"
 require "dev/cli/command_repository"
+require "dev/cli/cross_edge_check"
 require "dev/cli/command_runner"
 require "dev/cli/command_service"
 require "dev/cli/dependency_service"
@@ -371,14 +372,16 @@ module Dev
       # assembled: each project command's `environment:`, each target's per
       # platform, each target's `deps:` and
       # `exports:` against the groups the lock pins with its `depends_on:`
-      # against the declared targets (Lifecycle::Closure), each channel's
-      # publisher against the publishers the lock contributes, and each
-      # channel's protocol placement. An unknown or ambiguous name, a group
-      # the lock does not declare, an edge admitting several targets or
-      # closing a cycle, a channel with neither `run:` nor a contributed
-      # publisher, fails here, at load. The target placements are what
-      # `build` and `package` dispatch by, the channel placements what
-      # `deploy` does.
+      # against the declared targets (Lifecycle::Closure) and each cross
+      # edge against the consumer's environment (CrossEdgeCheck), each
+      # channel's publisher against the publishers the lock contributes,
+      # and each channel's protocol placement. An unknown or ambiguous
+      # name, a group the lock does not declare, an edge admitting several
+      # targets or closing a cycle, a cross edge whose dependency the
+      # consumer's environment cannot run, a channel with neither `run:`
+      # nor a contributed publisher, fails here, at load. The target
+      # placements are what `build` and `package` dispatch by, the channel
+      # placements what `deploy` does.
       #
       # A lock out of step with the manifest (a pin locked by another dev's
       # template, a build-deps.lock, a group `deps:` names that the lock
@@ -398,7 +401,8 @@ module Dev
       # @return [Bindings]
       # @raise [ProjectImages::UnknownImageError, ProjectImages::AmbiguousEnvironmentImageError]
       # @raise [Lifecycle::Closure::InvalidDependencyError, Lifecycle::Closure::AmbiguousDependencyError,
-      #   Lifecycle::Closure::DependencyCycleError] the manifest's own faults, which no relock mends
+      #   Lifecycle::Closure::DependencyCycleError, CrossEdgeCheck::InexecutableDependencyError] the manifest's
+      #   own faults, which no relock mends
       sig { params(manifest: ProjectManifest, project: ProjectContext).returns(Bindings) }
       def bind_placements(manifest, project)
         binder = PlacementBinder.new(images: project.project_images, host_os: @host_os)
@@ -407,6 +411,7 @@ module Dev
           declarations: manifest.targets.values,
           lock_groups: Deps::LockfileStore.new(dir: project.root).read.integrations_by_group,
         )
+        CrossEdgeCheck.new(closure:, placements: targets).assert_executable!
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed
         channel_binder = ChannelBinder.new(publishers:, reach: project_publishers.reach, targets: manifest.targets.values)

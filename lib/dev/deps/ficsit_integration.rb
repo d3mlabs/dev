@@ -168,23 +168,25 @@ module Dev
         end
 
         note_retired_shape(dep, targets.keys) if self.class.retired_shape?(dep)
-        fetched, left = targets.partition { |target, _facts| @target_selection.fetches?(target.dependency_target(dep.name)) }
+        fetched, left = targets.partition { |target, _facts| @target_selection.fetches?(target.dependency_target(dep.name), group: dep.group) }
         note_left(dep, left.map(&:first)) if left.any?
         fetched.each { |target, facts| install_target(dep, target, facts) }
       end
 
       # The line for the targets this install leaves in the lock: which
-      # they are, and what this install is for, so the operator who wanted
-      # one knows to name a target that builds for it.
+      # they are, and what this install fetches the pin's group for, so
+      # the operator who wanted one knows to name a target that builds
+      # for it.
       #
       # @param dep [Dependency]
       # @param targets [Array<FicsitTarget>] the locked targets not fetched
       sig { params(dep: Dependency, targets: T::Array[FicsitTarget]).void }
       def note_left(dep, targets)
         names = targets.map { |target| target.dependency_target(dep.name).name }
+        fetched_for = @target_selection.platforms_for(dep.group).map(&:serialize).join(", ")
         @ui.note(
           "{{i}} #{dep.name}@#{dep.version}: #{names.join(", ")} left in the lock — " \
-            "this install fetches targets for #{@target_selection}; `dev up --target <t>` for a target that builds for another",
+            "this install fetches targets for #{fetched_for}; `dev up --target <t>` for a target that builds for another",
         )
       end
 
