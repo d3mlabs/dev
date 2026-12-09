@@ -14,8 +14,8 @@ module Dev
     # template (EnvironmentImage), so the lock stores the digest and a dev
     # with another template refuses the entry as stale instead of
     # re-minting it. The image's platform is read from the floor the
-    # resolver described (the block's `platform` overriding it) and stored
-    # with the digest, so the lock says which platform the image is.
+    # resolver described and stored with the digest, so the lock says
+    # which platform the image is.
     class ImageIntegration < Integration
       extend T::Sig
 
@@ -28,9 +28,11 @@ module Dev
         end
       end
 
-      # Every image pin stamped with the platform it resolves to and the
-      # digest this dev computes for it (a stale stored one is replaced —
-      # the re-lock is where staleness is cured), other pins untouched.
+      # Every image pin stamped with the platform read from its floor and
+      # the digest this dev computes for it — both re-read, whatever the
+      # pin carried (a stale digest, a platform written under the retired
+      # `platform` line): the re-lock is where staleness is cured. Other
+      # pins untouched.
       #
       # @param lockfile [Lockfile] the lock about to be written
       # @return [Lockfile]
@@ -40,7 +42,7 @@ module Dev
         Lockfile.new(lockfile.pins.map do |pin|
           next pin unless pin.integration == Lockfile::IMAGE_INTEGRATION
 
-          recipe = pin.with(metadata: pin.metadata.except(Dev::EnvironmentImage::DIGEST_KEY))
+          recipe = pin.with(metadata: pin.metadata.except(Dev::EnvironmentImage::DIGEST_KEY, Dev::EnvironmentImage::PLATFORM_KEY))
           Dev::EnvironmentImage.from_pin(recipe).with_lock_facts(recipe)
         end)
       end

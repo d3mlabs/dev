@@ -307,18 +307,20 @@ How the image is resolved, published and run: [Containers](containers.md).
 The image's platform — where its builds run, the OS its containers
 execute — is read from the base at `dev deps update`: the base's one
 platform, or `linux/amd64` out of a manifest list, since dev's one Linux
-platform is x86_64. `platform "linux/arm64"` in the block overrides it,
-for a base the registry describes otherwise; a manifest list without
-`linux/amd64` and no override is refused at `dev deps update` naming the
-override.
+platform is x86_64. It is a fact of the base, not the author: a manifest
+list without `linux/amd64` is refused at `dev deps update` naming a base
+that publishes it.
 
 What the image can *build* is nothing it declares. A target placed in it
 with the rows its build needs is the project's claim, proven by the
 build: `cellbound-3d-win64` builds in the Linux image because the MSVC
 toolchain row is in its block, not because the image lists `win64`.
-`target_platforms :win64, :linux64` is retired — read with a
-`deprecated:` line naming the drop, written to no lock; a coming release
-refuses it.
+
+Two lines are retired: `platform "linux/amd64"` (the base's platform,
+once the author's word) and `target_platforms :win64, :linux64`. Each is
+read with a `deprecated:` line naming the drop and written to no lock —
+a lock written under a `platform` line relocks to the base's at the next
+`dev deps update`; a coming release refuses both.
 
 The block also holds dependency rows and groups (`gh "ue", …`, `group
 :build do … end`): they are installed in the image's environment — its
@@ -413,9 +415,8 @@ keyed by ficsit.app's names; it still installs, and `dev up` notes the
 relock that moves it, until the shape is refused.
 
 An `image` pin carries the floor's tag and digest, the platforms the floor
-publishes and the one the image is (`platform:` — read from the floor, or
-the block's override), the sorted `apt` set, and the generated
-Dockerfile's digest. A dev that computes a different digest for the lock
+publishes and the one the image is (`platform:`, read from the floor),
+the sorted `apt` set, and the generated Dockerfile's digest. A dev that computes a different digest for the lock
 on disk refuses to run and names `dev deps update`. A pin written before
 dev#876 may carry a `target_platforms:` list; it is not read, and the next
 `dev deps update` drops it.

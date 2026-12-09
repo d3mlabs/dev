@@ -23,12 +23,13 @@ module Dev
   # image: every compare, the host rule included, is equality.
   #
   # The platform is the environment's — where a build runs, the OS a
-  # container of the image executes (#executes?) — read from the floor:
-  # its one platform, or LINUX_PLATFORM out of a manifest list, since dev's
-  # one Linux platform is x86_64. The block's `platform` is an override for
-  # a floor the registry describes otherwise. What the image can *produce*
-  # is nothing it declares: that is the project's claim, made by placing a
-  # target in it with the rows it needs, and proven by the build.
+  # container of the image executes (#executes?) — and the floor's: its
+  # one platform, or LINUX_PLATFORM out of a manifest list, since dev's
+  # one Linux platform is x86_64. It is a fact of the base, not the author
+  # (the block's `platform` line is retired), read from the registry at
+  # `dev deps update` and recorded in the lock. What the image can
+  # *produce* is nothing it declares: that is the project's claim, made by
+  # placing a target in it with the rows it needs, and proven by the build.
   #
   # The pin also carries the container's shape — `persist`, `volumes`,
   # `run_env` — read here for whoever runs the image; none of it is image
@@ -42,9 +43,8 @@ module Dev
   class EnvironmentImage
     extend T::Sig
 
-    # The floor publishes several platforms, none dev's Linux one, and the
-    # block named none; or the block's `platform` names one the floor does
-    # not publish.
+    # The floor publishes several platforms, none dev's Linux one; or the
+    # lock records a platform the floor no longer publishes.
     class PlatformError < StandardError; end
 
     # The lock's `digest` is not what this dev computes for the entry: the
@@ -59,11 +59,12 @@ module Dev
 
     # The docker platform of dev's one Linux build platform
     # (Lifecycle::Platform::Linux64 is x86_64): what a multi-platform floor
-    # resolves to when the block names no `platform`.
+    # resolves to.
     LINUX_PLATFORM = "linux/amd64"
 
-    # The lock metadata key the resolved platform lives under — the block's
-    # override as written before `dev deps update`, the floor's after.
+    # The lock metadata key the platform lives under: recorded at `dev
+    # deps update` from the floor's (a pin written under the retired
+    # `platform` line carries what the author wrote there, until relocked).
     PLATFORM_KEY = "platform"
 
     # The lock metadata key the floor's published platforms live under:
@@ -126,9 +127,10 @@ module Dev
     class << self
       extend T::Sig
 
-      # Read an image off its lock pin. A pin written before the platform
-      # was recorded at lock time carries the block's `platform` (or nil)
-      # and the floor's `platforms`, and resolves the same way here.
+      # Read an image off its lock pin: the platform the lock records,
+      # checked against what the floor publishes; a pin not yet stamped
+      # (the resolver's, before ImageIntegration#lock) resolves it from the
+      # floor's `platforms` here.
       #
       # @param pin [Dev::Deps::Dependency] an `:image` pin
       # @return [EnvironmentImage]
@@ -168,32 +170,33 @@ module Dev
 
       private
 
-      # The image's platform: the block's `platform` when it named one (an
-      # override, checked against what the floor publishes), else the
-      # floor's — its one platform, or LINUX_PLATFORM out of a manifest
-      # list.
+      # The image's platform: what the lock recorded, when it did (checked
+      # against what the floor publishes — a floor that dropped it is a
+      # relock), else the floor's — its one platform, or LINUX_PLATFORM out
+      # of a manifest list.
       #
       # @param name [String]
-      # @param declared [String, nil] the block's `platform`
+      # @param recorded [String, nil] the lock's `platform`
       # @param published [Array<String>] the floor's platforms
       # @return [String]
       # @raise [PlatformError]
-      sig { params(name: String, declared: T.nilable(String), published: T::Array[String]).returns(String) }
-      def resolve_platform(name, declared, published)
-        if declared.nil?
+      sig { params(name: String, recorded: T.nilable(String), published: T::Array[String]).returns(String) }
+      def resolve_platform(name, recorded, published)
+        if recorded.nil?
           return T.must(published.first) if published.size == 1
           return LINUX_PLATFORM if published.include?(LINUX_PLATFORM)
 
           raise PlatformError,
             "image #{name}: the floor publishes #{published.size} platforms (#{published.join(", ")}), " \
-              "none of them #{LINUX_PLATFORM}, dev's Linux platform — name one with `platform \"…\"` in the image block"
+              "none of them #{LINUX_PLATFORM}, dev's Linux platform — build from a floor that publishes #{LINUX_PLATFORM}"
         end
-        unless published.empty? || published.include?(declared)
+        unless published.empty? || published.include?(recorded)
           raise PlatformError,
-            "image #{name}: platform #{declared} is not one the floor publishes (#{published.join(", ")})"
+            "image #{name}: the lock records platform #{recorded}, which the floor does not publish " \
+              "(#{published.join(", ")}) — run: dev deps update"
         end
 
-        declared
+        recorded
       end
     end
 
@@ -316,8 +319,8 @@ module Dev
     end
 
     # The pin as the lock writes it: the platform this image resolved to
-    # (the floor's, or the block's override) and the digest, stored beside
-    # the recipe — what from_pin reads back and checks.
+    # from the floor and the digest, stored beside the recipe — what
+    # from_pin reads back and checks.
     #
     # @param pin [Dev::Deps::Dependency] the `:image` pin this was read from
     # @return [Dev::Deps::Dependency]

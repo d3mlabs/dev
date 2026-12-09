@@ -97,7 +97,7 @@ class Dev::EnvironmentImageTest < Minitest::Test
     Dev::EnvironmentImage.from_pin(old).digest == Dev::EnvironmentImage.from_pin(pin).digest
   end
 
-  test "the platform is read from the floor when the block names none: #{why} (dev#876)" do
+  test "the platform is read from the floor when the lock has not recorded one: #{why} (dev#876)" do
     Expect
     Dev::EnvironmentImage.from_pin(pin(platform: nil, platforms: published)).platform == resolved
 
@@ -108,27 +108,30 @@ class Dev::EnvironmentImageTest < Minitest::Test
     "whatever else the list carries beside it"              | ["linux/amd64", "linux/arm64/v8", "windows/amd64"] | "linux/amd64"
   end
 
-  test "a manifest list without dev's Linux platform is a PlatformError naming the override" do
+  test "a manifest list without dev's Linux platform is a PlatformError naming a floor that publishes it — nothing in the block picks one" do
     When
     Dev::EnvironmentImage.from_pin(pin(platform: nil, platforms: ["linux/arm64", "linux/ppc64le"]))
 
     Then
     error = raises(Dev::EnvironmentImage::PlatformError)
     error.message.include?("the floor publishes 2 platforms (linux/arm64, linux/ppc64le), none of them linux/amd64")
-    error.message.include?("name one with `platform \"…\"`")
+    error.message.include?("a floor that publishes linux/amd64")
+    !error.message.include?("`platform")
   end
 
-  test "the block's platform is an override: taken as written when the floor publishes it" do
+  test "a platform the lock recorded is read as recorded when the floor still publishes it" do
     Expect
     Dev::EnvironmentImage.from_pin(pin(platform: "linux/arm64", platforms: ["linux/amd64", "linux/arm64"])).platform == "linux/arm64"
   end
 
-  test "a platform the floor does not publish is a PlatformError" do
+  test "a recorded platform the floor no longer publishes is a PlatformError naming the re-lock" do
     When
     Dev::EnvironmentImage.from_pin(pin(platform: "linux/arm64", platforms: ["linux/amd64"]))
 
     Then
-    raises Dev::EnvironmentImage::PlatformError
+    error = raises(Dev::EnvironmentImage::PlatformError)
+    error.message.include?("the lock records platform linux/arm64, which the floor does not publish (linux/amd64)")
+    error.message.include?("dev deps update")
   end
 
   test "dev_platform is the platform as dev's key, variant dropped" do
@@ -160,7 +163,7 @@ class Dev::EnvironmentImageTest < Minitest::Test
   end
 
   test "with_lock_facts stamps the pin's metadata with the computed digest and the resolved platform, the lock's copy to check against" do
-    Given "a block naming no platform over a manifest list"
+    Given "a pin not yet stamped, over a manifest list"
     dep = pin(platform: nil, platforms: ["linux/arm64", "linux/amd64"])
     image = Dev::EnvironmentImage.from_pin(dep)
 

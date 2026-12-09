@@ -75,7 +75,7 @@ module Dev
 
       # @return [Array<String>] one `deprecated:` line per retired keyword
       #   the manifest still uses (a group's `platform:` or `host:`, a
-      #   row's `host:`, an image's `target_platforms`, ficsit's `target:`,
+      #   row's `host:`, an image's `platform` or `target_platforms`, ficsit's `target:`,
       #   `gh build:`, `post_install:`), in declaration order
       #   (GroupDSL#deprecations), each naming its replacement — what the
       #   verb that loaded the manifest prints
@@ -425,7 +425,6 @@ module Dev
           declaration: Declaration.new(name: name_str, integration: :image, coordinate: ImageRef.parse(from)),
           scope: Scope.new(group: Scope::ROOT_GROUP),
           materialization: {
-            EnvironmentImage::PLATFORM_KEY => image_dsl.platform_value,
             "apt" => image_dsl.packages,
             "registry" => registry || ImageDSL.registry_of(from),
           }.merge(image_dsl.container_shape),
@@ -437,15 +436,16 @@ module Dev
     # DSL inside an `image` block: what the environment image is made of
     # beyond its floor, the rows its environment holds, and how its
     # container is shaped. `apt` makes the image, since exactly that much
-    # can be locked and compared; `platform` overrides the platform `dev
-    # deps update` reads from the floor. Groups and declaration lines
+    # can be locked and compared; the image's platform is the floor's,
+    # read from the registry at `dev deps update` and recorded in the
+    # lock, nothing the block says. Groups and declaration lines
     # (EnvironmentRows) are the rows a `dev up` inside the image installs
     # into its data root — they enter no layer and no digest. `persist`,
     # `volume` and `run_env` shape the container the image runs as; none
     # of the three enters the image or its digest. What the image can
     # build is nothing it declares: a target placed in it with the rows it
-    # needs is the project's claim, proven by the build (`target_platforms`
-    # is retired, read with a note).
+    # needs is the project's claim, proven by the build. `platform` and
+    # `target_platforms` are retired, each read with a note.
     class ImageDSL
       extend T::Sig
       include EnvironmentRows
@@ -477,11 +477,6 @@ module Dev
       sig { override.returns(T::Array[Symbol]) }
       attr_reader :registered_methods
 
-      # @return [String, nil] the docker platform the block named as an
-      #   override; nil leaves the platform to the floor's
-      sig { returns(T.nilable(String)) }
-      attr_reader :platform_value
-
       # @return [Array<String>] the apt packages, sorted and unique
       sig { returns(T::Array[String]) }
       def packages
@@ -512,23 +507,27 @@ module Dev
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @exports = T.let([], T::Array[ScopedDeclaration])
         @deprecations = T.let([], T::Array[String])
-        @platform_value = T.let(nil, T.nilable(String))
         @packages = T.let([], T::Array[String])
         @persist = T.let(false, T::Boolean)
         @volumes = T.let([], T::Array[String])
         @run_env = T.let({}, T::Hash[String, String])
       end
 
-      # Override the image's platform (`os/arch[/variant]`). Without it,
-      # `dev deps update` reads the platform from the floor: its one
-      # platform, or dev's Linux one (EnvironmentImage::LINUX_PLATFORM) out
-      # of a manifest list. For a floor the registry describes otherwise.
+      # Retired: the image's platform, once the author's word. It is the
+      # floor's — its one platform, or dev's Linux one
+      # (EnvironmentImage::LINUX_PLATFORM) out of a manifest list — read
+      # from the registry and recorded in the lock at `dev deps update`,
+      # so nothing reads the line any more: it is noted with a
+      # `deprecated:` line naming the drop (#deprecations) and reaches no
+      # lock. A coming release refuses it.
       #
-      # @param docker_platform [String]
+      # @param docker_platform [String] as written
       # @return [void]
       sig { params(docker_platform: String).void }
       def platform(docker_platform)
-        @platform_value = docker_platform
+        @deprecations << "deprecated: `platform #{docker_platform.inspect}` on #{environment} is retired — " \
+          "the platform is the floor's, read from the registry and recorded in the lock at `dev deps update`; " \
+          "drop the line. A coming dev release refuses it."
       end
 
       # Add distro packages to the image's OS layer.

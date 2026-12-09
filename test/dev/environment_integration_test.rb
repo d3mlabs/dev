@@ -218,7 +218,7 @@ class EnvironmentIntegrationTest < Minitest::Test
     @stderr.string.empty?
   end
 
-  test "target_platforms in the image block is read with a deprecated: line and reaches no lock; the project loads and runs (dev#876)" do
+  test "platform and target_platforms in the image block are read with a deprecated: line each and reach no lock; the project loads and runs (dev#876)" do
     Given "the image block as cellbound-3d wrote it before the retirement"
     config = Dev::Deps.define do
       image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
@@ -235,9 +235,10 @@ class EnvironmentIntegrationTest < Minitest::Test
     When
     exec!(runner, ["editor"])
 
-    Then "the note names the drop; the lock carries no target_platforms; the command ran"
-    config.deprecations.size == 1
-    config.deprecations[0].include?("`target_platforms :win64, :linux64` on image \"snappy-linux\" is retired")
+    Then "one note per line names the drop; the lock carries no target_platforms; the command ran"
+    config.deprecations.size == 2
+    config.deprecations[0].include?("`platform \"linux/amd64\"` on image \"snappy-linux\" is retired")
+    config.deprecations[1].include?("`target_platforms :win64, :linux64` on image \"snappy-linux\" is retired")
     1 * Kernel.exec(anything, "shadowenv", "exec", "--dir", @root.to_s, "--", "sh", "-c", includes("./bin/editor.sh"))
     !Dev::Deps::LockfileStore.new(dir: @root).read.pins.find { |pin| pin.name == "snappy-linux" }.metadata.key?("target_platforms")
     !@stderr.string.include?("does not produce")

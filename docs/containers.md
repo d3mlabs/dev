@@ -106,8 +106,7 @@ how it is resolved, published, run and kept.
 deps update` through the registry's HTTP API with your `gh` token. The
 image's platform is read from the base at the same time — its one
 platform, or `linux/amd64` out of a manifest list — and recorded on the
-pin; `platform "…"` in the block overrides it
-([dependencies.md](dependencies.md#image)). dev generates the Dockerfile:
+pin ([dependencies.md](dependencies.md#image)). dev generates the Dockerfile:
 the floor by digest at that platform, one apt layer, Linuxbrew on `PATH`,
 a `builder` user, and a marker file `/etc/dev/environment` naming the
 image and its digest. The image's tag is the Dockerfile's SHA-256
