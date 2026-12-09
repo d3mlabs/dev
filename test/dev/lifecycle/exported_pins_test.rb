@@ -21,9 +21,9 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   EXPORT = Dev::Lifecycle::Manifest::Release::Export
   ADDRESS = Dev::Deps::PackageAddress
 
-  # A lock across the regimes: a gh pin, a ruby and a gem under it in the
-  # root group, a ficsit mod locking two targets and an image in
-  # `runtime`, a url pin in `build`.
+  # A lock across the regimes: a gh pin and a versionless cask in the root
+  # group, a ruby and a gem under it there too, a ficsit mod locking two
+  # targets and an image in `runtime`, a url pin in `build`.
   LOCK = <<~YAML
     gh:
       ai-flow:
@@ -32,6 +32,10 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
         source: 0b19a372029d4df04fe663b61bc436fc0178c43a
         repo: d3mlabs/ai-flow
         commit: 0b19a372029d4df04fe663b61bc436fc0178c43a
+    cask:
+      cursor-cli:
+        group: project
+        cask: true
     ruby:
       ruby:
         group: project
@@ -108,7 +112,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     version: "2.0.0", targets: [],
   )
 
-  test "the pins of the groups a target exports, each at its address, version and locked targets, in lock order — never the interpreter, a gem under it, nor the image" do
+  test "the pins of the groups a target exports, each at its address, version and locked targets, in lock order — never the interpreter, a gem under it, the image, nor a versionless pin a consumer could not lock" do
     Expect
     exported_pins.exports(target("lib")) == [AI_FLOW, SML]
   end
