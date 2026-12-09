@@ -104,7 +104,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
     }
   end
 
-  def command
+  def command(offered: [])
     host_rule = Dev::Cli::HostRule.new(host_environment: Dev::HostEnvironment.new(path: (@root / "no-marker").to_s), inside_container: false)
     settings = Dev::Settings.new(config_path: (@root / "config.yml").to_s, system_config_path: (@root / "none.yml").to_s)
     remote = ScriptedRemote.new(root: @project, ui: @ui)
@@ -120,7 +120,7 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
       [name, verb]
     end
     status = Dev::Cli::Builtins::DeployStatusCommand.new(channels: channels.values, deployments:, out: @out)
-    Dev::Cli::Builtins::DeployAllCommand.new(channels: verbs, status:)
+    Dev::Cli::Builtins::DeployAllCommand.new(channels: verbs, status:, offered:)
   end
 
   def context
@@ -223,6 +223,28 @@ class Dev::Cli::Builtins::DeployAllCommandTest < Minitest::Test
     words                           | _
     ["itch"]                        | nil
     ["itch", "--release", "1.2.0"]  | nil
+  end
+
+  test "a word naming a publisher dependencies.rb offers but dev.yml does not declare is refused with the declaration it would need (dev#552)" do
+    When
+    execute(command(offered: ["brew", "ghcr"]), "brew", "--release", "1.2.0")
+
+    Then "the sentence names the author's file, never the lock; the fix is the three-line declaration"
+    error = raises Dev::Cli::Builtins::DeployAllCommand::UndeclaredChannelError
+    error.message == <<~MESSAGE.chomp
+      'brew' is available from dependencies.rb but not declared under `deploy:` in dev.yml (channels: steam, rubygems) — to ship there, declare it:
+        deploy:
+          commands:
+            brew:
+              targets: [<build>]
+    MESSAGE
+    @gh.calls == []
+  end
+
+  test "the footer names what dependencies.rb offers and dev.yml leaves undeclared; nothing when the project declares every offer" do
+    Expect
+    command(offered: ["brew", "ghcr"]).footer == "Also available from dependencies.rb, not declared under `deploy:` in dev.yml: brew, ghcr"
+    command.footer.nil?
   end
 
   test "a --release that names no tag is the tag's refusal" do

@@ -20,8 +20,8 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
 
   REACH = { "steam" => %i[steam], "brew" => %i[brew ruby] }.freeze
 
-  def binder(*contributed, targets: all_declarations, reach: REACH)
-    Dev::Cli::ChannelBinder.new(publishers: contributed.to_h { |name| [name, RecordingPublisher.new] }, reach:, targets:)
+  def binder(*contributed, reach: REACH)
+    Dev::Cli::ChannelBinder.new(publishers: contributed.to_h { |name| [name, RecordingPublisher.new] }, reach:)
   end
 
   test "a declared channel without run: configures the lock's publisher of its name: its targets: stay, the protocol is the integration's" do
@@ -46,30 +46,27 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
     bound == { "steam" => steam }
   end
 
-  test "a contributed channel the project does not declare appears after the declared ones, over every packageable declaration whose config is not a choice" do
+  test "a publisher the lock contributes that the project does not declare is no channel: channels are declared (dev#552)" do
     Given
     staging = channel("staging", SCRIPT.new(command: "./bin/stage"))
 
     When
     bound = binder("steam", "brew").bind({ "staging" => staging })
 
-    Then "registry order after declaration order; the client and server, with two configs, say which only when declared"
-    bound.keys == ["staging", "steam", "brew"]
-    bound["staging"] == staging
-    bound["steam"].desc == "Ship through the lock's steam publisher"
-    bound["steam"].accepts.map(&:name) == ["cellbound-3d-steamworks", "rspock"]
-    bound["steam"].publisher == INTEGRATION.new(name: "steam")
-    bound["brew"].publisher == INTEGRATION.new(name: "brew")
+    Then "the declared set, as declared"
+    bound == { "staging" => staging }
   end
 
-  test "a contributed channel over a project with nothing packageable does not appear: a channel accepting nothing has no meaning" do
+  test "the offer is every publisher the lock contributes that the project does not declare, in registry order — the footer's and the refusal's list" do
     Given
-    none = Dev::Lifecycle::TargetDeclaration.new(name: "docs", packager: Dev::Lifecycle::PackagerSpec::None.new)
-    gem = gem_declaration
+    staging = channel("staging", SCRIPT.new(command: "./bin/stage"))
+    steam = channel("steam", INTEGRATION.new(name: "steam"), "cellbound-3d-steamworks")
 
     Expect
-    binder("steam", targets: [none]).bind({}) == {}
-    binder("steam", targets: [none, gem]).bind({}).fetch("steam").accepts.map(&:name) == ["rspock"]
+    binder("steam", "brew").offered({ "staging" => staging }) == ["steam", "brew"]
+    binder("steam", "brew").offered({ "staging" => staging, "steam" => steam }) == ["brew"]
+    binder("steam", "brew").offered({ "steam" => steam, "brew" => channel("brew", INTEGRATION.new(name: "brew")) }) == []
+    binder.offered({}) == []
   end
 
   test "no channels on either side is no channels" do

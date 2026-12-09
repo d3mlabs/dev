@@ -318,6 +318,16 @@ module Dev
         []
       end
 
+      # One line the usage prints last, after the children, for what
+      # stands beside the node without being part of it — `deploy`'s offer
+      # of publishers the project has not declared. Nothing by default.
+      #
+      # @return [String, nil]
+      sig { overridable.returns(T.nilable(String)) }
+      def footer
+        nil
+      end
+
       # The stage before the seam: consume the flags and positionals into
       # the verb's Env (the build, where its install goes, …), resolve where
       # it runs and dispatch it. The seam sees nothing of `args`.
