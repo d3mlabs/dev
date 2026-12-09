@@ -227,7 +227,7 @@ above). See [Edges per platform](#edges-per-platform).
 | `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets build and run — the environment whose rows they consume ([Two platforms](#two-platforms)): one value for every target here, or one per platform inside each `platforms:` block. |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
-| `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
+| `packager` | string \| `archive` \| `as-is` \| `none` \| `rubygem` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 | `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted) and exists where the targets are placed; no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). A group resolves within the targets' environment: its rows inside that environment's block plus its universal rows ([Scoping a declaration](dependencies.md#scoping-a-declaration)). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
 | `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice; a cross edge's platform is one the consumer's environment executes | The targets built before these: their stage is in place and their `exports` installed. A bare declaration name (`app`) from a target with a platform is that platform's target (`app-win64` from the win64 one); a qualified name (`pak-tool-linux64`) is that target, and of another platform a **cross edge** — a build-host tool. A name still admitting several targets (`snappy-editor` from a platform-less target, or from a platform it has no target of) is refused with the targets to pick. See [Edges between targets](#edges-between-targets). |
@@ -751,8 +751,9 @@ one version, or `dev deps update` refuses naming the pin and both asks.
 | `packager` | result |
 |---|---|
 | `archive` (default) | `<target>.zip` of the stage's contents, symlinks kept; or, with options, a `.tar.zst`, split or whole, over a selection of the stage. See [archive](#archive). |
-| `as-is` | The stage already is the archive (Alpakit's zip, `gem build`'s `.gem`): its one file is adopted as `<target>.<ext>`. |
+| `as-is` | The stage already is the archive (Alpakit's zip, a build script's `.gem`): its one file is adopted as `<target>.<ext>`. `{ as-is: { kind: gem } }` says what that file is — `archive`, `gem` or `image` — so a channel over the target is checked when the project loads; without `kind:`, the publisher checks the file when it ships. |
 | `none` | Built, never shipped. Invisible to `package`, `release` and `deploy`. |
+| `rubygem` | `gem build` in the stage over its one `*.gemspec`, written as `<target>.gem`; `{ rubygem: { gemspec: <path> } }` names the gemspec when the stage holds several or it is not at the root. A gem target needs no `builder:`: the stage is the checkout's tracked files, so the gemspec's `git ls-files` sees what a release ships. See [rubygem](#rubygem). |
 | any other string | A script, run from the repo root, that writes the archive at `$DEV_ARTIFACT` plus the extension it chooses. |
 
 For a packager script with a twist on the default, the hidden `dev pack
@@ -807,6 +808,33 @@ says which ship. dev's own `dev.yml` is the example — `dev-core` lists
 `/bin`, `/lib`, `/share`, `/VERSION`, `/LICENSE`, `/README.md`; the `dev`
 deployment lists `/deploy/d3mlabs/config.yml`, `/deploy/d3mlabs/Brewfile`,
 `/LICENSE`, `/README.md`, and its formula installs them by those paths.
+
+### rubygem
+
+```yaml
+targets:
+  rspock:
+    desc: The gem
+    packager: rubygem
+commands:
+  deploy:
+    commands:
+      rubygems:
+        targets: [rspock]
+```
+
+`packager: rubygem` takes no options; `packager: { rubygem: { … } }`
+takes one:
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `gemspec` | path, relative to the stage | no | the one `*.gemspec` at the stage's root | Which gemspec `gem build` reads. Refused at package time when absent and the root holds none or several, naming the files it found. |
+
+The `.gem` is written fresh on each packaging — a release's hard link
+keeps the bytes it attached — and the `rubygems` channel pushes it as it
+is. The channel takes nothing else: declaring it over a target packaged
+as an `archive` is a fault at load, with this packager as the fix
+([Channels](lifecycle.md#channels)).
 
 ### The build script's environment
 
@@ -874,16 +902,24 @@ A channel cannot be named `help`, `status` or `releases`, and cannot have
 
 ### Channels from the lock
 
-Integrations with a publisher contribute a channel of their own name:
-`steam` for a project pinning a Steam app, `egs` for one pinning Epic's
+Integrations with a publisher contribute one of their own name: `steam`
+for a project pinning a Steam app, `egs` for one pinning Epic's
 BuildPatchTool, `rubygems` for one declaring gems, `ghcr` for one pinning
-an image, `ficsit` for an SML mod, `brew` for one pinning a formula from a
-tap. A declared channel of
-the same name **with** `run:` replaces the publisher; one **without**
-`run:` configures it (`targets:` and options); a contributed channel the
-project does not declare appears as is, accepting every packageable build.
-A declared channel with neither `run:` nor a matching publisher is refused
-at load.
+an image, `ficsit` for an SML mod, `brew` for one pinning a formula from
+a tap. A contributed publisher is a channel only once `deploy:` declares
+it: a declared channel of the same name **without** `run:` binds to it
+(`targets:` and options are the declaration's, the protocol the
+integration's); one **with** `run:` is a script channel whatever the
+lock holds. A publisher the lock contributes that no declaration names
+is listed at the end of `dev help deploy` as available, and
+`dev deploy <name>` refuses with the declaration it would take.
+
+A declared channel with neither `run:` nor a matching publisher is bound
+with a fault at load, as is one whose publisher takes another kind of
+artifact than an accepted target's packager produces (`rubygems` over a
+target packaged as an `archive`): `dev help deploy` names the cause on
+the channel's Protocol line, `dev deploy <channel>` refuses with the fix,
+and every other verb runs ([Channels](lifecycle.md#channels)).
 
 One publisher is reached by the declaration itself, with no pin: `gh`
 ships to the project's own GitHub releases, moving the series tag

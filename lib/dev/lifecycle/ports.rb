@@ -17,6 +17,7 @@ require_relative "packager"
 require_relative "packager_spec"
 require_relative "publisher"
 require_relative "publisher_spec"
+require_relative "rubygem_packager"
 require_relative "script_builder"
 require_relative "script_launcher"
 require_relative "script_packager"
@@ -129,6 +130,7 @@ module Dev
         when PackagerSpec::Script then ScriptPackager.new(command: spec.command, project_root: @project_root, shell: @shell)
         when PackagerSpec::Archive then archive_packager(spec)
         when PackagerSpec::AsIs then AsIsPackager.new
+        when PackagerSpec::Rubygem then RubygemPackager.new(gemspec: spec.gemspec, shell: @shell)
         when PackagerSpec::None then NonePackager.new
         else
           # simplecov:disable — the sealed spec has no other variant yet;

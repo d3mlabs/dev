@@ -98,6 +98,17 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     assert_empty undeclared, "publishers declaring no head strategy: #{undeclared.map(&:name).join(", ")}"
   end
 
+  test "every contributed publisher states what it takes, so the artifact contract is checked when the channel binds (dev#552)" do
+    Given "the publisher classes the registry wires"
+    publishers = Dev::Deps::Registry::INTEGRATIONS.filter_map(&:publisher).uniq
+
+    When "asking each which methods it owns"
+    undeclared = publishers.reject { |klass| klass.instance_method(:takes).owner == klass }
+
+    Then "each declares its own, as it does its head strategy"
+    assert_empty undeclared, "publishers declaring what they take: #{undeclared.map(&:name).join(", ")}"
+  end
+
   test "contributed channel names are unique: two entries on one channel would overwrite each other's publisher" do
     Given
     channels = Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).map(&:channel_name)

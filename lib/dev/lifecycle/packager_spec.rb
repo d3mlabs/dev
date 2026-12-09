@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "archive"
+require_relative "artifact_kind"
 require_relative "../value_equality"
 
 module Dev
@@ -9,7 +10,9 @@ module Dev
     # What a target declares for its Packager port, under `packager:`: a
     # script's command line, or one of the built-ins by name: `archive`
     # (the default; `{ archive: { format: tar, split: 2GiB } }` for its tar
-    # form), `as-is`, `none`.
+    # form), `as-is` (`{ as-is: { kind: gem } }` to say what the file is),
+    # `none`, `rubygem` (`{ rubygem: { gemspec: <path> } }` when the stage
+    # holds more than one).
     #
     # A declaration, not the port: Ports turns it into a Packager for this
     # checkout. Sealed, so the composition matches exhaustively.
@@ -21,11 +24,20 @@ module Dev
       sealed!
 
       # The names a `packager:` may carry; any other string is a script.
-      BUILTIN_NAMES = T.let(["archive", "as-is", "none"].freeze, T::Array[String])
+      BUILTIN_NAMES = T.let(["archive", "as-is", "none", "rubygem"].freeze, T::Array[String])
 
       # The declaration as `dev help` renders it.
       sig { abstract.returns(String) }
       def to_s; end
+
+      # What the packager writes, when the declaration says: dev's own
+      # packagers each write one kind, an `as-is` the kind it declares.
+      # Nil when only running tells — a script, a bare `as-is`, `none`.
+      # The channel binder matches this against Publisher#takes.
+      #
+      # @return [ArtifactKind, nil]
+      sig { abstract.returns(T.nilable(ArtifactKind)) }
+      def produces; end
 
       # `packager: <command>` — a shell command run at the project root with
       # the build, the stage and the archive path in its env (ScriptEnv).
@@ -39,6 +51,12 @@ module Dev
         sig { override.returns(String) }
         def to_s
           command
+        end
+
+        # @return [nil] what a script writes is its own
+        sig { override.returns(T.nilable(ArtifactKind)) }
+        def produces
+          nil
         end
 
         # @return [Array] the members that constitute identity
@@ -72,6 +90,12 @@ module Dev
           "archive#{form}#{files}#{VENDORED if vendor}"
         end
 
+        # @return [ArtifactKind] an archive, in either form
+        sig { override.returns(T.nilable(ArtifactKind)) }
+        def produces
+          ArtifactKind::Archive
+        end
+
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
@@ -79,21 +103,59 @@ module Dev
         end
       end
 
-      # `packager: as-is` — the stage already is the archive.
+      # `packager: as-is` — the stage already is the archive. `kind:`
+      # says what the builder leaves there, so a channel's contract is
+      # checked at load; without it, only shipping tells.
       class AsIs < T::Struct
         extend T::Sig
         include PackagerSpec
         include Dev::ValueEquality::Derived
 
+        const :kind, T.nilable(ArtifactKind), default: nil
+
         sig { override.returns(String) }
         def to_s
-          "as-is"
+          declared = kind
+          declared ? "as-is (#{declared.serialize})" : "as-is"
+        end
+
+        # @return [ArtifactKind, nil] the declared kind
+        sig { override.returns(T.nilable(ArtifactKind)) }
+        def produces
+          kind
         end
 
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          []
+          [kind]
+        end
+      end
+
+      # `packager: rubygem` — `gem build` over the stage's gemspec, the one
+      # `*.gemspec` at its root unless `gemspec:` names another.
+      class Rubygem < T::Struct
+        extend T::Sig
+        include PackagerSpec
+        include Dev::ValueEquality::Derived
+
+        const :gemspec, T.nilable(String), default: nil
+
+        sig { override.returns(String) }
+        def to_s
+          gemspec ? "rubygem (#{gemspec})" : "rubygem"
+        end
+
+        # @return [ArtifactKind] a gem
+        sig { override.returns(T.nilable(ArtifactKind)) }
+        def produces
+          ArtifactKind::Gem
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [gemspec]
         end
       end
 
@@ -106,6 +168,12 @@ module Dev
         sig { override.returns(String) }
         def to_s
           "none"
+        end
+
+        # @return [nil] nothing is written
+        sig { override.returns(T.nilable(ArtifactKind)) }
+        def produces
+          nil
         end
 
         # @return [Array] the members that constitute identity

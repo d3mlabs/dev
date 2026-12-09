@@ -96,7 +96,10 @@ module Dev
       PACKAGER_KEY = "packager"
       ARCHIVE_NAME = "archive"
       AS_IS_NAME = "as-is"
+      AS_IS_KIND_KEY = "kind"
       NONE_NAME = "none"
+      RUBYGEM_NAME = "rubygem"
+      RUBYGEM_GEMSPEC_KEY = "gemspec"
       ARCHIVE_FORMAT_KEY = "format"
       ARCHIVE_SPLIT_KEY = "split"
       ARCHIVE_VENDOR_KEY = "vendor"
@@ -541,8 +544,9 @@ module Dev
             files: archive_files(name, options),
             vendor: archive_vendor(name, options),
           )
-        when AS_IS_NAME then optionless(name, AS_IS_NAME, options, Lifecycle::PackagerSpec::AsIs.new)
+        when AS_IS_NAME then Lifecycle::PackagerSpec::AsIs.new(kind: as_is_kind(name, options))
         when NONE_NAME then optionless(name, NONE_NAME, options, Lifecycle::PackagerSpec::None.new)
+        when RUBYGEM_NAME then Lifecycle::PackagerSpec::Rubygem.new(gemspec: rubygem_gemspec(name, options))
         else
           raise InvalidPackagerError,
             "target '#{name}': unknown packager #{packager_name.inspect} (built-ins: #{Lifecycle::PackagerSpec::BUILTIN_NAMES.join(", ")})"
@@ -590,6 +594,55 @@ module Dev
       rescue Lifecycle::Archive::UnknownFormatError, Lifecycle::ByteSize::InvalidByteSizeError,
              Lifecycle::Archive::SplitNeedsTarError => e
         raise InvalidPackagerError, "target '#{name}': #{ARCHIVE_NAME}: #{e.message}"
+      end
+
+      # The `kind:` option of `as-is`: what the builder leaves in the
+      # stage, so a channel's contract is checked at load. Absent, unknown.
+      #
+      # @param name [String] the target, for messages
+      # @param options [Hash] the `as-is:` options
+      # @return [Lifecycle::ArtifactKind, nil]
+      # @raise [InvalidPackagerError]
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(T.nilable(Lifecycle::ArtifactKind)) }
+      def as_is_kind(name, options)
+        only_options(name, AS_IS_NAME, options, [AS_IS_KIND_KEY])
+        kind = options[AS_IS_KIND_KEY]
+        return nil if kind.nil?
+
+        Lifecycle::ArtifactKind.try_deserialize(kind.to_s) ||
+          raise(InvalidPackagerError,
+            "target '#{name}': #{AS_IS_NAME}: unknown artifact kind #{kind.to_s.inspect} " \
+              "(#{Lifecycle::ArtifactKind.values.map(&:serialize).join(", ")})")
+      end
+
+      # The `gemspec:` option of `rubygem`: a path in the stage. Absent,
+      # the packager finds the one `*.gemspec` at the stage's root.
+      #
+      # @param name [String] the target, for messages
+      # @param options [Hash] the `rubygem:` options
+      # @return [String, nil]
+      # @raise [InvalidPackagerError]
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(T.nilable(String)) }
+      def rubygem_gemspec(name, options)
+        only_options(name, RUBYGEM_NAME, options, [RUBYGEM_GEMSPEC_KEY])
+        gemspec = options[RUBYGEM_GEMSPEC_KEY]
+        return nil if gemspec.nil?
+        return gemspec if gemspec.is_a?(String) && !gemspec.empty?
+
+        raise InvalidPackagerError, "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_GEMSPEC_KEY}:` is a path, got #{gemspec.inspect}"
+      end
+
+      # @param name [String] the target, for messages
+      # @param packager_name [String] the built-in, for messages
+      # @param options [Hash] what was declared
+      # @param keys [Array<String>] what the built-in takes
+      # @raise [InvalidPackagerError] naming the keys it does not
+      sig { params(name: String, packager_name: String, options: T::Hash[T.untyped, T.untyped], keys: T::Array[String]).void }
+      def only_options(name, packager_name, options, keys)
+        unknown = options.keys.map(&:to_s) - keys
+        return if unknown.empty?
+
+        raise InvalidPackagerError, "target '#{name}': #{packager_name} takes #{keys.join(", ")}, not #{unknown.join(", ")}"
       end
 
       # The `vendor:` option: a YAML boolean, absent meaning false.

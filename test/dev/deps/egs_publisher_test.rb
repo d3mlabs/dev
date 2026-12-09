@@ -237,5 +237,6 @@ class Dev::Deps::EgsPublisherTest < Minitest::Test
   test "the channel's head is pointed: the track's label sits on one binary at a time" do
     Expect
     publisher.head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
+    publisher.takes == [Dev::Lifecycle::ArtifactKind::Archive]
   end
 end

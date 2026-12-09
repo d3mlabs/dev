@@ -113,6 +113,11 @@ module Dev
         listing = command.is_a?(LifecycleCommand) ? command.listing : nil
         print_listing(listing, out) if listing
         print_children(children, out) unless children.empty?
+        footer = command.is_a?(LifecycleCommand) ? command.footer : nil
+        if footer
+          out.puts ""
+          out.puts dim(footer, out)
+        end
         return if path.any? || @epilogue.nil?
 
         out.puts ""

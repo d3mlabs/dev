@@ -30,7 +30,10 @@ module Dev
       # channel, and the fix is to name the channels to ship to. Nothing
       # fans out from the store: working artifacts are one channel's
       # business at a time, so bare `dev deploy` is refused with the shape
-      # of the verb, as is a word that names no channel.
+      # of the verb, as is a word that names no channel. A word naming a
+      # publisher dependencies.rb offers that dev.yml does not declare is
+      # refused with the declaration it would need (dev#552): the offer is
+      # the usage's footer, never a channel.
       #
       # The flags are the ones every channel reads the same way — the
       # release, `--dry-run`, the runner — carried to each child by their
@@ -56,6 +59,10 @@ module Dev
         # A positional that is no channel's name (`dev deploy foo`).
         class UnknownChannelError < ArgumentError; end
 
+        # A positional naming a publisher the lock offers that dev.yml
+        # declares no channel for (`dev deploy brew` with brew undeclared).
+        class UndeclaredChannelError < ArgumentError; end
+
         # What `before` resolves: the release, the words each channel runs
         # with, and whether they ship.
         class FanOutEnv < T::Struct
@@ -68,19 +75,23 @@ module Dev
 
         # @param channels [Hash{String => DeployCommand}] one per channel, in declaration order
         # @param status [DeployStatusCommand] the ledger's reader, the last child
+        # @param offered [Array<String>] the publishers dependencies.rb offers
+        #   that dev.yml declares no channel for (ChannelBinder#offered)
         # @param executor [LifecycleExecutor] runs each channel as itself
         # @param vocabulary [Cli::FlagVocabulary] parses the carried words against each channel's flags
         sig do
           params(
             channels: T::Hash[String, DeployCommand],
             status: DeployStatusCommand,
+            offered: T::Array[String],
             executor: LifecycleExecutor,
             vocabulary: Cli::FlagVocabulary,
           ).void
         end
-        def initialize(channels:, status:, executor: LifecycleExecutor.new, vocabulary: Cli::FlagVocabulary.new)
+        def initialize(channels:, status:, offered: [], executor: LifecycleExecutor.new, vocabulary: Cli::FlagVocabulary.new)
           super(children: T.let(channels.merge(DeployStatusCommand::NAME => status), T::Hash[String, Command]))
           @channels = channels
+          @offered = offered
           @executor = executor
           @vocabulary = vocabulary
         end
@@ -99,13 +110,19 @@ module Dev
           FLAGS + DispatchResolver::FLAGS
         end
 
+        # The offer: what the project could ship through once declared.
+        sig { override.returns(T.nilable(String)) }
+        def footer
+          return nil if @offered.empty?
+
+          "Also available from dependencies.rb, not declared under `deploy:` in dev.yml: #{@offered.join(", ")}"
+        end
+
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).returns(Dispatch::Outcome[FanOutEnv]) }
         def before(args:, context:)
           _ = context
-          unless args.positionals.empty?
-            raise UnknownChannelError,
-              "'#{T.must(args.positionals.first)}' is not a channel (channels: #{@channels.keys.join(", ")}); `dev deploy <channel> [BUILD]`"
-          end
+          word = args.positionals.first
+          refuse_word!(word) if word
 
           version = args.value(DeploySelector::RELEASE_FLAG)
           if version.nil?
@@ -136,6 +153,23 @@ module Dev
           count = @channels.size == 1 ? "1 channel" : "#{@channels.size} channels"
           head = env.dry_run ? "#{env.tag} would ship" : "{{v}} {{bold:#{env.tag} shipped}}"
           context.ui.note("#{head} to #{count}: #{@channels.keys.join(", ")}")
+        end
+
+        private
+
+        # @param word [String] a positional that reached the node, so no child's name
+        # @raise [UndeclaredChannelError] the word is an offered publisher, undeclared
+        # @raise [UnknownChannelError] otherwise
+        sig { params(word: String).void }
+        def refuse_word!(word)
+          channels = "channels: #{@channels.keys.join(", ")}"
+          if @offered.include?(word)
+            raise UndeclaredChannelError,
+              "'#{word}' is available from dependencies.rb but not declared under `deploy:` in dev.yml (#{channels}) — " \
+                "to ship there, declare it:\n  deploy:\n    commands:\n      #{word}:\n        targets: [<build>]"
+          end
+
+          raise UnknownChannelError, "'#{word}' is not a channel (#{channels}); `dev deploy <channel> [BUILD]`"
         end
       end
     end

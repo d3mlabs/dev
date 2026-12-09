@@ -175,6 +175,22 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     error.message.include?("`run: ./bin/editor.sh`")
   end
 
+  test "packager: rubygem is the gem packager, with the gemspec optional; as-is takes the kind it adopts (dev#434, dev#552): #{raw.inspect}" do
+    When
+    declaration = Dev::Cli::TargetDeclarationParser.new.parse("rspock", { "packager" => YAML.safe_load(raw) })
+
+    Then
+    declaration.packager == spec
+
+    Where
+    raw                                      | spec
+    "rubygem"                                | Dev::Lifecycle::PackagerSpec::Rubygem.new
+    "{ rubygem: {} }"                        | Dev::Lifecycle::PackagerSpec::Rubygem.new
+    "{ rubygem: { gemspec: lib/x.gemspec } }" | Dev::Lifecycle::PackagerSpec::Rubygem.new(gemspec: "lib/x.gemspec")
+    "{ as-is: { kind: gem } }"               | Dev::Lifecycle::PackagerSpec::AsIs.new(kind: Dev::Lifecycle::ArtifactKind::Gem)
+    "{ as-is: {} }"                          | Dev::Lifecycle::PackagerSpec::AsIs.new
+  end
+
   test "a packager: string that is not a built-in's name is a script: #{raw.inspect}" do
     Expect
     Dev::Cli::TargetDeclarationParser.new.parse("combatmode", { "packager" => raw }).packager ==
@@ -184,7 +200,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     raw
     "./bin/zip-addon"
     "make package"
-    "rubygem"
+    "nuget"
   end
 
   test "build: and package: are no longer target keys: the parser reads only builder: and packager: (the loader refuses the retired spellings)" do
@@ -296,7 +312,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
 
     Then
     error = raises(Dev::Cli::TargetDeclarationParser::InvalidPackagerError)
-    error.message.include?("target 'opencell': `packager:` is a script's command line, a built-in's name (archive, as-is, none)")
+    error.message.include?("target 'opencell': `packager:` is a script's command line, a built-in's name (archive, as-is, none, rubygem)")
     error.message.include?("got #{raw.inspect}")
 
     Where
@@ -318,10 +334,13 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
 
     Where
     raw                                        | message
-    "{ rubygem: {} }"                          | "unknown packager \"rubygem\" (built-ins: archive, as-is, none)"
+    "{ nuget: {} }"                            | "unknown packager \"nuget\" (built-ins: archive, as-is, none, rubygem)"
+    "{ as-is: { kind: tarball } }"             | "as-is: unknown artifact kind \"tarball\" (archive, gem, image)"
+    "{ rubygem: { gemspec: 3 } }"              | "rubygem: `gemspec:` is a path, got 3"
+    "{ rubygem: { sign: true } }"              | "rubygem takes gemspec, not sign"
     "{ archive: {}, as-is: {} }"               | "one built-in's name to its options"
     "{ archive: tar }"                         | "one built-in's name to its options"
-    "{ as-is: { strip: true } }"               | "as-is takes no options, got strip"
+    "{ as-is: { strip: true } }"               | "as-is takes kind, not strip"
     "{ none: { why: not } }"                   | "none takes no options, got why"
     "{ archive: { level: 9 } }"                | "archive takes format, split, vendor, files, not level"
     "{ archive: { format: 7z } }"              | "archive: unknown archive format \"7z\""

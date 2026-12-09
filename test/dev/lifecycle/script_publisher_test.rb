@@ -118,6 +118,8 @@ class Dev::Lifecycle::ScriptPublisherTest < Minitest::Test
 
     Expect "the forge's latest designation is not a script's to move: the cut designates as it always has"
     publisher.head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
+    # A script ships whatever the packager wrote: the port's default, any kind.
+    publisher.takes.nil?
     !publisher.owns_release_designation?
   end
 

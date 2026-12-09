@@ -93,9 +93,11 @@ module Dev
 
       # What binding the lock yields: the project commands with their
       # placements, the target placements the lifecycle verbs dispatch by,
-      # the project's channels — the declared ones merged with the ones the
-      # lock contributes (ChannelBinder) — each with the placement `deploy`
-      # dispatches by, the publishers the lock contributes, for Ports, and
+      # the project's channels — the declared ones, each bound to the
+      # publisher the lock contributes under its name (ChannelBinder) and
+      # to the placement `deploy` dispatches by — the publishers the lock
+      # contributes that the project declares no channel for (the offer
+      # `deploy`'s usage names), the publishers themselves, for Ports, and
       # the targets' dependency closure resolved against the lock's groups
       # (Lifecycle::Closure) — what a verb will install and build before a
       # target; nil when the lock could not be read.
@@ -103,6 +105,7 @@ module Dev
         const :commands, T::Hash[String, ProjectNode]
         const :targets, T::Hash[String, TargetPlacement]
         const :channels, T::Hash[String, BoundChannel]
+        const :offered, T::Array[String], default: []
         const :publishers, T::Hash[String, Lifecycle::Publisher]
         const :closure, T.nilable(Lifecycle::Closure)
       end
@@ -419,7 +422,7 @@ module Dev
         DepsPlacementCheck.new(group_environments: lockfile.environments_by_group).check!(targets)
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed
-        channel_binder = ChannelBinder.new(publishers:, reach: project_publishers.reach, targets: manifest.targets.values)
+        channel_binder = ChannelBinder.new(publishers:, reach: project_publishers.reach)
         channels = channel_binder.bind(manifest.channels)
         faults = channel_binder.faults(manifest.channels)
         placements = binder.bind_channels(channels)
@@ -427,7 +430,10 @@ module Dev
           fault = faults[name]
           [name, BoundChannel.new(channel:, placement: fault ? nil : placements.fetch(name), fault:)]
         end
-        Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:, closure:)
+        Bindings.new(
+          commands: binder.bind(manifest.commands), targets:, channels: bound,
+          offered: channel_binder.offered(manifest.channels), publishers:, closure:,
+        )
       rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
              DepsPlacementCheck::GroupHeldElsewhereError,
              Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::MissingInterpreterError => e
@@ -751,6 +757,7 @@ module Dev
         verbs["deploy"] = Builtins::DeployAllCommand.new(
           channels:,
           status: Builtins::DeployStatusCommand.new(channels: bindings.channels.values.map(&:channel), deployments:, out: @out),
+          offered: bindings.offered,
         )
         verbs
       end

@@ -882,9 +882,10 @@ class RunnerTest < Minitest::Test
     OUT
   end
 
-  test "a channel the lock contributes is a deploy child without a run: line: declared, its targets: configure it; undeclared, it accepts every packageable build (dev#422)" do
-    Given "a lock contributing a steam publisher, and a project declaring steam without run: beside a script channel"
+  test "a channel the lock contributes is a deploy child without a run: line when declared; undeclared, it is a footer on deploy's usage, never a channel (dev#422, dev#552)" do
+    Given "a lock contributing steam and brew publishers, and a project declaring steam without run: beside a script channel"
     steam = RecordingPublisher.new
+    brew = RecordingPublisher.new
     out = StringIO.new
     configured = build_runner(out: out, targets: {
       "site" => { "desc" => "The site", "configs" => ["dev", "release"], "builder" => "true" },
@@ -897,14 +898,19 @@ class RunnerTest < Minitest::Test
     })
     undeclared_out = StringIO.new
     undeclared = build_runner(out: undeclared_out, targets: { "rspock" => { "desc" => "The gem" } })
+    old_stderr = $stderr
+    $stderr = StringIO.new
 
-    When "we print deploy's usage for each"
+    When "we print deploy's usage for the first; the second has no deploy to describe"
     configured.run(["help", "deploy"])
     undeclared.run(["help", "deploy"])
 
-    Then "the declared one keeps its targets: and desc over the integration's protocol; the undeclared one appears as the lock's, over every build; " \
-         "dev's own `status` sits among them either way; each names the head strategy its publisher declares"
-    _ * Dev::Deps::Registry.publishers >> { "steam" => steam }
+    Then "the declared one keeps its targets: and desc over the integration's protocol, and the footer names brew; " \
+         "a project declaring no channel has no `deploy` verb"
+    _ * Dev::Deps::Registry.publishers >> { "steam" => steam, "brew" => brew }
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?("unknown command 'deploy'")
     out.string.include?(<<~USAGE)
       Commands:
         staging      rsync to the box                          host
@@ -916,15 +922,13 @@ class RunnerTest < Minitest::Test
                      Accepts: site-release
                      Protocol: publisher: steam
                      Head: pointed
+
+      Also available from dependencies.rb, not declared under `deploy:` in dev.yml: brew
     USAGE
-    undeclared_out.string.include?(<<~USAGE)
-      Commands:
-        status       What each channel carries and from where
-        steam        Ship through the lock's steam publisher   host
-                     Accepts: rspock
-                     Protocol: publisher: steam
-                     Head: pointed
-    USAGE
+    !undeclared_out.string.include?("steam")
+
+    Cleanup
+    $stderr = old_stderr
   end
 
   test "a deploy child with neither run: nor a publisher the lock contributes binds with its fault: every other verb runs, help names the fault, and only `deploy <channel>` refuses (dev#509)" do
@@ -948,6 +952,33 @@ class RunnerTest < Minitest::Test
     $stderr.string.include?("dev: channel 'deploy steam' has no protocol: it declares no `run:` and deps.lock pins no `steam`")
     $stderr.string.include?("depend on one in dependencies.rb and `dev deps update`, or declare `run:`")
     $stderr.string.lines.count { |line| line.include?("has no protocol") } == 1
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
+  test "a deploy child whose publisher takes another artifact kind than its target packages binds with that fault at load: help names it, `deploy <channel>` refuses with the packager to declare (dev#552)" do
+    Given "a lock contributing a gem-taking rubygems publisher, and a project declaring rubygems over a target packaged as the default archive"
+    rubygems = RecordingPublisher.new(takes: [Dev::Lifecycle::ArtifactKind::Gem])
+    out = StringIO.new
+    runner = build_runner(out: out, targets: { "rspock" => { "desc" => "The gem" } }, commands: {
+      "deploy" => { "commands" => { "rubygems" => { "desc" => "rubygems.org", "targets" => ["rspock"] } } },
+    })
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "help runs, then the channel is asked to ship"
+    runner.run(["help", "deploy"])
+    runner.run(["deploy", "rubygems"])
+
+    Then "help carries the cause on the Protocol line; the deploy was refused before anything built, naming the fix"
+    _ * Dev::Deps::Registry.publishers >> { "rubygems" => rubygems }
+    e = raises SystemExit
+    e.status == 1
+    out.string.include?("Protocol: publisher: rubygems — rspock packages an archive, rubygems takes gem")
+    $stderr.string.include?("dev: channel 'deploy rubygems' takes gem (.gem); its target rspock packages an archive (`packager: archive`) — " \
+      "declare `packager: rubygem` on the target, or `packager: { as-is: { kind: gem } }` when the build already writes a gem")
+    rubygems.calls == []
 
     Cleanup
     $stderr = old_stderr

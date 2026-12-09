@@ -312,6 +312,12 @@ module Dev
         Lifecycle::HeadStrategy::Derived
       end
 
+      # An archive: SMR takes the mod's zip.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Archive]
+      end
+
       # The declaration as `dev help` renders it.
       sig { returns(String) }
       def to_s

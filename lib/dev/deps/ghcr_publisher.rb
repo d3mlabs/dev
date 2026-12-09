@@ -135,6 +135,12 @@ module Dev
         Lifecycle::HeadStrategy::Pointed
       end
 
+      # An image: a `docker save` tarball is what `docker load` reads before the push.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Image]
+      end
+
       # The declaration as `dev help` renders it.
       sig { returns(String) }
       def to_s

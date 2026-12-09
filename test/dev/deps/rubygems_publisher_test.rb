@@ -243,5 +243,6 @@ class Dev::Deps::RubygemsPublisherTest < Minitest::Test
     Expect
     @publisher.to_s == "gem push"
     @publisher.head_strategy == Dev::Lifecycle::HeadStrategy::Derived
+    @publisher.takes == [Dev::Lifecycle::ArtifactKind::Gem]
   end
 end

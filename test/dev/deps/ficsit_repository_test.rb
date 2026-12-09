@@ -564,6 +564,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
     Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).is_a?(Dev::Lifecycle::Publisher)
     # Derived: SMR orders a mod's versions by SemVersion and keeps no pointer.
     Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).head_strategy == Dev::Lifecycle::HeadStrategy::Derived
+    Dev::Deps::FicsitRepository.new(ui: RecordingUi.new).takes == [Dev::Lifecycle::ArtifactKind::Archive]
 
     Cleanup
     ENV.delete("FICSIT_API_KEY")

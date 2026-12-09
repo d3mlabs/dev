@@ -122,6 +122,12 @@ module Dev
         Lifecycle::HeadStrategy::Derived
       end
 
+      # A gem: `gem push` takes nothing else.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Gem]
+      end
+
       # The declaration as `dev help` renders it.
       sig { returns(String) }
       def to_s
