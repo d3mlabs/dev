@@ -429,14 +429,26 @@ targets:
 
 ### Capability
 
-An image declares what it can build with `target_platforms` in its `image`
-block (see [Dependencies](dependencies.md#image)). Each platform build is
-checked at load against the environment it is placed on: an image that
-does not list the platform is refused with the fix named. An image that
-declares no `target_platforms` can build nothing with a platform.
+Two platforms are in play for every build. The **target platform** is
+what the output is for: the declaration's `platforms:`, the segment in
+the target name, `$DEV_PLATFORM`. The **environment platform** is where
+the build runs: an image's platform, read from its base
+([Dependencies](dependencies.md#image)), or this machine's OS for
+`environment: host`. Snappy's `win64` build runs in a Linux image; both
+are true at once.
 
-`host` builds the platform this machine is. That check happens when a verb
-asks for the build, because the same `dev.yml` loads on every machine.
+What an environment can *produce* is the project's claim. Placing a
+target in an image says the image's rows — the toolchain in its block —
+build the target's platform, and the build proves it; dev checks nothing
+at load, and an image declares no list of what it emits. `host` produces
+the platform this machine is: a host-placed `macos` build is refused on a
+Linux box when a verb asks for it, never at load, because the same
+`dev.yml` loads on every machine.
+
+What an environment can *execute* is an OS fact, asked by `dev run`: the
+environment platform must be the target platform, so a Linux image
+cross-building `win64` runs no win64 binary ([`dev
+run`](lifecycle.md#dev-run)).
 
 ### Packagers
 

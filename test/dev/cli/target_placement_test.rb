@@ -86,7 +86,7 @@ class Dev::Cli::TargetPlacementTest < Minitest::Test
     PLATFORM::Macos  | false
   end
 
-  test "executes? in an image differs from buildable_here?: the Linux image produces win64 and cannot run it" do
+  test "executes? in an image differs from buildable_here?: the project cross-builds win64 in the Linux image, which cannot run it" do
     Given "the client's win64 build placed in the Linux image"
     placement = Dev::Cli::TargetPlacement.new(
       declaration: client_declaration,
@@ -115,7 +115,7 @@ class Dev::Cli::TargetPlacementTest < Minitest::Test
     Then
     error = raises(Dev::Cli::TargetPlacement::HostDoesNotProduceError)
     error.message.include?("`cellbound-3d-editor-macos` builds on the host, and this host is linux64, which does not produce macos")
-    error.message.include?("build it on a macos host, or name an image whose `target_platforms` has macos")
+    error.message.include?("build it on a macos host, or name an image whose toolchain produces macos under `environment:`")
   end
 
   test "target placements are values" do
@@ -142,7 +142,7 @@ class Dev::Cli::TargetPlacementTest < Minitest::Test
       name: "cellbound-3d-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
       metadata: {
         "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
-        "registry" => "ghcr.io/d3mlabs", "apt" => [], "target_platforms" => ["win64", "linux64"],
+        "registry" => "ghcr.io/d3mlabs", "apt" => [],
       },
     )
   end

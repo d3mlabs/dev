@@ -207,8 +207,8 @@ run as `dev help build` does, and completion offers their names.
 
 Placement is `build`'s ([Where a verb runs](#where-a-verb-runs)), with
 one more question: can the environment the target is placed in *execute*
-its platform? An image produces what its `target_platforms` list, and a
-Linux image cross-producing `win64` builds the client it cannot run. A
+its platform? An image executes its own OS's builds alone, and a Linux
+image the project cross-builds `win64` in builds the client it cannot run. A
 target whose placement does not execute its platform is refused naming
 the placement and the channel that ships it to a host that can —
 `dev run snappy-steam-win64: no host here can execute win64;
@@ -1109,7 +1109,7 @@ not the closure, decides where the verb runs.
 
 | Verb | Needs | When missing |
 | --- | --- | --- |
-| `build` | the build's environment, able to produce its platform: here, or on a host the remote dispatch reaches; the lock readable against dev.yml; for a target with no `builder:`, a git checkout to take the tracked files from | makes the rest: installs what the target's closure demands of the lock, builds each `depends_on:` first where it is placed; an image without the platform in `target_platforms` is reported at load and the build refuses until `dev deps update`; a lock unreadable at load leaves the graph unbound and the build refuses naming `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:`; a dependency's failure ends the build before the dependent's builder |
+| `build` | the build's environment: here, or on a host the remote dispatch reaches; the lock readable against dev.yml; for a target with no `builder:`, a git checkout to take the tracked files from | makes the rest: installs what the target's closure demands of the lock, builds each `depends_on:` first where it is placed; a lock unreadable at load leaves the graph unbound and the build refuses naming `dev deps update`; a host-placed build whose platform this machine is not is refused (`--runner` sends it elsewhere); an environment this machine is not goes to a runner, else to the project's container, which needs the engine up (`dev up`); a project root outside git is refused for a target with no `builder:`; a dependency's failure ends the build before the dependent's builder |
 | `run` | a target with a `run:`; the build's stage; an environment that executes the build's platform: here, or on a host the remote dispatch reaches | a target without `run:` is refused by name; makes the stage as `build` does — install, dependencies, builder — every time, unless `--no-build` trusts the stage — which then must exist, or the refusal names the flag and the `dev build` to make it; a placement that cannot execute the platform (a host of another platform, a Linux image cross-producing win64) is refused naming the channel that ships the build to a host that can (`--runner` sends it elsewhere); the process's exit status is the verb's |
 | `package` | a current build; a tree every channel accepting the build takes | makes it as `build` does — install, dependencies, builder — when the artifact is not current; `--no-build` trusts the stage; a channel's refusal of the tree as it ships names the channel and the gap, and nothing is written |
 | `deploy <channel>` | an artifact per accepted (target, platform) in the store; a channel; the channel's environment; a protocol; to record, a repo `gh` reaches with `deployments: write` | "`dev package <target>` first"; a channel exists or `deploy` does not; a channel with no protocol is refused at load with both fixes; a record the forge refuses fails after the shipped lines |
@@ -1143,19 +1143,19 @@ where commands do ([Where commands run](dev-yml.md#where-commands-run)).
 
 ### Dispatch resolution
 
-At load, every build with a platform is checked against the environment
-named for it: an image must list the platform in its `target_platforms`
-([Capability](dev-yml.md#capability)). `host` produces the platform this
-machine is, which is checked when a verb asks, since the same `dev.yml`
-loads on a Mac and a Linux box.
+At load, every build is bound to the environment named for it; what the
+environment produces is not checked there — an image produces what the
+project placed in it ([Capability](dev-yml.md#capability)). `host`
+produces the platform this machine is, which is checked when a verb asks,
+since the same `dev.yml` loads on a Mac and a Linux box.
 
 When a verb runs, for the selected build:
 
 1. **Is the target bound?** When the lock could not place the builds at
-   load (an image pinned before its block declared `target_platforms`,
-   a lock written by another dev's template), `dev help build` lists the
-   builds without an environment column and the verb refuses until `dev
-   deps update` re-locks.
+   load (a lock written by another dev's template, a group `deps:` names
+   that the lock does not pin), `dev help build` lists the builds without
+   an environment column and the verb refuses until `dev deps update`
+   re-locks.
 2. **Can this host produce the build?** A host-placed `linux64` build on
    a Mac is refused and marked `(linux64 only)` in the listing. Skipped
    under `--runner` and `--container`: that host produces it, not this

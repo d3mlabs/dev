@@ -365,20 +365,19 @@ module Dev
 
       # Bind every lock-referencing name in dev.yml before the tree is
       # assembled: each project command's `environment:`, each target's per
-      # platform with the image capability check, each target's `deps:` and
+      # platform, each target's `deps:` and
       # `exports:` against the groups the lock pins with its `depends_on:`
       # against the declared targets (Lifecycle::Closure), each channel's
       # publisher against the publishers the lock contributes, and each
-      # channel's protocol placement. An unknown or ambiguous name, a build
-      # pointed at an image that does not produce its platform, a group the
-      # lock does not declare, an edge admitting several targets or closing
-      # a cycle, a channel with neither `run:` nor a contributed publisher,
-      # fails here, at load. The target placements are what `build` and
-      # `package` dispatch by, the channel placements what `deploy` does.
+      # channel's protocol placement. An unknown or ambiguous name, a group
+      # the lock does not declare, an edge admitting several targets or
+      # closing a cycle, a channel with neither `run:` nor a contributed
+      # publisher, fails here, at load. The target placements are what
+      # `build` and `package` dispatch by, the channel placements what
+      # `deploy` does.
       #
       # A lock out of step with the manifest (a pin locked by another dev's
-      # template, a build-deps.lock, an image pinned before its block
-      # declared `target_platforms`, a group `deps:` names that the lock
+      # template, a build-deps.lock, a group `deps:` names that the lock
       # does not pin yet, a closure whose pip pins or gems have no
       # interpreter in the lock) is a different failure: its remediation
       # (`dev deps update`) is a project builtin served by this very tree,
@@ -416,7 +415,6 @@ module Dev
         end
         Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:, closure:)
       rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
-             PlacementBinder::ImageDoesNotProduceError,
              Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::MissingInterpreterError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }

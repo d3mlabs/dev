@@ -90,9 +90,7 @@ up the `docker` group, then `dev runner register` in each repo.
 
 ```ruby
 image "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base:ue5.8-3" do
-  platform "linux/amd64"
   apt "winbind", "dos2unix"
-  target_platforms :win64, :linux64
   persist true
   volume "~/.dev/engines/ue:/ue"
   run_env "WWISE_TOKEN" => "wwise/token"
@@ -105,10 +103,14 @@ or a command names as the place its body runs, through `environment:`
 how it is resolved, published, run and kept.
 
 `from:` is a base image the org publishes, resolved to its digest at `dev
-deps update` through the registry's HTTP API with your `gh` token. dev
-generates the Dockerfile: the floor by digest, one apt layer, Linuxbrew on
-`PATH`, a `builder` user, and a marker file `/etc/dev/environment` naming
-the image and its digest. The image's tag is the Dockerfile's SHA-256
+deps update` through the registry's HTTP API with your `gh` token. The
+image's platform is read from the base at the same time — its one
+platform, or `linux/amd64` out of a manifest list — and recorded on the
+pin; `platform "…"` in the block overrides it
+([dependencies.md](dependencies.md#image)). dev generates the Dockerfile:
+the floor by digest at that platform, one apt layer, Linuxbrew on `PATH`,
+a `builder` user, and a marker file `/etc/dev/environment` naming the
+image and its digest. The image's tag is the Dockerfile's SHA-256
 (`<registry>/<name>:<digest>`; the registry is the floor's unless the block
 passes `registry:`).
 
@@ -135,9 +137,6 @@ made by hand to that registry.
 
 ### What the block declares beyond the image
 
-- `target_platforms` — the build platforms this environment's toolchain
-  emits (`:win64`, `:linux64`, `:macos`). Each target's `environment:` is
-  checked against it at load; see [dev.yml](dev-yml.md#capability).
 - `persist true` — keep one long-lived container per checkout, so the
   build tool's incremental state survives between commands. Without it
   each command is a `docker run --rm`.

@@ -48,7 +48,7 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     config.declarations.map { |d| d.materialization["registry"] } == ["ghcr.io/d3mlabs", "registry.example.com/team"]
   end
 
-  test "a block without platform or apt is the floor alone: nil platform, no packages" do
+  test "a block without platform or apt is the floor alone: no override (the platform is read from the floor at lock), no packages" do
     When
     config = Dev::Deps.define { image "bare", from: FLOOR }
 
@@ -90,52 +90,32 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     !materialization.key?("run_env")
   end
 
-  test "target_platforms declares what the image's toolchain emits and rides the materialization beside apt (dev#192)" do
-    When "declaring the capability, repeatably, in any order and spelling"
+  test "target_platforms is retired: read with a deprecated: line naming the drop, and reaching no lock (dev#876)" do
+    When "the block as cellbound-3d wrote it before the retirement"
     config = Dev::Deps.define do
       image "cellbound-3d-linux", from: FLOOR do
         platform "linux/amd64"
-        target_platforms :linux64
-        target_platforms :win64, "linux64"
+        target_platforms :win64, :linux64
         apt "winbind"
       end
     end
 
-    Then "the ids in the platform set's own order, unique, between apt and registry"
+    Then "the materialization is as if the line were not there; the note names the image and says to drop it"
     config.declarations[0].materialization == {
       "platform" => "linux/amd64",
       "apt" => ["winbind"],
-      "target_platforms" => ["win64", "linux64"],
       "registry" => "ghcr.io/d3mlabs",
     }
+    config.deprecations == [
+      "deprecated: `target_platforms :win64, :linux64` on image \"cellbound-3d-linux\" is retired — what an environment " \
+        "builds is said by the dev.yml targets placed in it, and nothing checks the list; drop the line. " \
+        "A coming dev release refuses it.",
+    ]
   end
 
-  test "a block declaring no target_platforms carries no key: an image that says nothing produces nothing" do
-    When
-    config = Dev::Deps.define { image "x", from: FLOOR }
-
-    Then
-    !config.declarations[0].materialization.key?("target_platforms")
-  end
-
-  test "a target_platforms id outside dev's set is a load error listing the set: #{id.inspect}" do
-    When
-    Dev::Deps.define do
-      image "x", from: FLOOR do
-        target_platforms id
-      end
-    end
-
-    Then
-    error = raises(Dev::Deps::ImageDSL::UnknownTargetPlatformError)
-    error.message.include?("target_platforms")
-    error.message.include?("win64, linux64, macos")
-
-    Where
-    id
-    :Win64
-    "linux/amd64"
-    :ps5
+  test "a block without target_platforms tells no deprecation" do
+    Expect
+    Dev::Deps.define { image "x", from: FLOOR }.deprecations.empty?
   end
 
   test "several blocks declare several images: the design assumes none is the only one" do

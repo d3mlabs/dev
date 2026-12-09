@@ -626,8 +626,8 @@ class RunnerTest < Minitest::Test
     out.string.include?("--no-build") == false
   end
 
-  test "a build whose image does not produce its platform is reported at load and left unbound, so dev deps update stays reachable (dev#450)" do
-    Given "a lock whose image declares no target_platforms, and a target asking it for win64"
+  test "a build of any platform binds to its image: the image declares nothing about what it produces, so nothing refuses at load (dev#876)" do
+    Given "a Linux image pinned with no word on what it builds, and a target asking it for win64"
     out = StringIO.new
     old_stderr = $stderr
     $stderr = StringIO.new
@@ -635,19 +635,12 @@ class RunnerTest < Minitest::Test
       "snappy-steam" => { "desc" => "The Steam client", "platforms" => ["win64"], "builder" => "true" },
     })
 
-    When "we print build's listing, then deps update's usage"
+    When
     runner.run(["help", "build"])
-    listing = out.string.dup
-    out.truncate(0)
-    out.rewind
-    runner.run(["deps", "update", "--help"])
 
-    Then "the mismatch is named once on stderr, the build lists without an environment column, and the relock is served"
-    $stderr.string.include?("`snappy-steam-win64` builds in snappy-linux, which does not produce win64")
-    $stderr.string.include?("add `target_platforms :win64` to its image block")
-    listing.include?("snappy-steam-win64 The Steam client")
-    listing.include?("snappy-linux") == false
-    out.string.include?("Usage: dev deps update")
+    Then "nothing on stderr, and the build lists with its environment column"
+    $stderr.string.empty?
+    out.string.include?("snappy-steam-win64 The Steam client  snappy-linux")
 
     Cleanup
     $stderr = old_stderr

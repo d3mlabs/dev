@@ -22,38 +22,53 @@ module Dev
   # the registry tag, the lock's `digest`, the marker's `digest=` inside the
   # image: every compare, the host rule included, is equality.
   #
-  # The pin also carries the container's shape — `persist`, `volumes`,
-  # `run_env` — read here for whoever runs the image, and the
-  # image's capability — `target_platforms`, the build platforms its
-  # toolchain emits, what a target's `environment:` is
-  # checked against; none of it is image content, so none of it is in the
-  # Dockerfile or the digest.
+  # The platform is the environment's — where a build runs, the OS a
+  # container of the image executes (#executes?) — read from the floor:
+  # its one platform, or LINUX_PLATFORM out of a manifest list, since dev's
+  # one Linux platform is x86_64. The block's `platform` is an override for
+  # a floor the registry describes otherwise. What the image can *produce*
+  # is nothing it declares: that is the project's claim, made by placing a
+  # target in it with the rows it needs, and proven by the build.
   #
-  # The lock stores the digest (UpdateDepsCommand stamps it via with_digest)
-  # and from_pin checks it: a dev whose template differs from the one that
+  # The pin also carries the container's shape — `persist`, `volumes`,
+  # `run_env` — read here for whoever runs the image; none of it is image
+  # content, so none of it is in the Dockerfile or the digest.
+  #
+  # The lock stores the resolved platform and the digest (ImageIntegration
+  # stamps them at `dev deps update` via with_lock_facts) and from_pin
+  # checks the digest: a dev whose template differs from the one that
   # locked refuses with the re-lock to run, so the re-mint is a reviewed
   # lock diff and never a silent rebuild.
   class EnvironmentImage
     extend T::Sig
 
-    # The pin's `platform` is absent with a multi-arch floor, or names one
-    # the floor does not publish.
+    # The floor publishes several platforms, none dev's Linux one, and the
+    # block named none; or the block's `platform` names one the floor does
+    # not publish.
     class PlatformError < StandardError; end
 
     # The lock's `digest` is not what this dev computes for the entry: the
     # entry was locked by a dev with another template.
     class StaleDigestError < StandardError; end
 
-    # The pin's `target_platforms` carries an id outside dev's platform
-    # set: the entry was locked by a dev that knows a platform this one
-    # does not.
-    class TargetPlatformError < StandardError; end
-
     # The floor contract dev's template relies on (build-base): the
     # unprivileged user builds run as, and Linuxbrew's fixed prefix, a
     # named volume at run time.
     FLOOR_USER = "builder"
     LINUXBREW_PREFIX = "/home/linuxbrew/.linuxbrew"
+
+    # The docker platform of dev's one Linux build platform
+    # (Lifecycle::Platform::Linux64 is x86_64): what a multi-platform floor
+    # resolves to when the block names no `platform`.
+    LINUX_PLATFORM = "linux/amd64"
+
+    # The lock metadata key the resolved platform lives under — the block's
+    # override as written before `dev deps update`, the floor's after.
+    PLATFORM_KEY = "platform"
+
+    # The lock metadata key the floor's published platforms live under:
+    # what PLATFORM_KEY is resolved from and checked against.
+    PLATFORMS_KEY = "platforms"
 
     # The file a host or container carries to say which environment it is
     # (the host rule compares it to the lock): `name=…\ndigest=…\n`.
@@ -108,19 +123,16 @@ module Dev
     sig { returns(T::Hash[String, String]) }
     attr_reader :run_env
 
-    # @return [Array<Lifecycle::Platform>] the build platforms this image
-    #   produces; empty when the block declared none
-    sig { returns(T::Array[Lifecycle::Platform]) }
-    attr_reader :target_platforms
-
     class << self
       extend T::Sig
 
-      # Read an image off its lock pin.
+      # Read an image off its lock pin. A pin written before the platform
+      # was recorded at lock time carries the block's `platform` (or nil)
+      # and the floor's `platforms`, and resolves the same way here.
       #
       # @param pin [Dev::Deps::Dependency] an `:image` pin
       # @return [EnvironmentImage]
-      # @raise [PlatformError, StaleDigestError, TargetPlatformError]
+      # @raise [PlatformError, StaleDigestError]
       sig { params(pin: Dev::Deps::Dependency).returns(EnvironmentImage) }
       def from_pin(pin)
         metadata = pin.metadata
@@ -128,13 +140,12 @@ module Dev
           name: pin.name,
           from: metadata.fetch("from"),
           from_digest: pin.hash.to_s.delete_prefix("SHA256="),
-          platform: resolve_platform(pin.name, metadata["platform"], Array(metadata["platforms"])),
+          platform: resolve_platform(pin.name, metadata[PLATFORM_KEY], Array(metadata[PLATFORMS_KEY])),
           apt: Array(metadata["apt"]).map(&:to_s),
           registry: metadata.fetch("registry"),
           persist: metadata["persist"] == true,
           volumes: Array(metadata["volumes"]).map(&:to_s),
           run_env: (metadata["run_env"] || {}).to_h { |k, v| [k.to_s, v.to_s] },
-          target_platforms: Array(metadata["target_platforms"]).map { |id| parse_target_platform(pin.name, id.to_s) },
         )
         stored = metadata[DIGEST_KEY]
         if stored && stored != image.digest
@@ -157,6 +168,11 @@ module Dev
 
       private
 
+      # The image's platform: the block's `platform` when it named one (an
+      # override, checked against what the floor publishes), else the
+      # floor's — its one platform, or LINUX_PLATFORM out of a manifest
+      # list.
+      #
       # @param name [String]
       # @param declared [String, nil] the block's `platform`
       # @param published [Array<String>] the floor's platforms
@@ -166,10 +182,11 @@ module Dev
       def resolve_platform(name, declared, published)
         if declared.nil?
           return T.must(published.first) if published.size == 1
+          return LINUX_PLATFORM if published.include?(LINUX_PLATFORM)
 
           raise PlatformError,
-            "image #{name}: the floor publishes #{published.size} platforms (#{published.join(", ")}) — " \
-              "name one with `platform \"…\"` in the image block"
+            "image #{name}: the floor publishes #{published.size} platforms (#{published.join(", ")}), " \
+              "none of them #{LINUX_PLATFORM}, dev's Linux platform — name one with `platform \"…\"` in the image block"
         end
         unless published.empty? || published.include?(declared)
           raise PlatformError,
@@ -178,28 +195,15 @@ module Dev
 
         declared
       end
-
-      # @param name [String]
-      # @param id [String] one entry of the pin's `target_platforms`
-      # @return [Lifecycle::Platform]
-      # @raise [TargetPlatformError]
-      sig { params(name: String, id: String).returns(Lifecycle::Platform) }
-      def parse_target_platform(name, id)
-        Lifecycle::Platform.parse(id)
-      rescue Lifecycle::UnknownPlatformError => e
-        raise TargetPlatformError, "image #{name}: target_platforms: #{e.message} — the lock was written by another dev"
-      end
     end
 
     sig do
       params(
         name: String, from: String, from_digest: String, platform: String, apt: T::Array[String], registry: String,
         persist: T::Boolean, volumes: T::Array[String], run_env: T::Hash[String, String],
-        target_platforms: T::Array[Lifecycle::Platform],
       ).void
     end
-    def initialize(name:, from:, from_digest:, platform:, apt:, registry:, persist: false, volumes: [], run_env: {},
-      target_platforms: [])
+    def initialize(name:, from:, from_digest:, platform:, apt:, registry:, persist: false, volumes: [], run_env: {})
       @name = name
       @from = from
       @from_digest = from_digest
@@ -209,23 +213,12 @@ module Dev
       @persist = persist
       @volumes = T.let(volumes.dup.freeze, T::Array[String])
       @run_env = T.let(run_env.dup.freeze, T::Hash[String, String])
-      @target_platforms = T.let(target_platforms.dup.freeze, T::Array[Lifecycle::Platform])
-    end
-
-    # Whether this image's toolchain emits +platform+ — the capability
-    # side of the load-time check against a target's `environment:`.
-    #
-    # @param platform [Lifecycle::Platform]
-    # @return [Boolean]
-    sig { params(platform: Lifecycle::Platform).returns(T::Boolean) }
-    def produces?(platform)
-      @target_platforms.include?(platform)
     end
 
     # Whether a container of this image executes a +platform+ build: only
     # its own OS's — a Linux image cross-producing win64 runs no win64
-    # binary. What `dev run` asks of an image placement, where `produces?`
-    # is what `dev build` asks.
+    # binary. What `dev run` asks of an image placement; `dev build` asks
+    # nothing of it, since what an image produces is the project's claim.
     #
     # @param platform [Lifecycle::Platform]
     # @return [Boolean]
@@ -322,14 +315,15 @@ module Dev
       self.class.dev_platform_of(@platform)
     end
 
-    # The pin with the digest stored beside its recipe — what the lock
-    # writes, and what from_pin checks.
+    # The pin as the lock writes it: the platform this image resolved to
+    # (the floor's, or the block's override) and the digest, stored beside
+    # the recipe — what from_pin reads back and checks.
     #
     # @param pin [Dev::Deps::Dependency] the `:image` pin this was read from
     # @return [Dev::Deps::Dependency]
     sig { params(pin: Dev::Deps::Dependency).returns(Dev::Deps::Dependency) }
-    def with_digest(pin)
-      pin.with(metadata: pin.metadata.merge(DIGEST_KEY => digest))
+    def with_lock_facts(pin)
+      pin.with(metadata: pin.metadata.merge(PLATFORM_KEY => @platform, DIGEST_KEY => digest))
     end
   end
 end

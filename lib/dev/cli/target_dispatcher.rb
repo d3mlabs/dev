@@ -12,7 +12,8 @@ module Dev
     # Where a target's verb executes, answered from what the composition
     # root bound at load: the target's declaration placement — its
     # `environment:` for the target's platform — checked buildable on this
-    # machine (TargetPlacement's host half of the capability check), then
+    # machine (TargetPlacement#buildable_here?: a host placement produces
+    # this machine's platform alone), then
     # resolved against the host rule into a Dispatch (DispatchResolver). The
     # step `build` and `package` share between selecting the target and
     # handing their env to the dispatch; `dev help build` reads the same
@@ -27,7 +28,7 @@ module Dev
       extend T::Sig
 
       # A target's declaration has no placement bound: the lock could not place it
-      # at load (unreadable, or its image does not produce the platform).
+      # at load (unreadable, or written by another dev's template).
       class UnboundTargetError < RuntimeError; end
 
       # @param placements [Hash{String => TargetPlacement}] one per declared
