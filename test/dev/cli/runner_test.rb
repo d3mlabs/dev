@@ -1681,6 +1681,28 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "a dependencies.rb the DSL refuses is the author's error: its message under the dev: prefix, exit 1, no backtrace (dev#886)" do
+    Given "a Runner whose service trips a DSL refusal while loading the manifest"
+    command_service = typed_mock(Dev::Cli::CommandService)
+    runner = build_runner(commands: {}, command_service: command_service)
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "we run the command"
+    runner.run(["deps", "update"])
+
+    Then "the refusal is reported as a dev error with exit 1"
+    _ * command_service.execute >> raises(
+      Dev::Deps::GroupDSL::TargetNotOfDependencyError.new('targets: entry "gtest" is not a target of "googletest"'),
+    )
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?('dev: targets: entry "gtest" is not a target of "googletest"')
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "GitHub refusing a runner query is a clean dev error with exit 1, not a backtrace (dev#493)" do
     Given "a Runner whose service surfaces the registry's refusal"
     command_service = typed_mock(Dev::Cli::CommandService)

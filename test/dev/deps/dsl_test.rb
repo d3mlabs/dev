@@ -1424,4 +1424,33 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then
     raises NoMethodError
   end
+
+  test "#{error} is a Deps::ManifestError: what dependencies.rb says wrong reaches the CLI boundary as a `dev:` line, never a backtrace (dev#886)" do
+    Expect "ManifestError is a RuntimeError, the class Runner#exit_for prints and exits 1 on"
+    error.ancestors.include?(Dev::Deps::ManifestError)
+    Dev::Deps::ManifestError.superclass == RuntimeError
+
+    Where
+    error
+    Dev::Deps::ManifestNotFoundError
+    Dev::Deps::UndefinedManifestError
+    Dev::Deps::DSL::ReservedImageNameError
+    Dev::Deps::ImageDSL::StoreVerbInImageError
+    Dev::Deps::ImageDSL::InvalidPackageNameError
+    Dev::Deps::ImageDSL::UnknownTargetPlatformError
+    Dev::Deps::BrewAsk::TwoRequirementsError
+    Dev::Deps::EnvDSL::EmptyNameError
+    Dev::Deps::GroupDSL::EmptyNameError
+    Dev::Deps::GroupDSL::InvalidRevisionError
+    Dev::Deps::GroupDSL::MissingRefError
+    Dev::Deps::GroupDSL::TwoRequirementsError
+    Dev::Deps::GroupDSL::AssetsAtCommitError
+    Dev::Deps::GroupDSL::AssetsWithBuildError
+    Dev::Deps::GroupDSL::SpellingWithoutAssetsError
+    Dev::Deps::GroupDSL::InstallDirRemovedError
+    Dev::Deps::GroupDSL::AptOutsideImageError
+    Dev::Deps::GroupDSL::TargetNotOfDependencyError
+    Dev::Deps::GroupDSL::SeveralDepotTargetsError
+    Dev::Deps::GroupDSL::UnknownPlatformSpellingError
+  end
 end

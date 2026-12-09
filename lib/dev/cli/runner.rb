@@ -275,7 +275,9 @@ module Dev
           # The GitHub ones are its (or gh's) answer at the runner boundary,
           # reported in GitHub's words rather than as a dev bug; the install's
           # failures are the operator's, each cause already worded with its
-          # remedy (dev#833).
+          # remedy (dev#833). Both manifests' authoring errors arrive as
+          # RuntimeErrors: dev.yml's through ProjectManifestLoader's classes,
+          # dependencies.rb's through Deps::ManifestError (dev#886).
           $stderr.puts "dev: #{error}"
           Kernel.exit(1)
         else

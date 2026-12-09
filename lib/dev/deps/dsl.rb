@@ -13,6 +13,7 @@ require_relative "dependency"
 require_relative "dependency_target"
 require_relative "ficsit_target"
 require_relative "formula_spec"
+require_relative "manifest_error"
 require_relative "requirement"
 require_relative "scope"
 require_relative "scoped_declaration"
@@ -33,7 +34,7 @@ module Dev
       # An `image` block named `host` (EnvironmentImage::HOST): the word is
       # dev.yml's `environment: host`, so an image of that name could never
       # be named as an environment.
-      class ReservedImageNameError < StandardError; end
+      class ReservedImageNameError < ManifestError; end
 
       # The GroupDSL verbs available ungrouped (every declaration verb; env
       # excluded — see the class comment). Registered integration verbs join
@@ -302,15 +303,15 @@ module Dev
       # A store verb (gh, brew, gem, …) inside an image block. Store trees
       # are not baked into images; refused rather than ignored so the author
       # knows the line did nothing.
-      class StoreVerbInImageError < StandardError; end
+      class StoreVerbInImageError < ManifestError; end
 
       # An `apt` argument that is not a Debian package name — including
       # `name=version`: a distro package cannot be pinned, the image is the
       # pin.
-      class InvalidPackageNameError < StandardError; end
+      class InvalidPackageNameError < ManifestError; end
 
       # A `target_platforms` argument outside dev's platform ids.
-      class UnknownTargetPlatformError < StandardError; end
+      class UnknownTargetPlatformError < ManifestError; end
 
       # Debian policy §5.6.1: lower-case alphanumerics, `+ - .`, at least
       # two characters, starting alphanumeric.
@@ -492,7 +493,7 @@ module Dev
       extend T::Sig
 
       # The requirement was said in more than one of its three spellings.
-      class TwoRequirementsError < StandardError; end
+      class TwoRequirementsError < ManifestError; end
 
       # @return [Declaration] the ask as a declaration
       sig { returns(Declaration) }
@@ -552,7 +553,7 @@ module Dev
     class EnvDSL
       extend T::Sig
 
-      class EmptyNameError < StandardError; end
+      class EmptyNameError < ManifestError; end
 
       # @return [Array<ScopedDeclaration>] declarations made inside this env block
       sig { returns(T::Array[ScopedDeclaration]) }
@@ -597,62 +598,62 @@ module Dev
       # The tap `ruby` resolves against: the d3mlabs tap's immutable ruby@X.Y.Z family.
       RUBY_TAP = "d3mlabs/d3mlabs"
 
-      class EmptyNameError < StandardError; end
+      class EmptyNameError < ManifestError; end
 
       # A commit pin (cmake commit:, gh sha:) that is not a full 40-char SHA.
       # Conflict rejection compares revisions textually, so only the
       # canonical spelling keeps equality trustworthy.
-      class InvalidRevisionError < StandardError; end
+      class InvalidRevisionError < ManifestError; end
 
       # A git-backed dep with nothing to select or address: a cmake dep with
       # no requirement, tag:, branch:, or commit:, a gh dep with no
       # requirement, tag: or sha:. An unconstrained enumeration would pin an
       # arbitrary ref, so the ask must say what it wants.
-      class MissingRefError < StandardError; end
+      class MissingRefError < ManifestError; end
 
       # A verb's requirement given in two spellings at once — the positional
       # and the keyword that is its sugar (`tag:`, `buildid:`, `version:`).
-      class TwoRequirementsError < StandardError; end
+      class TwoRequirementsError < ManifestError; end
 
       # `assets:` on a gh dep pinned at a sha:. Release assets hang off a
       # release, and a commit publishes none — the only thing GitHub serves
       # for a bare commit is its source, so a sha: pin is a source tree.
-      class AssetsAtCommitError < StandardError; end
+      class AssetsAtCommitError < ManifestError; end
 
       # `assets:` and `build:` on one gh dep. A row is one package as its
       # publisher put it on the forge — its released archives, or its
       # source tree — never both at once.
-      class AssetsWithBuildError < StandardError; end
+      class AssetsWithBuildError < ManifestError; end
 
       # `os:` or `arch:` on a gh dep without `assets:`. The two spell an
       # asset pattern's placeholders for an upstream; a source tree selects
       # no asset and has nothing to spell.
-      class SpellingWithoutAssetsError < StandardError; end
+      class SpellingWithoutAssetsError < ManifestError; end
 
       # `install_dir:` on a tree dep (gh, steam, wwise). The store places a
       # tree from its identity, so the manifest does not say where. Refused
       # rather than ignored, because a project still saying it has a tree at
       # the old path to move.
-      class InstallDirRemovedError < StandardError; end
+      class InstallDirRemovedError < ManifestError; end
 
       # `apt` outside an `image` block. A distro package is not a dependency
       # dev can lock; the image its packages produce is, so the lines live in
       # the block that produces it.
-      class AptOutsideImageError < StandardError; end
+      class AptOutsideImageError < ManifestError; end
 
       # A `targets:` entry that is not a target of the row's dependency: a
       # target name's first segment is the dependency's name
       # (DependencyTarget), so `SML`'s targets are `SML` or `SML-…`.
-      class TargetNotOfDependencyError < StandardError; end
+      class TargetNotOfDependencyError < ManifestError; end
 
       # `targets:` on a steam row naming more than one: a steam pin is one
       # depot in one tree, and SteamCMD provisions it for one platform.
-      class SeveralDepotTargetsError < StandardError; end
+      class SeveralDepotTargetsError < ManifestError; end
 
       # A retired knob — a group's `platform:`, ficsit's `target:` — spelled
       # outside ficsit.app's target names, the only spellings either ever
       # took. There is nothing to read it as; the message names `targets:`.
-      class UnknownPlatformSpellingError < StandardError; end
+      class UnknownPlatformSpellingError < ManifestError; end
 
       # The canonical git address: a full 40-char lowercase hex SHA.
       FULL_SHA = /\A[0-9a-f]{40}\z/
