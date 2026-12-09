@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "package_id"
+require_relative "environment"
 require_relative "scope"
 
 module Dev
@@ -89,6 +90,26 @@ module Dev
       # @return [Scope]
       def scope
         Scope.new(group: group, host: metadata["host"], env: metadata["env"])
+      end
+
+      # The environments holding the pin — the union over every row that
+      # declares it, as the Resolver stamped it under Environment::METADATA_KEY
+      # — or nil for a universal pin: a row outside every block, and every
+      # pin of a lock written before placement was recorded.
+      #
+      # @return [Set<Environment>, nil]
+      def environments
+        Environment.deserialize(metadata)
+      end
+
+      # Whether an install running in +environment+ places this pin: a
+      # universal pin everywhere, a held one only where held.
+      #
+      # @param environment [Environment] where the install runs
+      # @return [Boolean]
+      def held_in?(environment)
+        held = environments
+        held.nil? || held.include?(environment)
       end
     end
   end

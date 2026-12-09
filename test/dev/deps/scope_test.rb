@@ -84,5 +84,41 @@ class Dev::Deps::ScopeTest < Minitest::Test
     axis    | need_axes          | parent_axes
     "hosts" | { host: :darwin }  | { host: :linux }
     "envs"  | { env: "ci" }      | { env: "dev" }
+    "environments" | { environment: Dev::Deps::Environment::Host.new(os: :darwin) } | { environment: Dev::Deps::Environment::Image.new(name: "app-linux") }
+  end
+
+  test "environment: a row inside a block carries the block's environment; outside every block it is universal (dev#875)" do
+    Given "a scope of a row inside `image \"app-linux\"` and one of a universal row"
+    placed = Dev::Deps::Scope.new(group: :build, environment: Dev::Deps::Environment::Image.new(name: "app-linux"))
+    universal = Dev::Deps::Scope.new(group: :build)
+
+    Expect "the environment is a member of identity; nil is universal"
+    placed.environment == Dev::Deps::Environment::Image.new(name: "app-linux")
+    universal.environment.nil?
+    placed != universal
+    placed == Dev::Deps::Scope.new(group: :build, environment: Dev::Deps::Environment::Image.new(name: "app-linux"))
+  end
+
+  test "under: a need inherits its user's environment; a need placed itself keeps its own under a universal user" do
+    Given "a need and a user"
+    need = Dev::Deps::Scope.new(group: :app, environment: need_environment)
+    parent = Dev::Deps::Scope.new(group: :editor, environment: parent_environment)
+
+    Expect
+    need.under(parent) == Dev::Deps::Scope.new(group: :editor, environment: expected)
+
+    Where
+    need_environment | parent_environment | expected
+    nil | Dev::Deps::Environment::Host.new(os: :darwin) | Dev::Deps::Environment::Host.new(os: :darwin)
+    Dev::Deps::Environment::Host.new(os: :darwin) | nil | Dev::Deps::Environment::Host.new(os: :darwin)
+    Dev::Deps::Environment::Host.new(os: :darwin) | Dev::Deps::Environment::Host.new(os: :darwin) | Dev::Deps::Environment::Host.new(os: :darwin)
+  end
+
+  test "to_metadata projects host and env only: a pin's environments are the union over its rows, stamped by the resolver" do
+    Given "a placed scope"
+    scope = Dev::Deps::Scope.new(group: :build, host: :linux, environment: Dev::Deps::Environment::Image.new(name: "app-linux"))
+
+    Expect
+    scope.to_metadata == { "host" => "linux" }
   end
 end
