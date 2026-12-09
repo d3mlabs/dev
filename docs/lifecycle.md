@@ -1292,13 +1292,22 @@ consulted while the verb can run natively.
 
 By default the artifact stays in the store of the host that packaged it,
 and that host deploys from its own store. `package --fetch` brings the
-archive and `build-id.json` back into this machine's store directory for
-the build: from a runner, as the workflow artifact the job uploaded; from
-the container on a Mac, by `docker cp`. On a Linux host the container's
-data root is the host's, so the artifact is already there. A release
-needs none of this: `release <version> <target>` puts the archive on the
-GitHub release from the host that packaged it, and the cut reads the
-forge.
+archive, a split set's parts and `build-id.json` back into this
+machine's store directory for the build: from a runner, as the workflow
+artifact the job uploaded; from the container on a Mac, by `docker cp`.
+On a Linux host the container's data root is the host's, so the
+artifact is already there. A release needs none of this: `release
+<version> <target>` puts the archive on the GitHub release from the
+host that packaged it, and the cut reads the forge.
+
+The flag crosses with the verb. A runner's dev runs the same `package
+<target> --fetch`, so a target it packages in its container is brought
+into the runner's own store first, and the job uploads from there; the
+dev the container runs ignores the flag, having no store above its own
+to bring the artifact from. The job fails when `--fetch` was asked and
+its verbs named no artifact to upload, instead of ending green with
+nothing to download. After the download, `package` refuses when this
+machine's store holds no artifact of the build.
 
 **What a job writes to the forge, it writes as the job.** The host's
 gh identity — a box's runner user, a Mac slot's `.env` — is a machine
