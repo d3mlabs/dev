@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "dev/ui"
 require_relative "dependency"
+require_relative "environment"
 require_relative "integration"
 require_relative "lockfile"
 require_relative "selection"
@@ -77,14 +78,18 @@ module Dev
       #
       # @param env [String, nil] environment name for filtering (nil = no filtering)
       # @param host [String, nil] host OS name for filtering (nil = no filtering)
+      # @param environment [Environment, nil] where this install runs; keeps
+      #   the pins held there (nil = no filtering)
       # @param selection [Selection] the subset asked for (groups, integrations)
       # @return [void]
       # @raise [DependencyCycleError] if the selected pins' needs form a cycle
       # @raise [InstallFailedError] if any integration reported failures; every
       #   integration was still attempted (failure isolation)
-      sig { params(env: T.nilable(String), host: T.nilable(String), selection: Selection).void }
-      def install(env: nil, host: nil, selection: Selection::ALL)
-        selected = @lockfile.installable(env:, host:, selection:)
+      sig do
+        params(env: T.nilable(String), host: T.nilable(String), environment: T.nilable(Environment), selection: Selection).void
+      end
+      def install(env: nil, host: nil, environment: nil, selection: Selection::ALL)
+        selected = @lockfile.installable(env:, host:, environment:, selection:)
 
         failures = ordered_batches(selected).flat_map { |integration, deps| dispatch(integration, deps) }
         raise InstallFailedError, failures if failures.any?

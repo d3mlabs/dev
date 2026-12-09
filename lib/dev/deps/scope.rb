@@ -105,6 +105,15 @@ module Dev
         )
       end
 
+      # This scope with no environment: what a pin's own Scope reads as
+      # (Dependency#scope), since a pin's environments are a set beside it.
+      #
+      # @return [Scope]
+      sig { returns(Scope) }
+      def universal
+        Scope.new(group:, host:, env:)
+      end
+
       # Install-scoping projection stamped onto minted pins, so host/env land
       # in the lockfile and the installer can filter on them. group is not
       # projected — it is a first-class Dependency field — and neither is

@@ -119,4 +119,24 @@ class Dev::Deps::LockfileTest < Minitest::Test
     nil   | nil     | nil           | []       | [:bundler]        | ["rake", "rspock"]
     "ci"  | "linux" | [:build]      | []       | [:brew]           | ["cmake", "powershell"]
   end
+
+  test "installable keeps the pins the installing environment holds: universal ones everywhere, held ones where held (dev#875)" do
+    Given "a universal pin, one the Linux image holds, one the Mac host holds, one both hold"
+    lockfile = Dev::Deps::Lockfile.new([
+      pin("cmake", :brew, group: :build),
+      pin("msvc-wine", :gh, group: :build, environments: { "image" => ["app-linux"] }),
+      pin("xcodes", :brew, group: :build, environments: { "host" => ["darwin"] }),
+      pin("zstd", :brew, group: :build, environments: { "host" => ["darwin"], "image" => ["app-linux"] }),
+    ])
+
+    Expect
+    lockfile.installable(environment:).map(&:name) == names
+
+    Where
+    environment                                          | names
+    nil                                                  | ["cmake", "msvc-wine", "xcodes", "zstd"]
+    Dev::Deps::Environment::Image.new(name: "app-linux") | ["cmake", "msvc-wine", "zstd"]
+    Dev::Deps::Environment::Host.new(os: :darwin)        | ["cmake", "xcodes", "zstd"]
+    Dev::Deps::Environment::Host.new(os: :linux)         | ["cmake"]
+  end
 end

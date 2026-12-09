@@ -116,12 +116,12 @@ class Dev::Deps::ResolverTest < Minitest::Test
   # the requirement is an expression in dev's language, the targets names
   # in dev's target grammar.
   def declaration(name:, integration:, requirement: nil, options: {}, coordinate: nil, revision: nil, group: :app,
-                  targets: [], host: nil, env: nil, post_install: nil, materialization: {})
+                  targets: [], host: nil, env: nil, environment: nil, post_install: nil, materialization: {})
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Requirement.parse(requirement), options:, coordinate:, revision:,
       ),
-      scope: Dev::Deps::Scope.new(group:, host:, env:),
+      scope: Dev::Deps::Scope.new(group:, host:, env:, environment:),
       targets: targets.map { |target| Dev::Deps::DependencyTarget.parse(target, dependency: name) },
       post_install:, materialization:,
     )
@@ -1276,5 +1276,63 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then
     result.map(&:name) == ["jq"]
+  end
+
+  LINUX_IMAGE = Dev::Deps::Environment::Image.new(name: "app-linux")
+  MAC_HOST = Dev::Deps::Environment::Host.new(os: :darwin)
+
+  test "a pin's environments are the union over the rows that declare it; a universal row makes it universal (dev#875)" do
+    Given "one package declared in #{rows.size} row(s)"
+    repo = StubRepository.new(universes: { "zstd" => [version("1.5.7")] })
+    declarations = rows.map { |environment| declaration(name: "zstd", integration: :brew, environment:) }
+
+    When
+    pin = resolver_for(:brew, repo).resolve(declarations).fetch(0)
+
+    Then "the lock's environments block is the union, absent for a universal pin"
+    pin.metadata["environments"] == recorded
+    pin.environments == (recorded && Set.new(rows.compact))
+
+    Where
+    rows                                   | recorded
+    [nil]                                  | nil
+    [LINUX_IMAGE]                          | { "image" => ["app-linux"] }
+    [LINUX_IMAGE, MAC_HOST]                | { "host" => ["darwin"], "image" => ["app-linux"] }
+    [MAC_HOST, LINUX_IMAGE, MAC_HOST]      | { "host" => ["darwin"], "image" => ["app-linux"] }
+    [LINUX_IMAGE, nil]                     | nil
+  end
+
+  test "a transitive dependency is held wherever a row that pulls it in is held, whichever row the walk reached first" do
+    Given "two rows of one package in two environments; the package depends on a second"
+    repo = StubRepository.new(universes: {
+      "app" => [version("1.0", dependencies: [edge("lib", nil, integration: :brew)])],
+      "lib" => [version("2.0")],
+    })
+    declarations = [
+      declaration(name: "app", integration: :brew, environment: LINUX_IMAGE),
+      declaration(name: "app", integration: :brew, environment: MAC_HOST),
+    ]
+
+    When
+    pins = resolver_for(:brew, repo).resolve(declarations)
+
+    Then "both pins are held in both environments"
+    pins.map(&:name) == ["app", "lib"]
+    pins.map(&:environments).uniq == [Set[LINUX_IMAGE, MAC_HOST]]
+  end
+
+  test "one package in two blocks with two specs is one conflict: the rows must agree to be one pin" do
+    Given
+    repo = StubRepository.new(universes: { "zstd" => [version("1.5.7"), version("1.5.6")] })
+    declarations = [
+      declaration(name: "zstd", integration: :brew, requirement: "1.5.7", environment: LINUX_IMAGE),
+      declaration(name: "zstd", integration: :brew, requirement: "1.5.6", environment: MAC_HOST),
+    ]
+
+    When
+    resolver_for(:brew, repo).resolve(declarations)
+
+    Then
+    raises Dev::Deps::Resolver::ConflictingDeclarationError
   end
 end

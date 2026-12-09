@@ -33,12 +33,13 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, source:, metadata:)
   end
 
-  def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, host: nil, env: nil, revision: nil)
+  def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, host: nil, env: nil, revision: nil,
+               environment: nil)
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), coordinate:, revision:,
       ),
-      scope: Dev::Deps::Scope.new(group:, host:, env:),
+      scope: Dev::Deps::Scope.new(group:, host:, env:, environment:),
     )
   end
 
@@ -66,6 +67,21 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     match.satisfies?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake", host: "darwin"))
     match.satisfies?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake")) == false
     match.satisfies?(pin("cmake"), declared("cmake", env: "ci")) == false
+  end
+
+  test "a pin answers a row written in an environment it is held in; a universal pin answers every row; a held pin never answers a universal row (dev#875)" do
+    Given
+    linux_image = Dev::Deps::Environment::Image.new(name: "app-linux")
+    mac = Dev::Deps::Environment::Host.new(os: :darwin)
+    held = pin("zstd", metadata: { "environments" => { "image" => ["app-linux"] } })
+    universal = pin("zstd")
+
+    Expect
+    match.satisfies?(held, declared("zstd", environment: linux_image))
+    match.satisfies?(held, declared("zstd", environment: mac)) == false
+    match.satisfies?(held, declared("zstd")) == false
+    match.satisfies?(universal, declared("zstd", environment: linux_image))
+    match.satisfies?(universal, declared("zstd"))
   end
 
   test "a pin answers only a declaration of the package its repository says it is: #{channel}" do

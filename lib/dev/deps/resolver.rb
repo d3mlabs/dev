@@ -6,6 +6,7 @@ require_relative "declaration"
 require_relative "declarations"
 require_relative "dependency"
 require_relative "dependency_target"
+require_relative "environment"
 require_relative "package"
 require_relative "scoped_declaration"
 require_relative "package_address"
@@ -155,21 +156,34 @@ module Dev
 
         targets = declared_targets(declarations)
         pins = T.let({}, T::Hash[PackageId, Dependency])
+        chosen = T.let({}, T::Hash[PackageId, PackageVersion])
         needed_by = T.let({}, T::Hash[PackageId, T::Array[Symbol]])
+        held = Holdings.new
         queue = declarations.dup
 
         while (decl = queue.shift)
           id = decl.id
-          next if pins.key?(id)
+          widened = held.add(id, decl.scope.environment)
+          if pins.key?(id)
+            # Already pinned, reached again from another environment: its
+            # closure is held there too, so the edges walk once more under
+            # this scope. Nothing new to hold, nothing to walk.
+            next unless widened
+
+            queue.concat(universe_edges(chosen.fetch(id), decl))
+            queue.concat(needs_under(decl, asks, needed_by))
+            next
+          end
 
           named = targets[id] || []
           picked = decl.revision ? Pick.new(version: address(decl)) : choose(decl, named)
           pins[id] = mint(picked, decl, named)
+          chosen[id] = picked.version
           queue.concat(universe_edges(picked.version, decl))
           queue.concat(needs_under(decl, asks, needed_by))
         end
 
-        stamp_provenance(pins, needed_by)
+        stamp_provenance(stamp_environments(pins, held), needed_by)
       end
 
       # Bring the universes the declarations resolve against up to today,
@@ -241,6 +255,68 @@ module Dev
           scoped = need.with_scope(scope)
           (needed_by[scoped.id] ||= []) << decl.integration
           scoped
+        end
+      end
+
+      # Where each package is held, as the walk learns it: every scope a
+      # declaration of the package was reached under adds its environment,
+      # and a universal one (no environment) makes the package universal
+      # for good — a row outside every block is everywhere, whatever other
+      # rows say. The same (integration, name) in several blocks is one pin
+      # held in each (the one-pin rule); the rows' asks must already agree
+      # (#reject_conflicts).
+      class Holdings
+        extend T::Sig
+
+        sig { void }
+        def initialize
+          @environments = T.let({}, T::Hash[PackageId, T::Set[Environment]])
+          @universal = T.let(Set.new, T::Set[PackageId])
+        end
+
+        # @param id [PackageId] the package
+        # @param environment [Environment, nil] where this declaration of it is; nil is universal
+        # @return [Boolean] whether the package is now held somewhere it was not
+        sig { params(id: PackageId, environment: T.nilable(Environment)).returns(T::Boolean) }
+        def add(id, environment)
+          if environment.nil?
+            return false if @universal.include?(id)
+
+            @universal << id
+            @environments.delete(id)
+            return true
+          end
+          return false if @universal.include?(id)
+
+          set = (@environments[id] ||= Set.new)
+          set.add?(environment) ? true : false
+        end
+
+        # @param id [PackageId] the package
+        # @return [Set<Environment>, nil] the environments holding it; nil when universal
+        sig { params(id: PackageId).returns(T.nilable(T::Set[Environment])) }
+        def of(id)
+          return nil if @universal.include?(id)
+
+          @environments[id]
+        end
+      end
+
+      # Write each pin's environments: the set holding it, under
+      # Environment::METADATA_KEY, in the lock's spelling; nothing for a
+      # universal pin, so a lock of universal rows reads as it did before
+      # placement was recorded.
+      #
+      # @param pins [Hash{PackageId => Dependency}] the walk's pins
+      # @param held [Holdings] where each package is held
+      # @return [Hash{PackageId => Dependency}] the pins, environments stamped
+      sig { params(pins: T::Hash[PackageId, Dependency], held: Holdings).returns(T::Hash[PackageId, Dependency]) }
+      def stamp_environments(pins, held)
+        pins.to_h do |id, pin|
+          environments = held.of(id)
+          next [id, pin] if environments.nil? || environments.empty?
+
+          [id, pin.with(metadata: pin.metadata.merge(Environment::METADATA_KEY => Environment.serialize(environments)))]
         end
       end
 
@@ -583,7 +659,9 @@ module Dev
       # resolved dependency's metadata so they serialize into the lockfile and
       # the installer can filter on them. Done here, uniformly, so no
       # repository has to know these axes exist — a repository resolves what a
-      # dep IS; where it installs is resolver/installer plumbing.
+      # dep IS; where it installs is resolver/installer plumbing. The
+      # environment axis is stamped once the walk is complete
+      # (#stamp_environments): it is a union over rows, not one row's.
       #
       # @param dependency [Dependency] freshly minted
       # @param decl [ScopedDeclaration] the declaration it came from

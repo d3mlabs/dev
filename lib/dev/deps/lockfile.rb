@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require_relative "../value_equality"
 require_relative "dependency"
+require_relative "environment"
 require_relative "package_id"
 require_relative "selection"
 
@@ -104,15 +105,25 @@ module Dev
       #
       # @param env [String, nil] environment name ("dev" / "ci")
       # @param host [String, nil] detected host OS ("darwin" / "linux")
+      # @param environment [Environment, nil] the environment the install
+      #   runs in — the image this machine was provisioned from or runs a
+      #   container of, else its OS's host; a pin is kept when it is held
+      #   there (Dependency#held_in?). nil keeps every pin.
       # @param selection [Selection] groups and integrations to keep
       # @return [Array<Dependency>] in lock order
       sig do
-        params(env: T.nilable(String), host: T.nilable(String), selection: Selection).returns(T::Array[Dependency])
+        params(
+          env: T.nilable(String),
+          host: T.nilable(String),
+          environment: T.nilable(Environment),
+          selection: Selection,
+        ).returns(T::Array[Dependency])
       end
-      def installable(env: nil, host: nil, selection: Selection::ALL)
+      def installable(env: nil, host: nil, environment: nil, selection: Selection::ALL)
         @pins.select do |pin|
           matches_scope?(pin.metadata["env"], env) &&
             matches_scope?(pin.metadata["host"], host) &&
+            (environment.nil? || pin.held_in?(environment)) &&
             selection.covers?(pin)
         end
       end
