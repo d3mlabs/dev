@@ -689,25 +689,40 @@ module Dev
         resolver = DispatchResolver.new(host_rule: @host_rule, remotes:)
         dispatcher = TargetDispatcher.new(placements: bindings.targets, resolver:)
         listing = TargetListing.new(targets:, dispatcher:)
-        ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers)
-        # A channel bound with a fault has no publisher to show a tree to;
-        # `deploy <channel>` is what refuses it.
-        with_protocol = bindings.channels.values.select { |bound| bound.fault.nil? }.map(&:channel)
-        build = Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, demand:, lock_installer:, out: @out)
-        run = Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
-        package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
-        verbs = T.let({ "build" => build, "run" => run, "package" => package }, T::Hash[String, Command])
-        manifest.checks.each { |verb, pattern| verbs[verb] = Builtins::CheckVerbCommand.new(verb:, pattern:, run:) }
         # What each build's archive exports across the release boundary:
         # the lock's pins in the groups its target exports, each at the
         # address its repository reads back from the pin. `release` writes
         # them into the build's fact; `deploy` hands them to the publisher
-        # with each store artifact, as `release.json` does for a release's.
+        # with each store artifact, as `release.json` does for a release's;
+        # `run` and a script publisher place the ones a bare destination
+        # takes (the peers).
+        lock_store = Deps::LockfileStore.new(dir: project.root)
         exports = Lifecycle::ExportedPins.new(
           closure: bindings.closure,
-          lock_store: Deps::LockfileStore.new(dir: project.root),
+          lock_store:,
           repositories: Deps::Registry.repositories(project_root: project.root, ui:),
         )
+        # Where a peer goes is the registry's: each integration says where
+        # its pins live in a runtime, and which pins are one.
+        artifacts = Dev::Deps::LocalStore.new
+        peer_placement = Lifecycle::PeerPlacement.new(layouts: Deps::Registry.peer_layouts(project_root: project.root, store: artifacts))
+        ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers, peer_placement:)
+        peers = Lifecycle::RuntimePeers.new(
+          closure: bindings.closure,
+          lock_store:,
+          runtimes: Deps::Registry.runtimes(store: artifacts),
+          exports:,
+          placement: peer_placement,
+          executes: Lifecycle::Platform.for_host_os(@host_os),
+        )
+        # A channel bound with a fault has no publisher to show a tree to;
+        # `deploy <channel>` is what refuses it.
+        with_protocol = bindings.channels.values.select { |bound| bound.fault.nil? }.map(&:channel)
+        build = Builtins::BuildCommand.new(selector:, dispatcher:, listing:, ports:, store:, demand:, lock_installer:, out: @out)
+        run = Builtins::RunCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, peers:, channels: with_protocol, out: @out)
+        package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
+        verbs = T.let({ "build" => build, "run" => run, "package" => package }, T::Hash[String, Command])
+        manifest.checks.each { |verb, pattern| verbs[verb] = Builtins::CheckVerbCommand.new(verb:, pattern:, run:) }
         # The forge's release archive is built lazily: a project with neither
         # `release:` nor channels never asks for a Gh.
         releases = T.let(nil, T.nilable(Lifecycle::GithubReleases))

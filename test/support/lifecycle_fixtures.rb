@@ -112,4 +112,22 @@ module LifecycleFixtures
       repositories: {},
     )
   end
+
+  # What `run` places when the project's lock pins nothing: a RuntimePeers
+  # over {#empty_exports}, with no runtime and no layout, so every target
+  # places no peer.
+  #
+  # @param declarations [Array<Dev::Lifecycle::TargetDeclaration>]
+  # @param dir [Pathname] the project root
+  # @return [Dev::Lifecycle::RuntimePeers]
+  def empty_peers(declarations, dir)
+    Dev::Lifecycle::RuntimePeers.new(
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}),
+      lock_store: Dev::Deps::LockfileStore.new(dir:),
+      runtimes: {},
+      exports: empty_exports(declarations, dir),
+      placement: Dev::Lifecycle::PeerPlacement.new(layouts: {}),
+      executes: Dev::Lifecycle::Platform::Linux64,
+    )
+  end
 end

@@ -245,6 +245,18 @@ class Dev::Deps::SteamIntegrationTest < Minitest::Test
     "the pre-dev#837 platform word"    | { "platform" => "LinuxServer" }
   end
 
+  test "the pin's platform is one fact, read by the install and by the runtime: #{target.inspect} → #{expected.serialize} (dev#851)" do
+    Expect "the class answers it without an integration instance"
+    Dev::Deps::SteamIntegration.platform_of(pin_with("targets" => { target => {} })) == expected
+
+    Where
+    target                       | expected
+    "SatisfactoryServer-linux64" | Dev::Lifecycle::Platform::Linux64
+    "SatisfactoryServer-win64"   | Dev::Lifecycle::Platform::Win64
+    "SatisfactoryServer-macos"   | Dev::Lifecycle::Platform::Macos
+    "SatisfactoryServer"         | Dev::Lifecycle::Platform::Linux64
+  end
+
   test "a targets block naming several depots is refused: a steam pin is one depot in one tree" do
     Given "a pin locking two targets"
     dir = Dir.mktmpdir("dev-steam-int-test-")

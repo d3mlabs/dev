@@ -33,6 +33,15 @@ module Dev
       # runs then, the install included. The make and the launcher run in
       # one placement, so a run that leaves the machine crosses once.
       #
+      # Between the make and the launch, the target's peers are placed:
+      # the pins its archive would export, into the runtime its closure
+      # pins that executes here (Lifecycle::RuntimePeers — the ficsit mods
+      # a plugin was built against into the `steam` depot's
+      # `FactoryGame/Mods/`), idempotent on each pin's hash, so a run loop
+      # places a peer once per lock. Under `--no-build` as well: the
+      # peers are the lock's, not the stage's, and the runtime is what the
+      # launch loads.
+      #
       # The stage: `before` consumes the argv into the target
       # (TargetSelector, over the words before `--`), refuses a declaration
       # without `run:`, then resolves where it runs (TargetDispatcher — the
@@ -81,6 +90,8 @@ module Dev
         # @param ports [Lifecycle::Ports] the declarations' builders and launchers
         # @param store [Lifecycle::Store] where the stage goes
         # @param build [BuildCommand] what makes the stage before the launch
+        # @param peers [Lifecycle::RuntimePeers] what places the target's
+        #   peers into its runtime before the launch
         # @param channels [Array<Lifecycle::Channel>] the project's channels
         #   with a protocol; the ones accepting a target are what the refusal
         #   of an unexecutable placement names
@@ -93,11 +104,12 @@ module Dev
             ports: Lifecycle::Ports,
             store: Lifecycle::Store,
             build: BuildCommand,
+            peers: Lifecycle::RuntimePeers,
             channels: T::Array[Lifecycle::Channel],
             out: T.any(IO, StringIO),
           ).void
         end
-        def initialize(selector:, dispatcher:, listing:, ports:, store:, build:, channels: [], out: $stdout)
+        def initialize(selector:, dispatcher:, listing:, ports:, store:, build:, peers:, channels: [], out: $stdout)
           super()
           @selector = selector
           @dispatcher = dispatcher
@@ -105,6 +117,7 @@ module Dev
           @ports = ports
           @store = store
           @build = build
+          @peers = peers
           @channels = channels
           @out = out
           @note = T.let(->(target) { executability_note(target) }, TargetListing::Note)
@@ -183,6 +196,7 @@ module Dev
         sig { override.params(env: RunEnv, context: ExecutionContext).void }
         def seam(env, context:)
           @build.make(env.target, env.stage, env.builder, context:) unless env.build_skipped
+          @peers.place(env.target).each { |placed| context.ui.note("{{v}} peer #{placed}") }
           env.launcher.launch(env.target, env.stage, env.args)
         end
 

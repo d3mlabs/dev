@@ -22,6 +22,8 @@ require "dev/cli/target_placement"
 require "fileutils"
 require "pathname"
 require "stringio"
+require "support/lifecycle_fixtures"
+require "support/recording_ui"
 require "support/scripted_remote"
 require "tmpdir"
 
@@ -36,6 +38,7 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   include SorbetHelper
+  include LifecycleFixtures
 
   PLATFORM = Dev::Lifecycle::Platform
   CONFIG = Dev::Lifecycle::Config
@@ -176,7 +179,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     build
   end
 
-  def command(dispatcher: self.dispatcher, channels: [], build: build_role)
+  def command(dispatcher: self.dispatcher, channels: [], build: build_role, peers: empty_peers(targets, @project))
     selector = Dev::Cli::TargetSelector.new(declarations: targets)
     Dev::Cli::Builtins::RunCommand.new(
       selector: selector,
@@ -185,6 +188,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
       ports: Dev::Lifecycle::Ports.new(project_root: @project),
       store: store,
       build:,
+      peers:,
       channels: channels,
       out: @out,
     )
@@ -259,6 +263,50 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     (stage / "stale.txt").read == "kept"
     (stage / "ran.txt").file?
     @out.string == "ran cellbound-3d-linux64-dev (sh ./run.sh)\n"
+  end
+
+  # The role `run` places peers through: here one that appends to the
+  # seam log and answers one placed peer — what RuntimePeers resolves
+  # from the lock is its own test's.
+  def peers_role(placed)
+    seam = @root / "seam.log"
+    peers = typed_mock(Dev::Lifecycle::RuntimePeers)
+    peers.define_singleton_method(:place) do |target|
+      seam.open("a") { |log| log.puts "peers #{target}" }
+      placed
+    end
+    peers
+  end
+
+  def placed_sml
+    export = Dev::Lifecycle::Manifest::Release::Export.new(
+      address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-server-linux64"],
+    )
+    peer = Dev::Lifecycle::Peer.new(
+      export:, target: Dev::Deps::DependencyTarget.parse("SML-server-linux64", dependency: "SML"),
+      path: Pathname("FactoryGame/Mods/SML"), integrity: "SHA256=bb",
+    )
+    Dev::Lifecycle::PeerPlacement::PlacedPeer.new(peer:, dir: @root / "depot" / "FactoryGame" / "Mods" / "SML", refreshed: true)
+  end
+
+  test "the target's peers are placed between the make and the launch, #{flag.inspect} or not, and each is noted (dev#851)" do
+    Given "a stage for the flag's sake, and a context recording its notes"
+    stage_for("cellbound-3d-linux64-dev")
+    ui = RecordingUi.new
+    ctx = Dev::Cli::ExecutionContext.new(ui:, project: Dev::Cli::ProjectContext.new(name: "cellbound-3d", root: @project))
+    verb = command(peers: peers_role([placed_sml]))
+
+    When
+    Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, ["cellbound-3d-linux64-dev", *flag]), context: ctx)
+
+    Then "the peers went in after whatever built and before the launch; the note names the peer and where it went"
+    seam_log == [*("build" unless flag), "peers cellbound-3d-linux64-dev", "run"]
+    ui.events.map(&:text) == ["{{v}} peer SML-server-linux64 3.11.1 → #{@root / "depot" / "FactoryGame" / "Mods" / "SML"}"]
+
+    Where
+    flag
+    nil
+    "--no-build"
   end
 
   test "`--no-build` over a target with no stage is refused naming the flag and the build to make; nothing runs" do
@@ -453,7 +501,8 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     none = Dev::Cli::Builtins::RunCommand.new(
       selector: Dev::Cli::TargetSelector.new(declarations: [gem_declaration]), dispatcher: dispatcher,
       listing: Dev::Cli::TargetListing.new(targets: [gem_declaration], dispatcher: dispatcher),
-      ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, build: build_role, out: @out,
+      ports: Dev::Lifecycle::Ports.new(project_root: @project), store: store, build: build_role,
+      peers: empty_peers([gem_declaration], @project), out: @out,
     )
 
     Expect

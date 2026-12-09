@@ -70,6 +70,28 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     !env.key?("DEV_PLATFORM")
     !env.key?("DEV_STAGE")
     !env.key?("DEV_RELEASE_VERSION")
+    !env.key?("DEV_PEERS")
+  end
+
+  test "DEV_PEERS is the stage the archive's peers were placed in, set exactly when one was (dev#851)" do
+    Given
+    manifest = Dev::Lifecycle::Manifest::Artifact.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: Time.utc(2026, 11, 4)),
+      target: target("rspock"),
+      state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true),
+      packaged_at: Time.utc(2026, 11, 4),
+      builder: "none",
+      builder_version: nil,
+      build_id: Dev::Lifecycle::BuildId.new("1.2.0+unknown.20261104T000000Z"),
+      archive: "rspock.gem",
+      archive_sha256: "cd" * 32,
+    )
+    shipment = Dev::Lifecycle::Shipment.of_artifact(Dev::Lifecycle::Artifact.new(dir: Pathname("/store/rspock"), manifest:), exports: [])
+
+    Expect
+    Dev::Lifecycle::ScriptEnv.for_deploy(
+      shipment, channel: "rubygems", track: Dev::Lifecycle::Track::Testing, scratch: Pathname("/store/.rubygems"), peers: Pathname("/store/.rubygems/peers/rspock"),
+    ).fetch("DEV_PEERS") == "/store/.rubygems/peers/rspock"
   end
 
   test "a release's archive ships with DEV_RELEASE_VERSION and the tag's commit as DEV_SHA, and none of the store's keys (dev#425)" do

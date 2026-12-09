@@ -15,6 +15,7 @@ require_relative "launcher_spec"
 require_relative "none_packager"
 require_relative "packager"
 require_relative "packager_spec"
+require_relative "peer_placement"
 require_relative "publisher"
 require_relative "publisher_spec"
 require_relative "rubygem_packager"
@@ -37,8 +38,9 @@ module Dev
     # matched.
     #
     # The project root, the shell, the project's toolchain seam, the lock's
-    # publishers and the checkout builder are fixed for a checkout and so
-    # are constructor-owned; the target is per call.
+    # publishers, the peer placement a script publisher stages peers with
+    # and the checkout builder are fixed for a checkout and so are
+    # constructor-owned; the target is per call.
     class Ports
       extend T::Sig
 
@@ -60,20 +62,25 @@ module Dev
       #   lock contributes, by channel name
       # @param toolchain_exec [Deps::ToolchainExec] the project's Ruby, which
       #   a vendored archive installs the tree's gems under
+      # @param peer_placement [PeerPlacement] what a script publisher
+      #   places a shipment's peers with; one placing nothing unless the
+      #   composition root hands the lock's layouts
       sig do
         params(
           project_root: Pathname,
           shell: Shell,
           publishers: T::Hash[String, Publisher],
           toolchain_exec: Deps::ToolchainExec,
+          peer_placement: PeerPlacement,
         ).void
       end
       def initialize(project_root:, shell: Shell.new, publishers: {},
-        toolchain_exec: Deps::ShadowenvExec.new(project_root: project_root))
+        toolchain_exec: Deps::ShadowenvExec.new(project_root: project_root), peer_placement: PeerPlacement.new(layouts: {}))
         @project_root = project_root
         @shell = shell
         @publishers = publishers
         @toolchain_exec = toolchain_exec
+        @peer_placement = peer_placement
         @checkout_builder = T.let(CheckoutBuilder.new(project_root: project_root), CheckoutBuilder)
       end
 
@@ -149,7 +156,8 @@ module Dev
       def publisher_for(channel)
         spec = channel.publisher
         case spec
-        when PublisherSpec::Script then ScriptPublisher.new(command: spec.command, project_root: @project_root, shell: @shell)
+        when PublisherSpec::Script
+          ScriptPublisher.new(command: spec.command, project_root: @project_root, peers: @peer_placement, shell: @shell)
         when PublisherSpec::Integration
           @publishers.fetch(spec.name) do
             contributed = @publishers.empty? ? "none" : @publishers.keys.join(", ")

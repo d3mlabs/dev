@@ -19,6 +19,8 @@ require_relative "gh_integration"
 require_relative "gh_publisher"
 require_relative "steam_repository"
 require_relative "steam_integration"
+require_relative "steam_runtime"
+require_relative "ficsit_peer_layout"
 require_relative "egs_integration"
 require_relative "egs_publisher"
 require_relative "bundler_locker"
@@ -47,7 +49,9 @@ require_relative "semver_scheme"
 require_relative "steam_scheme"
 require_relative "tag_scheme"
 require_relative "version_scheme"
+require "dev/lifecycle/peer_layout"
 require "dev/lifecycle/publisher"
+require "dev/lifecycle/runtime"
 require "dev/ui"
 
 module Dev
@@ -57,11 +61,13 @@ module Dev
     # (if any) installs it, which Publisher (if any) is its write side (the
     # `deploy` channel a project gets by pinning the type — or, for the one
     # whose destination is the project's own repo, by declaring the
-    # channel: Reach), and which extra
-    # constructor arguments each side needs. The runner derives its
-    # resolution and install tables from it, and
-    # registry_consistency_test.rb fails when a repository, integration or
-    # publisher class or a DSL verb is left unwired.
+    # channel: Reach), what the type's pins are to a bare destination (a
+    # Runtime a build runs in, a PeerLayout saying where a pin lives in
+    # one), and which extra constructor arguments each side needs. The
+    # runner derives its resolution and install tables from it, and
+    # registry_consistency_test.rb fails when a repository, integration,
+    # publisher, runtime or peer-layout class or a DSL verb is left
+    # unwired.
     #
     # There is one integration set, for whichever host runs `dev deps
     # install`; a pin's `environments:` says where it installs.
@@ -123,9 +129,21 @@ module Dev
       #   is pushed to `ghcr`. nil names the channel after the entry.
       # @param reached_by [Reach] how a project reaches the publisher: by
       #   pinning the type (the default), or by declaring the channel
+      # @param runtime [Class, nil] the integration's Lifecycle::Runtime: a
+      #   class answering where a pin of this type materialised a game root
+      #   and what platform it executes (the steam depot). `dev run` places
+      #   a build's peers into it. nil for a type whose pins are no runtime.
+      # @param runtime_needs [Array<Symbol>] extra kwargs the runtime takes
+      # @param peer_layout [Class, nil] the integration's Lifecycle::PeerLayout:
+      #   a class answering where a pin of this type lives under a runtime's
+      #   root and which of its targets a destination takes (a ficsit mod
+      #   under `FactoryGame/Mods/`). nil for a type whose pins no bare
+      #   destination places.
+      # @param peer_layout_needs [Array<Symbol>] extra kwargs the layout takes
       Entry = Data.define(
         :symbol, :repository, :repository_needs, :scheme, :locker, :locker_needs,
         :integration, :integration_needs, :install_alias, :publisher, :publisher_needs, :channel, :reached_by,
+        :runtime, :runtime_needs, :peer_layout, :peer_layout_needs,
       ) do
         extend T::Sig
 
@@ -198,6 +216,26 @@ module Dev
           to_h.fetch(:reached_by)
         end
 
+        sig { returns(T.nilable(T::Class[Lifecycle::Runtime])) }
+        def runtime
+          to_h.fetch(:runtime)
+        end
+
+        sig { returns(T::Array[Symbol]) }
+        def runtime_needs
+          to_h.fetch(:runtime_needs)
+        end
+
+        sig { returns(T.nilable(T::Class[Lifecycle::PeerLayout])) }
+        def peer_layout
+          to_h.fetch(:peer_layout)
+        end
+
+        sig { returns(T::Array[Symbol]) }
+        def peer_layout_needs
+          to_h.fetch(:peer_layout_needs)
+        end
+
         sig do
           params(
             symbol: Symbol,
@@ -213,12 +251,16 @@ module Dev
             publisher_needs: T::Array[Symbol],
             channel: T.nilable(String),
             reached_by: Reach,
+            runtime: T.nilable(T::Class[Lifecycle::Runtime]),
+            runtime_needs: T::Array[Symbol],
+            peer_layout: T.nilable(T::Class[Lifecycle::PeerLayout]),
+            peer_layout_needs: T::Array[Symbol],
           ).void
         end
         def initialize(symbol:, repository:, scheme:, integration:,
                        repository_needs: [], locker: nil, locker_needs: [],
                        integration_needs: [], install_alias: nil, publisher: nil, publisher_needs: [], channel: nil,
-                       reached_by: Reach::Pin)
+                       reached_by: Reach::Pin, runtime: nil, runtime_needs: [], peer_layout: nil, peer_layout_needs: [])
           super
           return if publisher
 
@@ -350,6 +392,9 @@ module Dev
           # which merges its per-target Alpakit zips into SMR's multi-target
           # zip and uploads a version. The class takes the terminal a
           # first-time key is onboarded at, so both sides are built with it.
+          # A mod is a peer of the mods built against it: the layout says
+          # it lives under the game root's `FactoryGame/Mods/`, so `dev run`
+          # and a `deploy` script's stage place it there.
           Entry.new(
             symbol: :ficsit,
             repository: FicsitRepository,
@@ -359,6 +404,8 @@ module Dev
             integration_needs: %i[target_selection],
             publisher: FicsitRepository,
             publisher_needs: %i[ui],
+            peer_layout: FicsitPeerLayout,
+            peer_layout_needs: %i[project_root store],
           ),
           # The write side is the project's own releases on the forge: a
           # project declaring `deploy gh` gets the publisher that moves the
@@ -379,6 +426,8 @@ module Dev
           # The write side is the repository class: one client (steamcmd)
           # reads a depot and uploads a build. Both sides are built with
           # the terminal the build account is onboarded at.
+          # A depot is a runtime: the install it provisions is the game
+          # root `dev run` places a build's peers into.
           Entry.new(
             symbol: :steam,
             repository: SteamRepository,
@@ -387,6 +436,8 @@ module Dev
             integration: SteamIntegration,
             publisher: SteamRepository,
             publisher_needs: %i[ui],
+            runtime: SteamRuntime,
+            runtime_needs: %i[store],
           ),
           # The Epic Games Store's tooling: BuildPatchTool is the one
           # declarable dependency (a url-shaped universe, TOFU-hashed, no
@@ -620,6 +671,45 @@ module Dev
         def publisher_reach(entries: INTEGRATIONS)
           entries.select { |entry| entry.publishes? && entry.reached_by == Reach::Pin }.to_h do |entry|
             [entry.channel_name, [entry.symbol] + entries.select { |other| other.install_alias == entry.symbol }.map(&:symbol)]
+          end
+        end
+
+        # Build the integration-type -> Lifecycle::Runtime hash of the types
+        # whose pins materialise a game root: what `dev run` looks for
+        # among a target's closure.
+        #
+        # @param store [ArtifactStore] where installed trees live
+        # @return [Hash{Symbol => Lifecycle::Runtime}] in table order
+        sig { params(store: ArtifactStore).returns(T::Hash[Symbol, Lifecycle::Runtime]) }
+        def runtimes(store:)
+          context = { store: }
+          INTEGRATIONS.each_with_object({}) do |entry, runtimes|
+            runtime = entry.runtime
+            next unless runtime
+
+            # T.unsafe: the keyword set is runtime-selected (runtime_needs);
+            # the runtime constructors' own sigs validate at runtime.
+            runtimes[entry.symbol] = T.let(T.unsafe(runtime).new(**T.unsafe(context).slice(*entry.runtime_needs)), Lifecycle::Runtime)
+          end
+        end
+
+        # Build the integration-type -> Lifecycle::PeerLayout hash of the
+        # types whose pins a bare destination places: what PeerPlacement
+        # asks for each exported pin.
+        #
+        # @param project_root [Pathname] the checkout whose lock a layout reads a pin's facts from
+        # @param store [ArtifactStore] where the pins' artifacts live
+        # @return [Hash{Symbol => Lifecycle::PeerLayout}] in table order
+        sig { params(project_root: Pathname, store: ArtifactStore).returns(T::Hash[Symbol, Lifecycle::PeerLayout]) }
+        def peer_layouts(project_root:, store:)
+          context = { project_root:, store: }
+          INTEGRATIONS.each_with_object({}) do |entry, layouts|
+            layout = entry.peer_layout
+            next unless layout
+
+            # T.unsafe: the keyword set is runtime-selected (peer_layout_needs);
+            # the layout constructors' own sigs validate at runtime.
+            layouts[entry.symbol] = T.let(T.unsafe(layout).new(**T.unsafe(context).slice(*entry.peer_layout_needs)), Lifecycle::PeerLayout)
           end
         end
 

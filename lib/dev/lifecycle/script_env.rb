@@ -23,7 +23,9 @@ module Dev
     # `DEV_SCRATCH`, `DEV_BUILD`, `DEV_BUILD_ID`, `DEV_ARCHIVE_SHA256`, and
     # the provenance's keys: `DEV_SHA`, `DEV_DIRTY` and `DEV_PACKAGED_AT`
     # for a store artifact, `DEV_RELEASE_VERSION` and `DEV_SHA` for a
-    # release's archive. Each key is set exactly when it applies.
+    # release's archive — and `DEV_PEERS`, the stage dev placed the
+    # archive's peers in, when it placed any. Each key is set exactly when
+    # it applies.
     module ScriptEnv
       TARGET = "DEV_TARGET"
       PLATFORM = "DEV_PLATFORM"
@@ -40,6 +42,9 @@ module Dev
       PACKAGED_AT = "DEV_PACKAGED_AT"
       ARCHIVE_SHA256 = "DEV_ARCHIVE_SHA256"
       RELEASE_VERSION = "DEV_RELEASE_VERSION"
+      # The directory holding the archive's placed peers, laid out as the
+      # runtime the script ships to (`<peers>/FactoryGame/Mods/SML/`).
+      PEERS = "DEV_PEERS"
 
       # What `DEV_SHA` carries for an artifact packaged outside a checkout.
       UNKNOWN_SHA = "unknown"
@@ -89,10 +94,12 @@ module Dev
         # @param channel [String] the channel's name
         # @param track [Track] the track the source decided
         # @param scratch [Pathname] the channel's scratch directory
+        # @param peers [Pathname, nil] the stage the archive's peers were
+        #   placed in; nil when none was, and the key is absent
         # @return [Hash{String => String}]
-        sig { params(shipment: Shipment, channel: String, track: Track, scratch: Pathname).returns(Env) }
-        def for_deploy(shipment, channel:, track:, scratch:)
-          axes(shipment.target).merge(
+        sig { params(shipment: Shipment, channel: String, track: Track, scratch: Pathname, peers: T.nilable(Pathname)).returns(Env) }
+        def for_deploy(shipment, channel:, track:, scratch:, peers: nil)
+          env = axes(shipment.target).merge(
             ARTIFACT => shipment.archive.to_s,
             CHANNEL => channel,
             TRACK => track.to_s,
@@ -101,6 +108,8 @@ module Dev
             BUILD_ID => shipment.build_id.to_s,
             ARCHIVE_SHA256 => shipment.archive_sha256,
           ).merge(provenance(shipment.provenance))
+          env[PEERS] = peers.to_s if peers
+          env
         end
 
         private

@@ -29,7 +29,7 @@ module Dev
       class ConflictingVersionsError < ArgumentError; end
 
       # The integration whose pins are peers: a ficsit mod requires ficsit
-      # mods, and nothing else SMR could install beside it.
+      # mods, and nothing else the mod manager could install beside it.
       INTEGRATION = :ficsit
 
       const :mod_reference, String
