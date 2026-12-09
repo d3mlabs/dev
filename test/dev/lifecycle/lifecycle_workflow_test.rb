@@ -139,6 +139,18 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     job.fetch("steps")[-2].fetch("with").fetch("path") == "${{ steps.verbs.outputs.artifact_files }}"
   end
 
+  test "a fetch the verbs named nothing for fails the job before the upload, instead of skipping it" do
+    Given
+    steps = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps")
+    refusal, upload = steps[-3], steps[-2]
+
+    Expect "the refusal runs exactly when fetch was asked and no artifact was named; the upload runs whenever fetch was asked"
+    refusal.fetch("if") == "${{ inputs.fetch && steps.verbs.outputs.artifact == '' }}"
+    refusal.fetch("run").include?("exit 1")
+    refusal.fetch("run").include?("::error::")
+    upload.fetch("if") == "${{ inputs.fetch }}"
+  end
+
   test "the body ends with `dev cache gc`, whatever the verbs concluded: the lifecycle run is the moment the store grew" do
     Given
     last = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps").last
