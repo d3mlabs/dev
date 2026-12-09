@@ -107,18 +107,61 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
     @gh.calls.size == 1
   end
 
-  test "download creates the directory and fetches the named artifact into it" do
+  test "download creates the directory and lands the named artifact's files in it" do
     Given
     dir = Pathname(Dir.mktmpdir("workflow-runs-"))
     into = dir / "store" / "rspock"
-    @gh.answers(["run", "download"], with: "")
+    @gh.carries(42, "rspock", "rspock.zip" => "zip", "build-id.json" => "{}")
+
+    When
+    @runs.download(RUN, name: "rspock", into:)
+
+    Then "gh is asked for the artifact by name; the files are in the directory and nothing else is left in the store"
+    @gh.calls.first.argv.first(5) == ["run", "download", "42", "--name", "rspock"]
+    (into / "rspock.zip").read == "zip"
+    (into / "build-id.json").read == "{}"
+    (dir / "store").children == [into]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "download replaces the artifact the directory already holds: a second fetch of a build lands over the first" do
+    Given "a previous artifact of the build in the store, and a stage beside it"
+    dir = Pathname(Dir.mktmpdir("workflow-runs-"))
+    into = (dir / "store" / "rspock").tap(&:mkpath)
+    (into / "rspock.zip").write("old")
+    (into / "build-id.json").write("old")
+    (into / "stage").mkpath
+    @gh.carries(42, "rspock", "rspock.zip" => "new", "build-id.json" => "new")
+
+    When
+    @runs.download(RUN, name: "rspock", into:)
+
+    Then "the fetched files stand where the old ones were; the stage is untouched; the store holds no scratch"
+    (into / "rspock.zip").read == "new"
+    (into / "build-id.json").read == "new"
+    (into / "stage").directory?
+    (dir / "store").children == [into]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a download gh refuses leaves the directory as it was and no scratch behind" do
+    Given
+    dir = Pathname(Dir.mktmpdir("workflow-runs-"))
+    into = (dir / "store" / "rspock").tap(&:mkpath)
+    (into / "rspock.zip").write("old")
+    @gh.refuses(["run", "download"], with: "no valid artifacts found to download")
 
     When
     @runs.download(RUN, name: "rspock", into:)
 
     Then
-    into.directory?
-    @gh.calls.first.argv == ["run", "download", "42", "--name", "rspock", "--dir", into.to_s]
+    raises Dev::Lifecycle::Gh::CommandFailedError
+    (into / "rspock.zip").read == "old"
+    (dir / "store").children == [into]
 
     Cleanup
     FileUtils.rm_rf(dir)
