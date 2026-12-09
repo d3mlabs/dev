@@ -175,7 +175,9 @@ An environment block holds rows and groups alike; `group` and `env` nest
 inside it, and blocks do not nest in one another. The same dependency
 declared in several blocks is one pin, held in each of them (the lock
 records the set), and the rows must ask for the same thing; a bare row
-among them holds the pin everywhere.
+among them holds the pin everywhere. The shapes this gives a manifest,
+from a universal row to a dependency split per platform, are the
+[Placement catalog](#placement-catalog).
 
 `host:` on a group or a row (`group :editor, host: :darwin`) is retired in
 favour of the block: it is still read, with a line naming the block to
@@ -194,8 +196,8 @@ universal artifact (a gem, a source tree) has one target, named by the
 dependency alone.
 
 A row with no `targets:` locks every target the dependency publishes, as
-a row with no `host:` installs on every host. `targets:` is a list of
-names that narrows it:
+a row outside every environment block is held everywhere. `targets:` is
+a list of names that narrows it:
 
 ```ruby
 ficsit "SML", version: "^3.12.0"                                    # every published target
@@ -304,8 +306,9 @@ package set is a lock diff and a new tag. `persist`, `volume` and
 `run_env` do not enter the image; they describe how its container starts.
 How the image is resolved, published and run: [Containers](containers.md).
 
-The image's platform — where its builds run, the OS its containers
-execute — is read from the base at `dev deps update`: the base's one
+The image's platform — its environment platform, the OS its containers
+execute ([Two platforms](dev-yml.md#two-platforms)) — is read from the
+base at `dev deps update`: the base's one
 platform, or `linux/amd64` out of a manifest list, since dev's one Linux
 platform is x86_64. It is a fact of the base, not the author: a manifest
 list without `linux/amd64` is refused at `dev deps update` naming a base
@@ -326,6 +329,130 @@ The block also holds dependency rows and groups (`gh "ue", …`, `group
 :build do … end`): they are installed in the image's environment — its
 containers, and a host provisioned from it — and nowhere else
 ([Scoping a declaration](#scoping-a-declaration)).
+
+### Placement catalog
+
+The shapes a row takes in `dependencies.rb`, by where it is held and
+what consumes it. A row inside an environment block is held in that
+environment; a row outside every block is universal, held in each
+environment where a target placed there names its group
+([Scoping a declaration](#scoping-a-declaration)). The `dev.yml` side
+of each shape — which target names the group, flat or per platform — is
+the [Consumption catalog](dev-yml.md#consumption-catalog), which names
+these shapes by letter. The two platform words the shapes use are
+defined once, in [Two platforms](dev-yml.md#two-platforms).
+
+**A. Universal row, one artifact.** Held everywhere a target that names
+its group is placed.
+
+```ruby
+gh "cereal", github: "USCiLab/cereal", tag: "v1.3.2"
+```
+
+**B. Universal row, per-platform published targets.** The lock holds
+every target the dependency publishes; each environment fetches the one
+its platform executes, and a consuming target's platform selects
+([Dependency targets](#dependency-targets)).
+
+```ruby
+ficsit "SML", version: "^3.12.0"
+```
+
+**C. Narrowed.** The row locks the targets it names and no other.
+
+```ruby
+ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]
+```
+
+**D. Rows one image needs.** The image's own packages and the toolchain
+only its builds use, inside its block.
+
+```ruby
+image "app-linux", from: "ghcr.io/o/base:1" do
+  apt "lib32gcc-s1", "lib32stdc++6"
+  group :build do
+    gh "MsvcWine", github: "o/toolchains", tag: "t2", assets: "msvc-wine-linux-x86_64.tar.zst.*"
+  end
+end
+```
+
+**E. Rows one host OS needs.** The Mac editor and the Xcode a Mac's
+`dev up` installs and a Linux runner's never does.
+
+```ruby
+host :darwin do
+  group :editor do
+    gh "UnrealEngineMac", github: "o/ue", tag: "5.8-mac-1", assets: "UE-Editor-Mac.tar.zst.*"
+    xcode "26.1.1"
+  end
+end
+```
+
+**F. One group across environments.** One group name is one purpose;
+each environment supplies its half, and a target naming `build` gets
+the half its environment holds plus the universal half. The universal
+half may equally be written inside each block — one pin either way.
+
+```ruby
+group :build do brew "zstd" end
+image "app-linux", from: "…" do group :build do gh "MsvcWine", … end end
+host :darwin do group :build do xcode "26.1.1" end end
+```
+
+**G. Same row in some environments, not all.** Write it in each block.
+The rows must ask for the same thing — the same requirement, the same
+keywords — and lock as one pin held in each; `dev deps update` refuses
+a difference naming the pin and both asks.
+
+```ruby
+image "app-linux", from: "…" do gh "DepotDownloader", github: "SteamRE/DepotDownloader", tag: "3.4.0", assets: "DepotDownloader-{os}-{arch}.zip" end
+host :darwin do gh "DepotDownloader", github: "SteamRE/DepotDownloader", tag: "3.4.0", assets: "DepotDownloader-{os}-{arch}.zip" end
+```
+
+**H. A dependency the publisher split per target platform.** Two
+forms. In one cross environment, two groups inside its block, and the
+consuming target's platform block picks ([Consumption
+catalog](dev-yml.md#consumption-catalog), shape 5):
+
+```ruby
+image "app-linux", from: "…" do
+  group :sdk_win   do gh "VendorSDK-Win",   github: "vendor/sdk-win",   tag: "4.2", assets: "sdk-win64.zip" end
+  group :sdk_linux do gh "VendorSDK-Linux", github: "vendor/sdk-linux", tag: "4.2", assets: "sdk-linux64.tar.gz" end
+end
+```
+
+With one environment per platform, one group name in each block, and
+the environment picks (shape 4):
+
+```ruby
+image "app-win",   from: "…" do group :sdk do gh "VendorSDK-Win",   github: "vendor/sdk-win",   tag: "4.2", assets: "sdk-win64.zip" end end
+image "app-linux", from: "…" do group :sdk do gh "VendorSDK-Linux", github: "vendor/sdk-linux", tag: "4.2", assets: "sdk-linux64.tar.gz" end end
+```
+
+**I. A peer.** A row whose runtime presence the target's consumers
+provide: a universal row in a group the target exports and does not
+bundle. Snappy's SML is two dependencies because the publisher packaged
+two things — the source tree the mod compiles against (`gh "SML"` in
+`:build`, PRIVATE) and the built mod the game loads (`ficsit "SML"` in
+`:runtime`, exported).
+
+```ruby
+group :build   do gh "SML", github: "satisfactorymodding/SatisfactoryModLoader", tag: "v3.12.1" end
+group :runtime do ficsit "SML", version: "^3.12.0" end
+```
+
+**J. Tooling no target consumes.** A universal row in a group no
+`deps:` names; a bare `dev up` installs it, and `dev up --target` never
+does.
+
+```ruby
+group :dev do gh "d3mlabs/ai-flow", "^1", assets: "ai-flow-*.zip" end
+```
+
+**K. A library's manifest.** Its ungrouped rows (`group :project`) are
+what its recipe target exports ([Groups](#groups)); a consumer's lock
+receives them through one `gh` row on the release, and the consumer's
+environments place them (shape 13).
 
 ### Integration tooling
 
@@ -435,14 +562,14 @@ outside every block, or the lock predates the key. An install keeps the
 pins its own environment holds — the host's OS, or the image a container
 or provisioned host came from.
 
-Platform words mean different things in different places: a dependency's
-`targets:` block is keyed in dev's target grammar (`SML-server-linux64`);
-a brew pin's `platforms:` block by the publisher's names (`arm64_tahoe`,
-`x86_64_linux`); an image's `platform:` is docker's (`linux/amd64`), the
-environment platform its builds run on; `host :darwin` / `host :linux`
-is the OS a block's rows install on; a dev.yml target's `platforms:` is
-dev's build set (`win64`, `linux64`, `macos`), the target platform its
-output is for.
+Each platform word in the lock is one of the two platforms defined in
+[Two platforms](dev-yml.md#two-platforms). Target platform: a
+dependency's `targets:` block, keyed in dev's target grammar
+(`SML-server-linux64`), and a dev.yml target's `platforms:` (`win64`,
+`linux64`, `macos`). Environment platform: an image pin's `platform:`,
+in docker's spelling (`linux/amd64`), and the OS under `environments:
+host:`. A brew pin's `platforms:` block is neither: it is keyed by the
+publisher's bottle names (`arm64_tahoe`, `x86_64_linux`).
 
 ## Commands
 

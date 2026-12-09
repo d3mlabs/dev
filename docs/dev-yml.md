@@ -56,7 +56,10 @@ A dependency publishes **targets** too, named in the grammar the
 project's own targets follow (`SML-win64`, `SML-server-linux64`). The
 lock holds every one; a target's platform decides which of them its
 build installs, and a script names one with `dev deps path <target>`
-([Dependency targets](#dependency-targets)).
+([Dependency targets](#dependency-targets)). The platform a target is
+*for* and the platform its environment *is* are two different facts,
+defined in [Two platforms](#two-platforms); the shapes a declaration
+takes across them are the [Consumption catalog](#consumption-catalog).
 
 A **command** is shell: a `commands:` entry runs a script in an
 environment and knows nothing of groups or targets. Two commands may
@@ -219,9 +222,9 @@ above). See [Edges per platform](#edges-per-platform).
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports` or `depends_on` beside it | The platforms the declaration builds for. Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
+| `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports` or `depends_on` beside it | The target platforms the declaration builds for ([Two platforms](#two-platforms)). Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
 | `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. Order carries no meaning. |
-| `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets run: one value for every target here, or one per platform inside each `platforms:` block. |
+| `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets build and run — the environment whose rows they consume ([Two platforms](#two-platforms)): one value for every target here, or one per platform inside each `platforms:` block. |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
@@ -483,28 +486,201 @@ targets:
     depends_on: [sml-headers]
 ```
 
-### Capability
+### Two platforms
 
-Two platforms are in play for every build. The **target platform** is
-what the output is for: the declaration's `platforms:`, the segment in
-the target name, `$DEV_PLATFORM`. The **environment platform** is where
-the build runs: an image's platform, read from its base
-([Dependencies](dependencies.md#image)), or this machine's OS for
-`environment: host`. Snappy's `win64` build runs in a Linux image; both
-are true at once.
+Two platforms are in play for every build, and every page of these docs
+uses the two names below for them.
 
-What an environment can *produce* is the project's claim. Placing a
-target in an image says the image's rows — the toolchain in its block —
-build the target's platform, and the build proves it; dev checks nothing
-at load, and an image declares no list of what it emits. `host` produces
-the platform this machine is: a host-placed `macos` build is refused on a
-Linux box when a verb asks for it, never at load, because the same
-`dev.yml` loads on every machine.
+The **target platform** is what a build's output is for: `win64`,
+`linux64` or `macos`. It is the declaration's `platforms:`, the segment
+in the target name, `$DEV_PLATFORM` in a script, and what selects a
+dependency's target inside a pin (`SML-win64` for a win64 build;
+[Dependency targets](#dependency-targets)).
 
-What an environment can *execute* is an OS fact, asked by `dev run`: the
-environment platform must be the target platform, so a Linux image
-cross-building `win64` runs no win64 binary ([`dev
-run`](lifecycle.md#dev-run)).
+The **environment platform** is where a build runs: an image's docker
+platform, read from its base ([image](dependencies.md#image)), or the
+OS of the machine for a target on `environment: host`. Snappy's `win64`
+build runs in a Linux image and fetches `SML-win64` into that image's
+data root; both platforms are true at once.
+
+An **environment** is a base plus the rows installed into it, declared
+in `dependencies.rb` as an `image "name", from: do … end` block or a
+`host :darwin do … end` / `host :linux do … end` block ([Scoping a
+declaration](dependencies.md#scoping-a-declaration)). A `host` block
+names its environment by the OS it is, an environment platform;
+`environment: host` here is the host environment of the machine the
+target lands on, so a `macos` target on `host` is the `host :darwin`
+one.
+
+A target's platform asks two things of its environment. Whether the
+environment can **produce** it is the project's claim: placing a target
+in an image says the rows in the image's block build that platform, and
+the build proves it; dev checks nothing at load, and an image declares
+no list of what it emits. `host` produces the platform this machine is:
+a host-placed `macos` build is refused on a Linux box when a verb asks
+for it, never at load, because the same `dev.yml` loads on every
+machine. Whether the environment can **execute** it is an OS fact, asked
+by `dev run`: the environment platform must be the target platform, so a
+Linux image cross-building `win64` runs no win64 binary ([`dev
+run`](lifecycle.md#dev-run)). A `depends_on:` edge to a target of
+another platform asks the same of the consumer's environment
+([Consumption catalog](#consumption-catalog), shape 8).
+
+### Consumption catalog
+
+The shapes a `targets:` declaration takes, by what varies across its
+platforms. Each pairs with a placement shape in `dependencies.rb`, named
+by letter from the [Placement
+catalog](dependencies.md#placement-catalog). The rules the shapes
+follow: [Edges per platform](#edges-per-platform) for where the four
+edge keys live, [Edges between targets](#edges-between-targets) for what
+`deps:`, `exports:` and `depends_on:` mean.
+
+**1. One platform, native.** `platforms: [macos]` with `environment:
+host`. The target builds and runs on a Mac; `deps:` resolves in the
+`host :darwin` block (E) plus the universal rows.
+
+```yaml
+mac-editor:
+  platforms: [macos]
+  environment: host
+  deps: [editor, project]
+  builder: ./bin/build-editor
+```
+
+**2. One platform, in an image.** `platforms: [linux64]` with
+`environment: app-linux`. `deps:` resolves in the image's block (D)
+plus the universal rows.
+
+**3. Several platforms, one environment cross-compiles.** Flat: every
+platform shares its edges, and the one environment produces each of
+them.
+
+```yaml
+app:
+  platforms: [win64, linux64]
+  environment: app-linux
+  deps: [build, project]
+  builder: ./bin/build.sh
+```
+
+**4. One environment per platform.** Nested, `deps` repeated. With H's
+second form — one `sdk` group inside each image's block — both blocks
+name `sdk` and the environment picks the right SDK.
+
+```yaml
+app:
+  platforms:
+    win64:   { environment: app-win,   deps: [build, project, sdk] }
+    linux64: { environment: app-linux, deps: [build, project, sdk] }
+  builder: ./bin/build.sh
+```
+
+**5. One environment, platform-split dependencies.** With H's first
+form — two groups inside one image's block — nested, `environment`
+repeated, and each platform's block picks its group.
+
+```yaml
+app:
+  platforms:
+    win64:   { environment: app-linux, deps: [build, project, sdk_win] }
+    linux64: { environment: app-linux, deps: [build, project, sdk_linux] }
+  builder: ./bin/build.sh
+```
+
+**6. Both vary.** Nested, every edge key per platform: the `app-tests`
+declaration under [Edges per platform](#edges-per-platform).
+
+**7. Same-platform edge.** A bare declaration name under `depends_on:`
+is the target of the same platform: `depends_on: [app]` in the win64
+block is `app-win64`, in the linux64 block `app-linux64`;
+`depends_on: [app-win64]` spells the same edge out. Flat when nothing
+else differs: `platforms: [win64, linux64]` with one
+`depends_on: [app]` beside it is the two same-platform edges.
+
+**8. Cross edge, a build-host tool.** A qualified name of another
+platform is a tool the consumer's build runs, so its target platform
+must be one the consumer's environment platform executes
+([Two platforms](#two-platforms)): the Linux image executes the
+linux64 pak tool while cross-building win64. Flat when every platform
+needs it.
+
+```yaml
+pak-tool:
+  platforms: [linux64]
+  environment: app-linux
+  builder: ./bin/build-pak-tool.sh
+app:
+  platforms: [win64, linux64]
+  environment: app-linux
+  deps: [build, project]
+  depends_on: [pak-tool-linux64]
+  builder: ./bin/build.sh
+```
+
+**9. Exports that differ per platform.** Nested; the Mac editor exports
+the `editor` group to what builds on it, the Linux one the root group
+alone.
+
+```yaml
+cellbound-3d-editor:
+  platforms:
+    linux64: { environment: cellbound-3d-linux }
+    macos:   { environment: host, deps: [editor, project], exports: [project, editor] }
+  builder: ./bin/build-editor
+  run: ./bin/editor.sh
+  packager: none
+```
+
+**10. A check that runs only on Macs.** With E: the check names the
+platform and the host, and consumes the group the darwin block holds.
+`dev test` on a Linux box refuses it naming the platform
+([Where a check runs](lifecycle.md#where-a-check-runs)).
+
+```yaml
+targets:
+  asset-check:
+    platforms: [macos]
+    environment: host
+    deps: [asset]
+    run: ./bin/check-assets.sh
+    packager: none
+commands:
+  test:
+    target: asset-check
+```
+
+**11. A platform-less target.** A gem, a recipe, a check whose edge
+names the platform: flat only, since a `platforms:` map has no block to
+hold the edges.
+
+**12. Configs beside platforms.** `configs: [dev, release]` stays at the
+declaration level beside a `platforms:` map: configs multiply the
+targets (`app-win64-dev`, `app-win64-release`, `app-linux64-dev`,
+`app-linux64-release`), never the edges.
+
+```yaml
+app:
+  configs: [dev, release]
+  platforms:
+    win64:   { environment: app-win }
+    linux64: { environment: app-linux }
+  builder: ./bin/build.sh
+```
+
+**13. Consuming a library's release.** One `gh` row in this project's
+manifest; the pins the library's target exports arrive in this lock,
+and this project's environments place them (K). What a shared library
+C is to a library A decides whether a consumer B gets it:
+
+| C is to A | A's `deps:` | A's `exports:` | B's lock gets C |
+|---|---|---|---|
+| used internally, bundled into A's stage | names C's group | not | no (PRIVATE) |
+| in A's public headers, or loaded at run time and not bundled | names it | names it | yes (PUBLIC) |
+| unused by A, required of A's users | not | names it | yes (INTERFACE) |
+
+A diamond — B also declares C — is one pin; both constraints must admit
+one version, or `dev deps update` refuses naming the pin and both asks.
 
 ### Packagers
 
