@@ -6,17 +6,18 @@ require "sorbet-runtime"
 require_relative "platform"
 require_relative "deps/config"
 require_relative "deps/lockfile"
+require_relative "deps/manifest_error"
 require_relative "deps/lockfile_store"
 require_relative "deps/installer"
 
 module Dev
   module Deps
     # A manifest was promised at a path where no file exists.
-    class ManifestNotFoundError < StandardError; end
+    class ManifestNotFoundError < ManifestError; end
 
     # A manifest file ran to completion without ever calling Dev::Deps.define,
     # so it defined nothing to read.
-    class UndefinedManifestError < StandardError; end
+    class UndefinedManifestError < ManifestError; end
 
     @last_config = T.let(nil, T.nilable(Config))
 
