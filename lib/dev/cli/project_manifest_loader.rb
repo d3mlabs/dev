@@ -231,7 +231,6 @@ module Dev
           release: lifecycle.release,
           checks: lifecycle.checks,
           lifecycle_fault: lifecycle.fault,
-          deprecations: @target_parser.deprecations(yaml["targets"]),
           engine: parse_resources(yaml["engine"]),
           runner_roles: @runner_role_parser.parse_all(yaml["runner_roles"]),
         )
