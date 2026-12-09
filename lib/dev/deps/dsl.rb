@@ -11,6 +11,7 @@ require_relative "coordinate"
 require_relative "declaration"
 require_relative "dependency"
 require_relative "dependency_target"
+require_relative "environment"
 require_relative "ficsit_target"
 require_relative "formula_spec"
 require_relative "manifest_error"
@@ -20,75 +21,69 @@ require_relative "scoped_declaration"
 
 module Dev
   module Deps
-    # Top-level DSL evaluated inside Dev::Deps.define { ... }.
-    #
-    # Every declaration verb GroupDSL offers works here too, ungrouped. An
-    # ungrouped declaration lands in the root group (Scope::ROOT_GROUP) for
-    # the project's own lock and is what the manifest exports when read as
-    # a library (an integration's dependencies.rb): top-level lines are the
+    # The rows of one environment, or of none: the verbs the manifest's top
+    # level and its environment blocks (`image`, `host`) share. A group or a
+    # bare declaration line written here exists in the includer's
+    # environment — the block it is in — or is universal at the top level.
+    # An ungrouped line lands in the root group (Scope::ROOT_GROUP) for the
+    # project's own lock and is what the manifest exports when read as a
+    # library (an integration's dependencies.rb): top-level lines are the
     # public interface, grouped ones are private. `env` is not offered
     # ungrouped, since env never propagates to a consumer.
-    class DSL
+    #
+    # An includer holds the sinks (declarations, exports, deprecations,
+    # taps) and says which environment it is; the verbs write into them.
+    module EnvironmentRows
       extend T::Sig
+      extend T::Helpers
 
-      # An `image` block named `host` (EnvironmentImage::HOST): the word is
-      # dev.yml's `environment: host`, so an image of that name could never
-      # be named as an environment.
-      class ReservedImageNameError < ManifestError; end
+      abstract!
+
+      # An environment block opened inside another: `host :linux` inside
+      # `image "x"`, an `image` inside a `host`. Environments are the
+      # manifest's top-level structure; a row is in exactly one.
+      class NestedEnvironmentError < ManifestError; end
 
       # The GroupDSL verbs available ungrouped (every declaration verb; env
-      # excluded — see the class comment). Registered integration verbs join
-      # them dynamically. `apt` is here only to refuse at the top level with
-      # the same message it refuses with in a group (see GroupDSL#apt).
+      # excluded — see the module comment). Registered integration verbs join
+      # them dynamically, in groups. `apt` is here only to refuse outside an
+      # image block with the same message it refuses with in a group (see
+      # GroupDSL#apt); ImageDSL defines its own.
       UNGROUPED_VERBS = T.let(
         %i[apt brew cmake custom egs ficsit gem gh luarocks pip steam wwise xcode].freeze,
         T::Array[Symbol],
       )
 
+      # @return [Environment, nil] the environment every row here exists
+      #   in; nil at the top level — universal
+      sig { abstract.returns(T.nilable(Environment)) }
+      def environment; end
+
       # @return [Hash{String => Hash}] declared taps by name
-      sig { returns(T::Hash[String, T::Hash[String, T.untyped]]) }
-      attr_reader :taps
+      sig { abstract.returns(T::Hash[String, T::Hash[String, T.untyped]]) }
+      def taps; end
 
       # @return [Array<ScopedDeclaration>] all declared dependencies, grouped
       #   and ungrouped, in declaration order
-      sig { returns(T::Array[ScopedDeclaration]) }
-      attr_reader :declarations
+      sig { abstract.returns(T::Array[ScopedDeclaration]) }
+      def declarations; end
 
       # @return [Array<ScopedDeclaration>] the ungrouped declarations — what
       #   this manifest exports when read as a library
-      sig { returns(T::Array[ScopedDeclaration]) }
-      attr_reader :exports
+      sig { abstract.returns(T::Array[ScopedDeclaration]) }
+      def exports; end
 
       # @return [Array<String>] one `deprecated:` line per retired keyword
-      #   the manifest still uses (a group's `platform:`, ficsit's
-      #   `target:`, `gh build:`, `post_install:`), in declaration order
-      #   (GroupDSL#deprecations), each naming its replacement — what the
-      #   verb that loaded the manifest prints
-      sig { returns(T::Array[String]) }
-      attr_reader :deprecations
-
-      # @return [String, nil] declared Lua version
-      sig { returns(T.nilable(String)) }
-      attr_reader :lua_version_value
-
-      # @return [Hash{Symbol => Class, String}] custom integration registrations
-      sig { returns(T::Hash[Symbol, T.untyped]) }
-      attr_reader :registered_integrations
+      #   the manifest still uses (a group's `platform:` or `host:`, a
+      #   row's `host:`, ficsit's `target:`, `gh build:`, `post_install:`),
+      #   in declaration order (GroupDSL#deprecations), each naming its
+      #   replacement — what the verb that loaded the manifest prints
+      sig { abstract.returns(T::Array[String]) }
+      def deprecations; end
 
       # @return [Array<Symbol>] dynamically registered integration method names
-      sig { returns(T::Array[Symbol]) }
-      attr_reader :registered_methods
-
-      sig { void }
-      def initialize
-        @taps = T.let({}, T::Hash[String, T::Hash[String, T.untyped]])
-        @declarations = T.let([], T::Array[ScopedDeclaration])
-        @exports = T.let([], T::Array[ScopedDeclaration])
-        @deprecations = T.let([], T::Array[String])
-        @lua_version_value = T.let(nil, T.nilable(String))
-        @registered_integrations = T.let({}, T::Hash[Symbol, T.untyped])
-        @registered_methods = T.let([], T::Array[Symbol])
-      end
+      sig { abstract.returns(T::Array[Symbol]) }
+      def registered_methods; end
 
       # Declare the project's Ruby, ungrouped: GroupDSL#ruby in the root
       # group. A declaration of the project, never an export — a library
@@ -102,15 +97,6 @@ module Dev
         interpreter(:ruby, version)
       end
 
-      # Declare the Lua version for LuaRocks integration.
-      #
-      # @param version [String, Symbol] Lua version (e.g. "5.1")
-      # @return [void]
-      sig { params(version: T.any(String, Symbol)).void }
-      def lua_version(version)
-        @lua_version_value = version.to_s.strip
-      end
-
       # Declare the project's Python, ungrouped: GroupDSL#python in the
       # root group. A declaration of the project, never an export.
       #
@@ -120,6 +106,257 @@ module Dev
       sig { params(version: T.any(String, Symbol)).void }
       def python(version)
         interpreter(:python, version)
+      end
+
+      # Declare a dependency group. A block named for the root group
+      # (`group :project`) declares into it, as ungrouped lines do; any
+      # other name is a group of its own. The group's rows exist in this
+      # environment.
+      #
+      # @param name [String, Symbol] group name (e.g. :test, :integration)
+      # @param platform [String, nil] retired: ficsit.app's spelling of one
+      #   variant (e.g. "LinuxServer"). Read as the `targets:` of each
+      #   ficsit and steam row under the group, with a `deprecated:` line
+      #   naming it (GroupDSL#read_retired_knob); no other verb ever read it,
+      #   and a group with no such row under it gets a line saying so.
+      # @param host [Symbol, nil] retired: the host OS stamped onto every
+      #   member declaration, read with a `deprecated:` line naming the
+      #   `host` block. Refused inside an environment block, which places
+      #   its rows itself.
+      # @return [void]
+      # @raise [GroupDSL::UnknownPlatformSpellingError] if `platform:` is not one of ficsit.app's spellings
+      # @raise [GroupDSL::HostKeywordInBlockError] if `host:` is given inside an environment block
+      sig do
+        params(
+          name: T.any(String, Symbol),
+          platform: T.nilable(String),
+          host: T.nilable(Symbol),
+          block: T.nilable(T.proc.bind(GroupDSL).void),
+        ).void
+      end
+      def group(name, platform: nil, host: nil, &block)
+        group_dsl = GroupDSL.new(group: name.to_sym, platform:, host:, environment:, registered_methods:)
+        if host
+          GroupDSL.refuse_host_keyword!(environment, "group #{name.to_sym.inspect}", host)
+          deprecations << "deprecated: group #{name.to_sym.inspect}'s host: #{host.inspect} is retired — a row is " \
+            "installed where it is written: wrap the group in `host #{host.inspect} do … end`, or in the " \
+            "`image \"<name>\" do … end` block of the environment that needs it"
+        end
+        group_dsl.instance_eval(&block) if block
+        adopt(group_dsl)
+        return if platform.nil? || group_dsl.platform_read?
+
+        deprecations << "deprecated: group #{name.to_sym.inspect}'s platform: #{platform.inspect} is retired, and no row " \
+          "under the group reads it — drop it"
+      end
+
+      # The ungrouped declaration verbs, defined rather than caught by
+      # method_missing: `gem` is also Kernel#gem (RubyGems), which an implicit
+      # receiver would reach first.
+      UNGROUPED_VERBS.each do |verb|
+        # T.unsafe: inside define_method the receiver is the instance, which
+        # Sorbet types as the class here.
+        define_method(verb) { |*args, **kwargs, &block| T.unsafe(self).send(:ungrouped, verb, args, kwargs, block) }
+      end
+
+      private
+
+      # Run a GroupDSL verb in the root group and record the result as
+      # both a declaration and an export. A fresh GroupDSL per call keeps
+      # declaration order exactly as written across grouped and ungrouped
+      # lines — the resolver's first-wins scoping reads it.
+      #
+      # @param verb [Symbol] the GroupDSL verb
+      # @param args [Array] positional arguments, as the verb was called
+      # @param kwargs [Hash{Symbol => Object}] keyword arguments, as the verb was called
+      # @param block [Proc, nil] the verb's block, if any
+      # @return [void]
+      sig { params(verb: Symbol, args: T::Array[T.untyped], kwargs: T::Hash[Symbol, T.untyped], block: T.nilable(Proc)).void }
+      def ungrouped(verb, args, kwargs, block)
+        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, environment:, registered_methods:)
+        T.unsafe(group_dsl).public_send(verb, *args, **kwargs, &block)
+        adopt(group_dsl)
+        exports.concat(group_dsl.declarations)
+      end
+
+      # Run an interpreter verb in the root group and record the result as
+      # a declaration only: the toolchain never exports.
+      #
+      # @param verb [Symbol] :ruby or :python
+      # @param version [String, Symbol] the verb's argument
+      # @return [void]
+      sig { params(verb: Symbol, version: T.any(String, Symbol)).void }
+      def interpreter(verb, version)
+        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, environment:, registered_methods:)
+        group_dsl.public_send(verb, version)
+        adopt(group_dsl)
+      end
+
+      # Take a GroupDSL's declarations into the manifest, with the
+      # deprecation lines its verbs had to tell, registering the tap a ruby
+      # among them resolves against — a `ruby` line needs no `tap` line,
+      # grouped or not; one the manifest declares itself (with its own URL)
+      # is left alone.
+      #
+      # @param group_dsl [GroupDSL] a group's verbs, run
+      # @return [void]
+      sig { params(group_dsl: GroupDSL).void }
+      def adopt(group_dsl)
+        if group_dsl.declarations.any? { |decl| decl.integration == :ruby }
+          taps[GroupDSL::RUBY_TAP] ||= { "name" => GroupDSL::RUBY_TAP, "url" => nil }
+        end
+        declarations.concat(group_dsl.declarations)
+        deprecations.concat(group_dsl.deprecations)
+      end
+
+      # Take an environment block's rows into the manifest after the block
+      # ran: its declarations and exports in order, its notes, and the taps
+      # its rubies registered.
+      #
+      # @param rows [EnvironmentRows] the block, evaluated
+      # @return [void]
+      sig { params(rows: EnvironmentRows).void }
+      def merge(rows)
+        declarations.concat(rows.declarations)
+        exports.concat(rows.exports)
+        deprecations.concat(rows.deprecations)
+        rows.taps.each { |name, tap| taps[name] ||= tap }
+      end
+    end
+
+    # The rows of a `host :<os> do … end` block: the host environment of
+    # one OS, crafted apart from the Linux box's and from every image's
+    # (a Mac's editor, asset and Xcode rows). Groups and declaration lines
+    # as at the top level; no further environment block inside.
+    class HostDSL
+      extend T::Sig
+      include EnvironmentRows
+
+      sig { override.returns(T.nilable(Environment)) }
+      attr_reader :environment
+
+      sig { override.returns(T::Hash[String, T::Hash[String, T.untyped]]) }
+      attr_reader :taps
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :declarations
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :exports
+
+      sig { override.returns(T::Array[String]) }
+      attr_reader :deprecations
+
+      sig { override.returns(T::Array[Symbol]) }
+      attr_reader :registered_methods
+
+      # @param environment [Environment::Host] the block's host
+      # @param registered_methods [Array<Symbol>] the manifest's registered integration verbs
+      sig { params(environment: Environment::Host, registered_methods: T::Array[Symbol]).void }
+      def initialize(environment:, registered_methods:)
+        @environment = T.let(environment, T.nilable(Environment))
+        @registered_methods = registered_methods
+        @taps = T.let({}, T::Hash[String, T::Hash[String, T.untyped]])
+        @declarations = T.let([], T::Array[ScopedDeclaration])
+        @exports = T.let([], T::Array[ScopedDeclaration])
+        @deprecations = T.let([], T::Array[String])
+      end
+
+      # @raise [NestedEnvironmentError] always
+      sig { params(_os: T.any(Symbol, String), _block: T.untyped).void }
+      def host(_os, &_block)
+        raise NestedEnvironmentError, "`host` inside `#{environment}`: environment blocks are top level — a row is in one"
+      end
+
+      # @raise [NestedEnvironmentError] always
+      sig { params(_name: T.any(Symbol, String), _kwargs: T.untyped, _block: T.untyped).void }
+      def image(_name, **_kwargs, &_block)
+        raise NestedEnvironmentError, "`image` inside `#{environment}`: environment blocks are top level — a row is in one"
+      end
+    end
+
+    # Top-level DSL evaluated inside Dev::Deps.define { ... }: the universal
+    # rows (EnvironmentRows with no environment), the environment blocks
+    # (`image`, `host`), and what only the manifest as a whole says (taps,
+    # the Lua version, registered integrations).
+    class DSL
+      extend T::Sig
+      include EnvironmentRows
+
+      # An `image` block named `host` (EnvironmentImage::HOST): the word is
+      # dev.yml's `environment: host`, so an image of that name could never
+      # be named as an environment.
+      class ReservedImageNameError < ManifestError; end
+
+      # The GroupDSL verbs available ungrouped — EnvironmentRows' list, kept
+      # under the name callers read it by.
+      UNGROUPED_VERBS = EnvironmentRows::UNGROUPED_VERBS
+
+      sig { override.returns(T::Hash[String, T::Hash[String, T.untyped]]) }
+      attr_reader :taps
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :declarations
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :exports
+
+      sig { override.returns(T::Array[String]) }
+      attr_reader :deprecations
+
+      # @return [String, nil] declared Lua version
+      sig { returns(T.nilable(String)) }
+      attr_reader :lua_version_value
+
+      # @return [Hash{Symbol => Class, String}] custom integration registrations
+      sig { returns(T::Hash[Symbol, T.untyped]) }
+      attr_reader :registered_integrations
+
+      sig { override.returns(T::Array[Symbol]) }
+      attr_reader :registered_methods
+
+      sig { void }
+      def initialize
+        @taps = T.let({}, T::Hash[String, T::Hash[String, T.untyped]])
+        @declarations = T.let([], T::Array[ScopedDeclaration])
+        @exports = T.let([], T::Array[ScopedDeclaration])
+        @deprecations = T.let([], T::Array[String])
+        @lua_version_value = T.let(nil, T.nilable(String))
+        @registered_integrations = T.let({}, T::Hash[Symbol, T.untyped])
+        @registered_methods = T.let([], T::Array[Symbol])
+      end
+
+      # The top level is no environment: its rows are universal.
+      #
+      # @return [nil]
+      sig { override.returns(T.nilable(Environment)) }
+      def environment
+        nil
+      end
+
+      # Declare the Lua version for LuaRocks integration.
+      #
+      # @param version [String, Symbol] Lua version (e.g. "5.1")
+      # @return [void]
+      sig { params(version: T.any(String, Symbol)).void }
+      def lua_version(version)
+        @lua_version_value = version.to_s.strip
+      end
+
+      # Open the host environment of one OS: `host :darwin do … end`. Its
+      # rows and groups exist on that host alone — the Mac's editor and
+      # Xcode, a Linux box's tooling — symmetrical with `image`, which is
+      # the other kind of environment. `environment: host` in dev.yml
+      # resolves to the host environment of the machine a target lands on.
+      #
+      # @param os [Symbol, String] :darwin or :linux
+      # @return [void]
+      # @raise [Environment::UnknownHostError] for an OS dev never hosts on
+      sig { params(os: T.any(Symbol, String), block: T.nilable(T.proc.bind(HostDSL).void)).void }
+      def host(os, &block)
+        rows = HostDSL.new(environment: Environment::Host.new(os: os.to_sym), registered_methods: @registered_methods)
+        rows.instance_eval(&block) if block
+        merge(rows)
       end
 
       # Declare a Homebrew tap.
@@ -147,40 +384,6 @@ module Dev
         sym = name.to_sym
         @registered_integrations[sym] = klass
         @registered_methods << sym
-      end
-
-      # Declare a dependency group, optionally pinned to a host OS. A block
-      # named for the root group (`group :project`) declares into it, as
-      # ungrouped lines do; any other name is a group of its own.
-      #
-      # @param name [String, Symbol] group name (e.g. :test, :integration)
-      # @param platform [String, nil] retired: ficsit.app's spelling of one
-      #   variant (e.g. "LinuxServer"). Read as the `targets:` of each
-      #   ficsit and steam row under the group, with a `deprecated:` line
-      #   naming it (GroupDSL#read_retired_knob); no other verb ever read it,
-      #   and a group with no such row under it gets a line saying so.
-      # @param host [Symbol, nil] host OS the group's deps install on (:darwin / :linux).
-      #   Sugar that stamps every member declaration; install
-      #   filters against the detected host OS (the lockfile stays universal — all hosts'
-      #   deps are resolved and locked, filtering happens at install, never at resolve).
-      # @return [void]
-      # @raise [GroupDSL::UnknownPlatformSpellingError] if `platform:` is not one of ficsit.app's spellings
-      sig do
-        params(
-          name: T.any(String, Symbol),
-          platform: T.nilable(String),
-          host: T.nilable(Symbol),
-          block: T.nilable(T.proc.bind(GroupDSL).void),
-        ).void
-      end
-      def group(name, platform: nil, host: nil, &block)
-        group_dsl = GroupDSL.new(group: name.to_sym, platform:, host:, registered_methods: @registered_methods)
-        group_dsl.instance_eval(&block) if block
-        adopt(group_dsl)
-        return if platform.nil? || group_dsl.platform_read?
-
-        @deprecations << "deprecated: group #{name.to_sym.inspect}'s platform: #{platform.inspect} is retired, and no row " \
-          "under the group reads it — drop it"
       end
 
       # Declare an environment image: the floor it derives from (a
@@ -215,7 +418,7 @@ module Dev
               "the command placement that is no image"
         end
 
-        image_dsl = ImageDSL.new
+        image_dsl = ImageDSL.new(environment: Environment::Image.new(name: name_str), registered_methods: @registered_methods)
         image_dsl.instance_eval(&block) if block
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: name_str, integration: :image, coordinate: ImageRef.parse(from)),
@@ -227,83 +430,24 @@ module Dev
             "registry" => registry || ImageDSL.registry_of(from),
           ).merge(image_dsl.container_shape),
         )
-      end
-
-      # The ungrouped declaration verbs, defined rather than caught by
-      # method_missing: `gem` is also Kernel#gem (RubyGems), which an implicit
-      # receiver would reach first.
-      UNGROUPED_VERBS.each do |verb|
-        # T.unsafe: inside define_method the receiver is the instance, which
-        # Sorbet types as the class here.
-        define_method(verb) { |*args, **kwargs, &block| T.unsafe(self).send(:ungrouped, verb, args, kwargs, block) }
-      end
-
-      private
-
-      # Run a GroupDSL verb in the root group and record the result as
-      # both a declaration and an export. A fresh GroupDSL per call keeps
-      # declaration order exactly as written across grouped and ungrouped
-      # lines — the resolver's first-wins scoping reads it.
-      #
-      # @param verb [Symbol] the GroupDSL verb
-      # @param args [Array] positional arguments, as the verb was called
-      # @param kwargs [Hash{Symbol => Object}] keyword arguments, as the verb was called
-      # @param block [Proc, nil] the verb's block, if any
-      # @return [void]
-      sig { params(verb: Symbol, args: T::Array[T.untyped], kwargs: T::Hash[Symbol, T.untyped], block: T.nilable(Proc)).void }
-      def ungrouped(verb, args, kwargs, block)
-        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
-        T.unsafe(group_dsl).public_send(verb, *args, **kwargs, &block)
-        adopt(group_dsl)
-        @exports.concat(group_dsl.declarations)
-      end
-
-      # Run an interpreter verb in the root group and record the result as
-      # a declaration only: the toolchain never exports.
-      #
-      # @param verb [Symbol] :ruby or :python
-      # @param version [String, Symbol] the verb's argument
-      # @return [void]
-      sig { params(verb: Symbol, version: T.any(String, Symbol)).void }
-      def interpreter(verb, version)
-        group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, registered_methods: @registered_methods)
-        group_dsl.public_send(verb, version)
-        adopt(group_dsl)
-      end
-
-      # Take a GroupDSL's declarations into the manifest, with the
-      # deprecation lines its verbs had to tell, registering the tap a ruby
-      # among them resolves against — a `ruby` line needs no `tap` line,
-      # grouped or not; one the manifest declares itself (with its own URL)
-      # is left alone.
-      #
-      # @param group_dsl [GroupDSL] a group's verbs, run
-      # @return [void]
-      sig { params(group_dsl: GroupDSL).void }
-      def adopt(group_dsl)
-        if group_dsl.declarations.any? { |decl| decl.integration == :ruby }
-          @taps[GroupDSL::RUBY_TAP] ||= { "name" => GroupDSL::RUBY_TAP, "url" => nil }
-        end
-        @declarations.concat(group_dsl.declarations)
-        @deprecations.concat(group_dsl.deprecations)
+        merge(image_dsl)
       end
     end
 
     # DSL inside an `image` block: what the environment image is made of
-    # beyond its floor, what it can build, and how its container is shaped.
-    # `platform` and `apt` make the image, since exactly that much can be
-    # locked and compared. `target_platforms` states the build platforms
-    # the image's toolchain emits, locked with the image and checked
-    # against each target's `environment:` at load. `persist`, `volume` and
-    # `run_env` shape the container the image runs as. None of the last
-    # four enters the image or its digest.
+    # beyond its floor, the rows its environment holds, what it can build,
+    # and how its container is shaped. `platform` and `apt` make the image,
+    # since exactly that much can be locked and compared. Groups and
+    # declaration lines (EnvironmentRows) are the rows a `dev up` inside the
+    # image installs into its data root — they enter no layer and no
+    # digest. `target_platforms` states the build platforms the image's
+    # toolchain emits, locked with the image and checked against each
+    # target's `environment:` at load. `persist`, `volume` and `run_env`
+    # shape the container the image runs as. None of the last four enters
+    # the image or its digest.
     class ImageDSL
       extend T::Sig
-
-      # A store verb (gh, brew, gem, …) inside an image block. Store trees
-      # are not baked into images; refused rather than ignored so the author
-      # knows the line did nothing.
-      class StoreVerbInImageError < ManifestError; end
+      include EnvironmentRows
 
       # An `apt` argument that is not a Debian package name — including
       # `name=version`: a distro package cannot be pinned, the image is the
@@ -317,11 +461,23 @@ module Dev
       # two characters, starting alphanumeric.
       PACKAGE_NAME = /\A[a-z0-9][a-z0-9+.-]+\z/
 
-      # The verbs that declare store content, each refused here by name.
-      STORE_VERBS = T.let(
-        %i[brew cmake custom ficsit gem gh luarocks pip steam wwise xcode].freeze,
-        T::Array[Symbol],
-      )
+      sig { override.returns(T.nilable(Environment)) }
+      attr_reader :environment
+
+      sig { override.returns(T::Hash[String, T::Hash[String, T.untyped]]) }
+      attr_reader :taps
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :declarations
+
+      sig { override.returns(T::Array[ScopedDeclaration]) }
+      attr_reader :exports
+
+      sig { override.returns(T::Array[String]) }
+      attr_reader :deprecations
+
+      sig { override.returns(T::Array[Symbol]) }
+      attr_reader :registered_methods
 
       # @return [String, nil] the docker platform the block named
       sig { returns(T.nilable(String)) }
@@ -361,8 +517,16 @@ module Dev
         shape
       end
 
-      sig { void }
-      def initialize
+      # @param environment [Environment::Image] the block's image, by name
+      # @param registered_methods [Array<Symbol>] the manifest's registered integration verbs
+      sig { params(environment: Environment::Image, registered_methods: T::Array[Symbol]).void }
+      def initialize(environment:, registered_methods:)
+        @environment = T.let(environment, T.nilable(Environment))
+        @registered_methods = registered_methods
+        @taps = T.let({}, T::Hash[String, T::Hash[String, T.untyped]])
+        @declarations = T.let([], T::Array[ScopedDeclaration])
+        @exports = T.let([], T::Array[ScopedDeclaration])
+        @deprecations = T.let([], T::Array[String])
         @platform_value = T.let(nil, T.nilable(String))
         @packages = T.let([], T::Array[String])
         @target_platforms = T.let([], T::Array[Lifecycle::Platform])
@@ -443,13 +607,16 @@ module Dev
         @run_env.merge!(mapping)
       end
 
-      STORE_VERBS.each do |verb|
-        define_method(verb) do |*_args, **_kwargs, &_block|
-          raise StoreVerbInImageError,
-            "`#{verb}` inside an image block declares store content baked into the image — " \
-              "which dev does not build. Declare it outside the block; " \
-              "the container's own `dev up` installs it."
-        end
+      # @raise [NestedEnvironmentError] always
+      sig { params(_os: T.any(Symbol, String), _block: T.untyped).void }
+      def host(_os, &_block)
+        raise NestedEnvironmentError, "`host` inside `#{environment}`: environment blocks are top level — a row is in one"
+      end
+
+      # @raise [NestedEnvironmentError] always
+      sig { params(_name: T.any(Symbol, String), _kwargs: T.untyped, _block: T.untyped).void }
+      def image(_name, **_kwargs, &_block)
+        raise NestedEnvironmentError, "`image` inside `#{environment}`: environment blocks are top level — a row is in one"
       end
 
       class << self
@@ -560,12 +727,14 @@ module Dev
       attr_reader :declarations
 
       # @param group [Symbol] enclosing group, stamped onto declarations
-      # @param host [Symbol, nil] enclosing group's host OS
+      # @param environment [Environment, nil] the enclosing block's environment
+      # @param host [Symbol, nil] enclosing group's retired host stamp
       # @param env [String, nil] environment name ("ci" / "dev"), stamped onto declarations
-      sig { params(group: Symbol, host: T.nilable(Symbol), env: T.nilable(String)).void }
-      def initialize(group: Scope::ROOT_GROUP, host: nil, env: nil)
+      sig { params(group: Symbol, environment: T.nilable(Environment), host: T.nilable(Symbol), env: T.nilable(String)).void }
+      def initialize(group: Scope::ROOT_GROUP, environment: nil, host: nil, env: nil)
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @group = group
+        @environment = environment
         @host = host
         @env = env
       end
@@ -586,7 +755,7 @@ module Dev
         ask = BrewAsk.parse(name.to_s, requirement, opts)
         @declarations << ScopedDeclaration.new(
           declaration: ask.declaration,
-          scope: Scope.new(group: @group, host: @host, env: @env),
+          scope: Scope.new(group: @group, environment: @environment, host: @host, env: @env),
         )
       end
     end
@@ -641,6 +810,11 @@ module Dev
       # the block that produces it.
       class AptOutsideImageError < ManifestError; end
 
+      # The retired `host:` keyword on a group or a row inside an environment
+      # block. The block places its rows; a stamp beside it would either
+      # repeat the block or contradict it.
+      class HostKeywordInBlockError < ManifestError; end
+
       # A `targets:` entry that is not a target of the row's dependency: a
       # target name's first segment is the dependency's name
       # (DependencyTarget), so `SML`'s targets are `SML` or `SML-…`.
@@ -692,24 +866,47 @@ module Dev
       # @param group [Symbol] group name (e.g. :project, :test, :build)
       # @param platform [String, nil] the group's retired `platform:`, in
       #   ficsit.app's spelling; read as a target by the ficsit and steam verbs
-      # @param host [Symbol, nil] host OS stamped onto every declaration in this group
+      # @param host [Symbol, nil] the group's retired `host:` stamp, on every declaration in this group
+      # @param environment [Environment, nil] the environment block the group is written in; nil is universal
       # @param registered_methods [Array<Symbol>] dynamically registered integration methods
       sig do
         params(
           group: Symbol,
           platform: T.nilable(String),
           host: T.nilable(Symbol),
+          environment: T.nilable(Environment),
           registered_methods: T::Array[Symbol],
         ).void
       end
-      def initialize(group:, platform: nil, host: nil, registered_methods: [])
+      def initialize(group:, platform: nil, host: nil, environment: nil, registered_methods: [])
         @group = group
         @platform = platform
         @host = host
+        @environment = environment
         @declarations = T.let([], T::Array[ScopedDeclaration])
         @deprecations = T.let([], T::Array[String])
         @platform_read = T.let(false, T::Boolean)
         @registered_methods = registered_methods
+      end
+
+      class << self
+        extend T::Sig
+
+        # Refuse the retired `host:` keyword where an environment block
+        # already places the row.
+        #
+        # @param environment [Environment, nil] the enclosing block, if any
+        # @param where [String] what carries the keyword, for the message
+        # @param host [Symbol] the keyword's value
+        # @return [void]
+        # @raise [HostKeywordInBlockError] inside a block
+        sig { params(environment: T.nilable(Environment), where: String, host: Symbol).void }
+        def refuse_host_keyword!(environment, where, host)
+          return if environment.nil?
+
+          raise HostKeywordInBlockError,
+            "host: #{host.inspect} on #{where} inside `#{environment}`: the block places its rows — drop `host:`"
+        end
       end
 
       # Whether a verb in this group read the group's `platform:` as a
@@ -1186,11 +1383,11 @@ module Dev
         raise EmptyNameError, "brew dependency name cannot be empty" if name.to_s.empty?
 
         post_install = take_retired_post_install("brew", name.to_s, opts)
-        host = opts.delete(:host) || @host
+        host = take_retired_host("brew", name.to_s, opts)
         ask = BrewAsk.parse(name.to_s, requirement, opts)
         @declarations << ScopedDeclaration.new(
           declaration: ask.declaration,
-          scope: Scope.new(group: @group, host:),
+          scope: Scope.new(group: @group, environment: @environment, host:),
           post_install:,
         )
       end
@@ -1216,7 +1413,7 @@ module Dev
         requirement = ruby_requirement(version.to_s.strip)
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate: TapName.new(name: RUBY_TAP)),
-          scope: Scope.new(group: @group, host: @host),
+          scope: Scope.new(group: @group, environment: @environment, host: @host),
         )
       end
 
@@ -1237,7 +1434,7 @@ module Dev
         spec = FormulaSpec.parse("python@#{version.to_s.strip}")
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: spec.name, integration: :python, requirement: spec.requirement),
-          scope: Scope.new(group: @group, host: @host),
+          scope: Scope.new(group: @group, environment: @environment, host: @host),
         )
       end
 
@@ -1262,7 +1459,7 @@ module Dev
       sig { params(name: T.any(String, Symbol), block: T.nilable(T.proc.bind(EnvDSL).void)).void }
       def env(name, &block)
         env_name = name.to_s
-        env_dsl = EnvDSL.new(group: @group, host: @host, env: env_name)
+        env_dsl = EnvDSL.new(group: @group, environment: @environment, host: @host, env: env_name)
         env_dsl.instance_eval(&block) if block
         @declarations.concat(env_dsl.declarations)
       end
@@ -1533,18 +1730,40 @@ module Dev
         raise EmptyNameError, "dependency name cannot be empty" if name_str.empty?
 
         post_install = take_retired_post_install(integration.to_s, name_str, spec)
-        host = spec.delete(:host) || @host
+        host = take_retired_host(integration.to_s, name_str, spec)
         targets = (parse_targets(integration.to_s, name_str, spec.delete(:targets)) + retired_targets).uniq
         spec = expand_github(name_str, spec) if spec.key?(:github)
         options = stringify_keys(spec)
 
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: name_str, integration:, requirement:, options:, coordinate:, revision:),
-          scope: Scope.new(group: @group, host:),
+          scope: Scope.new(group: @group, environment: @environment, host:),
           targets:,
           post_install:,
           materialization: materialization,
         )
+      end
+
+      # Peel the retired host: off a verb's options: the row's own stamp,
+      # noted with the block form that replaces it, or the group's. Inside
+      # an environment block the keyword is refused — the block places the
+      # row. Mutates spec: the key is removed so it never reaches the
+      # declaration's options.
+      #
+      # @param verb [String] the DSL verb, for the note
+      # @param name [String] the declaration name
+      # @param spec [Hash] the verb's remaining options
+      # @return [Symbol, nil] the host stamp the row carries
+      # @raise [HostKeywordInBlockError] if the row spells host: inside a block
+      sig { params(verb: String, name: String, spec: T::Hash[Symbol, T.untyped]).returns(T.nilable(Symbol)) }
+      def take_retired_host(verb, name, spec)
+        return @host unless spec.key?(:host)
+
+        host = T.cast(spec.delete(:host), Symbol)
+        GroupDSL.refuse_host_keyword!(@environment, "#{verb} #{name.inspect}", host)
+        @deprecations << "deprecated: host: #{host.inspect} on #{verb} #{name.inspect} is retired — write the row inside " \
+          "`host #{host.inspect} do … end`, or inside the `image \"<name>\" do … end` block of the environment that needs it"
+        host
       end
 
       # Peel the retired post_install: off a verb's options, noting the row

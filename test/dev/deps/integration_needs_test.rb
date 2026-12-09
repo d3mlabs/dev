@@ -111,15 +111,16 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     When "building the table"
     table = Dev::Deps::IntegrationNeeds.new.table(classes)
 
-    Then "one brew need, with the expected tap"
+    Then "one brew need, with the expected tap, in the environment its manifest places it"
     needs = table.fetch(symbol)
     needs.map(&:name) == [formula]
     needs[0].integration == :brew
-    [needs[0].coordinate, needs[0].scope.host] == [tap && Dev::Deps::TapName.new(name: tap), host]
+    [needs[0].coordinate, needs[0].scope.environment] == [tap && Dev::Deps::TapName.new(name: tap), environment]
+    needs[0].scope.host.nil?
 
     Where
-    symbol | formula     | tap               | host
-    :xcode | "xcodes"    | nil               | :darwin
+    symbol | formula     | tap               | environment
+    :xcode | "xcodes"    | nil               | Dev::Deps::Environment::Host.new(os: :darwin)
     :wwise | "wwise-cli" | "d3mlabs/d3mlabs" | nil
   end
 

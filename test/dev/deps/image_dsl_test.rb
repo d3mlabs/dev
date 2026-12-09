@@ -165,22 +165,23 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     "in a group" | proc { group(:build) { apt "winbind" } }
   end
 
-  test "a store verb inside an image block is a load error saying to declare it outside the block: #{verb}" do
+  test "a store verb inside an image block declares a row the image's environment holds (dev#875): #{verb}" do
     When
-    Dev::Deps.define do
+    config = Dev::Deps.define do
       image "x", from: FLOOR do
         send(verb, *args, **kwargs)
       end
     end
 
-    Then
-    error = raises(Dev::Deps::ImageDSL::StoreVerbInImageError)
-    error.message.include?("Declare it outside the block")
-    error.message.include?(verb.to_s)
+    Then "the row is in the root group, placed in the image; the image's own pin is universal"
+    row = config.declarations.find { |decl| decl.integration != :image }
+    row.scope.group == Dev::Deps::Scope::ROOT_GROUP
+    row.scope.environment == Dev::Deps::Environment::Image.new(name: "x")
+    config.declarations.find { |decl| decl.integration == :image }.scope.environment.nil?
 
     Where
     verb      | args                | kwargs
-    :gh       | ["UnrealEngine"]    | { github: "d3mlabs/x", tag: "v1", assets: ["a"] }
+    :gh       | ["UnrealEngine"]    | { github: "d3mlabs/x", tag: "v1", assets: "a-*.zip" }
     :brew     | ["cmake"]           | {}
     :gem      | ["rake"]            | {}
     :pip      | ["numpy"]           | {}

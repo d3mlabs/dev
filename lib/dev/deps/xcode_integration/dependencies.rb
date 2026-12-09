@@ -10,7 +10,9 @@ require "dev/deps"
 
 Dev::Deps.define do
   # The CLI that downloads and installs Xcode bundles. A macOS tool for a
-  # macOS toolchain: the host gate keeps a Linux box that merely resolves
-  # the lock from ever installing it.
-  brew "xcodes", host: :darwin
+  # macOS toolchain: the Mac host's environment, so a Linux box that merely
+  # resolves the lock never installs it.
+  host :darwin do
+    brew "xcodes"
+  end
 end
