@@ -74,6 +74,17 @@ module Dev
         end
       end
 
+      # The OS whose host produces this platform natively — the inverse of
+      # .for_host_os: where a target of this platform placed on
+      # `environment: host` lands.
+      #
+      # @return [String] Dev::Platform.os — "darwin", "linux" or "windows"
+      sig { returns(String) }
+      def native_host_os
+        # Every platform is some host's native one (HOST_OS_PLATFORMS is a bijection).
+        T.must(HOST_OS_PLATFORMS.key(self))
+      end
+
       # The id, for a name or a file.
       #
       # @return [String]

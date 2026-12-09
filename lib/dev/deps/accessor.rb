@@ -2,8 +2,10 @@
 # frozen_string_literal: true
 
 require "stringio"
+require "dev/host_environment"
 require_relative "dependency"
 require_relative "dependency_target"
+require_relative "environment"
 require_relative "lockfile"
 require_relative "package_id"
 require_relative "artifact_store"
@@ -34,6 +36,12 @@ module Dev
     # publish one target name (a gh row and a ficsit row both called `SML`):
     # the integration qualifies it then — `dev deps path ficsit SML-win64`
     # — and only then is the qualifier needed.
+    #
+    # A pin is installed where it is held (Dependency#held_in?), so an
+    # artifact missing here is answered by where it is: a pin of other
+    # environments alone lives in their data roots, and the refusal names
+    # them and this environment rather than an install that would place
+    # nothing.
     class Accessor
       extend T::Sig
 
@@ -104,12 +112,21 @@ module Dev
       # @param xcode_install_root [String] where Xcode bundles live (tests use a tmpdir)
       # @param host [String] this build host's OS ("darwin" / "linux"): a tree
       #   locked to another host is in that host's data root, never this one
-      sig { params(lockfile: Lockfile, store: ArtifactStore, xcode_install_root: String, host: String).void }
-      def initialize(lockfile:, store:, xcode_install_root: XcodeIntegration::INSTALL_ROOT, host: Deps.detect_host)
+      # @param environment [Environment] the environment this lookup runs in
+      #   — the image this machine was provisioned from, else its OS's host:
+      #   a pin held in other environments alone is in their data roots
+      sig do
+        params(
+          lockfile: Lockfile, store: ArtifactStore, xcode_install_root: String, host: String, environment: Environment,
+        ).void
+      end
+      def initialize(lockfile:, store:, xcode_install_root: XcodeIntegration::INSTALL_ROOT, host: Deps.detect_host,
+                     environment: Environment.current(image: HostEnvironment.new.name, host_os: host))
         @lockfile = lockfile
         @store = store
         @xcode_install_root = xcode_install_root
         @host = host
+        @environment = environment
       end
 
       # Print the artifact path a `dev deps path …` invocation asks for.
@@ -279,10 +296,14 @@ module Dev
         tree = @store.tree(key)
         return tree if tree
 
-        # Each build host owns the data root for its platform: a
-        # Mac never holds the linux engine, its container does, and no `dev
-        # up` here would change that — the build scripts that need the path
-        # ask from inside.
+        # An install places a pin only where it is held, so no `dev up`
+        # here would bring a pin of other environments — the build scripts
+        # that need the path ask from inside one of them.
+        raise NotInstalledError, held_elsewhere_message(pin) if held_elsewhere?(pin)
+
+        # The retired `host:` stamp, read one release: each build host owns
+        # the data root for its platform — a Mac never holds the linux
+        # engine, its container does.
         locked_host = pin.metadata["host"]
         if locked_host && locked_host != @host
           raise NotInstalledError, "#{pin.name}@#{pin.version} is locked to #{locked_host} hosts: it lives in the " \
@@ -309,17 +330,44 @@ module Dev
 
       # The install fetches a locked target where its platform executes or
       # where a dev.yml target builds for it (DependencyTargetSelection), so
-      # a missing zip names the install that fetches it. Every SMR target
-      # is built for a platform (FicsitTarget), so the target has one.
+      # a missing zip names the install that fetches it — unless the pin
+      # is held in other environments alone, where no install here
+      # fetches anything. Every SMR target is built for a platform
+      # (FicsitTarget), so the target has one.
       #
       # @param pin [Dependency] the locked mod
       # @param target [DependencyTarget] the target asked for
       # @return [String]
       sig { params(pin: Dependency, target: DependencyTarget).returns(String) }
       def not_cached_message(pin, target)
+        return "#{pin.name} (#{target}) is not cached — #{held_elsewhere_message(pin)}" if held_elsewhere?(pin)
+
         platform = T.must(target.platform)
         "#{pin.name} (#{target}) is not cached — dev up downloads it where #{platform} executes, " \
           "or for a target that builds for #{platform}: dev up --target <target>"
+      end
+
+      # Whether the pin is held in environments this lookup's is not among
+      # (Dependency#held_in?): its artifact is in their data roots, and no
+      # install here places it.
+      #
+      # @param pin [Dependency]
+      # @return [Boolean]
+      sig { params(pin: Dependency).returns(T::Boolean) }
+      def held_elsewhere?(pin)
+        !pin.held_in?(@environment)
+      end
+
+      # Where a pin held elsewhere lives, and how to reach it: from inside
+      # one of its environments — a command `dev.yml` places there.
+      #
+      # @param pin [Dependency] a pin #held_elsewhere?
+      # @return [String]
+      sig { params(pin: Dependency).returns(String) }
+      def held_elsewhere_message(pin)
+        holders = pin.environments.map { |environment| "`#{environment}`'s" }.join(" or ")
+        "#{pin.name}@#{pin.version} lives in #{holders} data root, not `#{@environment}`'s — " \
+          "ask for it from inside: a command placed there"
       end
 
       # The DEVELOPER_DIR of the locked Xcode pin — what build scripts export

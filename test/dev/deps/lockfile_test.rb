@@ -67,6 +67,28 @@ class Dev::Deps::LockfileTest < Minitest::Test
     Dev::Deps::Lockfile::EMPTY.integrations_by_group == {}
   end
 
+  test "environments_by_group: where each group exists — everywhere (nil) once any pin of it is universal, else the union of where its pins are held (dev#879)" do
+    Given "build spans a universal row, editor is the Mac host's alone, sdk is held in each of two environments by two pins, game is the image's"
+    lockfile = Dev::Deps::Lockfile.new([
+      pin("msvc-wine", :gh, group: :build, environments: { "image" => ["app-linux"] }),
+      pin("zstd", :brew, group: :build),
+      pin("UnrealEngineMac", :gh, group: :editor, environments: { "host" => ["darwin"] }),
+      pin("xcode", :xcode, group: :editor, environments: { "host" => ["darwin"] }),
+      pin("VendorSDK-Win", :gh, group: :sdk, environments: { "image" => ["app-win"] }),
+      pin("VendorSDK-Linux", :gh, group: :sdk, environments: { "image" => ["app-linux"] }),
+      pin("UnrealEngine", :gh, group: :game, environments: { "host" => ["linux"], "image" => ["app-linux"] }),
+    ])
+
+    Expect
+    lockfile.environments_by_group == {
+      build: nil,
+      editor: Set[Dev::Deps::Environment::Host.new(os: :darwin)],
+      sdk: Set[Dev::Deps::Environment::Image.new(name: "app-win"), Dev::Deps::Environment::Image.new(name: "app-linux")],
+      game: Set[Dev::Deps::Environment::Host.new(os: :linux), Dev::Deps::Environment::Image.new(name: "app-linux")],
+    }
+    Dev::Deps::Lockfile::EMPTY.environments_by_group == {}
+  end
+
   test "pin finds by identity — integration and name — so the same name under two integrations is two pins" do
     Given "zlib under cmake and brew"
     lockfile = Dev::Deps::Lockfile.new([pin("zlib", :cmake, version: "1.3.1"), pin("zlib", :brew, version: "1.3")])

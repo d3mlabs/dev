@@ -29,6 +29,13 @@ class Dev::Deps::EnvironmentTest < Minitest::Test
     Set[Environment::Host.new(os: :darwin), Environment::Host.new(os: :darwin)].size == 1
   end
 
+  test "current: the image this machine was provisioned from when it has one, else the host of its OS (dev#879)" do
+    Expect
+    Environment.current(image: "app-linux", host_os: "linux") == Environment::Image.new(name: "app-linux")
+    Environment.current(image: nil, host_os: "darwin") == Environment::Host.new(os: :darwin)
+    Environment.current(image: nil, host_os: "linux") == Environment::Host.new(os: :linux)
+  end
+
   test "the lock's spelling: hosts and images each sorted, each key only when held; nil reads back as universal" do
     Given "a set of environments"
     environments = [

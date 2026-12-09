@@ -74,6 +74,22 @@ module Dev
         @pins.group_by(&:group).transform_values { |pins| pins.map(&:integration).uniq }
       end
 
+      # Where each group the lock pins anything in exists, in first-pinned
+      # order — what a `deps:` name is checked against where its target is
+      # placed. A group exists in an environment when a pin of it is
+      # installed there: everywhere (nil) once any of its pins is universal
+      # (Dependency#environments), else in the union of the environments
+      # its pins are held in. A group never declared is not here.
+      #
+      # @return [Hash{Symbol => Set<Environment>, nil}]
+      sig { returns(T::Hash[Symbol, T.nilable(T::Set[Environment])]) }
+      def environments_by_group
+        @pins.group_by(&:group).transform_values do |pins|
+          held = pins.map(&:environments)
+          held.include?(nil) ? nil : held.compact.reduce(Set.new, :|)
+        end
+      end
+
       # One pin by its identity — the lock's key.
       #
       # @param id [PackageId]

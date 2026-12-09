@@ -41,6 +41,23 @@ module Dev
       class << self
         extend T::Sig
 
+        # The environment this machine is: the image it was provisioned
+        # from — a container of the image, or a host baked from it, each
+        # carrying the image's marker (Dev::HostEnvironment#name) — else
+        # the host of its OS. The one resolution an install filters the
+        # lock by and `dev deps path` answers from.
+        #
+        # @param image [String, nil] the marker's image name; nil on a bare machine
+        # @param host_os [String] this machine's OS (Deps.detect_host — "darwin" / "linux")
+        # @return [Environment]
+        # @raise [UnknownHostError] for an OS dev never hosts on
+        sig { params(image: T.nilable(String), host_os: String).returns(Environment) }
+        def current(image:, host_os:)
+          return Image.new(name: image) if image
+
+          Host.new(os: host_os.to_sym)
+        end
+
         # The lock's spelling of a set of environments: the host OSes and
         # the image names, each sorted, each key only when non-empty.
         #
