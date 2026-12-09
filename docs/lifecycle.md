@@ -954,7 +954,8 @@ plugin — takes the range and keeps its other keys; a mod the project
 does not reference is added enabled; references to anything else (an
 engine plugin) and every other key are left as written. Pins of other
 integrations (the SML source tree a `gh` row pins for the build) are no
-peer: SMR installs ficsit mods. A build exporting no ficsit pin leaves
+peer: the mod manager resolves a `Plugins` reference against SMR and
+installs only ficsit mods. A build exporting no ficsit pin leaves
 the descriptor as the archive had it. The archives themselves are never
 touched — the edit is to the laid-out copies, the same under every
 target, so SMR still reads one descriptor. Two shipments exporting one
