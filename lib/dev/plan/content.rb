@@ -3,13 +3,15 @@
 
 require "dev/plan/header"
 require "dev/plan/frontmatter"
+require "dev/plan/sub_issues"
 
 module Dev
   module Plan
     # The on-disk layers of a plan file: ai-flow sync header, optional Cursor
-    # session comment, optional Cursor YAML frontmatter, and the markdown
-    # body. Sync compares and ships the markdown body only; the header, the
-    # session comment, and the frontmatter stay local.
+    # session comment, optional Cursor YAML frontmatter, the markdown body,
+    # and, under it, the optional sub-issues render `dev plan pull` writes.
+    # Sync compares and ships the markdown body only; the header, the
+    # session comment, the frontmatter and the render stay local.
     class Content
       extend T::Sig
 
@@ -34,22 +36,40 @@ module Dev
       sig { returns(String) }
       attr_reader :body
 
+      # @return [String, nil] the sub-issues render under the body (see
+      #   SubIssues), as last pulled
+      sig { returns(T.nilable(String)) }
+      attr_reader :sub_issues
+
       class << self
         extend T::Sig
 
         # Parse a plan file into its layers. Canonical on-disk order is header,
-        # then optional session comment, then optional frontmatter, then body.
-        # Cursor's own layouts are recognized too: the session comment on line
-        # 1 of an unlinked draft, and frontmatter above the ai-flow header
-        # (with a blank line after the closing fence); {#render} rewrites
-        # canonical order. Stacked frontmatter blocks — an empty one Cursor
-        # wrote above the real one — are collapsed to the block that carries
-        # content.
+        # then optional session comment, then optional frontmatter, then body,
+        # then the optional sub-issues render. Cursor's own layouts are
+        # recognized too: the session comment on line 1 of an unlinked draft,
+        # and frontmatter above the ai-flow header (with a blank line after
+        # the closing fence); {#render} rewrites canonical order. Stacked
+        # frontmatter blocks — an empty one Cursor wrote above the real one —
+        # are collapsed to the block that carries content.
         #
         # @param content [String]
         # @return [Content]
         sig { params(content: String).returns(Content) }
         def parse(content)
+          front = parse_front(content)
+          body, sub_issues = SubIssues.split(front.body)
+          front.with_body(body).with_sub_issues(sub_issues)
+        end
+
+        private
+
+        # The layers above the sub-issues render.
+        #
+        # @param content [String]
+        # @return [Content] with the render, when any, still inside `body`
+        sig { params(content: String).returns(Content) }
+        def parse_front(content)
           session_comment, content = split_session_comment(content)
           header, remainder = Header.split(without_leading_blank_lines(content))
           if header
@@ -74,8 +94,6 @@ module Dev
 
           new(header: nil, session_comment: session_comment, frontmatter: nil, body: content)
         end
-
-        private
 
         # Peel Cursor's session comment when it is the very first line.
         # Anything else — including an ordinary HTML comment that opens the
@@ -133,42 +151,59 @@ module Dev
       # @param frontmatter [String, nil]
       # @param body [String]
       # @param session_comment [String, nil] Cursor's session comment line
+      # @param sub_issues [String, nil] the sub-issues render
       sig do
         params(
           header: T.nilable(Header),
           frontmatter: T.nilable(String),
           body: String,
           session_comment: T.nilable(String),
+          sub_issues: T.nilable(String),
         ).void
       end
-      def initialize(header:, frontmatter:, body:, session_comment: nil)
+      def initialize(header:, frontmatter:, body:, session_comment: nil, sub_issues: nil)
         @header = header
         @session_comment = session_comment
         @frontmatter = frontmatter
         @body = body
+        @sub_issues = sub_issues
       end
 
       # Serialize in canonical order: ai-flow header, optional session
-      # comment, optional frontmatter, markdown body.
+      # comment, optional frontmatter, markdown body, optional sub-issues
+      # render.
       #
       # @return [String]
       sig { returns(String) }
       def render
-        "#{header&.render}#{session_comment}#{frontmatter}#{body}"
+        "#{header&.render}#{session_comment}#{frontmatter}#{body}#{sub_issues}"
       end
 
       # @param header [Dev::Plan::Header, nil]
       # @return [Content]
       sig { params(header: T.nilable(Header)).returns(Content) }
       def with_header(header)
-        self.class.new(header: header, session_comment: session_comment, frontmatter: frontmatter, body: body)
+        self.class.new(
+          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+        )
       end
 
       # @param body [String]
       # @return [Content]
       sig { params(body: String).returns(Content) }
       def with_body(body)
-        self.class.new(header: header, session_comment: session_comment, frontmatter: frontmatter, body: body)
+        self.class.new(
+          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+        )
+      end
+
+      # @param sub_issues [String, nil] the sub-issues render, nil to drop it
+      # @return [Content]
+      sig { params(sub_issues: T.nilable(String)).returns(Content) }
+      def with_sub_issues(sub_issues)
+        self.class.new(
+          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+        )
       end
 
       # @param synced_at [String]
