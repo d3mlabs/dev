@@ -701,10 +701,11 @@ Resolver's second edge source (the first being a chosen version's
 **The walk.** When the Resolver mints a pin for a declaration whose
 integration has needs, it queues each need as a `ScopedDeclaration` under
 the *using declaration's* `Scope`: the need takes the user's group and
-inherits its host and env, each narrowed by the need's own (`xcodes` is
-`host: :darwin` in its manifest; used from `group :editor` it locks as
-`brew`/`xcodes` in `:editor`, Mac-only; used from a `host: :linux` group
-it does not apply and is dropped). The need's integration is recorded as
+inherits its environment and env, each narrowed by the need's own
+(`xcodes` sits inside `host :darwin` in its manifest; used from `group
+:editor` it locks as `brew`/`xcodes` in `:editor`, held in the darwin
+host; used from inside an image's block it does not apply and is
+dropped). The need's integration is recorded as
 `needed_by`; after the walk every needed pin carries
 `needed_by: [xcode]` (sorted, deduplicated) in its metadata, which the
 lock serializes like any other attribute. A project that also declares

@@ -1131,10 +1131,14 @@ this machine is the environment, otherwise on a host that is.
 
 `dev test` and `dev style` have no placement of their own: a check is a
 target, and runs where that target's `environment:` places it, by
-`run`'s rules. A check declaration names no `platforms:`; the platform
-of what it exercises is named by its `depends_on:` edge
+`run`'s rules. A check declaration names no `platforms:` when what it
+exercises carries the platform: its `depends_on:` edge names it
 (`depends_on: [cellbound-3d-editor-linux64]`), built first where that
-target is placed, and the check's own image is the one it names. What
+target is placed, and the check's own image is the one it names. A
+check that runs on one OS alone — an asset check over the Mac's tools —
+names that platform (`platforms: [macos]`, `environment: host`) and is
+refused by name on any other machine ([Consumption
+catalog](dev-yml.md#consumption-catalog), shape 10). What
 the check installs is its closure
 ([Edges between targets](dev-yml.md#edges-between-targets)): a lint
 target over shell scripts pulls shellcheck and not the engine. A `test`
@@ -1145,7 +1149,7 @@ where commands do ([Where commands run](dev-yml.md#where-commands-run)).
 
 At load, every build is bound to the environment named for it; what the
 environment produces is not checked there — an image produces what the
-project placed in it ([Capability](dev-yml.md#capability)). `host`
+project placed in it ([Two platforms](dev-yml.md#two-platforms)). `host`
 produces the platform this machine is, which is checked when a verb asks,
 since the same `dev.yml` loads on a Mac and a Linux box.
 
