@@ -107,11 +107,25 @@ jobs:
             dev $verb
           done
 
-      # `dev package` names what it stamped on the step's outputs
-      # (Lifecycle::StepOutputs); `--fetch` downloads this artifact by the
-      # build's name into the operator's store directory for the build.
+      # `dev package` names the artifact this host's store holds for the
+      # build on the step's outputs (Lifecycle::StepOutputs) — stamped
+      # here, or fetched out of its container; `--fetch` downloads it by
+      # the build's name into the operator's store directory for the
+      # build. A fetch the verbs named nothing for is a broken contract
+      # between dev and this body, not a run with nothing to upload: the
+      # job fails here, where the verbs' output says what was packaged and
+      # where, rather than letting the operator's download find no
+      # artifact.
+      - name: Refuse a fetch with nothing to upload
+        if: ${{ inputs.fetch && steps.verbs.outputs.artifact == '' }}
+        env:
+          DEV_LIFECYCLE_VERBS: ${{ inputs.verbs }}
+        run: |
+          echo "::error::fetch was asked and no verb named an artifact to upload: \`dev $DEV_LIFECYCLE_VERBS\` ran here without reporting one — see its output above"
+          exit 1
+
       - name: Upload the artifact
-        if: ${{ inputs.fetch && steps.verbs.outputs.artifact != '' }}
+        if: ${{ inputs.fetch }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.verbs.outputs.artifact }}
