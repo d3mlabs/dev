@@ -20,6 +20,7 @@ require "dev/cli/command_runner"
 require "dev/cli/command_service"
 require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
+require "dev/cli/deps_placement_check"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/installer"
@@ -372,20 +373,23 @@ module Dev
       # assembled: each project command's `environment:`, each target's per
       # platform, each target's `deps:` and
       # `exports:` against the groups the lock pins with its `depends_on:`
-      # against the declared targets (Lifecycle::Closure) and each cross
+      # against the declared targets (Lifecycle::Closure), each cross
       # edge against the consumer's environment (CrossEdgeCheck), each
-      # channel's publisher against the publishers the lock contributes,
-      # and each channel's protocol placement. An unknown or ambiguous
-      # name, a group the lock does not declare, an edge admitting several
-      # targets or closing a cycle, a cross edge whose dependency the
-      # consumer's environment cannot run, a channel with neither `run:`
-      # nor a contributed publisher, fails here, at load. The target
-      # placements are what `build` and `package` dispatch by, the channel
-      # placements what `deploy` does.
+      # target's `deps:` against where it is placed (DepsPlacementCheck),
+      # each channel's publisher against the publishers the lock
+      # contributes, and each channel's protocol placement. An unknown or
+      # ambiguous name, a group the lock does not declare or holds only in
+      # other environments, an edge admitting several targets or closing a
+      # cycle, a cross edge whose dependency the consumer's environment
+      # cannot run, a channel with neither `run:` nor a contributed
+      # publisher, fails here, at load. The target placements are what
+      # `build` and `package` dispatch by, the channel placements what
+      # `deploy` does.
       #
       # A lock out of step with the manifest (a pin locked by another dev's
       # template, a build-deps.lock, a group `deps:` names that the lock
-      # does not pin yet, a closure whose pip pins or gems have no
+      # does not pin yet or pins only in another environment's block, a
+      # closure whose pip pins or gems have no
       # interpreter in the lock) is a different failure: its remediation
       # (`dev deps update`) is a project builtin served by this very tree,
       # so it must not make the tree unbuildable — dependencies.rb and
@@ -407,11 +411,12 @@ module Dev
       def bind_placements(manifest, project)
         binder = PlacementBinder.new(images: project.project_images, host_os: @host_os)
         targets = binder.bind_targets(manifest.targets)
-        closure = Lifecycle::Closure.new(
-          declarations: manifest.targets.values,
-          lock_groups: Deps::LockfileStore.new(dir: project.root).read.integrations_by_group,
-        )
+        lockfile = Deps::LockfileStore.new(dir: project.root).read
+        closure = Lifecycle::Closure.new(declarations: manifest.targets.values, lock_groups: lockfile.integrations_by_group)
         CrossEdgeCheck.new(closure:, placements: targets).assert_executable!
+        # After the closure: a group the lock does not pin at all is the
+        # closure's refusal; this one is for a group it pins elsewhere.
+        DepsPlacementCheck.new(group_environments: lockfile.environments_by_group).check!(targets)
         project_publishers = ProjectPublishers.new(root: project.root, ui: @ui, declared: manifest.channels.keys)
         publishers = project_publishers.contributed
         channel_binder = ChannelBinder.new(publishers:, reach: project_publishers.reach, targets: manifest.targets.values)
@@ -424,6 +429,7 @@ module Dev
         end
         Bindings.new(commands: binder.bind(manifest.commands), targets:, channels: bound, publishers:, closure:)
       rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
+             DepsPlacementCheck::GroupHeldElsewhereError,
              Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::MissingInterpreterError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }

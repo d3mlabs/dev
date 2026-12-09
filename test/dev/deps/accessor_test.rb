@@ -373,6 +373,78 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "path for a tree held in other environments names them and this one, not 'run dev up' (dev#879)" do
+    Given "a Mac host asking for SML's source tree, which the mod base's image alone holds"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    lockfile = Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(
+        name: "SML", integration: :gh, group: :build, version: "v3.12.1", hash: nil,
+        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader", "environments" => { "image" => ["satisfactory-mod-base-linux"] } },
+      ),
+    ])
+    accessor = Dev::Deps::Accessor.new(
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "darwin",
+      environment: Dev::Deps::Environment::Host.new(os: :darwin),
+    )
+
+    When "asking for the tree"
+    error = assert_raises(Dev::Deps::Accessor::NotInstalledError) { accessor.path("SML") }
+
+    Then "the message names the holding environment's data root and this environment, and says to ask from inside"
+    error.message == "SML@v3.12.1 lives in `image \"satisfactory-mod-base-linux\"`'s data root, not `host :darwin`'s — " \
+      "ask for it from inside: a command placed there"
+    !error.message.include?("run dev up")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "path for a tree held in this environment and not installed says run dev up (dev#879)" do
+    Given "the container of the image that holds the tree, before its install"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    lockfile = Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(
+        name: "SML", integration: :gh, group: :build, version: "v3.12.1", hash: nil,
+        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader", "environments" => { "image" => ["satisfactory-mod-base-linux"] } },
+      ),
+    ])
+    accessor = Dev::Deps::Accessor.new(
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "linux",
+      environment: Dev::Deps::Environment::Image.new(name: "satisfactory-mod-base-linux"),
+    )
+
+    When
+    error = assert_raises(Dev::Deps::Accessor::NotInstalledError) { accessor.path("SML") }
+
+    Then
+    error.message.include?("SML@v3.12.1 is not installed at")
+    error.message.include?("run dev up")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "path for a ficsit zip of a pin held in other environments names them before the install that fetches it (dev#879)" do
+    Given "SML's zips held in the Linux image, asked for on a Mac host with nothing cached"
+    dir = Dir.mktmpdir("dev-accessor-test-")
+    pin = sml_pin(metadata: sml_targets.merge("environments" => { "image" => ["snappy-linux"] }))
+    lockfile = Dev::Deps::Lockfile.new([pin])
+    accessor = Dev::Deps::Accessor.new(
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "darwin",
+      environment: Dev::Deps::Environment::Host.new(os: :darwin),
+    )
+
+    When
+    e = assert_raises(Dev::Deps::Accessor::NotCachedError) { accessor.path("SML-server-linux64") }
+
+    Then
+    e.message == "SML (SML-server-linux64) is not cached — SML@3.12.0 lives in `image \"snappy-linux\"`'s data root, not `host :darwin`'s — " \
+      "ask for it from inside: a command placed there"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "path for a tree locked to another host says whose data root holds it, not 'run dev up' (ADR-0008)" do
     Given "a Mac host asking for the linux engine, which only the container's data root holds"
     dir = Dir.mktmpdir("dev-accessor-test-")

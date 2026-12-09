@@ -986,6 +986,46 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "a target's deps: naming a group held only in another environment is reported at load and left unbound, so dev deps update stays reachable (dev#879)" do
+    Given "a lock whose editor group is the Mac host's alone, and a host-placed linux64 target naming it"
+    out = StringIO.new
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
+      Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(
+        name: "UnrealEngineMac", integration: :gh, group: :editor, version: "5.8-mac-1", hash: nil,
+        metadata: { "repo" => "d3mlabs/ue", "environments" => { "host" => ["darwin"] } },
+      ),
+    ]))
+    runner = build_runner(
+      out: out, root: root,
+      targets: {
+        "cellbound-3d-editor" => {
+          "platforms" => ["linux64"], "environment" => "host", "run" => "./bin/editor.sh", "deps" => ["editor"], "packager" => "none",
+        },
+      },
+      commands: { "up" => { "run" => "./bin/setup.rb" } },
+    )
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "deps update's usage is asked for, then the target is named"
+    runner.run(["deps", "update", "--help"])
+    runner.run(["deps", "install", "--target", "cellbound-3d-editor"])
+
+    Then "the group and its holder are named on stderr, the relock is served, and the target is refused through the unbound graph"
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?("dev: `cellbound-3d-editor-linux64`: `deps:` names `editor`, which exists only in `host :darwin` — " \
+      "the target is placed in `host :linux`")
+    out.string.include?("Usage: dev deps update")
+    $stderr.string.include?("dev: the targets' dependency graph is unbound: the lock could not be read against dev.yml — run `dev deps update`")
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "a closure whose pip pins have no python is reported at load and left unbound, so dev deps update stays reachable (dev#824)" do
     Given "a lock with the python in project and clang-format in style, a target naming style alone"
     out = StringIO.new

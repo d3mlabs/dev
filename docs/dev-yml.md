@@ -228,7 +228,7 @@ above). See [Edges per platform](#edges-per-platform).
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
-| `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
+| `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted) and exists where the targets are placed; no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). A group resolves within the targets' environment: its rows inside that environment's block plus its universal rows ([Scoping a declaration](dependencies.md#scoping-a-declaration)). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
 | `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice; a cross edge's platform is one the consumer's environment executes | The targets built before these: their stage is in place and their `exports` installed. A bare declaration name (`app`) from a target with a platform is that platform's target (`app-win64` from the win64 one); a qualified name (`pak-tool-linux64`) is that target, and of another platform a **cross edge** — a build-host tool. A name still admitting several targets (`snappy-editor` from a platform-less target, or from a platform it has no target of) is refused with the targets to pick. See [Edges between targets](#edges-between-targets). |
 
@@ -403,17 +403,34 @@ a builder target wanting the project's pins plus a private group writes
 without a `builder:` has no default and names what it needs, so a lint
 target inherits nothing it did not ask for.
 
+A group named in `deps:` is read within the target's environment: the
+rows an environment block of `dependencies.rb` holds under that name
+plus the group's universal rows, the ones outside every block
+([Scoping a declaration](dependencies.md#scoping-a-declaration)). One
+group name is one purpose across environments, each environment
+supplying its half: `deps: [build]` on a target in the Linux image
+installs the image's `build` rows and the universal ones, and nothing
+of a `host :darwin` block's. A target placed on the host lands on the
+host of the OS that produces its platform — a `macos` target on
+`environment: host` on the Mac's — or, with no platform, on either.
+
 The checks at load: a group the lock pins nothing in is refused listing
 the lock's groups (`project` and `build` are admitted whether or not the
-lock pins in them, since a builder's default names them); a `depends_on`
-name that spells no target, or that leaves an axis open with no
-same-platform target to read it as, is refused the way `dev run` would
-refuse it; a cycle is refused naming its path; a cross edge whose
-dependency the consumer's environment cannot execute is refused naming
-both targets and the environment; a closure whose pip pins or gems have
-no interpreter in it is refused naming the group that pins one. The two
-that read the lock — the group
-it does not pin, the interpreter it does not hold — are the lock out of
+lock pins in them, since a builder's default names them); a group in
+`deps:` that exists only in other environments than the target's is
+refused naming the target, the group and the environments that hold it
+(`` `cellbound-3d-editor-linux64`: `deps:` names `editor`, which exists
+only in `host :darwin` ``) — place the target where the group is, or
+declare rows of the group in the target's environment, or outside every
+block; a `depends_on` name that spells no target, or that leaves an
+axis open with no same-platform target to read it as, is refused the
+way `dev run` would refuse it; a cycle is refused naming its path; a
+cross edge whose dependency the consumer's environment cannot execute
+is refused naming both targets and the environment; a closure whose pip
+pins or gems have no interpreter in it is refused naming the group that
+pins one. The three that read the lock — the group it does not pin, the
+group it holds elsewhere, the interpreter it does not hold — are the
+lock out of
 step with `dev.yml`, and are reported rather than exited on: the message
 goes to stderr once, the targets stay unbound (`dev build`, `dev up
 --target` refuse naming the relock), and `dev deps update` is served, so

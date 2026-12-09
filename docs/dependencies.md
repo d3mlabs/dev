@@ -695,6 +695,17 @@ project without `targets:` refuses the flag; a lock unreadable against
 dev.yml leaves the graph unbound and refuses it naming `dev deps
 update`.
 
+Where the pins of those groups land is containment, not the ask: an
+install places the pins its own environment holds — the rows written
+inside that environment's block, and the universal rows outside every
+block ([Scoping a declaration](#scoping-a-declaration)) — so `dev up
+--target cellbound-3d-editor-macos` on a Mac installs the `host :darwin`
+block's editor rows and the universal ones, and the same ask restated
+to the Linux image's container installs the image's. A group a target's
+`deps:` names that no environment the target lands in holds is refused
+when dev.yml loads ([Edges between
+targets](dev-yml.md#edges-between-targets)).
+
 ### `dev up`
 
 Converges the host layer ([Configuration](configuration.md#host-tooling)),
@@ -756,6 +767,15 @@ only then; the pins `dev deps path` answers are `ficsit`, `xcode`, `gh`,
 A `gh` tree keyed by platform (`assets:` with `{os}`/`{arch}`) answers the
 tree of the platform the command runs on: a Mac and its container each get
 their own.
+
+A pin held in other environments alone ([Scoping a
+declaration](#scoping-a-declaration)) is in their data roots, and no
+`dev up` here would place it: the refusal names them and the
+environment the command runs in — `` SML@v3.12.1 lives in `image
+"satisfactory-mod-base-linux"`'s data root, not `host :darwin`'s — ask
+for it from inside: a command placed there `` — rather than an install.
+The environment is the image this machine was provisioned from, else the
+host of its OS; the same resolution the install filters the lock by.
 
 `dev deps path ficsit <mod> <target>` — the form scripts wrote before
 dev#845, the target in dev's grammar or in ficsit.app's spelling

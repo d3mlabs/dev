@@ -97,24 +97,13 @@ module Dev
           project, ui:, pin_taps: selection.pinned_taps, target_selection: target_selection(host:, selection:),
         )
         installer = @installer_factory.call(lockfile, integrations, ui)
-        installer.install(env: Dev::Deps.detect_env, host:, environment: environment(host), selection:)
+        # The environment this install runs in: the image this machine was
+        # provisioned from (its marker), else the host of this OS.
+        environment = Dev::Deps::Environment.current(image: @host_environment.name, host_os: host)
+        installer.install(env: Dev::Deps.detect_env, host:, environment:, selection:)
       end
 
       private
-
-      # The environment this install runs in: the image this machine was
-      # provisioned from (its `/etc/dev/environment` marker — a container
-      # of the image, or a host baked from it), else the host of this OS.
-      #
-      # @param host [String] the detected host OS ("darwin" / "linux")
-      # @return [Dev::Deps::Environment]
-      sig { params(host: String).returns(Dev::Deps::Environment) }
-      def environment(host)
-        image = @host_environment.name
-        return Dev::Deps::Environment::Image.new(name: image) if image
-
-        Dev::Deps::Environment::Host.new(os: host.to_sym)
-      end
 
       # Which of a pin's locked targets this install fetches: the ones for
       # the platform this side executes — the host's own OS, which inside

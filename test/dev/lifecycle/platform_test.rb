@@ -25,9 +25,10 @@ class Dev::Lifecycle::PlatformTest < Minitest::Test
     Dev::Lifecycle::Platform.ids == ["win64", "linux64", "macos"]
   end
 
-  test "a host produces the platform of its OS — arch is implied by era: #{os}" do
+  test "a host produces the platform of its OS — arch is implied by era — and the platform names that OS back: #{os}" do
     Expect
     Dev::Lifecycle::Platform.for_host_os(os) == platform
+    platform.native_host_os == os
 
     Where
     os        | platform
