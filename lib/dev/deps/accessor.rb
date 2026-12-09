@@ -51,7 +51,6 @@ module Dev
       # an ArgumentError; a locked target whose artifact is not provisioned
       # yet ("run dev up") is a RuntimeError.
       class UsageError < RuntimeError; end
-      class NotLockedError < ArgumentError; end
       class TargetNotLockedError < ArgumentError; end
       class AmbiguousTargetError < ArgumentError; end
       class NotCachedError < RuntimeError; end
@@ -67,12 +66,6 @@ module Dev
         T::Hash[Symbol, T.class_of(Integration)],
       )
       INTEGRATIONS = T.let([:ficsit, :xcode, *TREE_INTEGRATIONS.keys].freeze, T::Array[Symbol])
-
-      # The one-release alias of `dev deps path <target>` for a ficsit mod:
-      # `dev deps path ficsit <mod> <target>`, the target in dev's grammar
-      # or in ficsit.app's spelling (`LinuxServer`), as snappy's scripts
-      # wrote it before dev#845. Delete with the next release (dev#852).
-      ALIAS_INTEGRATION = "ficsit"
 
       # A target one of the lock's pins publishes: what a `dev deps path`
       # operand resolves to, and what the refusals list.
@@ -110,43 +103,32 @@ module Dev
       # @param lockfile [Lockfile] the project's lock
       # @param store [ArtifactStore] where published trees and cached blobs live
       # @param xcode_install_root [String] where Xcode bundles live (tests use a tmpdir)
-      # @param host [String] this build host's OS ("darwin" / "linux"): a tree
-      #   locked to another host is in that host's data root, never this one
       # @param environment [Environment] the environment this lookup runs in
       #   — the image this machine was provisioned from, else its OS's host:
       #   a pin held in other environments alone is in their data roots
-      sig do
-        params(
-          lockfile: Lockfile, store: ArtifactStore, xcode_install_root: String, host: String, environment: Environment,
-        ).void
-      end
-      def initialize(lockfile:, store:, xcode_install_root: XcodeIntegration::INSTALL_ROOT, host: Deps.detect_host,
-                     environment: Environment.current(image: HostEnvironment.new.name, host_os: host))
+      sig { params(lockfile: Lockfile, store: ArtifactStore, xcode_install_root: String, environment: Environment).void }
+      def initialize(lockfile:, store:, xcode_install_root: XcodeIntegration::INSTALL_ROOT,
+                     environment: Environment.current(image: HostEnvironment.new.name, host_os: Deps.detect_host))
         @lockfile = lockfile
         @store = store
         @xcode_install_root = xcode_install_root
-        @host = host
         @environment = environment
       end
 
-      # Print the artifact path a `dev deps path …` invocation asks for.
+      # Print the artifact path a `dev deps path …` invocation asks for: the
+      # path is the one line on `out`, which scripts read as
+      # `$(dev deps path …)`.
       #
-      # The path is the one line on `out`: scripts read it as
-      # `$(dev deps path …)`, so anything else dev has to say — the alias's
-      # deprecation — goes to `err`, never beside it.
-      #
-      # @param args [Array<String>] argv after `deps path`: a target, an
-      #   integration then a target, or the alias `ficsit <mod> <target>`
+      # @param args [Array<String>] argv after `deps path`: a target, or an
+      #   integration then a target
       # @param out [IO, StringIO] where the path goes
-      # @param err [IO, StringIO] where a deprecation note goes
-      # @raise [UsageError] on an invocation of none of the three shapes
-      sig { params(args: T::Array[String], out: T.any(IO, StringIO), err: T.any(IO, StringIO)).void }
-      def print_path(args, out: $stdout, err: $stderr)
-        first, second, third = args
+      # @raise [UsageError] on an invocation of neither shape
+      sig { params(args: T::Array[String], out: T.any(IO, StringIO)).void }
+      def print_path(args, out: $stdout)
+        first, second = args
         resolved = case args.size
         when 1 then path(T.must(first))
         when 2 then path(T.must(second), integration: integration_named(T.must(first)))
-        when 3 then alias_path(T.must(first), T.must(second), T.must(third), err:)
         else raise UsageError, USAGE
         end
         out.puts(resolved.to_s)
@@ -189,47 +171,6 @@ module Dev
         raise UsageError, "#{USAGE} (integrations: #{INTEGRATIONS.join(", ")})"
       end
 
-      # The alias form, `dev deps path ficsit <mod> <target>`, with the
-      # target in either spelling: the same zip `dev deps path <target>`
-      # answers, and a note naming that form.
-      #
-      # @param integration [String] the first operand, which the alias requires to be `ficsit`
-      # @param mod [String] the mod's name, as its pin is named
-      # @param operand [String] the target as the caller spelled it
-      # @param err [IO, StringIO] where the deprecation note goes
-      # @return [Pathname]
-      # @raise [UsageError] if the first operand is not `ficsit`
-      # @raise [NotLockedError] if the mod isn't in the lockfile
-      # @raise [TargetNotLockedError] if the operand names none of its locked targets
-      sig { params(integration: String, mod: String, operand: String, err: T.any(IO, StringIO)).returns(Pathname) }
-      def alias_path(integration, mod, operand, err:)
-        raise UsageError, USAGE unless integration == ALIAS_INTEGRATION
-
-        pin = @lockfile.pin(PackageId.new(integration: ALIAS_INTEGRATION.to_sym, name: mod))
-        raise NotLockedError, "#{mod} (#{ALIAS_INTEGRATION}) is not in the lockfile — run dev deps update" unless pin
-
-        target = ficsit_target(pin, operand).dependency_target(pin.name)
-        err.puts(
-          "deprecated: `dev deps path #{ALIAS_INTEGRATION} #{mod} #{operand}` — a target is named on its own: " \
-            "`dev deps path #{target}`; the alias goes with the next release",
-        )
-        ficsit_blob(pin, target)
-      end
-
-      # The locked ficsit target an alias operand names, in either spelling.
-      #
-      # @param pin [Dependency] a locked ficsit mod
-      # @param operand [String] the target in dev's grammar or ficsit.app's
-      # @return [FicsitTarget]
-      # @raise [TargetNotLockedError]
-      sig { params(pin: Dependency, operand: String).returns(FicsitTarget) }
-      def ficsit_target(pin, operand)
-        targets = FicsitIntegration.locked_targets(pin).keys
-        targets.find { |candidate| [candidate.dependency_target(pin.name).name, candidate.to_s].include?(operand) } ||
-          raise(TargetNotLockedError,
-            "#{pin.name} has no locked #{operand} target (locked: #{targets.map { |candidate| candidate.dependency_target(pin.name) }.join(", ")})")
-      end
-
       # Every target the lock's answerable pins publish, in lock order.
       #
       # @return [Array<LockedTarget>]
@@ -241,8 +182,7 @@ module Dev
       end
 
       # The targets a pin publishes: its `targets:` block's keys, read
-      # through the ficsit integration for a ficsit mod (whose block a lock
-      # written before dev#837 keys by ficsit.app's names), else the one
+      # through the ficsit integration for a ficsit mod, else the one
       # target named by the dependency — a universal artifact.
       #
       # @param pin [Dependency]
@@ -300,16 +240,6 @@ module Dev
         # here would bring a pin of other environments — the build scripts
         # that need the path ask from inside one of them.
         raise NotInstalledError, held_elsewhere_message(pin) if held_elsewhere?(pin)
-
-        # The retired `host:` stamp, read one release: each build host owns
-        # the data root for its platform — a Mac never holds the linux
-        # engine, its container does.
-        locked_host = pin.metadata["host"]
-        if locked_host && locked_host != @host
-          raise NotInstalledError, "#{pin.name}@#{pin.version} is locked to #{locked_host} hosts: it lives in the " \
-            "#{locked_host} build host's data root (the build container, on a #{@host} machine), not this one — " \
-            "ask for it from inside, in a container: command"
-        end
 
         raise NotInstalledError, "#{pin.name}@#{pin.version} is not installed at #{@store.tree_path(key)} — run dev up"
       end
