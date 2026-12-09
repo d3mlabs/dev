@@ -21,7 +21,11 @@ module Dev
     #   (#faults): it lists, and `deploy <channel>` refuses with the
     #   fault; nothing else does
     #   (a manifest ahead of the installed dev must not take
-    #   `dev deps install` down with it);
+    #   `dev deps install` down with it); one whose publisher **takes**
+    #   another kind of artifact than an accepted target **packages**
+    #   (Publisher#takes against PackagerSpec#produces, both known at load)
+    #   binds with a Fault the same way, so a channel over the wrong
+    #   packager is refused before anything builds;
     # - a publisher the lock contributes that the project does not declare
     #   is **no channel** (dev#552): the lock says what a project *could*
     #   publish through, only the project says what it publishes. The offer
@@ -82,11 +86,15 @@ module Dev
         @publishers.keys.reject { |name| declared.key?(name) }
       end
 
-      # The declared channels without a protocol, each with its Fault: it
-      # declares no `run:` and the lock contributes no publisher of its
-      # name — because this dev ships none (a release ahead of the
-      # installed dev: `dev up` once one does), or because deps.lock pins
-      # no type that reaches it (depend on one, `dev deps update`).
+      # The declared channels that cannot ship, each with its Fault. One
+      # without a protocol: it declares no `run:` and the lock contributes
+      # no publisher of its name — because this dev ships none (a release
+      # ahead of the installed dev: `dev up` once one does), or because
+      # deps.lock pins no type that reaches it (depend on one, `dev deps
+      # update`). One with a protocol whose publisher takes other kinds
+      # than an accepted target's packager produces, when the packager
+      # says (a script's and a bare `as-is`'s output is unknown until it
+      # runs; the publisher checks the file then).
       #
       # @param declared [Hash{String => Lifecycle::Channel}] the manifest's channels
       # @return [Hash{String => Fault}] channel name => fault
@@ -94,13 +102,51 @@ module Dev
       def faults(declared)
         declared.filter_map do |name, channel|
           spec = channel.publisher
-          next unless spec.is_a?(Lifecycle::PublisherSpec::Integration) && !@publishers.key?(spec.name)
+          next unless spec.is_a?(Lifecycle::PublisherSpec::Integration)
 
-          [name, protocol_fault(channel, spec)]
+          publisher = @publishers[spec.name]
+          fault = publisher ? contract_fault(channel, publisher) : protocol_fault(channel, spec)
+          [name, fault] if fault
         end.to_h
       end
 
       private
+
+      # @param channel [Lifecycle::Channel] a declared channel with the lock's publisher
+      # @param publisher [Lifecycle::Publisher] that publisher
+      # @return [Fault, nil] the first accepted target packaging a kind the publisher does not take
+      sig { params(channel: Lifecycle::Channel, publisher: Lifecycle::Publisher).returns(T.nilable(Fault)) }
+      def contract_fault(channel, publisher)
+        takes = publisher.takes
+        return nil if takes.nil?
+
+        channel.accepts.each do |pattern|
+          declaration = pattern.declaration
+          produced = declaration.packager.produces
+          next if produced.nil? || takes.include?(produced)
+
+          # Spelled out before joining: T::Enum refuses implicit conversion.
+          taken = takes.map(&:to_s)
+          return Fault.new(
+            summary: "#{declaration} packages #{produced.with_article}, #{channel} takes #{takes.map(&:serialize).join(" or ")}",
+            message: "channel 'deploy #{channel}' takes #{taken.join(" or ")}; " \
+                     "its target #{declaration} packages #{produced.with_article} (`packager: #{declaration.packager}`) — #{contract_fix(takes)}",
+          )
+        end
+        nil
+      end
+
+      # What to declare on the target so it packages what the channel takes.
+      #
+      # @param takes [Array<Lifecycle::ArtifactKind>] what the publisher takes
+      # @return [String] the built-in packager writing the first kind, if dev has one, and the `as-is` form
+      sig { params(takes: T::Array[Lifecycle::ArtifactKind]).returns(String) }
+      def contract_fix(takes)
+        kind = T.must(takes.first)
+        builtin = kind.built_in_packager
+        as_is = "`packager: { as-is: { kind: #{kind.serialize} } }` when the build already writes #{kind.with_article}"
+        builtin ? "declare `packager: #{builtin}` on the target, or #{as_is}" : "declare #{as_is}"
+      end
 
       # @param channel [Lifecycle::Channel] a declared channel without a protocol
       # @param spec [Lifecycle::PublisherSpec::Integration] the publisher it names

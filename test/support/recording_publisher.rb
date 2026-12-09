@@ -16,15 +16,17 @@ class RecordingPublisher
   # One `publish` call as it was made.
   Call = Data.define(:shipments, :channel, :track, :scratch)
 
-  attr_reader :project_root, :taps, :ui, :calls
+  attr_reader :project_root, :taps, :ui, :calls, :takes
 
   # @param project_root [Pathname, nil] what the Registry hands a publisher that asks for it
   # @param taps [Array<Dev::Deps::Tap>, nil] likewise, the lock's taps
   # @param ui [Dev::Ui, nil] likewise, the terminal a first-time credential is onboarded at
-  def initialize(project_root: nil, taps: nil, ui: nil)
+  # @param takes [Array<Dev::Lifecycle::ArtifactKind>, nil] what the double accepts; nil is anything
+  def initialize(project_root: nil, taps: nil, ui: nil, takes: nil)
     @project_root = project_root
     @taps = taps
     @ui = ui
+    @takes = takes
     @calls = []
   end
 

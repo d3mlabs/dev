@@ -202,6 +202,12 @@ module Dev
         Lifecycle::HeadStrategy::Pointed
       end
 
+      # Any file: a release asset is whatever the build packaged.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        nil
+      end
+
       # GitHub's latest designation is this channel's head: it follows
       # the newest deployed series, so `deploy gh` moves it and the cut
       # leaves it alone.

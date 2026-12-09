@@ -9,6 +9,7 @@ class Dev::Lifecycle::PackagerSpecTest < Minitest::Test
   SPEC = Dev::Lifecycle::PackagerSpec
   FORM = Dev::Lifecycle::Archive::Form
   FILES = Dev::Lifecycle::FileSelection
+  KIND = Dev::Lifecycle::ArtifactKind
 
   test "each declaration renders as dev.yml spells it and is a value: #{rendered}" do
     Expect
@@ -26,8 +27,42 @@ class Dev::Lifecycle::PackagerSpecTest < Minitest::Test
     SPEC::Archive.new(files: FILES.parse(["bin", "lib"]))                          | SPEC::Archive.new(files: FILES.parse(["bin", "lib"]))                          | "archive, files: bin lib"
     SPEC::Archive.new(form: FORM::Tar.new, files: FILES.parse(["exe"]), vendor: true) | SPEC::Archive.new(form: FORM::Tar.new, files: FILES.parse(["exe"]), vendor: true) | "archive (tar), files: exe, vendored"
     SPEC::AsIs.new                                                                 | SPEC::AsIs.new                                                                 | "as-is"
+    SPEC::AsIs.new(kind: KIND::Gem)                                                | SPEC::AsIs.new(kind: KIND::Gem)                                                | "as-is (gem)"
     SPEC::None.new                                                                 | SPEC::None.new                                                                 | "none"
+    SPEC::Rubygem.new                                                              | SPEC::Rubygem.new                                                              | "rubygem"
+    SPEC::Rubygem.new(gemspec: "rspock.gemspec")                                   | SPEC::Rubygem.new(gemspec: "rspock.gemspec")                                   | "rubygem (rspock.gemspec)"
     SPEC::Script.new(command: "./bin/package")                                     | SPEC::Script.new(command: "./bin/package")                                     | "./bin/package"
+  end
+
+  test "what a declaration produces is known at load for dev's own packagers and a declared as-is kind, unknown for a script or a bare as-is (dev#552): #{spec}" do
+    Expect
+    spec.produces == kind
+
+    Where
+    spec                                   | kind
+    SPEC::Archive.new                      | KIND::Archive
+    SPEC::Archive.new(form: FORM::Tar.new) | KIND::Archive
+    SPEC::Rubygem.new                      | KIND::Gem
+    SPEC::AsIs.new(kind: KIND::Gem)        | KIND::Gem
+    SPEC::AsIs.new(kind: KIND::Image)      | KIND::Image
+    SPEC::AsIs.new                         | nil
+    SPEC::Script.new(command: "./bin/p")   | nil
+    SPEC::None.new                         | nil
+  end
+
+  test "an artifact kind renders as dev.yml spells it, with the extension a publisher's refusal names" do
+    Expect
+    KIND::Archive.serialize == "archive"
+    KIND::Gem.serialize == "gem"
+    KIND::Image.serialize == "image"
+    KIND::Gem.to_s == "gem (.gem)"
+    KIND::Archive.to_s == "archive (.zip or .tar)"
+    KIND::Image.to_s == "image (a `docker save` tarball)"
+    KIND::Gem.with_article == "a gem"
+    KIND::Archive.with_article == "an archive"
+    KIND::Archive.built_in_packager == "archive"
+    KIND::Gem.built_in_packager == "rubygem"
+    KIND::Image.built_in_packager.nil?
   end
 
   test "vendoring and the files: selection are part of an archive declaration's identity" do
@@ -38,9 +73,9 @@ class Dev::Lifecycle::PackagerSpecTest < Minitest::Test
     SPEC::Archive.new(files: FILES.parse(["bin"])) != SPEC::Archive.new(files: FILES.parse(["lib"]))
   end
 
-  test "the built-in names are the three a packager: line may carry" do
+  test "the built-in names are the four a packager: line may carry" do
     Expect
-    SPEC::BUILTIN_NAMES == ["archive", "as-is", "none"]
+    SPEC::BUILTIN_NAMES == ["archive", "as-is", "none", "rubygem"]
   end
 
   test "a builder declaration renders as its line and is a value" do

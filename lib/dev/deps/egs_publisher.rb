@@ -141,6 +141,12 @@ module Dev
         Lifecycle::HeadStrategy::Pointed
       end
 
+      # An archive: the build root is unpacked for BuildPatchTool.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Archive]
+      end
+
       private
 
       # @param shipment [Lifecycle::Shipment]

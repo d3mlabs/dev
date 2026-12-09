@@ -110,6 +110,12 @@ module Dev
         Lifecycle::HeadStrategy::Pointed
       end
 
+      # An archive: the formula's `url` is unpacked by brew.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Archive]
+      end
+
       # The declaration as `dev help` renders it.
       sig { returns(String) }
       def to_s

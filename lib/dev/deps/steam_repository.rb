@@ -196,6 +196,12 @@ module Dev
         Lifecycle::HeadStrategy::Pointed
       end
 
+      # An archive: the content root is unpacked for steamcmd.
+      sig { override.returns(T.nilable(T::Array[Lifecycle::ArtifactKind])) }
+      def takes
+        [Lifecycle::ArtifactKind::Archive]
+      end
+
       private
 
       # Run the build through a steamcmd script: the login, then

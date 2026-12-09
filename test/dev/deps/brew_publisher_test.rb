@@ -280,5 +280,6 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     Expect
     publisher(forge(lookups: 0)).to_s == "brew"
     publisher(forge(lookups: 0)).head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
+    publisher(forge(lookups: 0)).takes == [Dev::Lifecycle::ArtifactKind::Archive]
   end
 end

@@ -200,5 +200,6 @@ class Dev::Deps::GhcrPublisherTest < Minitest::Test
     publisher.instance_variable_get(:@login).nil?
     publisher.to_s == "docker push"
     publisher.head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
+    publisher.takes == [Dev::Lifecycle::ArtifactKind::Image]
   end
 end

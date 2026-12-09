@@ -957,6 +957,33 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "a deploy child whose publisher takes another artifact kind than its target packages binds with that fault at load: help names it, `deploy <channel>` refuses with the packager to declare (dev#552)" do
+    Given "a lock contributing a gem-taking rubygems publisher, and a project declaring rubygems over a target packaged as the default archive"
+    rubygems = RecordingPublisher.new(takes: [Dev::Lifecycle::ArtifactKind::Gem])
+    out = StringIO.new
+    runner = build_runner(out: out, targets: { "rspock" => { "desc" => "The gem" } }, commands: {
+      "deploy" => { "commands" => { "rubygems" => { "desc" => "rubygems.org", "targets" => ["rspock"] } } },
+    })
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "help runs, then the channel is asked to ship"
+    runner.run(["help", "deploy"])
+    runner.run(["deploy", "rubygems"])
+
+    Then "help carries the cause on the Protocol line; the deploy was refused before anything built, naming the fix"
+    _ * Dev::Deps::Registry.publishers >> { "rubygems" => rubygems }
+    e = raises SystemExit
+    e.status == 1
+    out.string.include?("Protocol: publisher: rubygems — rspock packages an archive, rubygems takes gem")
+    $stderr.string.include?("dev: channel 'deploy rubygems' takes gem (.gem); its target rspock packages an archive (`packager: archive`) — " \
+      "declare `packager: rubygem` on the target, or `packager: { as-is: { kind: gem } }` when the build already writes a gem")
+    rubygems.calls == []
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "a target's deps: naming a group the lock does not declare is reported at load and left unbound, so dev deps update stays reachable (dev#795, dev#824)" do
     Given "a lock pinning in project and shell, a target naming style — the group dependencies.rb just grew"
     out = StringIO.new

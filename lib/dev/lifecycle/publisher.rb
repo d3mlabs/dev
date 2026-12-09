@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "artifact_kind"
 require_relative "head_strategy"
 require_relative "receipt"
 require_relative "shipment"
@@ -61,6 +62,19 @@ module Dev
       # @return [HeadStrategy]
       sig { abstract.returns(HeadStrategy) }
       def head_strategy; end
+
+      # What the destination takes: the artifact kinds a shipment may be.
+      # Nil, the default, is any file — a forge release's asset. A fact
+      # about the destination, so no arguments; the channel binder
+      # matches it against each accepted target's PackagerSpec#produces
+      # when the project loads (dev#552), and a publisher still checks
+      # the file it is handed, since a script's output is known only then.
+      #
+      # @return [Array<ArtifactKind>, nil]
+      sig { overridable.returns(T.nilable(T::Array[ArtifactKind])) }
+      def takes
+        nil
+      end
 
       # Whether the forge's latest designation on the project's releases
       # is this channel's head. False by default: most destinations are

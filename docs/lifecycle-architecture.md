@@ -90,16 +90,20 @@ for publishers whose destination takes a directory.
 
 ## Binding a channel
 
-`ChannelBinder` binds every channel's publisher reference against the
-project's publishers before the command tree exists. A declared channel
-with `run:` gets a `ScriptPublisher`. One without `run:` whose name the
-project's publishers include gets a `PublisherSpec::Integration`. One without `run:` and
-without a publisher is bound with a **fault** naming the fix, so the
-channel still lists in `dev help deploy` and only `deploy <channel>`
-refuses. A contributed publisher the project did not declare becomes a
-channel accepting every packageable build. Reaching
-`Ports::UnknownPublisherError` after binding is a wiring bug in dev, not
-a `dev.yml` error.
+`ChannelBinder` binds every declared channel's publisher reference
+against the project's publishers before the command tree exists. A
+declared channel with `run:` gets a `ScriptPublisher`. One without
+`run:` whose name the project's publishers include gets a
+`PublisherSpec::Integration`. One without `run:` and without a publisher
+is bound with a **fault** naming the fix, so the channel still lists in
+`dev help deploy` and only `deploy <channel>` refuses; so is one whose
+publisher's `takes` (an `ArtifactKind` list; nil for any) excludes what
+an accepted target's `PackagerSpec#produces` says it writes (nil when
+only running tells: a script, a bare `as-is`). A contributed publisher
+the project did not declare is no channel: the binder lists it as
+**offered**, which `DeployAllCommand` prints as the usage footer and
+refuses `deploy <name>` with. Reaching `Ports::UnknownPublisherError`
+after binding is a wiring bug in dev, not a `dev.yml` error.
 
 An integration's publisher is declared on its `Deps::Registry::Entry`:
 `publisher:` names the class, `publisher_needs:` the constructor kwargs

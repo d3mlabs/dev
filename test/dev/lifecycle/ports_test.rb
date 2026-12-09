@@ -61,6 +61,9 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     Dev::Lifecycle::PackagerSpec::Archive.new(files: Dev::Lifecycle::FileSelection.parse(["bin", "lib"]))          | Dev::Lifecycle::Archive          | "archive, files: bin lib"
     Dev::Lifecycle::PackagerSpec::Archive.new(files: Dev::Lifecycle::FileSelection.parse(["exe"]), vendor: true)   | Dev::Lifecycle::VendoredPackager | "archive, files: exe, vendored"
     Dev::Lifecycle::PackagerSpec::AsIs.new                                                                         | Dev::Lifecycle::AsIsPackager     | "as-is"
+    Dev::Lifecycle::PackagerSpec::AsIs.new(kind: Dev::Lifecycle::ArtifactKind::Gem)                                | Dev::Lifecycle::AsIsPackager     | "as-is"
+    Dev::Lifecycle::PackagerSpec::Rubygem.new                                                                      | Dev::Lifecycle::RubygemPackager  | "rubygem"
+    Dev::Lifecycle::PackagerSpec::Rubygem.new(gemspec: "x.gemspec")                                                | Dev::Lifecycle::RubygemPackager  | "rubygem (x.gemspec)"
     Dev::Lifecycle::PackagerSpec::None.new                                                                         | Dev::Lifecycle::NonePackager     | "none"
     Dev::Lifecycle::PackagerSpec::Script.new(command: "./bin/package")                                             | Dev::Lifecycle::ScriptPackager   | "./bin/package"
   end

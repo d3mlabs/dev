@@ -317,6 +317,8 @@ class Dev::Deps::GhPublisherTest < Minitest::Test
     Expect
     publisher.head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
     publisher.owns_release_designation?
+    # A release asset is any file: the forge takes whatever a build packaged.
+    publisher.takes.nil?
     publisher.to_s == "gh"
     Dev::Deps::GhPublisher::CHANNEL == "gh"
   end

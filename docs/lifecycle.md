@@ -54,7 +54,7 @@ declaration gets by declaring nothing, which hands the input through unchanged.
 | --- | --- | --- | --- | --- |
 | build | the checkout → the stage | — | `builder: <command>` | no `builder:` — the checkout's tracked files are the stage |
 | run | the stage → a process | — | `run: <command>` | — : a target with no `run:` is not runnable |
-| package | the stage → the archive | `archive`, `as-is`, `none` | `packager: <command>` | `as-is` — the one file the stage holds is the archive |
+| package | the stage → the archive | `archive`, `as-is`, `none`, `rubygem` | `packager: <command>` | `as-is` — the one file the stage holds is the archive |
 | deploy | the archive → the destination | the lock's publishers, `gh` | `run: <command>` | — |
 
 ## Naming a target
@@ -240,9 +240,10 @@ dev package [TARGET] [--no-build] [--runner L | --container] [--fetch]
    rebuilds every time.
 3. The packager writes `<target>.<ext>` beside the stage: `archive`
    zips the stage (or writes `.tar.zst`, split into parts with a
-   `MANIFEST` when asked); `as-is` adopts the one file the stage holds;
-   a `packager:` script writes whatever it writes at `$DEV_ARTIFACT.<ext>`.
-   See [Packagers](dev-yml.md#packagers).
+   `MANIFEST` when asked); `rubygem` runs `gem build` in the stage over
+   its one gemspec and writes the `.gem`; `as-is` adopts the one file
+   the stage holds; a `packager:` script writes whatever it writes at
+   `$DEV_ARTIFACT.<ext>`. See [Packagers](dev-yml.md#packagers).
 4. Before `archive` writes, every channel whose `targets:` names the
    build is shown the tree as it ships — the `files:` selection, not the
    install — and may refuse it. Most channels take any tree; `gh`
@@ -690,21 +691,23 @@ its own closure, each at its address and exact version
 
 ## Channels
 
-A channel is declared under `commands: deploy:` ([Deploy
-channels](dev-yml.md#deploy-channels)) or contributed by the lock: every
-integration with a publisher contributes a channel of its own name to a
-project whose lock pins it. One publisher is reached by declaration
-instead of by a pin: [gh](#gh) ships to the project's own releases, a
-destination every releasing project has and none pins, so declaring a
-`gh` channel is what contributes its publisher, and no project gets it
-unasked. The two sets merge by name:
+A project's channels are the ones it declares under `commands: deploy:`
+([Deploy channels](dev-yml.md#deploy-channels)). The lock supplies the
+publishers a declaration without `run:` binds to: every integration
+with a publisher contributes one of its own name to a project whose lock
+pins it, and [gh](#gh) — the project's own releases, a destination every
+releasing project has and none pins — is contributed by the declaration
+itself. A publisher the lock contributes that no declaration names is no
+channel: the lock says what a project *could* ship through, only
+`deploy:` says what it ships. Each declaration binds by name:
 
 | Declared | Contributed | Result |
 | --- | --- | --- |
-| with `run:` | any | the script replaces the publisher; dev still selects, checks and records |
+| with `run:` | any | the script is the protocol; dev still selects, checks and records |
 | without `run:` | a publisher of that name | the declaration configures it: `targets:` is the accept set, `desc` the row, the protocol the integration's |
 | without `run:` | none | bound with a fault saying which fix applies: *this dev ships no `x` publisher* (`dev up` once a release ships it) or *deps.lock pins no `x`* (depend on it, `dev deps update`), or declare `run:`. The channel lists in `dev help deploy` with the cause on its Protocol line and `deploy <channel>` refuses with it; every other verb runs. |
-| — | a publisher | the channel appears as the lock's: every packageable build accepted, a stock `desc`. A project with nothing packageable gets no row. |
+| without `run:` | a publisher taking another kind of artifact than an accepted target packages | bound with a fault the same way (*rspock packages an archive, rubygems takes gem*); the refusal names the packager to declare. Checked when the project loads, for the packagers whose output is known then: `archive`, `rubygem`, an `as-is` with `kind:`. A script's output, and a bare `as-is`'s, is checked by the publisher when it ships. |
+| — | a publisher | no channel. `dev help deploy` ends with the offer — *Also available from dependencies.rb, not declared under `deploy:` in dev.yml: brew* — and `dev deploy brew` refuses with the declaration it would take. |
 
 `dev help deploy` lists each channel with its environment, its accept set
 expanded to builds (`Accepts: …`), where its protocol comes from
@@ -818,10 +821,13 @@ is replaced on each deploy so nothing from a previous one rides along.
 A `run:` channel's head is pointed: the script's destination holds what
 the last deploy left there, and dev reads nothing back from it.
 
-A contributed channel the project does not declare accepts every
-packageable build. A project with a gem target and a zip target declares
-`rubygems: { targets: [<gem>] }` to keep the zip out; each publisher also
-refuses an archive of the wrong kind before shipping anything.
+Each publisher takes one kind of artifact — `rubygems` a `.gem`, `ghcr`
+an image, `steam`, `egs`, `ficsit` and `brew` an archive; `gh` takes any
+file. A declared channel over a target whose packager produces another
+kind is bound with a fault when the project loads
+([Channels](#channels)); a publisher also refuses a file of the wrong
+kind before shipping anything, which is the only check a `packager:`
+script's output gets.
 
 #### rubygems
 

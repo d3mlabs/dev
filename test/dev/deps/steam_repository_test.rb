@@ -225,6 +225,7 @@ class Dev::Deps::SteamRepositoryTest < Minitest::Test
   test "the channel's head is pointed: a branch is a pointer at one build" do
     Expect
     repository.head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
+    repository.takes == [Dev::Lifecycle::ArtifactKind::Archive]
   end
 
   test "find reports the named branch's current buildid — the one version the coordinate's universe holds" do
