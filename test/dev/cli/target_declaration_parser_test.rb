@@ -566,88 +566,18 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     targets["opencell"].environment_for(nil) == Dev::EnvironmentRef::Host.new
   end
 
-  test "environment: as a mapping — the retired spelling — is read as one block per platform carrying the declaration's other edges (dev#877)" do
-    Given "the editor, as cellbound-3d's dev.yml spelled it before the block form"
-    raw = YAML.safe_load(<<~YAML)
-      platforms: [linux64, macos]
-      environment: { linux64: cellbound-3d-linux, macos: host }
-      builder: ./bin/build-editor
-      exports: [project, editor]
-      depends_on: [opencell]
-    YAML
-
-    When
-    target = Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d-editor", raw)
-
-    Then
-    target.platforms == [Dev::Lifecycle::Platform::Linux64, Dev::Lifecycle::Platform::Macos]
-    target.edges == {
-      Dev::Lifecycle::Platform::Linux64 => Dev::Lifecycle::TargetEdges.new(
-        environment: Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"),
-        deps: [:build, :project], exports: [:project, :editor], depends_on: ["opencell"],
-      ),
-      Dev::Lifecycle::Platform::Macos => Dev::Lifecycle::TargetEdges.new(
-        environment: Dev::EnvironmentRef::Host.new,
-        deps: [:build, :project], exports: [:project, :editor], depends_on: ["opencell"],
-      ),
-    }
-  end
-
-  test "deprecations names each target still spelling environment: as a map, with the block form it became; none otherwise" do
-    Given
-    raw = YAML.safe_load(<<~YAML)
-      cellbound-3d-editor:
-        platforms: [linux64, macos]
-        environment: { linux64: cellbound-3d-linux, macos: host }
-      cellbound-3d:
-        platforms: [win64, linux64]
-        environment: cellbound-3d-linux
-      app-tests:
-        platforms:
-          win64: { environment: app-win }
-    YAML
-
-    When
-    lines = Dev::Cli::TargetDeclarationParser.new.deprecations(raw)
-
-    Then
-    lines.size == 1
-    lines.first.start_with?("deprecated: target 'cellbound-3d-editor' spells `environment:` as a map of platform to name, which is retired")
-    lines.first.include?("`platforms: { linux64: { environment: cellbound-3d-linux, … }, macos: { environment: host, … } }`")
-    lines.first.include?("each block holding its deps, exports and depends_on; the map is read until the cleanup release")
-    Dev::Cli::TargetDeclarationParser.new.deprecations(nil) == []
-    Dev::Cli::TargetDeclarationParser.new.deprecations(raw.slice("cellbound-3d", "app-tests")) == []
-  end
-
-  test "the retired environment: map must name exactly the declared platforms: #{fault}" do
-    When
-    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "platforms" => platforms, "environment" => references })
-
-    Then
-    error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
-    error.message.include?("target 'cellbound-3d'")
-    error.message.include?(says)
-
-    Where
-    fault               | platforms            | references                                                | says
-    "an undeclared one" | ["win64"]            | { "win64" => "cb-linux", "macos" => "host" }              | "names macos, which the target does not declare"
-    "a missing one"     | ["win64", "linux64"] | { "win64" => "cb-linux" }                                 | "leaves out linux64"
-    "both at once"      | ["win64", "linux64"] | { "win64" => "cb-linux", "macos" => "host" }              | "names macos, which the target does not declare and leaves out linux64"
-    "no platforms"      | nil                  | { "win64" => "cb-linux" }                                 | "declares no platforms, so `environment:` takes one value"
-  end
-
   test "environment: omitted leaves the target to the project's default" do
     Expect
     Dev::Cli::TargetDeclarationParser.new.parse("opencell", {}).environment_for(nil).nil?
   end
 
-  test "environment: must be a name, or in the retired spelling a mapping of platform id to name: #{raw.inspect}" do
+  test "environment: must be a name — a mapping of platform id to name included: #{raw.inspect}" do
     When
     Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "platforms" => ["win64"], "environment" => raw })
 
     Then
     error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
-    error.message.include?("target 'opencell': 'environment'")
+    error.message.include?("target 'opencell': 'environment' must name an image block or be 'host'")
     error.message.include?(says)
 
     Where
@@ -656,20 +586,6 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     ""                         | 'got ""'
     42                         | "got 42"
     ["cellbound-3d-linux"]     | "got [\"cellbound-3d-linux\"]"
-    { "win64" => nil }         | "got nil"
-    { "win64" => "" }          | 'got ""'
-    { "Win64" => "cb-linux" }  | "unknown platform \"Win64\" (expected win64, linux64, macos)"
-  end
-
-  test "an environment: map beside a platforms: map is an edge key beside the map, not the retired spelling" do
-    When
-    Dev::Cli::TargetDeclarationParser.new.parse(
-      "app-tests",
-      { "platforms" => { "win64" => {} }, "environment" => { "win64" => "app-win" } },
-    )
-
-    Then
-    error = raises(Dev::Cli::TargetDeclarationParser::InvalidEnvironmentError)
-    error.message.include?("target 'app-tests': 'environment' must name an image block or be 'host'")
+    { "win64" => "cb-linux" }  | 'got {"win64" => "cb-linux"}'
   end
 end

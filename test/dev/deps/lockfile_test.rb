@@ -13,6 +13,8 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::LockfileTest < Minitest::Test
   include ValueSemanticsAssertions
 
+  LINUX_HOST = Dev::Deps::Environment::Host.new(os: :linux)
+
   def pin(name, integration, group: :app, version: "1.0", source: "src", **metadata)
     Dev::Deps::Dependency.new(
       name:, integration:, group:, version:, hash: nil, source:, metadata: metadata.transform_keys(&:to_s),
@@ -22,7 +24,7 @@ class Dev::Deps::LockfileTest < Minitest::Test
   test "two locks with the same pins are the same lock; a pin's resolution-time members do not count" do
     Given "a pin as the resolver minted it and as the lock reads it back"
     rule = Dev::Deps::SelectionRule::Greatest.new(beside: [])
-    minted = pin("boost", :cmake).with(rule:, post_install: ->(_dep, _root) {})
+    minted = pin("boost", :cmake).with(rule:)
     read_back = pin("boost", :cmake)
 
     Expect
@@ -118,28 +120,28 @@ class Dev::Deps::LockfileTest < Minitest::Test
     !Dev::Deps::Lockfile.new([pin("zlib", :brew)]).empty?
   end
 
-  test "installable applies env, host, groups, except and integration types as one pure filter, in lock order" do
-    Given "pins spanning groups, hosts and envs"
+  test "installable applies env, environment, groups, except and integration types as one pure filter, in lock order" do
+    Given "pins spanning groups, environments and envs"
     lockfile = Dev::Deps::Lockfile.new([
       pin("cmake", :brew, group: :build),
-      pin("xcodes", :brew, group: :build, host: "darwin"),
+      pin("xcodes", :brew, group: :build, environments: { "host" => ["darwin"] }),
       pin("powershell", :brew, group: :build, env: "ci"),
       pin("rake", :bundler),
       pin("rspock", :bundler, group: :test),
     ])
 
     Expect "each selection names exactly the pins it should"
-    lockfile.installable(env:, host:, selection: Dev::Deps::Selection.new(groups:, except:, integration_types:)).map(&:name) == names
+    lockfile.installable(env:, environment:, selection: Dev::Deps::Selection.new(groups:, except:, integration_types:)).map(&:name) == names
 
     Where
-    env   | host    | groups        | except   | integration_types | names
-    nil   | nil     | nil           | []       | nil               | ["cmake", "xcodes", "powershell", "rake", "rspock"]
-    "dev" | "linux" | nil           | []       | nil               | ["cmake", "rake", "rspock"]
-    "ci"  | "linux" | [:build]      | []       | nil               | ["cmake", "powershell"]
-    nil   | nil     | nil           | [:build] | nil               | ["rake", "rspock"]
-    nil   | nil     | [:app, :test] | [:test]  | nil               | ["rake"]
-    nil   | nil     | nil           | []       | [:bundler]        | ["rake", "rspock"]
-    "ci"  | "linux" | [:build]      | []       | [:brew]           | ["cmake", "powershell"]
+    env   | environment | groups        | except   | integration_types | names
+    nil   | nil         | nil           | []       | nil               | ["cmake", "xcodes", "powershell", "rake", "rspock"]
+    "dev" | LINUX_HOST  | nil           | []       | nil               | ["cmake", "rake", "rspock"]
+    "ci"  | LINUX_HOST  | [:build]      | []       | nil               | ["cmake", "powershell"]
+    nil   | nil         | nil           | [:build] | nil               | ["rake", "rspock"]
+    nil   | nil         | [:app, :test] | [:test]  | nil               | ["rake"]
+    nil   | nil         | nil           | []       | [:bundler]        | ["rake", "rspock"]
+    "ci"  | LINUX_HOST  | [:build]      | []       | [:brew]           | ["cmake", "powershell"]
   end
 
   test "installable keeps the pins the installing environment holds: universal ones everywhere, held ones where held (dev#875)" do

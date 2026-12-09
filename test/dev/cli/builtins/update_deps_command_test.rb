@@ -142,13 +142,13 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
 
   test "call warns for each build-group formula the image build would compile from source" do
     Given "a lock with a bottled build formula, a source-only build formula, a source-only app formula, " \
-      "and a source-only build formula gated to Macs"
+      "and a source-only build formula Mac hosts alone hold"
     locked = outcome(
       [
         pin("cmake", "4.4.3", metadata: { "format" => "bottle" }),
         pin("wwise-cli", "1.0.0", metadata: { "tap" => "d3mlabs/d3mlabs", "format" => "source" }),
         pin("jq", "1.7", group: :app, metadata: { "format" => "source" }),
-        pin("xcodes", "1.6.2", metadata: { "tap" => "xcodesorg/made", "host" => "darwin", "format" => "source" }),
+        pin("xcodes", "1.6.2", metadata: { "tap" => "xcodesorg/made", "environments" => { "host" => ["darwin"] }, "format" => "source" }),
       ],
       [],
     )

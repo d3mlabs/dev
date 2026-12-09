@@ -59,15 +59,6 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     )
   end
 
-  # An SML pin as a lock written before dev#837 carries it: `platforms:` keyed by SMR's names.
-  def build_retired_dependency(platforms)
-    Dev::Deps::Dependency.new(
-      name: "SML", integration: :ficsit, group: :app,
-      version: "3.12.0", hash: nil,
-      metadata: { "mod_id" => MOD_ID, "platforms" => platforms },
-    )
-  end
-
   # SMR's answer to the install's download query: SML 3.12.0 for its three targets.
   def forge_client
     FakeFicsitClient.new({
@@ -257,37 +248,6 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a lock in the retired platforms shape is selected the same way, through the integration's table (dev#839)" do
-    Given "an SML pin keyed by SMR's names, installing on a Mac asked for nothing"
-    dir = Dir.mktmpdir("dev-ficsit-int-test-")
-    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
-    dep = build_retired_dependency(
-      "Windows" => { "hash" => win_hash, "link" => WIN_LINK },
-      "LinuxServer" => { "hash" => lin_hash, "link" => LIN_LINK },
-    )
-    ui = RecordingUi.new
-    integration = build_integration(
-      dir, ui: ui, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path },
-      target_selection: SELECTION.new(platforms: [PLATFORM::Macos]),
-    )
-
-    When "installing"
-    integration.install_all([dep])
-
-    Then "nothing downloads; the note names the targets in dev's grammar"
-    integration.downloads == []
-    ui.rows.last == [
-      :note,
-      "{{i}} SML@3.12.0: SML-win64, SML-server-linux64 left in the lock — " \
-        "this install fetches targets for macos; `dev up --target <t>` for a target that builds for another",
-      0,
-    ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
   test "the install speaks through the Ui (dev#573): a cached target is a fact, a missing one a step (curl owns the terminal), each named in dev's grammar" do
     Given "an SML dep for two targets, the client zip already cached, over a recording Ui"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
@@ -310,37 +270,6 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
       [:note, "{{v}} SML@3.12.0 (SML-win64) is cached", 0],
       [:step, "Downloading SML@3.12.0 (SML-server-linux64)", 0],
     ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "a lock written before dev#837 still installs: its platforms block is read by SMR's names, with a note naming dev deps update" do
-    Given "an SML pin keyed by SMR's target names, over a recording Ui"
-    dir = Dir.mktmpdir("dev-ficsit-int-test-")
-    win_path, win_hash = build_fixture(dir, "win.zip", "windows-mod-bytes")
-    lin_path, lin_hash = build_fixture(dir, "lin.zip", "linux-mod-bytes")
-    dep = build_retired_dependency(
-      "Windows" => { "hash" => win_hash, "link" => WIN_LINK },
-      "LinuxServer" => { "hash" => lin_hash, "link" => LIN_LINK },
-    )
-    ui = RecordingUi.new
-    integration = build_integration(dir, fixtures: { WIN_LINK => win_path, LIN_LINK => lin_path }, ui: ui)
-
-    When "installing"
-    integration.install_all([dep])
-
-    Then "both zips land under the same keys a relock would use; the deprecation goes through the Ui, once per pin, naming the new keys"
-    store = Dev::Deps::LocalStore.new(data_root: dir)
-    !store.blob(cache_key(Dev::Deps::FicsitTarget::Windows, win_hash)).nil?
-    !store.blob(cache_key(Dev::Deps::FicsitTarget::LinuxServer, lin_hash)).nil?
-    ui.rows.first == [
-      :note,
-      "deprecated: SML's pin locks its targets under `platforms:`, keyed by ficsit.app's names — " \
-        "run dev deps update to relock them under `targets:` as SML-win64, SML-server-linux64",
-      0,
-    ]
-    ui.rows.count { |row| row[1].start_with?("deprecated:") } == 1
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -448,12 +377,12 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all raises MissingTargetsError when the dep locks no target" do
+  test "install_all raises MissingTargetsError when the dep locks no target: #{shape}" do
     Given "a ficsit dep resolved without a targets block"
     dir = Dir.mktmpdir("dev-ficsit-int-test-")
     dep = Dev::Deps::Dependency.new(
       name: "SML", integration: :ficsit, group: :app,
-      version: "3.12.0", hash: "SHA256=abc", metadata: { "target" => "Windows" },
+      version: "3.12.0", hash: "SHA256=abc", metadata: { "mod_id" => MOD_ID }.merge(metadata),
     )
     integration = build_integration(dir, fixtures: {})
 
@@ -465,6 +394,12 @@ class Dev::Deps::FicsitIntegrationTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+
+    Where
+    shape                                | metadata
+    "no block at all"                    | {}
+    "an empty targets block"             | { "targets" => {} }
+    "a lock written before dev#837"      | { "platforms" => { "Windows" => { "hash" => "SHA256=abc" } } }
   end
 
   test "a targets key that is not the mod's is refused — the lock was written for another pin" do

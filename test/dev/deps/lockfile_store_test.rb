@@ -117,20 +117,17 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     !File.exist?(File.join(@dir, "build-deps.lock"))
   end
 
-  test "the file records nothing about the manifest or the resolution: no digest, no unkeepable note, no post_install" do
-    Given "a steam branch tip beside a sourced formula, one with a post_install hook"
+  test "the file records nothing about the manifest or the resolution: no digest, no unkeepable note" do
+    Given "a steam branch tip beside a sourced formula"
     @service.write(Dev::Deps::Lockfile.new([
       dep("zlib", :brew, version: "1.3", source: "homebrew/core@0f1ba9ea"),
       dep("SatisfactoryServer", :steam, version: "15400000", metadata: { "app" => "1690800", "branch" => "public" }),
-      dep("gtest", :cmake, group: :test, version: "v1.17.0", source: "a" * 40, metadata: { "repo" => "https://github.com/google/googletest" })
-        .with(post_install: ->(_dep, _root) {}),
+      dep("gtest", :cmake, group: :test, version: "v1.17.0", source: "a" * 40, metadata: { "repo" => "https://github.com/google/googletest" }),
     ]))
 
     Expect
     lock_text.lines.count { |line| line.start_with?("#") } == 2
-    !lock_text.include?("post_install")
     @service.read.unkeepable.map(&:name) == ["SatisfactoryServer"]
-    @service.read.pin(Dev::Deps::PackageId.new(integration: :cmake, name: "gtest")).post_install.nil?
   end
 
   test "a lock that pins nothing is no file: reading an empty directory is the empty lock, writing the empty lock removes the file" do

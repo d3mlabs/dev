@@ -173,55 +173,8 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.options == {}
   end
 
-  test "ficsit() reads the retired target: #{spelling} as targets: [#{expected}], with a deprecated: line naming it (dev#840)" do
-    When "defining a ficsit dep with the retired keyword"
-    config = Dev::Deps.define do
-      group :project do
-        ficsit "MyMod", version: "^1.0", target: spelling
-      end
-    end
-
-    Then "the row narrows to that target in dev's grammar, and the keyword reaches neither the options nor the materialization"
-    decl = config.declarations[0]
-    decl.requirement == Requirement.parse("^1.0")
-    decl.targets.map(&:name) == [expected]
-    decl.materialization == {}
-    !decl.options.key?("target")
-    config.deprecations == [
-      "deprecated: target: #{spelling.inspect} is retired — ficsit \"MyMod\" reads it as targets: [#{expected.inspect}]; say that on the row",
-    ]
-
-    Where
-    spelling        | expected
-    "Windows"       | "MyMod-win64"
-    "WindowsServer" | "MyMod-server-win64"
-    "LinuxServer"   | "MyMod-server-linux64"
-  end
-
-  test "ficsit() joins the retired target: to the row's targets:, once" do
-    When "a row saying both, overlapping"
-    config = Dev::Deps.define do
-      ficsit "SML", version: "^3.12.0", targets: ["SML-win64", "SML-server-linux64"], target: "LinuxServer"
-    end
-
-    Then
-    config.declarations[0].targets.map(&:name) == ["SML-win64", "SML-server-linux64"]
-  end
-
-  test "ficsit() refuses a retired target: outside ficsit.app's spellings, naming them and targets:" do
-    When
-    Dev::Deps.define do
-      ficsit "SML", version: "^3.12.0", target: "linux64"
-    end
-
-    Then
-    e = raises Dev::Deps::GroupDSL::UnknownPlatformSpellingError
-    e.message == "ficsit \"SML\": target: \"linux64\" is not one of ficsit.app's targets (Windows, WindowsServer, LinuxServer), " \
-      "the only spellings the retired knob took — say what the row locks as targets: (SML-server-linux64)"
-  end
-
-  test "ficsit() without target: materializes nothing — every published target is locked (dev#838)" do
-    When "defining a ficsit dep with no target"
+  test "ficsit() without targets: materializes nothing — every published target is locked (dev#838)" do
+    When "defining a ficsit dep with no targets"
     config = Dev::Deps.define do
       group :project do
         ficsit "SML", version: "^3.12.0"
@@ -230,7 +183,6 @@ class Dev::Deps::DSLTest < Minitest::Test
 
     Then
     config.declarations[0].materialization == {}
-    config.deprecations == []
   end
 
   test "a row's targets: narrows the pin to the named published targets, parsed in dev's grammar (dev#838)" do
@@ -311,119 +263,6 @@ class Dev::Deps::DSLTest < Minitest::Test
       "a steam pin is one depot, so name one target"
   end
 
-  test "steam() under a group's retired platform: #{spelling} locks the depot under #{expected}, with a deprecated: line (dev#840)" do
-    When "declaring a depot in a group that still says platform:"
-    config = Dev::Deps.define do
-      group :integration, platform: spelling do
-        steam "SatisfactoryServer", app: 1690800
-      end
-    end
-
-    Then "the pin's targets block names the dependency on that spelling's platform; nothing rides as `platform` any more"
-    config.declarations[0].materialization == { "targets" => { expected => {} } }
-    config.deprecations == [
-      "deprecated: group :integration's platform: #{spelling.inspect} is retired — steam \"SatisfactoryServer\" reads it as " \
-        "targets: [#{expected.inspect}]; say that on the row",
-    ]
-
-    Where
-    spelling        | expected
-    "LinuxServer"   | "SatisfactoryServer-linux64"
-    "WindowsServer" | "SatisfactoryServer-win64"
-    "Windows"       | "SatisfactoryServer-win64"
-  end
-
-  test "steam() under a group platform: that its own targets: already names locks that one depot" do
-    When
-    config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
-        steam "SatisfactoryServer", app: 1690800, targets: ["SatisfactoryServer-linux64"]
-      end
-    end
-
-    Then
-    config.declarations[0].materialization == { "targets" => { "SatisfactoryServer-linux64" => {} } }
-  end
-
-  test "a group's retired platform: is read as the targets: of each ficsit row under it, with a deprecated: line each (dev#840)" do
-    When "defining a group pinned to a platform, with two mods under it"
-    config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
-        ficsit "SML", version: "^3.12.0"
-        ficsit "AreaActions"
-      end
-    end
-
-    Then "each row narrows to its own server target"
-    sml, area = config.declarations
-    sml.scope.group == :integration
-    sml.targets.map(&:name) == ["SML-server-linux64"]
-    area.targets.map(&:name) == ["AreaActions-server-linux64"]
-    config.deprecations == [
-      "deprecated: group :integration's platform: \"LinuxServer\" is retired — ficsit \"SML\" reads it as " \
-        "targets: [\"SML-server-linux64\"]; say that on the row",
-      "deprecated: group :integration's platform: \"LinuxServer\" is retired — ficsit \"AreaActions\" reads it as " \
-        "targets: [\"AreaActions-server-linux64\"]; say that on the row",
-    ]
-  end
-
-  test "a group's retired platform: and a row's retired target: are both read, each with its line" do
-    When "a ficsit row under a LinuxServer group that also says target: Windows"
-    config = Dev::Deps.define do
-      group :integration, platform: "LinuxServer" do
-        ficsit "SML", version: "^3.12.0", target: "Windows"
-      end
-    end
-
-    Then "the row narrows to both, the group's first"
-    config.declarations[0].targets.map(&:name) == ["SML-server-linux64", "SML-win64"]
-    config.deprecations.size == 2
-    config.deprecations[0].start_with?("deprecated: group :integration's platform: \"LinuxServer\"")
-    config.deprecations[1].start_with?("deprecated: target: \"Windows\"")
-  end
-
-  test "a group's retired platform: that no row under it reads gets one line saying so" do
-    When "a platform: on a group of gems and formulae, which never read it"
-    config = Dev::Deps.define do
-      group :tools, platform: "LinuxServer" do
-        gem "rake"
-        brew "jq"
-      end
-    end
-
-    Then "the declarations are untouched and the knob is named as doing nothing"
-    config.declarations.map(&:targets) == [[], []]
-    config.deprecations == ["deprecated: group :tools's platform: \"LinuxServer\" is retired, and no row under the group reads it — drop it"]
-  end
-
-  test "a group's retired platform: outside ficsit.app's spellings is refused where a row reads it" do
-    When
-    Dev::Deps.define do
-      group :integration, platform: "linux" do
-        steam "SatisfactoryServer", app: 1690800
-      end
-    end
-
-    Then
-    e = raises Dev::Deps::GroupDSL::UnknownPlatformSpellingError
-    e.message == "steam \"SatisfactoryServer\": group :integration's platform: \"linux\" is not one of ficsit.app's targets " \
-      "(Windows, WindowsServer, LinuxServer), the only spellings the retired knob took — " \
-      "say what the row locks as targets: (SatisfactoryServer-server-linux64)"
-  end
-
-  test "a manifest using no retired keyword has nothing deprecated to tell" do
-    When
-    config = Dev::Deps.define do
-      group :integration do
-        ficsit "SML", version: "^3.12.0", targets: ["SML-server-linux64"]
-        steam "SatisfactoryServer", app: 1690800
-      end
-    end
-
-    Then
-    config.deprecations == []
-  end
-
   test "the same dep declared in two groups produces two declarations, one per group" do
     When "declaring SML in :project (the root group) and :integration"
     config = Dev::Deps.define do
@@ -440,42 +279,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     sml.size == 2
     sml.map { |d| d.targets.map(&:name) } == [[], ["SML-server-linux64"]]
     sml.map { |d| d.scope.group } == [:project, :integration]
-  end
-
-  test "group host: stamps the host onto every declaration in the group" do
-    When "defining a darwin-gated group"
-    config = Dev::Deps.define do
-      group :editor, host: :darwin do
-        gh "UnrealEngineMac",
-          github: "d3mlabs/unreal-engine",
-          tag: "5.8.0-mac-editor-1",
-          assets: "UnrealEngine-Editor-Mac.tar.zst.*"
-        xcode "26.1.1"
-      end
-    end
-
-    Then "every member carries the group's host"
-    config.declarations.size == 2
-    config.declarations.all? { |d| d.scope.host == :darwin }
-    config.declarations.all? { |d| d.options["host"].nil? }
-  end
-
-  test "per-declaration host: overrides the group and stays out of the options" do
-    When "declaring a host-gated dep inside an ungated group"
-    config = Dev::Deps.define do
-      group :game do
-        gh "UnrealEngine",
-          github: "d3mlabs/unreal-engine",
-          tag: "5.8.0-wine-7",
-          assets: "UnrealEngine-Wine-Editor-Linux.tar.zst.*",
-          host: :linux
-      end
-    end
-
-    Then "the declaration carries the host as a first-class field only"
-    decl = config.declarations[0]
-    decl.scope.host == :linux
-    decl.options["host"].nil?
   end
 
   test "xcode() declares a pinned xcode toolchain dep as a revision" do
@@ -566,17 +369,19 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "env block stamps env as a first-class field, not an option" do
     When "declaring a ci-scoped brew dep"
     config = Dev::Deps.define do
-      group :build, host: :linux do
-        env :ci do
-          brew "ruby"
+      host :linux do
+        group :build do
+          env :ci do
+            brew "ruby"
+          end
         end
       end
     end
 
-    Then "env and the enclosing group's host both land as fields"
+    Then "env and the enclosing host block both land as fields"
     decl = config.declarations[0]
     decl.scope.env == "ci"
-    decl.scope.host == :linux
+    decl.scope.environment == Dev::Deps::Environment::Host.new(os: :linux)
     decl.options["env"].nil?
   end
 
@@ -602,7 +407,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     !decl.materialization.key?("install_dir")
   end
 
-  test "gh() with neither assets: nor build: is the source tree: github: shorthand names the dep, the slug is the coordinate, nothing rides materialization" do
+  test "gh() without assets: is the source tree: github: shorthand names the dep, the slug is the coordinate, nothing rides materialization" do
     When "defining a gh source-tree dep"
     config = Dev::Deps.define do
       group :game do
@@ -610,7 +415,7 @@ class Dev::Deps::DSLTest < Minitest::Test
       end
     end
 
-    Then "the row is the tree as-is, and the manifest spells nothing retired"
+    Then "the row is the tree as-is"
     decl = config.declarations[0]
     decl.name == "UnrealEngine"
     decl.integration == :gh
@@ -618,66 +423,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.coordinate == Dev::Deps::RepoSlug.new(slug: "EpicGames/UnrealEngine")
     decl.requirement == Requirement::Exact.new(version: "5.6.1-release")
     decl.materialization == {}
-    config.deprecations == []
-  end
-
-  test "gh() still reads a retired build: recipe as written, with a note naming the dev.yml builder: target that replaces it" do
-    When "defining a gh dep with a build recipe"
-    config = Dev::Deps.define do
-      group :game do
-        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release", build: "bin/build-ue.sh"
-      end
-    end
-
-    Then "the recipe rides the materialization for one release, and the manifest carries one note for the row"
-    config.declarations[0].materialization == { "build" => "bin/build-ue.sh" }
-    config.deprecations.size == 1
-    config.deprecations[0] == 'deprecated: gh "UnrealEngine" builds its source with build: "bin/build-ue.sh" — ' \
-      "the manifest says what, never how; move it to a dev.yml target with a `builder:` whose `deps:` names the row's group, " \
-      "and drop build: (the row is then the source tree). A coming dev release refuses it."
-  end
-
-  test "gh() still reads build: :none as written, with a note saying the bare row already is the source tree" do
-    When "defining a header-only gh dep the old way"
-    config = Dev::Deps.define do
-      group :project do
-        gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
-      end
-    end
-
-    Then
-    config.declarations[0].materialization["build"] == "none"
-    config.deprecations == [
-      'deprecated: gh "json" says build: :none — a gh row with neither assets: nor build: is the source tree; ' \
-        "drop build:. A coming dev release refuses it.",
-    ]
-  end
-
-  test "a manifest's deprecation notes are in declaration order across grouped and ungrouped rows" do
-    When "spelling a retired keyword in a group, then at the top level"
-    config = Dev::Deps.define do
-      group :game do
-        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release", build: :none
-      end
-      gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
-    end
-
-    Then
-    config.deprecations.map { |note| note[/gh "(\w+)"/, 1] } == %w[UnrealEngine json]
-  end
-
-  test "gh() refuses assets: with build: — a row is the upstream's archives or its source, never both" do
-    When "defining a gh dep with both"
-    Dev::Deps.define do
-      group :game do
-        gh "UnrealEngine", github: "EpicGames/UnrealEngine", tag: "5.6.1-release",
-          assets: "*.tar.zst.*", build: "bin/build-ue.sh"
-      end
-    end
-
-    Then
-    error = raises Dev::Deps::GroupDSL::AssetsWithBuildError
-    error.message.include?("a row is one or the other")
   end
 
   test "gh sha: is an address — full SHA to the revision slot, requirement stays Any; the row is a source tree" do
@@ -919,15 +664,17 @@ class Dev::Deps::DSLTest < Minitest::Test
     When "declaring the tool, once bare and once from a mirror"
     config = Dev::Deps.define do
       egs
-      egs "BuildPatchToolMirror", url: "https://mirror.example.com/BuildPatchTool.zip", host: :darwin
+      host :darwin do
+        egs "BuildPatchToolMirror", url: "https://mirror.example.com/BuildPatchTool.zip"
+      end
     end
 
-    Then "the url is the coordinate, nothing is asked, and host: scopes the pin as for any verb"
+    Then "the url is the coordinate, nothing is asked, and a host block places the pin as for any verb"
     bare, mirrored = config.declarations
     [bare.name, bare.integration, bare.coordinate, bare.requirement, bare.options, bare.materialization] ==
       ["BuildPatchTool", :egs, Dev::Deps::Url.new(url: Dev::Deps::BuildPatchTool::DOWNLOAD_URL), Requirement::Any.new, {}, {}]
-    [mirrored.name, mirrored.coordinate, mirrored.scope.host] ==
-      ["BuildPatchToolMirror", Dev::Deps::Url.new(url: "https://mirror.example.com/BuildPatchTool.zip"), :darwin]
+    [mirrored.name, mirrored.coordinate, mirrored.scope.environment] ==
+      ["BuildPatchToolMirror", Dev::Deps::Url.new(url: "https://mirror.example.com/BuildPatchTool.zip"), Dev::Deps::Environment::Host.new(os: :darwin)]
   end
 
   test "install_dir: is refused on egs, naming its place" do
@@ -960,31 +707,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     Then
     steam_error.message.include?("~/.dev/steam/1690800/")
     wwise_error.message.include?("~/.dev/wwise/")
-  end
-
-  test "brew with the retired post_install: still carries the hook on the declaration, outside the options, with a note naming the row" do
-    Given "a post_install callable"
-    hook = ->(name, opts) {}
-
-    When "defining a brew dep with post_install"
-    config = Dev::Deps.define do
-      group :build do
-        brew "wwise-cli", tap: "d3mlabs/d3mlabs", post_install: hook
-      end
-    end
-
-    Then
-    decl = config.declarations[0]
-    decl.name == "wwise-cli"
-    decl.integration == :brew
-    decl.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
-    decl.post_install == hook
-    decl.options == {}
-    config.deprecations == [
-      'deprecated: brew "wwise-cli" runs a post_install: hook — the manifest says what, never how; ' \
-        "move it to a dev.yml target with a `builder:` whose `deps:` names the row's group, and drop post_install:. " \
-        "A coming dev release refuses it.",
-    ]
   end
 
   test "cmake commit: is an address — full SHA to the revision slot, requirement stays Any" do
@@ -1186,39 +908,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.declarations[0].scope.group == :deploy
   end
 
-  test "the retired post_install: is still extracted from a spec onto the declaration, with a note naming the verb and row" do
-    Given "a lambda post_install hook"
-    hook = ->(dep, root) {}
-
-    When "defining a cmake dep with post_install"
-    config = Dev::Deps.define do
-      group :test do
-        cmake "googletest", github: "google/googletest", tag: "v1.17.0",
-          post_install: hook
-      end
-    end
-
-    Then
-    decl = config.declarations[0]
-    decl.post_install == hook
-    !decl.options.key?("post_install")
-    config.deprecations.size == 1
-    config.deprecations[0].start_with?('deprecated: cmake "googletest" runs a post_install: hook')
-  end
-
-  test "post_install defaults to nil when not specified, and the manifest carries no note" do
-    When "defining a cmake dep without post_install"
-    config = Dev::Deps.define do
-      group :project do
-        cmake "boost", tag: "boost-1.90.0"
-      end
-    end
-
-    Then
-    config.declarations[0].post_install.nil?
-    config.deprecations == []
-  end
-
   test "last_config returns the most recently defined config" do
     When "defining a config"
     config = Dev::Deps.define do
@@ -1308,15 +997,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.exports.map(&:name) == ["xcodes"]
   end
 
-  test "a per-declaration host survives an ungrouped line — the only scoping an export carries" do
-    When "declaring a Mac-only formula at the top level"
-    config = Dev::Deps.define { brew "xcodes", host: :darwin }
-
-    Then
-    config.exports[0].scope.host == :darwin
-    config.exports[0].scope.env.nil?
-  end
-
   test "env is not a top-level verb — an env never propagates, so an ungrouped env block would contradict itself" do
     When "opening an env block at the top level"
     Dev::Deps.define do
@@ -1388,15 +1068,17 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.taps.empty?
   end
 
-  test "ruby and python declare inside a group: the group's scope and host, the ruby tap registered, still never exported (dev#823)" do
-    When "a manifest puts the Python with the pip pins that need it, and a Ruby in a host-pinned group"
+  test "ruby and python declare inside a group: the group's scope and environment, the ruby tap registered, still never exported (dev#823)" do
+    When "a manifest puts the Python with the pip pins that need it, and a Ruby in a group of a host block"
     config = Dev::Deps.define do
       group :style do
         python "3.12"
         pip "clang-format", "18.1.8"
       end
-      group :tooling, host: :linux do
-        ruby "4.0.6"
+      host :linux do
+        group :tooling do
+          ruby "4.0.6"
+        end
       end
       brew "jq"
     end
@@ -1409,7 +1091,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     clang_format.scope.group == :style
     ruby.integration == :ruby
     ruby.scope.group == :tooling
-    ruby.scope.host == :linux
+    ruby.scope.environment == Dev::Deps::Environment::Host.new(os: :linux)
     ruby.requirement == Requirement.parse("4.0.6")
     jq.scope.group == Dev::Deps::Scope::ROOT_GROUP
     # The tap a grouped ruby resolves against is registered as an ungrouped one's is; the interpreters stay out of the exports.
@@ -1443,7 +1125,7 @@ class Dev::Deps::DSLTest < Minitest::Test
       end
     end
 
-    Then "each row carries the block it is written in, in declaration order; the retired host stamp stays nil"
+    Then "each row carries the block it is written in, in declaration order"
     darwin = Dev::Deps::Environment::Host.new(os: :darwin)
     config.declarations.map { |d| [d.name, d.scope.group, d.scope.environment, d.scope.env] } == [
       ["zstd", :project, nil, nil],
@@ -1452,9 +1134,7 @@ class Dev::Deps::DSLTest < Minitest::Test
       ["jq", :editor, darwin, "ci"],
       ["cmake", :build, nil, nil],
     ]
-    config.declarations.all? { |d| d.scope.host.nil? }
     config.exports.map(&:name) == ["zstd", "xcode"]
-    config.deprecations == []
   end
 
   test "a `host` block names an OS dev runs on as a host" do
@@ -1510,45 +1190,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     :image | ["x"]         | { from: "ghcr.io/o/b:1" }         | :image | ["y"]      | { from: "ghcr.io/o/b:1" }
   end
 
-  test "the `host:` keyword is read for one release more with a note naming the block form: #{where}" do
-    When
-    config = case where
-    when :group then Dev::Deps.define { group(:build, host: :linux) { brew "cmake" } }
-    when :row then Dev::Deps.define { gh "SML", github: "o/sml", tag: "v1", host: :linux }
-    when :brew_row then Dev::Deps.define { brew "xcodes", host: :linux }
-    end
-
-    Then "the row still carries the stamp, and the manifest has the note"
-    config.declarations[0].scope.host == :linux
-    config.deprecations == [note]
-
-    Where
-    where | note
-    :group | "deprecated: group :build's host: :linux is retired — a row is installed where it is written: wrap the group in `host :linux do … end`, or in the `image \"<name>\" do … end` block of the environment that needs it"
-    :row | "deprecated: host: :linux on gh \"SML\" is retired — write the row inside `host :linux do … end`, or inside the `image \"<name>\" do … end` block of the environment that needs it"
-    :brew_row | "deprecated: host: :linux on brew \"xcodes\" is retired — write the row inside `host :linux do … end`, or inside the `image \"<name>\" do … end` block of the environment that needs it"
-  end
-
-  test "the `host:` keyword inside an environment block is refused: the block places the row" do
-    When
-    Dev::Deps.define do
-      host :darwin do
-        send(verb, *args, **kwargs)
-      end
-    end
-
-    Then
-    error = raises(Dev::Deps::GroupDSL::HostKeywordInBlockError)
-    error.message.include?("host :darwin")
-    error.message.include?("host: :linux")
-
-    Where
-    verb   | args      | kwargs
-    :gh    | ["SML"]   | { github: "o/sml", tag: "v1", host: :linux }
-    :brew  | ["jq"]    | { host: :linux }
-    :group | [:build]  | { host: :linux }
-  end
-
   test "#{error} is a Deps::ManifestError: what dependencies.rb says wrong reaches the CLI boundary as a `dev:` line, never a backtrace (dev#886)" do
     Expect "ManifestError is a RuntimeError, the class Runner#exit_for prints and exits 1 on"
     error.ancestors.include?(Dev::Deps::ManifestError)
@@ -1569,13 +1210,10 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::GroupDSL::MissingRefError
     Dev::Deps::GroupDSL::TwoRequirementsError
     Dev::Deps::GroupDSL::AssetsAtCommitError
-    Dev::Deps::GroupDSL::AssetsWithBuildError
     Dev::Deps::GroupDSL::SpellingWithoutAssetsError
     Dev::Deps::GroupDSL::InstallDirRemovedError
     Dev::Deps::GroupDSL::AptOutsideImageError
-    Dev::Deps::GroupDSL::HostKeywordInBlockError
     Dev::Deps::GroupDSL::TargetNotOfDependencyError
     Dev::Deps::GroupDSL::SeveralDepotTargetsError
-    Dev::Deps::GroupDSL::UnknownPlatformSpellingError
   end
 end

@@ -80,12 +80,12 @@ module Dev
         PackageId.new(integration: integration, name: name)
       end
 
-      # The scope the pin was minted under: its group, and the host/env
+      # The scope the pin was minted under: its group, and the env
       # Scope#to_metadata projected onto it — the projection read back.
       #
       # @return [Scope]
       def scope
-        Scope.new(group: group, host: metadata["host"], env: metadata["env"])
+        Scope.new(group: group, env: metadata["env"])
       end
 
       # The environments holding the pin — the union over every row that

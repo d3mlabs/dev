@@ -106,7 +106,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     lock(image_pin("cellbound-3d-linux"), image_pin("cellbound-3d-server"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
-        "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
+        "platforms" => { "linux64" => { "environment" => "cellbound-3d-linux" }, "macos" => { "environment" => "host" } },
       },
       "cellbound-3d" => {
         "platforms" => ["win64", "linux64"], "configs" => ["dev", "release"], "environment" => "cellbound-3d-linux",
@@ -160,7 +160,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     lock(image_pin("cellbound-3d-linux"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
-        "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
+        "platforms" => { "linux64" => { "environment" => "cellbound-3d-linux" }, "macos" => { "environment" => "host" } },
       },
     )
 

@@ -76,26 +76,14 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     )
   end
 
-  def service(env: "dev", lockfile_service: self.lockfile_service, ui: RecordingUi.new)
+  def service(env: "dev", lockfile_service: self.lockfile_service)
     Dev::Cli::DependencyService.new(
-      ui:,
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
       lockfile_service:,
       install_stamp:,
       env:,
     )
   end
-
-  # A manifest still spelling a mod's variant with the retired ficsit
-  # `target:` keyword, read as `targets:` with a note.
-  RETIRED_KEYWORD_MANIFEST = <<~RUBY
-    Dev::Deps.define do
-      ficsit "SML", version: "^3.12.0", target: "LinuxServer"
-    end
-  RUBY
-
-  RETIRED_KEYWORD_NOTE = "deprecated: target: \"LinuxServer\" is retired — ficsit \"SML\" reads it as targets: [\"SML-server-linux64\"]; " \
-    "say that on the row"
 
   def outcome
     @outcome ||= Dev::Deps::LockfileService::Outcome.new(lockfile: Dev::Deps::Lockfile::EMPTY, previous: Dev::Deps::Lockfile::EMPTY)
@@ -142,45 +130,6 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     answer.equal?(outcome)
   end
 
-  test "lock_all notes each retired keyword the manifest still uses, naming its replacement — the dev deps update note" do
-    Given "a manifest on the retired ficsit target:, and the lock service"
-    declare(RETIRED_KEYWORD_MANIFEST)
-    lock_service = typed_mock(Dev::Deps::LockfileService)
-    ui = RecordingUi.new
-
-    When "locking all"
-    service(lockfile_service: lock_service, ui:).lock_all
-
-    Then "the manifest locks, read as targets:, and the note is told once through the Ui"
-    1 * lock_service.lock_all(anything) >> outcome
-    ui.rows == [[:note, RETIRED_KEYWORD_NOTE, 0]]
-  end
-
-  test "the guard notes the manifest's retired keywords at load, before any command, and they are no drift" do
-    Given "a manifest on the retired ficsit target:, never locked"
-    declare(RETIRED_KEYWORD_MANIFEST)
-    ui = RecordingUi.new
-
-    When
-    messages = service(ui:).messages
-
-    Then "the lock question is answered as before; the deprecation is a note, not a message"
-    messages == ["dependencies.rb has never been locked — run dev deps update"]
-    ui.rows == [[:note, RETIRED_KEYWORD_NOTE, 0]]
-  end
-
-  test "a current manifest has nothing deprecated to note at load" do
-    Given
-    declare
-    ui = RecordingUi.new
-
-    When
-    service(ui:).messages
-
-    Then
-    ui.rows == []
-  end
-
   test "lock and lock_all without a manifest raise ManifestNotFoundError: a project without one has nothing to lock" do
     Given "no dependencies.rb"
     lock_service = typed_mock(Dev::Deps::LockfileService)
@@ -188,30 +137,6 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     Expect
     assert_raises(Dev::Deps::ManifestNotFoundError) { service(lockfile_service: lock_service).lock(["cmake"]) }.message.include?("dependencies.rb")
     assert_raises(Dev::Deps::ManifestNotFoundError) { service(lockfile_service: lock_service).lock_all }.message.include?("dependencies.rb")
-  end
-
-  test "lock_all notes a gh row still saying build: :none on the same channel, once, beside a row on the current grammar" do
-    Given "a manifest with a gh row still saying build: :none beside one on the current grammar, and the lock service"
-    declare(<<~RUBY)
-      Dev::Deps.define do
-        group :build do
-          gh "json", github: "nlohmann/json", tag: "v3.11.3", build: :none
-          gh "fmt", github: "fmtlib/fmt", tag: "11.0.0"
-        end
-      end
-    RUBY
-    lock_service = typed_mock(Dev::Deps::LockfileService)
-    ui = RecordingUi.new
-
-    When "locking all"
-    service(lockfile_service: lock_service, ui:).lock_all
-
-    Then "the one row is named with its replacement, through the Ui"
-    1 * lock_service.lock_all(anything) >> outcome
-    ui.rows.size == 1
-    ui.rows[0][0] == :note
-    ui.rows[0][1].start_with?('deprecated: gh "json" says build: :none')
-    ui.rows[0][1].include?("drop build:")
   end
 
   test "a project whose lock answers its manifest and was installed has no messages, and guard! is silent" do
