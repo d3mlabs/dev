@@ -231,7 +231,25 @@ module Dev
         @git.capture(["rev-parse", "--verify", "#{tag.name}^{commit}"]).strip
       end
 
+      # Whether +tag+'s cut landed here: the tag exists and points at HEAD.
+      # The resume question alone — a tag on another commit is simply not
+      # this cut (false), where `plan` refuses it.
+      #
+      # @param tag [ReleaseTag]
+      # @return [Boolean]
+      sig { params(tag: ReleaseTag).returns(T::Boolean) }
+      def cut_at_head?(tag)
+        tag_exists?(tag) && sha(tag) == head
+      end
+
       private
+
+      # @param tag [ReleaseTag]
+      # @return [Boolean]
+      sig { params(tag: ReleaseTag).returns(T::Boolean) }
+      def tag_exists?(tag)
+        @git.succeeds?(["rev-parse", "--verify", "--quiet", "refs/tags/#{tag.name}"])
+      end
 
       # @return [void]
       # @raise [NotACheckoutError]
@@ -252,10 +270,9 @@ module Dev
       # @raise [TagElsewhereError] when it exists and does not
       sig { params(tag: ReleaseTag).returns(T::Boolean) }
       def tagged_at_head?(tag)
-        return false unless @git.succeeds?(["rev-parse", "--verify", "--quiet", "refs/tags/#{tag.name}"])
+        return false unless tag_exists?(tag)
 
         tagged = sha(tag)
-        head = @git.capture(["rev-parse", "HEAD"]).strip
         return true if tagged == head
 
         raise TagElsewhereError,

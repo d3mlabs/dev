@@ -8,9 +8,10 @@ module Dev
   module Lifecycle
     # A lifecycle verb as a remote host is told to run it: the words after
     # `dev`, with the build fully qualified so the host never falls back to
-    # a default of its own, and what the dispatch brings back afterwards
-    # (`--fetch`). Native dispatch ignores it; Remote runs it where the
-    # build's environment is.
+    # a default of its own, and where what the dispatch brings back lands
+    # on this machine (`--fetch`, itself one of the words: the host runs
+    # the same flag against its own dispatch). Native dispatch ignores the
+    # landing; Remote runs the verb where the build's environment is.
     #
     # The words are what the generic workflow's `verbs` input carries and
     # what `docker exec dev …` takes, with the dispatch flags consumed so
