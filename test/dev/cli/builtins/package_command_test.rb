@@ -604,19 +604,22 @@ class Dev::Cli::Builtins::PackageCommandTest < Minitest::Test
 
   test "`--fetch` crosses with the verb and asks the workflow to upload, then downloads the artifact by the build's name " \
        "into the build's store directory" do
-    Given "a stamped artifact standing for what the download lands"
+    Given "an artifact of the build already in this store, and the run carrying the runner's"
     @remote.install_workflow
     the_build = target("cellbound-3d-linux64-release")
     execute(command, "cellbound-3d-release")
+    manifest = (store.dir(the_build) / "build-id.json").read
+    @remote.gh.carries(42, "cellbound-3d-linux64-release", "cellbound-3d-linux64-release.zip" => "from the runner", "build-id.json" => manifest)
 
     When
     execute(command, "cellbound-3d-release", "--runner", "linux-pool", "--fetch")
 
-    Then "the runner's dev runs the same `package … --fetch`, bringing the artifact into its own store for the upload"
+    Then "the runner's dev runs the same `package … --fetch`, bringing the artifact into its own store for the upload; " \
+         "the download lands over the artifact this store held"
     _ * @ui.print_remote_crossing
     @remote.dispatched_inputs == { "verbs" => "package cellbound-3d-linux64-release --fetch", "runner" => "linux-pool", "fetch" => "true" }
-    @remote.download == ["run", "download", "42", "--name", "cellbound-3d-linux64-release", "--dir", store.dir(the_build).to_s]
-    store.dir(the_build).directory?
+    @remote.download.first(5) == ["run", "download", "42", "--name", "cellbound-3d-linux64-release"]
+    store.artifact(the_build).archive.read == "from the runner"
     @remote.out.string.lines.last == "fetched cellbound-3d-linux64-release → #{store.dir(the_build)}\n"
   end
 

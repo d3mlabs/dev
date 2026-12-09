@@ -21,11 +21,13 @@ class FakeGh < Dev::Lifecycle::Gh
 
   DOWNLOAD = ["release", "download"].freeze
   UPLOAD = ["release", "upload"].freeze
+  RUN_DOWNLOAD = ["run", "download"].freeze
 
   def initialize(root: Pathname("/nonexistent/checkout"))
     super(root:)
     @answers = []
     @assets = Hash.new { |hash, tag| hash[tag] = {} }
+    @artifacts = {}
     @calls = []
   end
 
@@ -38,6 +40,20 @@ class FakeGh < Dev::Lifecycle::Gh
   # @return [FakeGh] self
   def serves(tag, assets)
     @assets[tag].merge!(assets)
+    self
+  end
+
+  # The workflow artifact a run serves to `gh run download --name`: its
+  # files are written under `--dir` with these bytes, and a file already
+  # there is gh's refusal — gh extracts and never overwrites. A run with
+  # no artifact registered falls back to the scripted answers.
+  #
+  # @param run_id [Integer]
+  # @param name [String] the artifact's name
+  # @param files [Hash{String => String}] file name → bytes
+  # @return [FakeGh] self
+  def carries(run_id, name, files)
+    @artifacts[[run_id.to_s, name]] = files
     self
   end
 
@@ -65,6 +81,7 @@ class FakeGh < Dev::Lifecycle::Gh
   def capture(argv, stdin: nil)
     @calls << Call.new(argv:, stdin:)
     return download(argv) if argv.first(DOWNLOAD.size) == DOWNLOAD
+    return run_download(argv) if argv.first(RUN_DOWNLOAD.size) == RUN_DOWNLOAD && @artifacts.key?(artifact_key(argv))
 
     out = answer(argv)
     attach(argv) if argv.first(UPLOAD.size) == UPLOAD
@@ -155,5 +172,29 @@ class FakeGh < Dev::Lifecycle::Gh
       (dir / name).binwrite(bytes)
     end
     ""
+  end
+
+  # `gh run download <id> --name N --dir D`: write the artifact's files
+  # into D, refusing as gh does when one is already there.
+  #
+  # @param argv [Array<String>]
+  # @return [String] what gh prints: nothing
+  def run_download(argv)
+    dir = Pathname(argv.fetch(argv.index("--dir") + 1))
+    @artifacts.fetch(artifact_key(argv)).each do |name, bytes|
+      if (dir / name).exist?
+        raise Dev::Lifecycle::Gh::CommandFailedError,
+          "gh #{argv.join(" ")} failed in #{root}: error extracting \"#{name}\": openat #{name}: file exists"
+      end
+
+      (dir / name).binwrite(bytes)
+    end
+    ""
+  end
+
+  # @param argv [Array<String>] a `run download` argv
+  # @return [Array(String, String)] the run id and the `--name`
+  def artifact_key(argv)
+    [argv.fetch(RUN_DOWNLOAD.size), argv.fetch(argv.index("--name") + 1)]
   end
 end

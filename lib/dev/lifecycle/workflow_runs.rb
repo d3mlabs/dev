@@ -1,8 +1,10 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "fileutils"
 require "json"
 require "pathname"
+require "tmpdir"
 require_relative "gh"
 require_relative "snapshot_branch"
 require_relative "workflow_run"
@@ -36,6 +38,9 @@ module Dev
       # How long `locate` waits for the listing to show the run.
       LOCATE_ATTEMPTS = 30
       LOCATE_INTERVAL_SECONDS = 2
+      # The scratch a download lands in before its files move over the
+      # build's: a dot-directory under the store root.
+      SCRATCH_PREFIX = ".fetch-"
 
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
 
@@ -116,7 +121,13 @@ module Dev
         raise MalformedRunError, "gh run view answered with something that is not JSON: #{e.message}"
       end
 
-      # Download one artifact of a run into a directory.
+      # Download one artifact of a run into a directory, its files
+      # replacing those of the same name already there. gh extracts into
+      # the directory it is given and refuses a file that exists, so the
+      # download lands in a scratch directory beside the destination — a
+      # dot-directory, which the store never reads as a build — and each
+      # file is moved over from there; the scratch goes however the
+      # download ends.
       #
       # @param run [WorkflowRun]
       # @param name [String] the workflow artifact's name
@@ -126,7 +137,13 @@ module Dev
       sig { params(run: WorkflowRun, name: String, into: Pathname).void }
       def download(run, name:, into:)
         into.mkpath
-        @gh.capture(["run", "download", run.id.to_s, "--name", name, "--dir", into.to_s])
+        scratch = Pathname(Dir.mktmpdir(SCRATCH_PREFIX, into.dirname.to_s))
+        begin
+          @gh.capture(["run", "download", run.id.to_s, "--name", name, "--dir", scratch.to_s])
+          scratch.children.each { |file| FileUtils.mv(file, into / file.basename, force: true) }
+        ensure
+          FileUtils.rm_rf(scratch)
+        end
       end
 
       private
