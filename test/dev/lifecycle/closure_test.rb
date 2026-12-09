@@ -111,6 +111,34 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     closure.exports(target("tests", declarations)) == [:project, :runtime]
   end
 
+  test "platforms_by_group: a target's own deps at its platform, a group reached along an edge at the exporter's — a cross edge fetches the tool's groups for the tool's platform (dev#878)" do
+    Given "the win64 app running the linux64 pak tool, which exports its runtime group; the root group is both the app's and the tool's"
+    pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:project, :pak_runtime])
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
+    declarations = [pak_tool, app]
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], pak_runtime: [] })
+
+    Expect "the groups both sides name at both platforms, the app's first; the tool's runtime at linux64 only"
+    closure.platforms_by_group(target("app-win64", declarations)) == {
+      build: [PLATFORM::Win64, PLATFORM::Linux64], project: [PLATFORM::Win64, PLATFORM::Linux64], pak_runtime: [PLATFORM::Linux64],
+    }
+    closure.platforms_by_group(target("app-linux64", declarations)) == {
+      build: [PLATFORM::Linux64], project: [PLATFORM::Linux64], pak_runtime: [PLATFORM::Linux64],
+    }
+    closure.platforms_by_group(target("pak-tool-linux64", declarations)) == { build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] }
+    closure.groups(target("app-win64", declarations)) == closure.platforms_by_group(target("app-win64", declarations)).keys
+  end
+
+  test "platforms_by_group: a platform-less target's own groups carry no platform, and those it reaches along an edge carry the edge's target's (dev#839)" do
+    Given
+    declarations = snappy_declarations
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+
+    Expect
+    closure.platforms_by_group(target("snappy-tests", declarations)) == { test: [], build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] }
+    closure.platforms_by_group(target("snappy-format", declarations)) == { style: [] }
+  end
+
   # The plan's app-tests: one environment per platform, each platform's
   # deps naming its own SDK group, each building on its own platform's
   # app, written as the `platforms:` map.
@@ -283,20 +311,88 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     "no tool pins: nothing to satisfy" | [DECLARATION.new(name: "mod-base-lint", deps: [:shell], launcher: RUN, packager: NONE)] | { project: [:python], shell: [:brew] } | "mod-base-lint" | [:shell]
   end
 
-  test "a depends_on: entry that admits several targets is refused naming them: an edge names one target (dev#816)" do
-    Given "snappy-tests naming the editor's declaration, which spans two platforms"
-    declarations = snappy_declarations.map do |declaration|
-      declaration.name == "snappy-tests" ? DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor"], launcher: RUN, packager: NONE) : declaration
-    end
+  test "a bare depends_on: name from a target with a platform is the same-platform target, in the flat form and in a platforms: block alike (dev#878)" do
+    Given "app over two platforms building on lib, bare; tests' blocks each naming app bare"
+    lib = DECLARATION.new(name: "lib", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, exports: [:runtime])
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"])
+    tests = DECLARATION.new(
+      name: "app-tests",
+      launcher: RUN,
+      packager: NONE,
+      platforms: { PLATFORM::Win64 => EDGES.new(deps: [:test], depends_on: ["app"]), PLATFORM::Linux64 => EDGES.new(deps: [:test], depends_on: ["app"]) },
+    )
+    declarations = [lib, app, tests]
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], runtime: [] })
+
+    Expect "each platform's edge lands on its own platform's target, transitively"
+    closure.edges(target("app-win64", declarations)) == [target("lib-win64", declarations)]
+    closure.edges(target("app-linux64", declarations)) == [target("lib-linux64", declarations)]
+    closure.dependencies(target("app-tests-win64", declarations)) == [target("lib-win64", declarations), target("app-win64", declarations)]
+    closure.dependencies(target("app-tests-linux64", declarations)) == [target("lib-linux64", declarations), target("app-linux64", declarations)]
+    closure.groups(target("app-tests-linux64", declarations)) == [:test, :build, :project, :runtime]
+  end
+
+  test "a qualified depends_on: name of another platform is that target — a cross edge, a build-host tool the build runs (dev#878)" do
+    Given "the plan's pak tool: linux64 only, run by the win64 and linux64 app builds alike"
+    pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:pak])
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
+    declarations = [pak_tool, app]
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], pak: [] })
+
+    Expect
+    closure.edges(target("app-win64", declarations)) == [target("pak-tool-linux64", declarations)]
+    closure.edges(target("app-linux64", declarations)) == [target("pak-tool-linux64", declarations)]
+    closure.groups(target("app-win64", declarations)) == [:build, :project, :pak]
+  end
+
+  test "a bare depends_on: name with no same-platform target is refused naming the targets to pick: #{fault}" do
+    Given "the editor over linux64 and macos, named bare"
+    editor = DECLARATION.new(name: "snappy-editor", platforms: [PLATFORM::Linux64, PLATFORM::Macos], builder: BUILDER)
+    declarations = [editor, consumer]
 
     When
     CLOSURE.new(declarations:, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::AmbiguousDependencyError)
-    error.message.include?("target 'snappy-tests': `depends_on:` 'snappy-editor' omits a declared axis")
+    error.message.include?("#{subject}.depends_on: 'snappy-editor' omits a declared axis")
     error.message.include?("snappy-editor-linux64, snappy-editor-macos")
     error.message.include?("name one fully")
+    error.message.include?(clause)
+
+    Where
+    fault | consumer | subject | clause
+    "a platform-less consumer (dev#816)" | DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor"], launcher: RUN, packager: NONE) | "targets.snappy-tests" | "a bare name is the same-platform target, and 'snappy-tests' has no platform"
+    "a consumer on a platform the dependency lacks" | DECLARATION.new(name: "snappy-tests", platforms: [PLATFORM::Win64], depends_on: ["snappy-editor"], launcher: RUN, packager: NONE) | "targets.snappy-tests" | "a bare name is the same-platform target, and 'snappy-editor' has no win64 target"
+    "one block of a map lacking it" | DECLARATION.new(name: "snappy-tests", platforms: { PLATFORM::Macos => EDGES.new(depends_on: ["snappy-editor"]), PLATFORM::Win64 => EDGES.new(depends_on: ["snappy-editor"], deps: [:build]) }, launcher: RUN, packager: NONE) | "targets.snappy-tests.platforms.win64" | "'snappy-editor' has no win64 target"
+  end
+
+  test "a platform-less consumer naming a one-platform dependency bare is refused too: the one target is spelled, in the singular" do
+    Given "the editor over linux64 alone, named bare from a check with no platform"
+    editor = DECLARATION.new(name: "snappy-editor", platforms: [PLATFORM::Linux64], builder: BUILDER)
+    tests = DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor"], launcher: RUN, packager: NONE)
+
+    When
+    CLOSURE.new(declarations: [editor, tests], lock_groups: { project: [], build: [] })
+
+    Then
+    error = raises(CLOSURE::AmbiguousDependencyError)
+    error.message.include?("targets.snappy-tests.depends_on: 'snappy-editor' omits a declared axis: it is a pattern over 1 target (snappy-editor-linux64)")
+    error.message.include?("a bare name is the same-platform target, and 'snappy-tests' has no platform")
+  end
+
+  test "a bare depends_on: name is never read across the config axis: a dependency declaring configs is named with one" do
+    Given "app with configs, named bare from a target on its platform"
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], configs: [Dev::Lifecycle::Config::Development, Dev::Lifecycle::Config::Release], builder: BUILDER)
+    tests = DECLARATION.new(name: "app-tests", platforms: [PLATFORM::Linux64], depends_on: ["app"], launcher: RUN, packager: NONE)
+
+    When
+    CLOSURE.new(declarations: [app, tests], lock_groups: { project: [], build: [] })
+
+    Then
+    error = raises(CLOSURE::AmbiguousDependencyError)
+    error.message.include?("targets.app-tests.depends_on: 'app' omits a declared axis: it is a pattern over 2 targets (app-linux64-dev, app-linux64-release)")
+    !error.message.include?("same-platform")
   end
 
   test "a depends_on: entry the grammar refuses is refused under the declaration's name: #{entry}" do
@@ -308,7 +404,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
     Then
     error = raises(CLOSURE::InvalidDependencyError)
-    error.message.include?("target 'tests': `depends_on:`")
+    error.message.include?("targets.tests.depends_on:")
     error.message.include?(clause)
 
     Where

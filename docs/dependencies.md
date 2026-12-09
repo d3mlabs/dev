@@ -217,13 +217,17 @@ which of them an install fetches is decided where it runs. A target with
 nothing platform-specific is fetched everywhere. A platform-bound one is
 fetched where its platform is what the installing environment executes —
 the host's own OS, or the image's inside a build container — and where a
-dev.yml target in the ask builds for it: `dev up --target
+dev.yml target consuming its pin's group builds for it: `dev up --target
 snappy-server-linux64` and `dev build snappy-server-linux64` fetch
 `SML-server-linux64` on any host, a `snappy-win64` build on a Linux build
 host fetches `SML-win64` and `SML-server-win64` beside it, and `dev up`
 with no `--target` fetches for every platform a declared target builds
-for. A target the install leaves in the lock is noted once per pin, with
-what the install was for; a script that wants one elsewhere names a
+for. Along a `depends_on:` edge a group is consumed where its exporter
+builds: the `exports` of a `pak-tool-linux64` that `app-win64` builds on
+are fetched for linux64, `app`'s own `deps` for win64
+([Dependency targets](dev-yml.md#dependency-targets)). A target the
+install leaves in the lock is noted once per pin, with the platforms its
+group was fetched for; a script that wants one elsewhere names a
 target that builds for it. A `steam` depot is one target decided by its
 row ([Directives](#directives)).
 

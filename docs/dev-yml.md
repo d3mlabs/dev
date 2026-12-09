@@ -230,7 +230,7 @@ above). See [Edges per platform](#edges-per-platform).
 | `packager` | string \| `archive` \| `as-is` \| `none` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 | `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted); no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
-| `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice | The targets built before these: their stage is in place and their `exports` installed. A name admitting several targets (`snappy-editor` over two platforms) is refused with the targets to pick. |
+| `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice; a cross edge's platform is one the consumer's environment executes | The targets built before these: their stage is in place and their `exports` installed. A bare declaration name (`app`) from a target with a platform is that platform's target (`app-win64` from the win64 one); a qualified name (`pak-tool-linux64`) is that target, and of another platform a **cross edge** — a build-host tool. A name still admitting several targets (`snappy-editor` from a platform-less target, or from a platform it has no target of) is refused with the targets to pick. See [Edges between targets](#edges-between-targets). |
 
 ### Edges per platform
 
@@ -249,15 +249,22 @@ targets:
       win64:
         environment: cellbound-3d-win
         deps: [build, project, test, sdk_win]
-        depends_on: [app-win64]
+        depends_on: [app]
       linux64:
         environment: cellbound-3d-linux
         deps: [build, project, test, sdk_linux]
-        depends_on: [app-linux64]
+        depends_on: [app]
     builder: ./bin/build-tests
     run: ./bin/run-tests.sh
     packager: none
 ```
+
+A bare name inside a block is the block's platform's target: `app` in
+the win64 block is `app-win64`, in the linux64 block `app-linux64`
+([Edges between targets](#edges-between-targets)). The two blocks above
+differ only in their groups and environment, so the flat form —
+`platforms: [win64, linux64]` with one `depends_on: [app]` beside it —
+spells the same two edges when the groups agree.
 
 The two forms are exclusive: with the map, every edge key lives inside
 a platform's block, and `deps:` (or any of the four) beside the map is
@@ -307,6 +314,37 @@ on it — the root group by default. The groups a target installs are its
 `deps` and `exports`: `snappy-tests` above installs `test`, `build`,
 `project` and `runtime`, and builds `snappy-editor-linux64` first. A group
 named only under `exports` installs only when reached along an edge.
+
+#### Naming the target depended on
+
+A `depends_on:` name is read from the platform of the target naming it.
+A bare declaration name is the **same-platform target**: `depends_on:
+[app]` from `tests-win64` is `app-win64`, and from the flat form
+`platforms: [win64, linux64]` it is each platform's own `app`. A
+qualified name is that target wherever it is read from:
+`depends_on: [pak-tool-linux64]` from `app-win64` is a **cross edge**,
+the dependency a build-host tool the consumer's build runs. The
+refusal of a name leaving a target open applies only when no
+same-platform target exists: `depends_on: [snappy-editor]` from the
+platform-less `snappy-tests` above spans two targets and is refused
+naming them; so is a bare name from a win64 target of a declaration
+with no win64 target. The config axis is never inferred: a declaration
+with `configs:` is named with its config.
+
+A cross edge's dependency must be executable where the consumer builds:
+its target platform is one the consumer's environment platform
+executes, checked at load naming both targets (`` `app-win64` depends on
+`pak-tool-linux64` across platforms, and the win64 host, where
+`app-win64` builds, does not execute linux64 ``). A win64 build placed
+in the Linux image may depend on `pak-tool-linux64` (the image executes
+linux64); the same edge from a host-placed win64 build is refused, as a
+win64 host executes win64 alone; an edge to `mac-tool-macos` from a
+build in a Linux image is refused. Which environment the dependency
+itself is placed in is not asked: a cross edge may name a target built
+in another environment, and `dev build` builds it there
+([Dispatch resolution](lifecycle.md#dispatch-resolution)). A
+same-platform edge, or one from or to a platform-less target, crosses
+nothing and is never checked.
 
 Where a target names a group decides what the group is to it. The three
 cases are CMake's three visibilities:
@@ -368,10 +406,13 @@ target inherits nothing it did not ask for.
 The checks at load: a group the lock pins nothing in is refused listing
 the lock's groups (`project` and `build` are admitted whether or not the
 lock pins in them, since a builder's default names them); a `depends_on`
-name that spells no target, or that leaves an axis open, is refused the
-way `dev run` would refuse it; a cycle is refused naming its path; a
-closure whose pip pins or gems have no interpreter in it is refused
-naming the group that pins one. The two that read the lock — the group
+name that spells no target, or that leaves an axis open with no
+same-platform target to read it as, is refused the way `dev run` would
+refuse it; a cycle is refused naming its path; a cross edge whose
+dependency the consumer's environment cannot execute is refused naming
+both targets and the environment; a closure whose pip pins or gems have
+no interpreter in it is refused naming the group that pins one. The two
+that read the lock — the group
 it does not pin, the interpreter it does not hold — are the lock out of
 step with `dev.yml`, and are reported rather than exited on: the message
 goes to stderr once, the targets stay unbound (`dev build`, `dev up
@@ -428,9 +469,11 @@ in the ask say what platforms they build for.
 A target with no platform is fetched by every install. A platform-bound
 one is fetched where its platform is what the installing environment
 executes — the host's OS, or the image's inside a build container — and
-for the platform of each target in the ask: the target's own, and those
-of the targets it `depends_on:`, since the groups reached along an edge
-are consumed by the edge's target.
+for the platforms its pin's group is consumed at: the asked target's
+own platform for the groups in its `deps:`, and along each
+`depends_on:` edge the **exporter's platform** for that dependency's
+`deps` and `exports`, since a group reached along an edge is consumed
+by the target that exports it, where it builds.
 
 ```yaml
 targets:
@@ -449,7 +492,11 @@ targets:
 its edge, fetch `SML-server-linux64` on a Mac, a Linux box or a
 container alike. `dev build snappy-win64` fetches the two win64 targets,
 `SML-win64` and `SML-server-win64`, and on a Linux build host
-`SML-server-linux64` beside them. `dev up` with no `--target` fetches
+`SML-server-linux64` beside them. Across a cross edge the platforms
+part by group: a `pak-tool-linux64` that `app-win64` builds on has its
+`deps` and `exports` fetched for linux64, where the tool is built and
+run, and `app`'s own `deps` for win64 — a pin in `project`, consumed
+by both, is fetched for both. `dev up` with no `--target` fetches
 for every platform a declared target builds for. A target the install
 leaves in the lock is noted once per pin with what the install was for,
 and `dev deps path` of it names the install that fetches it.

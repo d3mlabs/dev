@@ -99,6 +99,37 @@ class Dev::Cli::TargetPlacementTest < Minitest::Test
     !placement.executes?(target("cellbound-3d-win64-dev"))
   end
 
+  test "environment_executes?: the environment a build is placed in executes a platform the same on every machine — the image's OS, or the host of the build's own platform (dev#878), host #{host}" do
+    Given "the client: win64 on the host, linux64 in the Linux image"
+    placement = Dev::Cli::TargetPlacement.new(
+      declaration: client_declaration,
+      placements: { PLATFORM::Win64 => Dev::Cli::Placement::Host.new, PLATFORM::Linux64 => image_placement },
+      host_platform: host,
+    )
+
+    Expect "a win64 host build runs win64 tools and no other's, whatever this machine is; the image runs linux64 and nothing else"
+    placement.environment_executes?(target("cellbound-3d-win64-dev"), PLATFORM::Win64)
+    !placement.environment_executes?(target("cellbound-3d-win64-dev"), PLATFORM::Linux64)
+    !placement.environment_executes?(target("cellbound-3d-win64-dev"), PLATFORM::Macos)
+    placement.environment_executes?(target("cellbound-3d-linux64-dev"), PLATFORM::Linux64)
+    !placement.environment_executes?(target("cellbound-3d-linux64-dev"), PLATFORM::Win64)
+
+    Where
+    host
+    PLATFORM::Win64
+    PLATFORM::Linux64
+    PLATFORM::Macos
+  end
+
+  test "environment_executes?: a platform-less host build lands on any host, so the answer is this machine's" do
+    Given
+    gem = Dev::Cli::TargetPlacement.new(declaration: gem_declaration, placements: { nil => Dev::Cli::Placement::Host.new }, host_platform: PLATFORM::Macos)
+
+    Expect
+    gem.environment_executes?(target("rspock"), PLATFORM::Macos)
+    !gem.environment_executes?(target("rspock"), PLATFORM::Linux64)
+  end
+
   test "assert_buildable_here! refuses a host-placed build of another platform, naming the fix" do
     Given "the editor's macos build, asked for on the Linux box"
     editor = Dev::Lifecycle::TargetDeclaration.new(name: "cellbound-3d-editor", platforms: [PLATFORM::Linux64, PLATFORM::Macos])

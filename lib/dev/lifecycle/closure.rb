@@ -26,14 +26,24 @@ module Dev
     # the flat form, one per block in the `platforms:` map form), so the
     # graph's nodes are a declaration's targets on one platform; the
     # config axis never enters, since configs multiply targets, not edges.
+    # A `depends_on:` name is read from its node: a bare declaration name
+    # is the same-platform target (`depends_on: [app]` from a win64 node
+    # is `app-win64`), a qualified name is that target — of another
+    # platform, a cross edge: a build-host tool the build runs. A group
+    # enters the closure at the platform of the node that consumes it —
+    # the target's own for its `deps`, the exporter's along an edge — and
+    # that is the platform its pins are fetched for (#platforms_by_group).
     # The image a target runs in is not here: it is the target's
-    # placement, bound beside this (Cli::PlacementBinder).
+    # placement, bound beside this (Cli::PlacementBinder), and whether a
+    # cross edge's dependency runs in it is checked against that placement
+    # (Cli::CrossEdgeCheck).
     #
     # Built once at load and refused there: a group the lock does not
     # declare (the root and toolchain groups are always admitted — a
     # builder's default names them whether or not the lock pins anything
     # in them), an edge the grammar refuses or that admits several targets
-    # (dev never picks between two values), a cycle, and a closure whose
+    # (dev never picks between two values — a bare name with no
+    # same-platform target among them), a cycle, and a closure whose
     # tool pins want an interpreter no group in it pins — pip pins install
     # under a python, gems under a ruby, and a group is what it declares:
     # dev reaches into no other group for the interpreter. The first and
@@ -54,7 +64,8 @@ module Dev
       class InvalidDependencyError < ArgumentError; end
 
       # A `depends_on:` entry that leaves a declared axis open, admitting
-      # several targets.
+      # several targets: a config left out, or a bare name read from a
+      # node whose platform the dependency has no target on.
       class AmbiguousDependencyError < ArgumentError; end
 
       # `depends_on:` edges that lead back to where they started.
@@ -111,6 +122,23 @@ module Dev
       sig { params(target: Target).returns(T::Array[Symbol]) }
       def groups(target)
         groups_of(target.declaration, target.platform)
+      end
+
+      # The groups of #groups, each to the platforms its pins are fetched
+      # for: the platform of the node that consumes it — +target+'s own
+      # for its `deps`, and along an edge the dependency's, the exporter's,
+      # since the stage reached along the edge was built there (a win64
+      # build running the linux64 pak tool wants the tool's runtime pins
+      # for linux64). A group reached from several nodes carries each
+      # platform once; a platform-less node contributes none, so its
+      # groups are fetched for what the installing side executes.
+      #
+      # @param target [Target] a target of one of the declarations
+      # @return [Hash{Symbol => Array<Platform>}] in first-reached order
+      # @raise [ForeignTargetError]
+      sig { params(target: Target).returns(T::Hash[Symbol, T::Array[Platform]]) }
+      def platforms_by_group(target)
+        platforms_by_group_of(target.declaration, target.platform)
       end
 
       # The targets built before +target+: its platform's `depends_on`,
@@ -173,13 +201,32 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform)).returns(T::Array[Symbol]) }
       def groups_of(declaration, platform)
+        platforms_by_group_of(declaration, platform).keys
+      end
+
+      # The groups a declaration's targets on +platform+ install, each to
+      # the platforms of the nodes that consume it: the node's own `deps`
+      # at +platform+, then along every edge the dependency's `deps` and
+      # `exports` at the dependency's platform.
+      #
+      # @param declaration [TargetDeclaration]
+      # @param platform [Platform, nil] nil for a platform-less declaration
+      # @return [Hash{Symbol => Array<Platform>}] in first-reached order, each platform once
+      # @raise [ForeignTargetError]
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform)).returns(T::Hash[Symbol, T::Array[Platform]]) }
+      def platforms_by_group_of(declaration, platform)
         ordered = T.let([], T::Array[Target])
         collect(declaration, platform, ordered)
-        reached = ordered.flat_map do |dependency|
+        consumed = T.let([[declaration.edges_for(platform).deps, platform]], T::Array[[T::Array[Symbol], T.nilable(Platform)]])
+        ordered.each do |dependency|
           set = edge_set(dependency)
-          set.deps + set.exports
+          consumed << [set.deps + set.exports, dependency.platform]
         end
-        (declaration.edges_for(platform).deps + reached).uniq
+        by_group = T.let({}, T::Hash[Symbol, T::Array[Platform]])
+        consumed.each do |groups, at|
+          groups.each { |group| by_group[group] = (by_group.fetch(group, []) + [at].compact).uniq }
+        end
+        by_group
       end
 
       # @param target [Target]
@@ -197,26 +244,54 @@ module Dev
       sig { returns(T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]]) }
       def resolve_edges
         @declarations.to_h do |declaration|
-          per_platform = declaration.edges.transform_values do |set|
-            set.depends_on.map { |name| resolve_edge(declaration, name) }
+          per_platform = declaration.edges.to_h do |platform, set|
+            [platform, set.depends_on.map { |name| resolve_edge(declaration, platform, name) }]
           end
           [declaration, per_platform]
         end
       end
 
+      # One `depends_on:` entry read from its node: the name's platform
+      # segment, when it omits one the dependency declares, is the node's
+      # (TargetPattern#on_platform); the config segment is never supplied,
+      # since configs multiply targets, not edges.
+      #
       # @param declaration [TargetDeclaration] the declaration carrying the edge, for the message
-      # @param name [String] one `depends_on:` entry
+      # @param platform [Platform, nil] the node's platform; nil for a platform-less declaration
+      # @param name [String] the entry, as written
       # @return [Target]
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
-      sig { params(declaration: TargetDeclaration, name: String).returns(Target) }
-      def resolve_edge(declaration, name)
-        TargetPattern.parse(name, @declarations).target
-      rescue TargetPattern::PartialPatternError => e
-        raise AmbiguousDependencyError, "target '#{declaration}': `depends_on:` #{e.message}"
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform), name: String).returns(Target) }
+      def resolve_edge(declaration, platform, name)
+        pattern = TargetPattern.parse(name, @declarations).on_platform(platform)
+        return pattern.target if pattern.fully_qualified?
+
+        spanned = pattern.targets
+        spanned_phrase = "#{spanned.size} #{spanned.one? ? "target" : "targets"} (#{spanned.map(&:name).join(", ")})"
+        raise AmbiguousDependencyError,
+          "#{subject(declaration, platform)}.depends_on: '#{name}' omits a declared axis: it is a pattern over " \
+            "#{spanned_phrase} — name one fully#{same_platform_clause(declaration, platform, pattern)}"
       rescue TargetPattern::UnknownTargetError, TargetPattern::UnsupportedPlatformError,
              TargetPattern::UnsupportedConfigError, TargetPattern::TrailingSegmentError => e
-        raise InvalidDependencyError, "target '#{declaration}': `depends_on:` #{e.message}"
+        raise InvalidDependencyError, "#{subject(declaration, platform)}.depends_on: #{e.message}"
+      end
+
+      # Why a bare name stayed open on its platform axis, when that is
+      # what it omits: the node has no platform to supply, or the
+      # dependency has no target on it. Nothing when the open axis is the
+      # config's, which a name always spells.
+      #
+      # @param declaration [TargetDeclaration] the declaration carrying the edge
+      # @param platform [Platform, nil] the node's platform
+      # @param pattern [TargetPattern] the entry, read from the node, still partial
+      # @return [String] the clause after "name one fully", or ""
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform), pattern: TargetPattern).returns(String) }
+      def same_platform_clause(declaration, platform, pattern)
+        return "" unless pattern.platform.nil? && pattern.declaration.platforms?
+
+        lacking = platform ? "'#{pattern.declaration}' has no #{platform} target" : "'#{declaration}' has no platform"
+        "; a bare name is the same-platform target, and #{lacking}"
       end
 
       # Walk the node's edges depth first, appending each dependency after

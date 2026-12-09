@@ -57,25 +57,45 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
     Dev::Lifecycle::Target.parse(name, declarations)
   end
 
-  test "demand_of: the closure's groups, plus the image pin when the build is placed in one — never for a host build — and the platform the build is for" do
+  test "demand_of: the closure's groups at the platform the build is for, plus the image pin when the build is placed in one — never for a host build" do
     Expect
     demand.demand_of(target("snappy-editor-linux64")) ==
-      DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN], platforms: [PLATFORM::Linux64])
-    demand.demand_of(target("snappy-editor-macos")) == DEMAND.new(groups: [:build, :project], platforms: [PLATFORM::Macos])
-    demand.demand_of(target("snappy-format")) == DEMAND.new(groups: [:style])
+      DEMAND.new(groups: { build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] }, pins: [IMAGE_PIN])
+    demand.demand_of(target("snappy-editor-macos")) == DEMAND.new(groups: { build: [PLATFORM::Macos], project: [PLATFORM::Macos] })
+    demand.demand_of(target("snappy-format")) == DEMAND.new(groups: { style: [] })
   end
 
-  test "demand_of: a platform-less target builds for the platforms of the builds it depends on — the groups reached along an edge are the edge's target's (dev#839)" do
+  test "demand_of: the groups reached along an edge are the edge's target's, so they are fetched for its platform; a platform-less target's own carry none (dev#839, dev#878)" do
     Expect
-    demand.demand_of(target("snappy-tests")) == DEMAND.new(groups: [:test, :build, :project], platforms: [PLATFORM::Linux64])
+    demand.demand_of(target("snappy-tests")) == DEMAND.new(groups: { test: [], build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] })
+  end
+
+  test "demand_of: a cross edge fetches the dependency's groups at the dependency's platform — the exporter's — beside the build's own at its (dev#878)" do
+    Given "the win64 app running the linux64 pak tool, which exports its runtime group"
+    pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:project, :pak])
+    app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
+    declarations = [pak_tool, app]
+    closure = Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], pak: [] })
+    placements = declarations.to_h do |declaration|
+      [declaration.name, Dev::Cli::TargetPlacement.new(
+        declaration:, placements: declaration.platforms.to_h { |platform| [platform, image_placement] }, host_platform: PLATFORM::Linux64,
+      )]
+    end
+    demand = Dev::Cli::TargetDemand.new(declarations:, closure:, placements:)
+
+    Expect
+    demand.demand_of(target("app-win64", declarations)) == DEMAND.new(
+      groups: { build: [PLATFORM::Win64, PLATFORM::Linux64], project: [PLATFORM::Win64, PLATFORM::Linux64], pak: [PLATFORM::Linux64] },
+      pins: [IMAGE_PIN],
+    )
   end
 
   test "demand_for: the union over every target each word admits — a declaration's name admits all its builds" do
     Expect
     demand.demand_for(["snappy-editor"]) ==
-      DEMAND.new(groups: [:build, :project], pins: [IMAGE_PIN], platforms: [PLATFORM::Linux64, PLATFORM::Macos])
+      DEMAND.new(groups: { build: [PLATFORM::Linux64, PLATFORM::Macos], project: [PLATFORM::Linux64, PLATFORM::Macos] }, pins: [IMAGE_PIN])
     demand.demand_for(["snappy-tests", "snappy-format"]) ==
-      DEMAND.new(groups: [:test, :build, :project, :style], platforms: [PLATFORM::Linux64])
+      DEMAND.new(groups: { test: [], build: [PLATFORM::Linux64], project: [PLATFORM::Linux64], style: [] })
   end
 
   test "demand_for with no word: nothing demanded of the groups — the ask is the whole lock — and every declared target's platforms, whatever the graph (dev#839)" do

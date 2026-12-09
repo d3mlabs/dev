@@ -105,7 +105,7 @@ class Dev::Cli::Builtins::InstallDepsCommandTest < Minitest::Test
     lock_installer = typed_mock(Dev::Cli::LockInstaller)
     host_service = typed_mock(Dev::HostService)
     demand = typed_mock(Dev::Cli::TargetDemand)
-    resolved = DEMAND.new(groups: [:test, :build, :project], pins: [Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")])
+    resolved = DEMAND.new(groups: { test: [], build: [], project: [] }, pins: [Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")])
     command = build_command(lock_installer:, host_service:, demand:)
     context = build_context(root)
 

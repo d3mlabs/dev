@@ -111,10 +111,13 @@ Makes the target where it is placed, in three steps. First the lock:
 what the target demands installs — the groups its closure names
 ([Edges between targets](dev-yml.md#edges-between-targets): its own
 `deps:`, and along every `depends_on:` edge the dependency's `deps:` and
-`exports:`), the same install as `dev deps install --target <target>`,
-so a `dev build` on a fresh box pulls the toolchain it is about to use
-and nothing else. Then the edges: each target the declaration
-`depends_on:` is built first, in the order declared, as `dev build
+`exports:`, each group's platform-bound pins fetched for the platform of
+the target consuming it — the exporter's along an edge), the same
+install as `dev deps install --target <target>`, so a `dev build` on a
+fresh box pulls the toolchain it is about to use and nothing else. Then
+the edges: each target the declaration `depends_on:` — a bare name read
+as the same-platform target, a qualified one as itself — is built
+first, in the order declared, as `dev build
 <dependency>` — so each dispatches where its own placement says, makes
 its own edges in turn, installs its own closure there, and is reported
 as a build of its own (`built lib → …` before `built app → …`); a
@@ -1095,7 +1098,8 @@ What a target needs of the lock and of other targets is declared on it —
 `deps:`, `exports:` and `depends_on:` ([Edges between
 targets](dev-yml.md#edges-between-targets)) — and checked when `dev.yml`
 loads: a group the lock pins nothing in, an edge admitting several
-targets, a cycle, each fails at `dev help`. The working verbs act on it:
+targets, a cycle, a cross edge its environment cannot execute, each
+fails at `dev help`. The working verbs act on it:
 `build` installs the target's closure and builds its edges first, each
 where its own placement says; `run` and `package` make their target
 through `build`; `dev up --target` and `dev deps install --target`
@@ -1151,7 +1155,14 @@ At load, every build is bound to the environment named for it; what the
 environment produces is not checked there — an image produces what the
 project placed in it ([Two platforms](dev-yml.md#two-platforms)). `host`
 produces the platform this machine is, which is checked when a verb asks,
-since the same `dev.yml` loads on a Mac and a Linux box.
+since the same `dev.yml` loads on a Mac and a Linux box. A cross edge — a
+`depends_on:` naming a target of another platform — is checked at load,
+against the consumer's environment: an image executes its own OS's
+platform, a host placing a platform-bound build is a host of that
+platform, so the answer is the same on every machine ([Naming the target
+depended on](dev-yml.md#naming-the-target-depended-on)). The dependency's
+own placement is not asked: `dev build` makes it where that placement
+says, and the consumer's build runs the stage.
 
 When a verb runs, for the selected build:
 

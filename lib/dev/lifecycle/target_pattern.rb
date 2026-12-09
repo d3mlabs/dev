@@ -162,6 +162,24 @@ module Dev
         Target.new(declaration:, platform:, config:)
       end
 
+      # The pattern with the platform segment it omits supplied by
+      # +platform+ — what a bare name means read from a target on that
+      # platform: `depends_on: [app]` from a win64 target is `app-win64`.
+      # Unchanged when the pattern spells its platform (a qualified name
+      # means that target), when the declaration declares none, or when
+      # +platform+ is not among the declaration's — then the pattern
+      # still omits the axis, and #target refuses it as before.
+      #
+      # @param platform [Platform, nil] the reading target's platform; nil
+      #   for a platform-less one, which supplies nothing
+      # @return [TargetPattern]
+      sig { params(platform: T.nilable(Platform)).returns(TargetPattern) }
+      def on_platform(platform)
+        return self unless self.platform.nil? && platform && declaration.platforms.include?(platform)
+
+        TargetPattern.new(declaration:, platform:, config:)
+      end
+
       # Every target of the declaration the pattern admits, in the
       # declaration's axis order.
       #

@@ -370,7 +370,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
 
     Then "one install, of the target's closure — a builder's default deps — restated by the target's name, before the build"
     built_at_install == [
-      [SELECTION.new(targets: ["cellbound-3d-linux64-dev"], demand: DEMAND.new(groups: [:build, :project], platforms: [PLATFORM::Linux64])), false],
+      [SELECTION.new(targets: ["cellbound-3d-linux64-dev"], demand: DEMAND.new(groups: { build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] })), false],
     ]
     (stage / "built.txt").file?
   end
@@ -422,10 +422,10 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     (stage_of("tests") / "built.txt").file?
     # each build installed its own closure where it ran, before its builder
     @installs.map { |_, selection, _| selection } == [
-      SELECTION.new(targets: ["tests"], demand: DEMAND.new(groups: [:test, :build, :project, :runtime])),
-      SELECTION.new(targets: ["app"], demand: DEMAND.new(groups: [:build, :project, :runtime])),
-      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: [:build, :project])),
-      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: [:build, :project])),
+      SELECTION.new(targets: ["tests"], demand: DEMAND.new(groups: { test: [], build: [], project: [], runtime: [] })),
+      SELECTION.new(targets: ["app"], demand: DEMAND.new(groups: { build: [], project: [], runtime: [] })),
+      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: { build: [], project: [] })),
+      SELECTION.new(targets: ["lib"], demand: DEMAND.new(groups: { build: [], project: [] })),
     ]
   end
 
