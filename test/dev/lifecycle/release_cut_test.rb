@@ -290,6 +290,18 @@ class Dev::Lifecycle::ReleaseCutTest < Minitest::Test
     tag_sha("v1.2.0") == bumped
   end
 
+  test "cut_at_head? is the resume question alone: true for the tag on HEAD, false for no tag or a tag on an ancestor — never a refusal (dev#901)" do
+    Given "v1.1.0 cut on an earlier commit, v1.2.0 cut on HEAD, v1.3.0 never cut"
+    commit_version("1.1.0")
+    @git.capture(["tag", "v1.1.0"])
+    cut.cut!(cut.plan(TAG.new("1.2.0")))
+
+    Expect
+    cut.cut_at_head?(TAG.new("1.2.0"))
+    !cut.cut_at_head?(TAG.new("1.1.0"))
+    !cut.cut_at_head?(TAG.new("1.3.0"))
+  end
+
   test "a tag that exists on another commit is refused: that version is cut" do
     Given
     @git.capture(["tag", "v1.2.0"])

@@ -19,7 +19,9 @@ module Dev
       # is a clean tree, a bump
       # commit when the project keeps its version in source, the tag, the
       # push — resumable, so a retry whose cut already landed (HEAD tagged)
-      # finishes the release instead of cutting a second one — and the
+      # finishes the release instead of cutting a second one, the bare
+      # retry included: the version in source is the cut's, and its tag
+      # on HEAD says so before any bump is computed — and the
       # GitHub release as a draft. Then each release build
       # (`release.targets`, or every build of every packageable target
       # under `release: {}`) is **released at the tag** — `dev release
@@ -318,7 +320,9 @@ module Dev
 
         # The version to release: the one word given when it is a version;
         # the next of the version in source when it is a bump word, or when
-        # nothing is given (the patch — a routine release).
+        # nothing is given (the patch — a routine release) — unless the
+        # version in source is already cut on HEAD, which is a retry of
+        # that cut and resumes it.
         #
         # @param args [Cli::ParsedArgs]
         # @param root [Pathname] the project root, where `VERSION` is read
@@ -341,7 +345,12 @@ module Dev
           current = Lifecycle::ProjectVersion.declared(root)
           raise VersionArgumentError, "release has no #{Lifecycle::ProjectVersion::FILE_NAME} to bump from — give the version (`dev release 1.2.0`)" if current.nil?
 
-          Lifecycle::ProjectVersion.next(current, part)
+          bumped = Lifecycle::ProjectVersion.next(current, part)
+          # The version in source is the one a landed cut bumped it to;
+          # with its tag on HEAD, this run is that cut's retry and resumes
+          # it rather than bumping past it (dev#901). An explicit version
+          # still cuts.
+          @cut.cut_at_head?(Lifecycle::ReleaseTag.new(current)) ? current : bumped
         end
 
         # The plan frame: what is being released from where, the notes,

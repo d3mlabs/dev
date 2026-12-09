@@ -458,6 +458,38 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.string.include?("✓ v1.2.0 released! (#{tagged[0, 12]}, from main) → #{URL}\n")
   end
 
+  test "a bare retry after the cut landed resumes that cut, never the next patch: VERSION already reads the cut and its tag is on HEAD — #{what} (dev#901)" do
+    Given "a first run that cut and pushed 1.2.0, then lost the forge on the draft"
+    forge_has_no_release
+    @gh.refuses(["release", "create"], with: "HTTP 502")
+    begin
+      execute(command, "1.2.0")
+    rescue Dev::Lifecycle::GithubReleases::ApiError
+      nil
+    end
+    tagged = head
+    @out.truncate(0)
+    @out.rewind
+    @gh.calls.clear
+    forge_for_fresh_cut
+
+    When
+    execute(command, *words)
+
+    Then "the plan resumes v1.2.0; no 1.2.1 is cut; the release goes on from the draft"
+    @out.string.lines.first == "Resuming v1.2.0\n"
+    head == tagged
+    (@project / "VERSION").read == "1.2.0\n"
+    origin_refs == ["refs/heads/main", "refs/tags/v1.2.0"]
+    forge_log.first(2) == ["find", "create"]
+    @out.string.include?("✓ v1.2.0 released! (#{tagged[0, 12]}, from main) → #{URL}\n")
+
+    Where
+    what      | words
+    "no word" | []
+    "patch"   | ["patch"]
+  end
+
   test "a retry that finds the draft a failed run left releases onto it — the build already on is read, not dispatched: not rebuilt, nothing uploaded again — and publishes it (dev#679)" do
     Given "a first run that drafted and released the first build, then lost the forge before the second"
     forge_has_no_release
