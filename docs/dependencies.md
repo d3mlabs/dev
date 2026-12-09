@@ -71,8 +71,10 @@ Dev::Deps.define do
     luarocks "luaunit", ">= 3.5"
   end
 
-  group :anatomy, host: :darwin do
-    pip "totalsegmentator", ">= 2.0"
+  host :darwin do
+    group :anatomy do
+      pip "totalsegmentator", ">= 2.0"
+    end
   end
 end
 ```
@@ -168,8 +170,18 @@ Four independent axes:
 |---|---|---|
 | `group` | any symbol (`:project`, `:test`, `:build`, …) | Purpose. Selected at install with `--group` / `--except`. |
 | `env` | `:ci`, `:dev` | The execution context. `env :ci do … end` inside a group. Detected from the `CI` variable. |
-| `host` | `:darwin`, `:linux` | The OS the dependency installs on. Per group (`group :editor, host: :darwin`) or per declaration (`gh …, host: :linux`). Dependencies for other hosts are still locked. |
+| environment | `host :darwin do … end`, `host :linux do … end`, `image "name", from: do … end` | Where the dependency is installed. A row inside a block is installed in that environment: on a host of that OS, or in the image's containers and the hosts provisioned from it. A row outside every block is installed everywhere. Every row is locked, whatever environment runs `dev deps update`. |
 | `targets` | target names (`["SML-server-linux64"]`) | Which of the dependency's published variants the pin locks. Per declaration; unspecified is every one ([Dependency targets](#dependency-targets)). |
+
+An environment block holds rows and groups alike; `group` and `env` nest
+inside it, and blocks do not nest in one another. The same dependency
+declared in several blocks is one pin, held in each of them (the lock
+records the set), and the rows must ask for the same thing; a bare row
+among them holds the pin everywhere.
+
+`host:` on a group or a row (`group :editor, host: :darwin`) is retired in
+favour of the block: it is still read, with a line naming the block to
+move the row into, and is refused inside a block.
 
 Nothing installs first because of its group's name; install order follows
 the lock's dependency graph.
@@ -297,6 +309,11 @@ package set is a lock diff and a new tag. `target_platforms`, `persist`,
 build and how its container starts. How the image is resolved, published
 and run: [Containers](containers.md).
 
+The block also holds dependency rows and groups (`gh "ue", …`, `group
+:build do … end`): they are installed in the image's environment — its
+containers, and a host provisioned from it — and nowhere else
+([Scoping a declaration](#scoping-a-declaration)).
+
 ### Integration tooling
 
 An integration that needs a tool of its own (`xcode` needs `xcodes`,
@@ -389,12 +406,26 @@ An `image` pin carries the floor's tag and digest, the platform, the sorted
 digest. A dev that computes a different digest for the lock on disk refuses
 to run and names `dev deps update`.
 
+A pin declared inside environment blocks carries where it is held, under
+`environments:` — the hosts by OS and the images by name, sorted:
+
+```yaml
+environments:
+  host: [darwin]
+  image: [snappy-linux]
+```
+
+A pin with no `environments:` is held everywhere: one of its rows is
+outside every block, or the lock predates the key. An install keeps the
+pins its own environment holds — the host's OS, or the image a container
+or provisioned host came from.
+
 Platform words mean different things in different places: a dependency's
 `targets:` block is keyed in dev's target grammar (`SML-server-linux64`);
 a brew pin's `platforms:` block by the publisher's names (`arm64_tahoe`,
 `x86_64_linux`); an image's `platform:` is docker's (`linux/amd64`);
-`group host:` is `:darwin` / `:linux`; `target_platforms` is dev's build
-set (`win64`, `linux64`, `macos`).
+`host :darwin` / `host :linux` is the OS a block's rows install on;
+`target_platforms` is dev's build set (`win64`, `linux64`, `macos`).
 
 ## Commands
 
