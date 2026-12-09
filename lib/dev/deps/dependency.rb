@@ -23,21 +23,17 @@ module Dev
     #                 reference (a cask, a Steam branch tip); such a pin cannot be kept
     #                 by a re-lock and is re-resolved every time.
     # - metadata:     integration-specific extras (url:, repo:, cmake_targets:, tap:, …) plus
-    #                 the install-scoping axes (host, env) and provenance (NEEDED_BY)
+    #                 the install-scoping axis (env) and provenance (NEEDED_BY)
     # - dependencies: transitive dependencies discovered during fetch ([{name:, requirement:}, …])
-    # - post_install: callable or array of callables to run after the dep is fetched.
-    #                 Each callable receives (dep, project_root). Not serialized to lockfile.
-    #                 Retired (dev#841): the DSL still reads the keyword one release with a
-    #                 deprecation note; a step over fetched bytes is a dev.yml `builder:` target's.
     # - rule:         the SelectionRule the Resolver chose the version by; nil on an addressed
     #                 pin (the author chose) and on a pin the lock carried rather than resolved.
     #                 What the lock report says; not serialized to lockfile.
     # The :hash member (integrity hash) shadows Data#hash; instances are never
     # used as Hash keys, and renaming it would ripple through the lockfile
     # format. Known trade-off.
-    Dependency = Data.define(:name, :integration, :group, :version, :hash, :source, :metadata, :dependencies, :post_install, :rule) do # rubocop:disable Lint/DataDefineOverride
-      def initialize(name:, integration:, group:, version:, hash:, metadata:, source: nil, dependencies: [], post_install: nil, rule: nil)
-        super(name:, integration:, group:, version:, hash:, source:, metadata:, dependencies:, post_install:, rule:)
+    Dependency = Data.define(:name, :integration, :group, :version, :hash, :source, :metadata, :dependencies, :rule) do # rubocop:disable Lint/DataDefineOverride
+      def initialize(name:, integration:, group:, version:, hash:, metadata:, source: nil, dependencies: [], rule: nil)
+        super(name:, integration:, group:, version:, hash:, source:, metadata:, dependencies:, rule:)
       end
 
       # Whether every re-lock must re-resolve this pin: it names a version

@@ -77,7 +77,6 @@ module Dev
       # truth for every environment, host and install site.
       #
       # @param env [String, nil] environment name for filtering (nil = no filtering)
-      # @param host [String, nil] host OS name for filtering (nil = no filtering)
       # @param environment [Environment, nil] where this install runs; keeps
       #   the pins held there (nil = no filtering)
       # @param selection [Selection] the subset asked for (groups, integrations)
@@ -85,11 +84,9 @@ module Dev
       # @raise [DependencyCycleError] if the selected pins' needs form a cycle
       # @raise [InstallFailedError] if any integration reported failures; every
       #   integration was still attempted (failure isolation)
-      sig do
-        params(env: T.nilable(String), host: T.nilable(String), environment: T.nilable(Environment), selection: Selection).void
-      end
-      def install(env: nil, host: nil, environment: nil, selection: Selection::ALL)
-        selected = @lockfile.installable(env:, host:, environment:, selection:)
+      sig { params(env: T.nilable(String), environment: T.nilable(Environment), selection: Selection).void }
+      def install(env: nil, environment: nil, selection: Selection::ALL)
+        selected = @lockfile.installable(env:, environment:, selection:)
 
         failures = ordered_batches(selected).flat_map { |integration, deps| dispatch(integration, deps) }
         raise InstallFailedError, failures if failures.any?

@@ -25,9 +25,8 @@ module Dev
   # The platform is the environment's — where a build runs, the OS a
   # container of the image executes (#executes?) — and the floor's: its
   # one platform, or LINUX_PLATFORM out of a manifest list, since dev's
-  # one Linux platform is x86_64. It is a fact of the base, not the author
-  # (the block's `platform` line is retired), read from the registry at
-  # `dev deps update` and recorded in the lock. What the image can
+  # one Linux platform is x86_64. It is a fact of the base, not the author,
+  # read from the registry at `dev deps update` and recorded in the lock. What the image can
   # *produce* is nothing it declares: that is the project's claim, made by
   # placing a target in it with the rows it needs, and proven by the build.
   #
@@ -63,8 +62,7 @@ module Dev
     LINUX_PLATFORM = "linux/amd64"
 
     # The lock metadata key the platform lives under: recorded at `dev
-    # deps update` from the floor's (a pin written under the retired
-    # `platform` line carries what the author wrote there, until relocked).
+    # deps update` from the floor's.
     PLATFORM_KEY = "platform"
 
     # The lock metadata key the floor's published platforms live under:

@@ -198,10 +198,6 @@ module Dev
       sig { params(argv: T::Array[String]).void }
       def run(argv)
         manifest = @dev_yaml_path && @manifest_loader.load(@dev_yaml_path)
-        # A retired spelling dev.yml still uses is read as written and
-        # noted once per run, before whatever the command prints — through
-        # the Ui, as dependencies.rb's retired keywords are (DependencyService).
-        manifest.deprecations.each { |line| @ui.note(line) } if manifest
         context = build_context(manifest)
         service = @command_service || build_command_service(manifest, context)
         service.execute(argv, context:)
@@ -309,7 +305,6 @@ module Dev
 
         project_root = context.project!.root
         dependency_service = DependencyService.new(
-          ui: context.ui,
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
           lockfile_service: build_lockfile_service(context.project!, ui: context.ui),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),

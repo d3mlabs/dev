@@ -5,6 +5,7 @@ require "dev/cli/command"
 require "dev/cli/dependency_service"
 require "dev/deps"
 require "dev/deps/brew_repository"
+require "dev/deps/environment"
 require "dev/deps/integration"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_service"
@@ -25,9 +26,10 @@ module Dev
       class UpdateDepsCommand < BuiltinCommand
         extend T::Sig
 
-        # The host and env axes of an image build's `dev deps install`
-        # (bin/docker-install-build-deps.sh runs it on Linux under CI=true).
-        IMAGE_HOST = "linux"
+        # The environment and env of an image build's `dev deps install`
+        # (bin/docker-install-build-deps.sh runs it on a Linux host, before
+        # the image's marker exists, under CI=true).
+        IMAGE_ENVIRONMENT = T.let(Dev::Deps::Environment::Host.new(os: :linux), Dev::Deps::Environment)
         IMAGE_ENV = "ci"
 
         # @param dependency_service [DependencyService] the project's
@@ -146,7 +148,7 @@ module Dev
         sig { params(resolved: Dev::Deps::Lockfile).void }
         def preflight_bottles(resolved)
           image_deps = resolved.installable(
-            env: IMAGE_ENV, host: IMAGE_HOST,
+            env: IMAGE_ENV, environment: IMAGE_ENVIRONMENT,
             selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]),
           )
           image_deps.each do |dep|

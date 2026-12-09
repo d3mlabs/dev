@@ -64,7 +64,7 @@ module Dev
     # publisher class or a DSL verb is left unwired.
     #
     # There is one integration set, for whichever host runs `dev deps
-    # install`; the lock's `host:` filter says where a type installs.
+    # install`; a pin's `environments:` says where it installs.
     module Registry
       # An Entry names a channel but has no publisher to contribute it.
       # Beside Entry rather than inside it: a class body in Data.define's
