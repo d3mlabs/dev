@@ -107,6 +107,7 @@ module Dev
       const :provenance, Provenance
       const :exports, T::Array[Manifest::Release::Export]
       const :carries, Manifest::Release::CarriedExports
+      const :deps, T::Array[Manifest::Release::Export], default: []
 
       class << self
         extend T::Sig
@@ -119,15 +120,18 @@ module Dev
         #   manifest does not carry them
         # @param carries [Manifest::Release::CarriedExports] what its build
         #   carries for the integrations, read the same way
+        # @param deps [Array<Manifest::Release::Export>] what its build
+        #   installs at a destination, read the same way
         # @return [Shipment]
         sig do
           params(
             artifact: Artifact,
             exports: T::Array[Manifest::Release::Export],
             carries: Manifest::Release::CarriedExports,
+            deps: T::Array[Manifest::Release::Export],
           ).returns(Shipment)
         end
-        def of_artifact(artifact, exports:, carries: Manifest::Release::CarriedExports.none)
+        def of_artifact(artifact, exports:, carries: Manifest::Release::CarriedExports.none, deps: [])
           manifest = artifact.manifest
           new(
             archive: artifact.archive,
@@ -137,11 +141,13 @@ module Dev
             provenance: Provenance::Store.new(state: manifest.state, packaged_at: manifest.packaged_at),
             exports:,
             carries:,
+            deps:,
           )
         end
 
-        # One archive of a release, downloaded and verified; its exports
-        # and carries are the entry's, as the releasing host recorded them.
+        # One archive of a release, downloaded and verified; its exports,
+        # carries and deps are the entry's, as the releasing host recorded
+        # them.
         #
         # @param entry [Manifest::Release::Archive] the archive's `release.json` entry
         # @param archive [Pathname] where it was downloaded to
@@ -158,6 +164,7 @@ module Dev
             provenance: Provenance::Release.new(tag:, sha:),
             exports: entry.exports,
             carries: entry.carries,
+            deps: entry.deps,
           )
         end
       end
@@ -184,7 +191,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [archive, target, build_id, archive_sha256, provenance, exports, carries]
+        [archive, target, build_id, archive_sha256, provenance, exports, carries, deps]
       end
     end
   end

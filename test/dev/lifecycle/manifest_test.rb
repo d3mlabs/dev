@@ -300,6 +300,42 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "an archive's deps — what its build installs at a destination — round-trip through release.json apart from its exports; an entry without the key reads as installing nothing, and nothing is written for none" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    manifest = Dev::Lifecycle::Manifest::Release.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
+      tag: "v1.2.0",
+      sha: "3f2a1c9d8e7b",
+      archives: [
+        Dev::Lifecycle::Manifest::Release::Archive.new(
+          target: target("rspock"), name: "rspock-1.2.0.gem",
+          sha256: "ef" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), exports: [], deps: [XCODES],
+        ),
+        Dev::Lifecycle::Manifest::Release::Archive.new(
+          target: target("cellbound-3d-win64-release"), name: "cellbound-3d-win64-release-1.2.0.zip",
+          sha256: "cd" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"),
+        ),
+      ],
+    )
+
+    When
+    manifest.write(dir)
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+    document = JSON.parse((dir / "release.json").read)
+
+    Then
+    read == manifest
+    read.archives.fetch(0).deps == [XCODES]
+    read.archives.fetch(1).deps == []
+    Dev::Lifecycle::Manifest::Release.exported_pins(document) == []
+    document["archives"].fetch(0)["deps"] == [XCODES.to_json_hash]
+    !document["archives"].fetch(1).key?("deps")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "carried exports read back as the pins dev locked, each in its group — what the installed dev's needs table is built from" do
     Expect
     carried.pins == [
@@ -379,6 +415,26 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     "not an object"       | [{ "integration" => "brew" }]                             | "carries: expected an object"
     "a group not a list"  | { "xcode" => { "integration" => "brew" } }                | "carries: xcode: expected a list"
     "a malformed export"  | { "xcode" => [{ "integration" => "brew", "name" => "xcodes", "targets" => [] }] } | "version"
+  end
+
+  test "malformed deps are refused as the manifest's reader maps them" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{ "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "deps" => { "integration" => "brew" } }],
+    }))
+
+    When
+    Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+
+    Then
+    error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
+    error.message.include?("deps: expected a list")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a release.json written before archives carried exports reads as exporting nothing" do

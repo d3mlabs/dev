@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/brew_repository"
+require "dev/deps/bundler_repository"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
@@ -101,6 +102,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
       DECLARATION.new(name: "tools", builder: BUILDER, exports: [:build]),
       DECLARATION.new(name: "xcode-integration", builder: BUILDER, deps: [:xcode], exports: [:xcode]),
       DECLARATION.new(name: "core", builder: BUILDER, exports: [:project], carries: ["xcode-integration"]),
+      DECLARATION.new(name: "notes"),
     ]
   end
 
@@ -115,7 +117,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   def repositories
     {
       gh: Dev::Deps::GhRepository.new, ficsit: Dev::Deps::Repository.new, url: Dev::Deps::UrlRepository.new,
-      brew: Dev::Deps::BrewRepository.new,
+      brew: Dev::Deps::BrewRepository.new, ruby: Dev::Deps::BrewRepository.new, bundler: Dev::Deps::BundlerRepository.new(project_root: @root),
     }
   end
 
@@ -190,6 +192,22 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   test "a target carrying nothing carries nothing, whatever it exports" do
     Expect
     exported_pins.carries(target("lib")) == Dev::Lifecycle::Manifest::Release::CarriedExports.none
+  end
+
+  test "what a target's build installs: the pins of its closure, whole, in lock order — the interpreters and the gems under them too, since a destination installing the archive installs its runtime; images and versionless pins never" do
+    When
+    deps = exported_pins.deps(target("lib"))
+
+    Then "lib's default closure is build and project: the gh pin, the Ruby from its tap, the gem, the url pin; the cask has no version and the image is a place"
+    deps.map { |export| [export.address.integration, export.address.name] } == [[:gh, "ai-flow"], [:ruby, "ruby"], [:bundler, "rspock"], [:url, "sdk"]]
+    deps.fetch(0).metadata == { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a", "environments" => ["linux"], "needed_by" => ["ficsit"] }
+    deps.fetch(1).address.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
+    deps.fetch(1).version == "4.0.6"
+  end
+
+  test "a target without a builder and without deps: installs nothing at its destination" do
+    Expect
+    exported_pins.deps(target("notes")) == []
   end
 
   test "asked while the graph is unbound (the lock was unreadable at load), the ask is refused naming the remediation" do

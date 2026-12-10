@@ -23,8 +23,9 @@ module Dev
     # then uploaded with `--clobber`, then the build's fact is recorded
     # (ReleaseFacts), so a fact on the release means its assets are on.
     # The entry carries the pins the archive exports to a consumer of the
-    # release and the ones it carries for the integrations (ExportedPins),
-    # read from this host's lock after the build.
+    # release, the ones it carries for the integrations and the ones its
+    # build installs at a destination (ExportedPins), read from this
+    # host's lock after the build.
     #
     # Make-like: the fact already on the forge is read first, and when it
     # names this build at this build id with its asset on, nothing is
@@ -114,8 +115,9 @@ module Dev
         on = already_on(tag, artifact)
         return Uploaded.new(entry: on, already: true) if on
 
+        target = artifact.target
         gathered = ReleaseAssets.new(dir: @store.release_dir(tag))
-          .gather(artifact, tag:, exports: @exports.exports(artifact.target), carries: @exports.carries(artifact.target))
+          .gather(artifact, tag:, exports: @exports.exports(target), carries: @exports.carries(target), deps: @exports.deps(target))
         @releases.upload(tag, gathered.files)
         @facts.record(tag, gathered.archive)
         Uploaded.new(entry: gathered.archive, already: false)

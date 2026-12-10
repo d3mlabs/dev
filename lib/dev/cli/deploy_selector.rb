@@ -150,8 +150,8 @@ module Dev
         Selection.new(shipments: shipments.values, stale: stale.map { |artifact| shipments.fetch(artifact) }, track: Lifecycle::Track::Testing)
       end
 
-      # A store artifact as a shipment, with what its build exports and
-      # carries read from this host's lock.
+      # A store artifact as a shipment, with what its build exports,
+      # carries and installs read from this host's lock.
       #
       # @param artifact [Lifecycle::Artifact]
       # @return [Lifecycle::Shipment]
@@ -159,7 +159,9 @@ module Dev
       sig { params(artifact: Lifecycle::Artifact).returns(Lifecycle::Shipment) }
       def shipment_of(artifact)
         target = artifact.target
-        Lifecycle::Shipment.of_artifact(artifact, exports: @exports.exports(target), carries: @exports.carries(target))
+        Lifecycle::Shipment.of_artifact(
+          artifact, exports: @exports.exports(target), carries: @exports.carries(target), deps: @exports.deps(target),
+        )
       end
 
       # The release's selection: one of its archives per accepted target,
