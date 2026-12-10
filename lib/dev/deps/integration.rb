@@ -19,9 +19,10 @@ module Dev
     #
     # An integration that shells to a tool of its own names the group of
     # dev's own dependencies.rb that declares it ({.tooling_group}); dev's
-    # deps.lock pins it, the installed dev carries that lock, and a using
-    # project receives the pin as dev locked it — in its lock, marked
-    # `needed_by`, installed before this integration's batch (dev#911).
+    # deps.lock pins it, the installed dev carries the pin beside its tree
+    # (IntegrationNeeds), and a using project receives it as dev locked it
+    # — in its lock, marked `needed_by`, installed before this
+    # integration's batch.
     #
     # What an install says, it says through its Ui, inside the frame the
     # Installer opens for its batch: a step for a child handed the terminal
