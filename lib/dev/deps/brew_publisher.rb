@@ -42,11 +42,14 @@ module Dev
     # with `dev deploy brew --release <version>`. The formula must exist:
     # dev rewrites a formula and never authors one.
     #
-    # The destination is the tap the lock pins from, and the publisher
-    # writes to its own clone of it in the channel's scratch (TapClone),
-    # never to the brew prefix's tap. The asset urls are the forge's own
-    # answer. The receipt is the tap's commit, and its hint the upgrade
-    # line the operator runs next.
+    # The destination is the channel's `tap:` option (`brew: { tap:
+    # owner/repo }` under the channel in dev.yml) or, absent, the one tap
+    # the lock pins formulae from — where a project pins from and where it
+    # publishes to are two facts, and only the second is the channel's
+    # (dev#919). The publisher writes to its own clone of the tap in the
+    # channel's scratch (TapClone), never to the brew prefix's tap. The
+    # asset urls are the forge's own answer. The receipt is the tap's
+    # commit, and its hint the upgrade line the operator runs next.
     #
     # Separate from BrewRepository, the read side: `brew info` and git over
     # a clone share nothing, so the two change for different reasons.
@@ -62,14 +65,23 @@ module Dev
       # A shipment from the store: a formula cannot point at a working artifact.
       class WorkingArtifactError < RuntimeError; end
 
-      # The lock pins no formula from a tap, so there is no tap to write to.
+      # No `tap:` option, and the lock pins no formula from a tap.
       class NoTapError < RuntimeError; end
 
-      # The lock pins formulae from several taps; the channel writes to one.
+      # No `tap:` option, and the lock pins formulae from several taps.
       class AmbiguousTapError < RuntimeError; end
+
+      # A `tap:` option that is not an `owner/repo` string.
+      class InvalidTapOptionError < ArgumentError; end
 
       # The channel's name: the integration's.
       CHANNEL = "brew"
+
+      # The channel option naming the destination tap.
+      TAP_OPTION = "tap"
+      # How the option is spelled in a fix.
+      TAP_OPTION_FIX = T.let("#{CHANNEL}: { #{TAP_OPTION}: owner/repo }".freeze, String)
+      TAP_NAME = %r{\A[^/\s]+/[^/\s]+\z}
 
       # Where a shipment's archive is unpacked to be read, under the scratch.
       ARCHIVES_DIR = "archives"
@@ -100,6 +112,7 @@ module Dev
       # @raise [WorkingArtifactError]
       # @raise [NoTapError]
       # @raise [AmbiguousTapError]
+      # @raise [InvalidTapOptionError]
       # @raise [TapClone::FormulaMissingError]
       # @raise [FormulaFile::NoStableSpecError]
       # @raise [FormulaFile::UnterminatedInstallRegionError]
@@ -112,7 +125,7 @@ module Dev
       end
       def publish(shipments, channel:, track:, scratch:)
         tag = release_tag(shipments, channel:, track:)
-        tap = destination
+        tap = destination(channel)
         clone = TapClone.new(tap:, dir: clone_dir(scratch, tap))
         clone.sync!
 
@@ -187,24 +200,48 @@ module Dev
         end
       end
 
-      # The one tap the lock pins from.
+      # The channel's `tap:`, or the one tap the lock pins from. A named
+      # tap the lock also pins from is taken as the lock has it (its url,
+      # for a local tap); one the lock does not pin from is reached by
+      # name.
       #
+      # @param channel [Lifecycle::Channel]
       # @return [Tap]
       # @raise [NoTapError]
       # @raise [AmbiguousTapError]
-      sig { returns(Tap) }
-      def destination
+      # @raise [InvalidTapOptionError]
+      sig { params(channel: Lifecycle::Channel).returns(Tap) }
+      def destination(channel)
+        named = named_tap(channel)
+        return @taps.find { |tap| tap.name == named } || Tap.new(name: named) unless named.nil?
+
         case @taps.length
         when 1 then T.must(@taps.first)
         when 0
           raise NoTapError,
-            "deploy #{CHANNEL} publishes to the tap the lock pins formulae from, and this lock pins from none — depend on a formula " \
-              "of the tap that carries the project's formulas in dependencies.rb, then `dev deps update`"
+            "deploy #{CHANNEL} publishes to the channel's tap, and this channel names none: this lock pins formulae from no tap, " \
+              "so name the destination under the channel in dev.yml (`#{TAP_OPTION_FIX}`)"
         else
           raise AmbiguousTapError,
-            "deploy #{CHANNEL} publishes to the one tap the lock pins formulae from, and this lock pins from " \
-              "#{@taps.length} (#{@taps.map(&:name).join(", ")}) — the channel cannot pick between them"
+            "deploy #{CHANNEL} publishes to the channel's tap, and this channel names none: this lock pins formulae from " \
+              "#{@taps.length} (#{@taps.map(&:name).join(", ")}), so name the destination under the channel in dev.yml " \
+              "(`#{TAP_OPTION_FIX}`)"
         end
+      end
+
+      # The `tap:` option's value, when the channel carries one.
+      #
+      # @param channel [Lifecycle::Channel]
+      # @return [String, nil]
+      # @raise [InvalidTapOptionError]
+      sig { params(channel: Lifecycle::Channel).returns(T.nilable(String)) }
+      def named_tap(channel)
+        raw = channel.options[TAP_OPTION]
+        return nil if raw.nil?
+        return raw if raw.is_a?(String) && TAP_NAME.match?(raw)
+
+        raise InvalidTapOptionError,
+          "channel 'deploy #{channel}': `#{TAP_OPTION_FIX}` names the tap the formulas are published to, got #{raw.inspect}"
       end
 
       # Where the tap's clone lives in the scratch: brew's own layout,
