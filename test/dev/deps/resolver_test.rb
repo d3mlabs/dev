@@ -359,7 +359,6 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Then "the error carries the package and both asks, and names the package the way the manifest does"
     error.id == Dev::Deps::PackageId.new(integration: :ficsit, name: "SML")
     error.asks.size == 2
-    error.needed_by.nil?
     error.message.start_with?("SML (ficsit) is declared with disagreeing asks: ")
   end
 
@@ -1123,106 +1122,117 @@ class Dev::Deps::ResolverTest < Minitest::Test
     0 * idle_repo.refresh!
   end
 
-  # -- the needs walk: an integration's own manifest resolving into the project lock (ADR-0011) --
+  # -- the needs walk: an integration's tooling, as dev's lock carries it, into the project lock (ADR-0011, dev#911) --
+
+  DARWIN = Dev::Deps::Environment::Host.new(os: :darwin)
+  LINUX = Dev::Deps::Environment::Host.new(os: :linux)
+
+  # A pin of dev's own lock: what an integration's tooling group holds.
+  def carried(name, integration:, version:, environments: nil, metadata: {}, source: nil, hash: nil)
+    placement = environments ? { "environments" => Dev::Deps::Environment.serialize(environments) } : {}
+    Dev::Deps::Dependency.new(name:, integration:, group: :tooling, version:, hash:, source:, metadata: metadata.merge(placement))
+  end
 
   # A resolver over two integrations — :xcode (a tool the project declares)
-  # and :brew (what xcode's own manifest needs) — with the given needs table.
-  def needs_resolver(needs:, brew_universe: { "xcodes" => [version("1.6.2")] })
+  # and :brew (what xcode's tooling is) — with the given needs table. The
+  # brew universe carries a newer xcodes than dev's lock, so a need that
+  # resolved instead of being carried would show.
+  def needs_resolver(needs:, brew_universe: { "xcodes" => [version("9.9.9")] })
     xcode_repo = StubRepository.new(universes: { "Xcode" => [version("26.1.1")] })
     brew_repo = StubRepository.new(universes: brew_universe)
-    Dev::Deps::Resolver.new(
+    resolver = Dev::Deps::Resolver.new(
       repositories: { xcode: xcode_repo, brew: brew_repo },
       schemes: { xcode: PassthroughScheme.new, brew: PassthroughScheme.new },
       needs: needs,
     )
+    [resolver, brew_repo]
   end
 
-  test "an integration's need resolves into the lock as a pin in the using declaration's scope, with provenance" do
-    Given "xcode's manifest needs the xcodes formula, and the project uses xcode in a scoped group"
-    needs = { xcode: [declaration(name: "xcodes", integration: :brew)] }
-    declarations = [declaration(name: "Xcode", integration: :xcode, group: :editor, host: :darwin, env: "dev")]
+  XCODES = { "tap_commit" => "3a5de1d", "format" => "source", "platforms" => { "arm64_tahoe" => { "hash" => "SHA256=782c" } } }.freeze
+
+  test "an integration's need lands in the lock as the pin dev carries — version, source, facts — in the using declaration's scope, with provenance; no universe is asked" do
+    Given "dev's lock carries xcodes 2.2.1, and the project uses xcode in a scoped group"
+    needs = { xcode: [carried("xcodes", integration: :brew, version: "2.2.1", source: "homebrew/core@3a5de1d", metadata: XCODES)] }
+    declarations = [declaration(name: "Xcode", integration: :xcode, group: :editor, environment: DARWIN)]
+    resolver, brew_repo = needs_resolver(needs:)
 
     When "resolving"
-    result = needs_resolver(needs:).resolve(declarations)
+    result = resolver.resolve(declarations)
 
-    Then "xcodes is an ordinary brew pin in the editor group, host and env inherited, needed_by xcode"
+    Then "xcodes is a brew pin in the editor group at dev's version, placed where the project placed xcode, needed_by xcode"
     xcodes = result.find { |d| d.name == "xcodes" }
     xcodes.integration == :brew
     xcodes.group == :editor
-    xcodes.metadata["host"] == "darwin"
-    xcodes.metadata["env"] == "dev"
-    xcodes.metadata["needed_by"] == ["xcode"]
+    xcodes.version == "2.2.1"
+    xcodes.source == "homebrew/core@3a5de1d"
+    xcodes.metadata == XCODES.merge("environments" => { "host" => ["darwin"] }, "needed_by" => ["xcode"])
+    xcodes.rule.nil?
     result.find { |d| d.name == "Xcode" }.metadata.key?("needed_by") == false
+    brew_repo.finds == []
   end
 
-  test "a need's own host narrows the using scope; a disjoint host drops the need" do
-    Given "a need gated to #{need_host.inspect}, used from a declaration gated to #{using_host.inspect}"
-    needs = { xcode: [declaration(name: "xcodes", integration: :brew, host: need_host)] }
-    declarations = [declaration(name: "Xcode", integration: :xcode, host: using_host)]
+  test "a need's own placement narrows the using scope; a disjoint placement drops the need" do
+    Given "a need dev placed in #{need_env.inspect}, used from a declaration placed in #{using_env.inspect}"
+    needs = { xcode: [carried("xcodes", integration: :brew, version: "2.2.1", environments: need_env && [need_env])] }
+    declarations = [declaration(name: "Xcode", integration: :xcode, environment: using_env)]
 
     When "resolving"
-    result = needs_resolver(needs:).resolve(declarations)
+    result = needs_resolver(needs:)[0].resolve(declarations)
 
     Then "the pin carries the intersection, or does not exist"
     xcodes = result.find { |d| d.name == "xcodes" }
-    [xcodes&.metadata&.fetch("host", nil), xcodes.nil?] == [expected_host, dropped]
+    [xcodes&.environments, xcodes.nil?] == [expected, dropped]
 
     Where
-    need_host | using_host | expected_host | dropped
-    :darwin   | nil        | "darwin"      | false
-    nil       | :darwin    | "darwin"      | false
-    :darwin   | :darwin    | "darwin"      | false
-    :darwin   | :linux     | nil           | true
+    need_env | using_env | expected     | dropped
+    DARWIN   | nil       | Set[DARWIN]  | false
+    nil      | DARWIN    | Set[DARWIN]  | false
+    DARWIN   | DARWIN    | Set[DARWIN]  | false
+    nil      | nil       | nil          | false
+    DARWIN   | LINUX     | nil          | true
   end
 
-  test "a project that also declares the needed tool merges with the need: one pin, provenance kept" do
+  test "a need dev holds in several environments is held under the use in each the use admits" do
+    Given "a tool dev placed on both hosts, used from a declaration on one, and from a universal one"
+    needs = { xcode: [carried("xcodes", integration: :brew, version: "2.2.1", environments: [DARWIN, LINUX])] }
+
+    Expect
+    needs_resolver(needs:)[0].resolve([declaration(name: "Xcode", integration: :xcode, environment: LINUX)])
+      .find { |d| d.name == "xcodes" }.environments == Set[LINUX]
+    needs_resolver(needs:)[0].resolve([declaration(name: "Xcode", integration: :xcode)])
+      .find { |d| d.name == "xcodes" }.environments == Set[DARWIN, LINUX]
+  end
+
+  test "a project that declares the needed tool itself takes over its version: its row resolves, one pin, provenance kept" do
     Given "the project declares brew xcodes itself, in its own group, and uses xcode"
-    needs = { xcode: [declaration(name: "xcodes", integration: :brew)] }
+    needs = { xcode: [carried("xcodes", integration: :brew, version: "2.2.1")] }
     declarations = [
       declaration(name: "xcodes", integration: :brew, group: :build),
       declaration(name: "Xcode", integration: :xcode, group: :editor),
     ]
+    resolver, brew_repo = needs_resolver(needs:)
 
     When "resolving"
-    result = needs_resolver(needs:).resolve(declarations)
+    result = resolver.resolve(declarations)
 
-    Then "one xcodes pin, in the project's (first-declared) scope, still marked as needed by xcode"
+    Then "one xcodes pin, at the project's resolution in the project's scope, still marked as needed by xcode"
     result.count { |d| d.name == "xcodes" } == 1
     xcodes = result.find { |d| d.name == "xcodes" }
     xcodes.group == :build
+    xcodes.version == "9.9.9"
     xcodes.metadata["needed_by"] == ["xcode"]
-  end
-
-  test "a project declaration disagreeing with an integration's need is a ConflictingDeclarationError" do
-    Given "the project pins xcodes to one version and xcode's manifest asks another"
-    needs = { xcode: [declaration(name: "xcodes", integration: :brew, requirement: "= 1.6.2")] }
-    declarations = [
-      declaration(name: "Xcode", integration: :xcode),
-      declaration(name: "xcodes", integration: :brew, requirement: "= 1.0.0"),
-    ]
-
-    When "resolving"
-    error = assert_raises(Dev::Deps::Resolver::ConflictingDeclarationError) do
-      needs_resolver(needs:).resolve(declarations)
-    end
-
-    Then "the error carries the package and the integration whose need disagrees"
-    error.id == Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")
-    error.needed_by == :xcode
-    error.message.include?("needed by xcode")
+    brew_repo.finds.size == 1
   end
 
   test "a need shared by two integrations is one pin with both in needed_by, sorted" do
-    Given "xcode and a custom integration both need the same formula"
-    needs = {
-      xcode: [declaration(name: "xcodes", integration: :brew)],
-      zz_tool: [declaration(name: "xcodes", integration: :brew)],
-    }
+    Given "xcode and a custom integration both need the same formula, as dev carries it"
+    xcodes = carried("xcodes", integration: :brew, version: "2.2.1")
+    needs = { xcode: [xcodes], zz_tool: [xcodes] }
     resolver = Dev::Deps::Resolver.new(
       repositories: {
         xcode: StubRepository.new(universes: { "Xcode" => [version("26.1.1")] }),
         zz_tool: StubRepository.new(universes: { "thing" => [version("1")] }),
-        brew: StubRepository.new(universes: { "xcodes" => [version("1.6.2")] }),
+        brew: StubRepository.new,
       },
       schemes: {},
       needs: needs,
@@ -1243,14 +1253,14 @@ class Dev::Deps::ResolverTest < Minitest::Test
   test "needs chain: a needed pin's own integration may itself have needs" do
     Given "a custom integration needing an xcode pin, whose integration needs the xcodes formula"
     needs = {
-      custom: [declaration(name: "Xcode", integration: :xcode)],
-      xcode: [declaration(name: "xcodes", integration: :brew)],
+      custom: [carried("Xcode", integration: :xcode, version: "26.1.1")],
+      xcode: [carried("xcodes", integration: :brew, version: "2.2.1")],
     }
     resolver = Dev::Deps::Resolver.new(
       repositories: {
         custom: StubRepository.new(universes: { "thing" => [version("1")] }),
-        xcode: StubRepository.new(universes: { "Xcode" => [version("26.1.1")] }),
-        brew: StubRepository.new(universes: { "xcodes" => [version("1.6.2")] }),
+        xcode: StubRepository.new,
+        brew: StubRepository.new,
       },
       schemes: {},
       needs: needs,
@@ -1268,11 +1278,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
   test "an integration nobody uses contributes no pins" do
     Given "a needs table for xcode, and a project that never declares xcode"
-    needs = { xcode: [declaration(name: "xcodes", integration: :brew)] }
+    needs = { xcode: [carried("xcodes", integration: :brew, version: "2.2.1")] }
     declarations = [declaration(name: "jq", integration: :brew)]
 
     When "resolving"
-    result = needs_resolver(needs:, brew_universe: { "jq" => [version("1.7")] }).resolve(declarations)
+    result = needs_resolver(needs:, brew_universe: { "jq" => [version("1.7")] })[0].resolve(declarations)
 
     Then
     result.map(&:name) == ["jq"]

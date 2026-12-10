@@ -34,8 +34,8 @@ module Dev
       extend T::Sig
 
       # The wwise-cli binary is not on PATH: the project's lock predates the
-      # integration manifest (re-lock), or its install failed earlier in this
-      # run (the aggregate names it first).
+      # tooling pin (re-lock), or its install failed earlier in this run
+      # (the aggregate names it first).
       class WwiseCliMissingError < StandardError; end
       # wwise-cli failed, or reported success without leaving the cache entry
       # the published tree needs.
@@ -45,6 +45,12 @@ module Dev
 
       class << self
         extend T::Sig
+
+        # The group of dev's dependencies.rb pinning the wwise-cli CLI.
+        sig { override.returns(T.nilable(Symbol)) }
+        def tooling_group
+          :wwise
+        end
 
         # The Wwise cache lives at `~/.dev/wwise/<sdk version>`: one product,
         # so the integration is the identity and the sdk version the version.
@@ -88,8 +94,8 @@ module Dev
         unless wwise_cli_available?
           raise WwiseCliMissingError,
             "#{dep.name} #{dep.version}: the wwise-cli CLI is not installed. " \
-            "dev locks it from the wwise integration's own manifest (needed_by: wwise) — " \
-            "run dev deps update to re-lock, then dev up."
+            "dev's own lock pins it (needed_by: wwise) and a project's `dev deps update` carries it in — " \
+            "re-lock, then dev up."
         end
 
         # The credentials first, outside any step: a first-time login is

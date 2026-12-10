@@ -22,6 +22,25 @@ Dev::Deps.define do
   group :build do
     gh "d3mlabs/ai-flow", "^1", assets: "ai-flow-*.zip"
   end
+
+  # The tooling dev's integrations shell to, one group per integration,
+  # each owned by the `<integration>-integration` target of dev.yml
+  # (dev#911). dev's lock pins them; the installed dev ships that lock, and
+  # a project declaring the integration receives its tooling pin as locked
+  # here (IntegrationNeeds) — the version is dev's to move, in one place.
+  # The CLI that downloads and installs Xcode bundles. A macOS tool for a
+  # macOS toolchain: the Mac host's environment, so a Linux box that merely
+  # resolves the lock never installs it.
+  host :darwin do
+    group :xcode do
+      brew "xcodes"
+    end
+  end
+
+  group :wwise do
+    # The downloader that fills the SDK cache (https://github.com/d3mlabs/wwise-cli).
+    brew "wwise-cli", tap: "d3mlabs/d3mlabs"
+  end
 end
 
 BUNDLER_VERSION = ">= 2.1" unless defined?(BUNDLER_VERSION)

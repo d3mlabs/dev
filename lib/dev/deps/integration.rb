@@ -17,10 +17,11 @@ module Dev
     # Receives all dependencies for its type at once via install_all —
     # handles per-dep install plus any batch artifacts (e.g. deps.cmake).
     #
-    # An integration that shells to a tool carries that need in a
-    # dependencies.rb of its own ({.manifest_path}), in the same DSL a
-    # project uses; dev locks the manifest's exports into the using
-    # project's lock and installs them before this integration's batch.
+    # An integration that shells to a tool of its own names the group of
+    # dev's own dependencies.rb that declares it ({.tooling_group}); dev's
+    # deps.lock pins it, the installed dev carries that lock, and a using
+    # project receives the pin as dev locked it — in its lock, marked
+    # `needed_by`, installed before this integration's batch (dev#911).
     #
     # What an install says, it says through its Ui, inside the frame the
     # Installer opens for its batch: a step for a child handed the terminal
@@ -94,26 +95,15 @@ module Dev
           raise NotImplementedError, "#{self} installs no tree"
         end
 
-        # The integration's own dependencies.rb — the tooling it shells to,
-        # declared in the project DSL — or nil when it needs none.
+        # The group of dev's own dependencies.rb holding the tooling this
+        # integration shells to (`:xcode` for the xcodes CLI), owned there
+        # by the `<symbol>-integration` target of dev's dev.yml; nil for an
+        # integration that needs no tooling of its own.
         #
-        # By convention the manifest sits in a folder named after the class
-        # file, beside it: lib/dev/deps/xcode_integration.rb carries
-        # lib/dev/deps/xcode_integration/dependencies.rb. Overridable for a
-        # built-in whose manifest lives elsewhere.
-        #
-        # @return [Pathname, nil] the manifest, or nil for an integration
-        #   that needs no tooling of its own
-        sig { overridable.returns(T.nilable(Pathname)) }
-        def manifest_path
-          class_name = name
-          return nil if class_name.nil?
-
-          source_file = Object.const_source_location(class_name)&.first
-          return nil if source_file.nil?
-
-          manifest = Pathname(source_file).sub_ext("") / MANIFEST_FILE
-          manifest.file? ? manifest : nil
+        # @return [Symbol, nil]
+        sig { overridable.returns(T.nilable(Symbol)) }
+        def tooling_group
+          nil
         end
 
         # Whether this integration's pins are the host's prerequisite layer,

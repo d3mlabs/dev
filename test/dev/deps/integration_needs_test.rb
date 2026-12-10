@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/deps"
 require "dev/deps/integration_needs"
+require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/xcode_integration"
 require "dev/deps/wwise_integration"
@@ -13,122 +14,100 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::IntegrationNeedsTest < Minitest::Test
-  # Define an Integration subclass from a file in dir, with an optional
-  # sibling dependencies.rb, the way a project-local `register`ed
-  # integration ships. The class file is evaluated under its own path so
-  # the class's source location — what the manifest convention reads — is
-  # that file; the file's last expression hands the class back.
-  def define_integration(dir, class_name, manifest: nil)
-    file_stem = class_name.gsub(/([a-z])([A-Z])/, '\1_\2').downcase
-    class_file = dir / "#{file_stem}.rb"
-    class_file.write(<<~RUBY)
-      require "dev/deps/integration"
-      class #{class_name} < Dev::Deps::Integration; end
-      #{class_name}
-    RUBY
-    if manifest
-      (dir / file_stem).mkpath
-      (dir / file_stem / "dependencies.rb").write(manifest)
+  # An Integration subclass declaring the group of dev's lock that holds its
+  # tooling, or none.
+  def integration(tooling_group: nil)
+    Class.new(Dev::Deps::Integration) do
+      define_singleton_method(:tooling_group) { tooling_group }
     end
-    Object.class_eval(class_file.read, class_file.to_s, 1)
   end
 
-  test "table reads each integration's manifest exports under its symbol; integrations without one are absent" do
-    Given "one integration with a manifest and one without"
-    dir = Pathname(Dir.mktmpdir("dev-needs-test-"))
-    with_manifest = define_integration(dir, "NeedsTestToolIntegration", manifest: <<~RUBY)
-      require "dev/deps"
-      Dev::Deps.define do
-        brew "tool-cli", tap: "acme/tools"
-        group :build do
-          brew "private-helper"
-        end
-      end
-    RUBY
-    without = define_integration(dir, "NeedsTestBareIntegration")
+  def pin(name, integration:, group:, version: "1.0.0", metadata: {})
+    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, metadata:)
+  end
+
+  def setup
+    @dir = Pathname(Dir.mktmpdir("dev-needs-test-"))
+    @store = Dev::Deps::LockfileStore.new(dir: @dir)
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  test "table hands each integration the pins of its tooling group, as dev's lock carries them; integrations declaring no group are absent" do
+    Given "dev's lock pinning a tool in each of two groups and one in the root, and three integrations"
+    @store.write(Dev::Deps::Lockfile.new([
+      pin("ruby", integration: :ruby, group: :project, version: "4.0.6"),
+      pin("tool-cli", integration: :brew, group: :tool, version: "2.2.1",
+        metadata: { "tap" => "acme/tools", "tap_commit" => "abc", "environments" => { "host" => ["darwin"] } }),
+      pin("other-cli", integration: :brew, group: :other, version: "0.1.0"),
+    ]))
+    with_group = integration(tooling_group: :tool)
+    bare = integration
 
     When "building the table"
-    table = Dev::Deps::IntegrationNeeds.new.table({ tool: with_manifest, bare: without })
+    table = Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ tool: with_group, bare: bare })
 
-    Then "only the manifest's ungrouped line is a need, keyed by the integration symbol"
+    Then "the tool integration's need is its group's pin, whole — version, tap, commit, placement — keyed by its symbol"
     table.keys == [:tool]
     table[:tool].map(&:name) == ["tool-cli"]
     table[:tool][0].integration == :brew
-    table[:tool][0].coordinate == Dev::Deps::TapName.new(name: "acme/tools")
-
-    Cleanup
-    Object.send(:remove_const, :NeedsTestToolIntegration)
-    Object.send(:remove_const, :NeedsTestBareIntegration)
-    FileUtils.rm_rf(dir)
+    table[:tool][0].version == "2.2.1"
+    table[:tool][0].metadata == { "tap" => "acme/tools", "tap_commit" => "abc", "environments" => { "host" => ["darwin"] } }
   end
 
-  test "table refuses a manifest that needs a pin of its own integration type" do
-    Given "an integration whose manifest declares through its own verb"
-    dir = Pathname(Dir.mktmpdir("dev-needs-test-"))
-    klass = define_integration(dir, "NeedsTestSelfIntegration", manifest: <<~RUBY)
-      require "dev/deps"
-      Dev::Deps.define { custom "myself", integration: :selfish }
-    RUBY
+  test "a tooling group the lock does not hold is an empty need set: the integration shells to a tool nothing locked" do
+    Given
+    @store.write(Dev::Deps::Lockfile.new([pin("ruby", integration: :ruby, group: :project)]))
+
+    Expect
+    Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ tool: integration(tooling_group: :tool) }) == { tool: [] }
+  end
+
+  test "no lock beside dev — a dev-core installed before it shipped one — is no needs at all, not a failure" do
+    Expect
+    Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ tool: integration(tooling_group: :tool) }) == { tool: [] }
+  end
+
+  test "table refuses a tooling group holding a pin of the integration's own type" do
+    Given "a lock whose tool group pins through the integration's own verb"
+    @store.write(Dev::Deps::Lockfile.new([pin("myself", integration: :selfish, group: :selfish)]))
 
     When "building the table"
     error = assert_raises(Dev::Deps::IntegrationNeeds::SelfNeedError) do
-      Dev::Deps::IntegrationNeeds.new.table({ selfish: klass })
+      Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ selfish: integration(tooling_group: :selfish) })
     end
 
     Then
     error.message.include?("myself")
     error.message.include?("selfish")
-
-    Cleanup
-    Object.send(:remove_const, :NeedsTestSelfIntegration)
-    FileUtils.rm_rf(dir)
   end
 
-  test "table leaves the project's own config untouched — a library read never masquerades as the project" do
-    Given "a project config already defined, and an integration with a manifest"
-    project_config = Dev::Deps.define { ruby "4.0.1" }
-    dir = Pathname(Dir.mktmpdir("dev-needs-test-"))
-    klass = define_integration(dir, "NeedsTestQuietIntegration", manifest: <<~RUBY)
-      require "dev/deps"
-      Dev::Deps.define { brew "quiet-cli" }
-    RUBY
-
-    When "building the table"
-    Dev::Deps::IntegrationNeeds.new.table({ quiet: klass })
-
-    Then
-    Dev::Deps.last_config.equal?(project_config)
-
-    Cleanup
-    Object.send(:remove_const, :NeedsTestQuietIntegration)
-    FileUtils.rm_rf(dir)
-  end
-
-  test "the built-in #{symbol} integration needs exactly its CLI formula, exported by its own manifest" do
+  test "the default lock is dev's own: the built-in #{symbol} integration's need is its CLI formula as dev locked it" do
     Given "the registry's wired integration classes"
     classes = Dev::Deps::Registry.integration_classes
 
-    When "building the table"
+    When "building the table over dev's lock"
     table = Dev::Deps::IntegrationNeeds.new.table(classes)
 
-    Then "one brew need, with the expected tap, in the environment its manifest places it"
+    Then "one brew need, with the expected tap, placed where dev's manifest places it, at a version dev's lock carries"
     needs = table.fetch(symbol)
     needs.map(&:name) == [formula]
     needs[0].integration == :brew
-    [needs[0].coordinate, needs[0].scope.environment] == [tap && Dev::Deps::TapName.new(name: tap), environment]
-    needs[0].scope.host.nil?
+    needs[0].metadata["tap"] == tap
+    needs[0].environments == environments
+    needs[0].version.match?(/\A\d+\.\d+/)
+    needs[0].source.to_s.include?("@")
 
     Where
-    symbol | formula     | tap               | environment
-    :xcode | "xcodes"    | nil               | Dev::Deps::Environment::Host.new(os: :darwin)
+    symbol | formula     | tap               | environments
+    :xcode | "xcodes"    | nil               | Set[Dev::Deps::Environment::Host.new(os: :darwin)]
     :wwise | "wwise-cli" | "d3mlabs/d3mlabs" | nil
   end
 
-  test "built-in integrations other than xcode and wwise carry no manifest today" do
-    Given "the registry's wired integration classes"
-    table = Dev::Deps::IntegrationNeeds.new.table(Dev::Deps::Registry.integration_classes)
-
+  test "built-in integrations other than xcode and wwise declare no tooling group today" do
     Expect
-    table.keys.sort == [:wwise, :xcode]
+    Dev::Deps::IntegrationNeeds.new.table(Dev::Deps::Registry.integration_classes).keys.sort == [:wwise, :xcode]
   end
 end

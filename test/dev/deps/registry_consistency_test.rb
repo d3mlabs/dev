@@ -7,6 +7,9 @@ require "dev/deps/dependency_target_selection"
 require "dev/deps/registry"
 require "dev/deps/dsl"
 require "dev/deps/local_store"
+require "dev/deps/lockfile_store"
+require "dev/cli/target_declaration_parser"
+require "yaml"
 require "dev/lifecycle/platform"
 require "tmpdir"
 
@@ -221,16 +224,28 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     assert_empty unwired, "locker classes missing from Registry::INTEGRATIONS: #{unwired.join(", ")}"
   end
 
-  test "every integration manifest on disk belongs to a wired integration class" do
-    Given "the manifests under lib/dev/deps/*_integration/dependencies.rb and the registry's manifest paths"
-    on_disk = Dir[File.join(DEPS_DIR, "*_integration", "dependencies.rb")].map { |path| File.realpath(path) }
-    wired = Dev::Deps::Registry.integration_classes.values.uniq.filter_map(&:manifest_path).map { |p| File.realpath(p) }
+  test "an integration's tooling is dev's own dependency: its tooling group is pinned in dev's deps.lock and owned by a dev.yml target (dev#911)" do
+    Given "the integrations declaring a tooling group, dev's lock, and dev's dev.yml targets"
+    tooled = Dev::Deps::Registry.integration_classes.filter_map { |symbol, klass| [symbol, klass.tooling_group] if klass.tooling_group }.to_h
+    lock = Dev::Deps::LockfileStore.new(dir: Dev::DEV_ROOT).read
+    targets = Dev::Cli::TargetDeclarationParser.new.parse_all(YAML.safe_load_file(Dev::DEV_ROOT / "dev.yml").fetch("targets"))
 
-    When "comparing"
-    orphaned = on_disk - wired
+    When "checking each"
+    unpinned = tooled.reject { |_, group| lock.pins.any? { |pin| pin.group == group } }
+    unowned = tooled.reject do |symbol, group|
+      target = targets["#{symbol}-integration"]
+      target && target.edges_for(nil).deps == [group] && target.packager == Dev::Lifecycle::PackagerSpec::None.new
+    end
 
-    Then "no manifest sits beside a class the registry does not install — it would never be read"
-    assert_empty orphaned, "integration manifests nothing reads: #{orphaned.join(", ")}"
+    Then "each group holds a pin — the version the install carries to every adopter — and a `<symbol>-integration` target with `deps: [<group>]` and `packager: none` owns it"
+    assert_empty unpinned, "tooling groups dev's lock does not pin: #{unpinned.inspect} — declare them in dependencies.rb and `dev deps update`"
+    assert_empty unowned, "tooling groups no dev.yml target owns: #{unowned.inspect}"
+    tooled == { xcode: :xcode, wwise: :wwise }
+  end
+
+  test "no integration manifest sits in dev's tree: the tooling is dev's own dependencies.rb (dev#911)" do
+    Expect
+    Dir[File.join(DEPS_DIR, "*_integration", "dependencies.rb")] == []
   end
 
   test "every declaration DSL verb has a registry entry" do

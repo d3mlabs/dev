@@ -20,15 +20,45 @@ ruby:
 gh:
   ai-flow:
     group: build
-    version: v1.1.2
-    source: 0b19a372029d4df04fe663b61bc436fc0178c43a
+    version: v1.1.5
+    source: 7faf24dacfd2f683961628bcdcb9f65210184f37
     repo: d3mlabs/ai-flow
-    commit: 0b19a372029d4df04fe663b61bc436fc0178c43a
+    commit: 7faf24dacfd2f683961628bcdcb9f65210184f37
     assets:
-    - name: ai-flow-1.1.2.zip
-      size: 194869
-      sha256: e6213c5f337617d5356b062d6d63643be59c12870e670eade54c5881670b4cd7
+    - name: ai-flow-1.1.5.release.json
+      size: 342
+      sha256: 611ff3abcfd3b0f1a487b8908d4cfd0118eb2490d1f5c7f91580e1fe5d498397
+    - name: ai-flow-1.1.5.zip
+      size: 197380
+      sha256: d9480cabcb9c1f5da64bd34429766c07435adf7c0db167bd7bdfb1329abe5053
     - name: release.json
-      size: 397
-      sha256: 20c6c15dd1bfba60d5a271cf00742d3f2c169785ed4655d082411556a91691bc
+      size: 418
+      sha256: 2c1e51e9bde4bf7a37767e53f1a4f9e842e01e93127d02103c73c2940ea323a3
     asset_pattern: ai-flow-*.zip
+brew:
+  xcodes:
+    group: xcode
+    version: 2.2.1
+    source: homebrew/core@c1383eb2716acff40601f33aca54219f5c62cde7
+    tap_commit: c1383eb2716acff40601f33aca54219f5c62cde7
+    format: source
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=d777effdc52421eb8a02fe7aafbb2d29d1c91fa48b5b3da3bc2235bf70a42ab1
+        link: https://ghcr.io/v2/homebrew/core/xcodes/blobs/sha256:d777effdc52421eb8a02fe7aafbb2d29d1c91fa48b5b3da3bc2235bf70a42ab1
+      arm64_sequoia:
+        hash: SHA256=03c72ff6484f60faf9b0108fd6de11fd40067d49c5a3a2ce1ba46bcd9c283612
+        link: https://ghcr.io/v2/homebrew/core/xcodes/blobs/sha256:03c72ff6484f60faf9b0108fd6de11fd40067d49c5a3a2ce1ba46bcd9c283612
+      arm64_tahoe:
+        hash: SHA256=782c02a9dc9ededdaf4e6a0ed4c26a9fd47fd10be6e4f049add8e3d502248444
+        link: https://ghcr.io/v2/homebrew/core/xcodes/blobs/sha256:782c02a9dc9ededdaf4e6a0ed4c26a9fd47fd10be6e4f049add8e3d502248444
+    environments:
+      host:
+      - darwin
+  wwise-cli:
+    group: wwise
+    version: 0.2.4-d3m.1
+    source: d3mlabs/d3mlabs@e1548cb41aeeb2be26feacaafb258a20de0c4880
+    tap: d3mlabs/d3mlabs
+    tap_commit: e1548cb41aeeb2be26feacaafb258a20de0c4880
+    format: source

@@ -41,8 +41,8 @@ module Dev
       extend T::Sig
 
       # The xcodes CLI is not on PATH: the project's lock predates the
-      # integration manifest (re-lock), or its install failed earlier in this
-      # run (the aggregate names it first).
+      # tooling pin (re-lock), or its install failed earlier in this run
+      # (the aggregate names it first).
       class XcodesMissingError < StandardError; end
       class InstallError < StandardError; end
 
@@ -50,6 +50,12 @@ module Dev
 
       class << self
         extend T::Sig
+
+        # The group of dev's dependencies.rb pinning the xcodes CLI.
+        sig { override.returns(T.nilable(Symbol)) }
+        def tooling_group
+          :xcode
+        end
 
         # The version-named app bundle the pin installs to. xcodes' default
         # naming, chosen precisely because nothing auto-updates it in place.
@@ -154,8 +160,8 @@ module Dev
         unless xcodes_available?
           raise XcodesMissingError,
             "xcode #{version}: the xcodes CLI is not installed. " \
-            "dev locks it from the xcode integration's own manifest (needed_by: xcode) — " \
-            "run dev deps update to re-lock, then dev up."
+            "dev's own lock pins it (needed_by: xcode) and a project's `dev deps update` carries it in — " \
+            "re-lock, then dev up."
         end
 
         # A step: xcodes owns the terminal — its download progress, and the
