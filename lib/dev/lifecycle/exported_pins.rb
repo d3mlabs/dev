@@ -27,6 +27,14 @@ module Dev
     # is where a target runs, never part of any closure). The lock is
     # read when asked, not at load: `release <version> <target>` asks
     # once, after the build.
+    #
+    # Apart from its exports, a build's archive carries the tooling of
+    # the integrations its target `carries:` (dev#916): the pins of the
+    # groups each carried target exports, under those groups
+    # (Manifest::Release::CarriedExports). A carried pin keeps its
+    # placement — the installed dev's needs table is built from it, and
+    # a tool held on one host installs on that host alone — where an
+    # export sheds what the consumer's own walk restates.
     class ExportedPins
       extend T::Sig
 
@@ -73,6 +81,31 @@ module Dev
           .map { |pin| export_of(pin) }
       end
 
+      # What +target+'s archive carries for the integrations: for each
+      # target it `carries:`, the pins of the groups that target exports,
+      # under their groups, in lock order. Carried pins are the lock's
+      # whole, placement included.
+      #
+      # @param target [Target]
+      # @return [Manifest::Release::CarriedExports]
+      # @raise [UnresolvedGraphError]
+      # @raise [Deps::LockfileStore::RetiredBuildLockError]
+      # @raise [Closure::ForeignTargetError]
+      sig { params(target: Target).returns(Manifest::Release::CarriedExports) }
+      def carries(target)
+        closure = closure!
+        groups = closure.carries(target).flat_map { |carried| closure.exports(carried) }.uniq
+        return Manifest::Release::CarriedExports.none if groups.empty?
+
+        pins = @lock_store.read.pins.select { |pin| groups.include?(pin.group) && !NEVER_EXPORTED.include?(pin.integration) && pin.version }
+        Manifest::Release::CarriedExports.new(
+          groups.filter_map do |group|
+            held = pins.select { |pin| pin.group == group }
+            [group, held.map { |pin| export_of(pin, restate: false) }] unless held.empty?
+          end.to_h,
+        )
+      end
+
       private
 
       # @return [Closure]
@@ -84,20 +117,23 @@ module Dev
       end
 
       # @param pin [Deps::Dependency]
+      # @param restate [Boolean] whether the consumer's own walk restates
+      #   the pin's placement and provenance (an export: shed them) or the
+      #   pin travels whole (a carried pin: keep them)
       # @return [Manifest::Release::Export] the pin at its address, version
       #   and locked targets, carrying what the consumer mints it from:
-      #   source, digest and the integration's facts, less the placement
-      #   and provenance the consumer's own walk restates
-      sig { params(pin: Deps::Dependency).returns(Manifest::Release::Export) }
-      def export_of(pin)
+      #   source, digest and the integration's facts
+      sig { params(pin: Deps::Dependency, restate: T::Boolean).returns(Manifest::Release::Export) }
+      def export_of(pin, restate: true)
         targets = pin.metadata[Deps::Dependency::TARGETS]
+        metadata = restate ? pin.metadata.reject { |key, _| Deps::Resolver::RESTATED_METADATA.include?(key) } : pin.metadata
         Manifest::Release::Export.new(
           address: @repositories.fetch(pin.integration).address_of(pin),
           version: pin.version,
           targets: targets ? targets.keys.map(&:to_s) : [],
           source: pin.source,
           digest: pin.hash,
-          metadata: pin.metadata.reject { |key, _| Deps::Resolver::RESTATED_METADATA.include?(key) },
+          metadata:,
         )
       end
     end

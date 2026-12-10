@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/brew_repository"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
@@ -68,6 +69,16 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
         group: build
         version: 2.0.0
         url: https://example.com/sdk-2.0.0.tar.gz
+    brew:
+      xcodes:
+        group: xcode
+        version: 1.6.2
+        source: xcodesorg/made@def456
+        tap: xcodesorg/made
+        tap_commit: def456
+        environments:
+          host:
+          - darwin
   YAML
 
   def setup
@@ -81,12 +92,15 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   end
 
   # lib exports the root group and runtime; app builds on lib with its
-  # own build deps; tools exports the toolchain's group.
+  # own build deps; tools exports the toolchain's group; core carries the
+  # xcode integration's tooling, which exports the xcode group.
   def declarations
     [
       DECLARATION.new(name: "lib", builder: BUILDER, exports: [:project, :runtime]),
       DECLARATION.new(name: "app", builder: BUILDER, depends_on: ["lib"], exports: []),
       DECLARATION.new(name: "tools", builder: BUILDER, exports: [:build]),
+      DECLARATION.new(name: "xcode-integration", builder: BUILDER, deps: [:xcode], exports: [:xcode]),
+      DECLARATION.new(name: "core", builder: BUILDER, exports: [:project], carries: ["xcode-integration"]),
     ]
   end
 
@@ -99,7 +113,10 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   end
 
   def repositories
-    { gh: Dev::Deps::GhRepository.new, ficsit: Dev::Deps::Repository.new, url: Dev::Deps::UrlRepository.new }
+    {
+      gh: Dev::Deps::GhRepository.new, ficsit: Dev::Deps::Repository.new, url: Dev::Deps::UrlRepository.new,
+      brew: Dev::Deps::BrewRepository.new,
+    }
   end
 
   def exported_pins(closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups:))
@@ -150,6 +167,29 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   test "a group named only in deps never exports; one named in exports does whichever group it is" do
     Expect
     exported_pins.exports(target("tools")) == [SDK]
+  end
+
+  # The carried pin, whole: a consumer's needs table is built from it, so
+  # it keeps the placement the lock recorded.
+  XCODES = EXPORT.new(
+    address: ADDRESS.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
+    version: "1.6.2", targets: [],
+    source: "xcodesorg/made@def456", digest: nil,
+    metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+  )
+
+  test "what a target carries: the pins of the groups each target it carries: exports, under those groups, whole — placement kept; they stay out of what it exports" do
+    When
+    pins = exported_pins
+
+    Then
+    pins.carries(target("core")) == Dev::Lifecycle::Manifest::Release::CarriedExports.new({ xcode: [XCODES] })
+    pins.exports(target("core")) == [AI_FLOW]
+  end
+
+  test "a target carrying nothing carries nothing, whatever it exports" do
+    Expect
+    exported_pins.carries(target("lib")) == Dev::Lifecycle::Manifest::Release::CarriedExports.none
   end
 
   test "asked while the graph is unbound (the lock was unreadable at load), the ask is refused naming the remediation" do
