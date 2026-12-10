@@ -96,6 +96,37 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     closure.edges(target("lib", declarations)) == []
   end
 
+  test "carries: the targets whose exports this one's shipment carries — resolved as depends_on names are, built on never: not an edge, not in the groups, not in the exports (dev#916)" do
+    Given "a tool target carrying two integration targets, each owning its tooling group"
+    declarations = [
+      DECLARATION.new(name: "dev-core", carries: ["xcode-integration", "wwise-integration"]),
+      DECLARATION.new(name: "xcode-integration", deps: [:xcode], exports: [:xcode], packager: NONE),
+      DECLARATION.new(name: "wwise-integration", deps: [:wwise], exports: [:wwise], packager: NONE),
+    ]
+    closure = CLOSURE.new(declarations:, lock_groups: { project: [], xcode: [], wwise: [] })
+    core = target("dev-core", declarations)
+
+    Expect "the carried targets are named; nothing of them enters the carrier's own closure"
+    closure.carries(core) == [target("xcode-integration", declarations), target("wwise-integration", declarations)]
+    closure.edges(core) == []
+    closure.dependencies(core) == []
+    closure.groups(core) == []
+    closure.exports(core) == [:project]
+    closure.carries(target("xcode-integration", declarations)) == []
+  end
+
+  test "a carries: entry the grammar refuses is refused under the declaration's name, as a depends_on: entry is" do
+    Given
+    declarations = snappy_declarations + [DECLARATION.new(name: "tool", carries: ["snappy"])]
+
+    When
+    CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+
+    Then
+    error = raises(CLOSURE::InvalidDependencyError)
+    error.message.include?("targets.tool.carries: 'snappy' names no declared target")
+  end
+
   test "exports: what a consumer of the artifact inherits across the release boundary — the declaration's exports and those of the targets it builds on, never its deps" do
     Given "app builds on lib, which exports runtime; tests build on app with a private group"
     declarations = [

@@ -6,11 +6,12 @@ require_relative "../value_equality"
 
 module Dev
   module Lifecycle
-    # The edges of a declaration's targets on one platform: the four keys
+    # The edges of a declaration's targets on one platform: the five keys
     # of a `targets:` entry that may differ per platform — where the
     # targets run (`environment:`), the lock groups they consume
     # (`deps:`), the groups a consumer of their artifact inherits
-    # (`exports:`), and the targets they build on (`depends_on:`). The
+    # (`exports:`), the targets they build on (`depends_on:`), and the
+    # targets whose exports their shipment carries (`carries:`). The
     # flat form declares one set shared by every platform; the
     # `platforms:` map form declares one per platform block
     # (TargetDeclaration#edges_for).
@@ -38,19 +39,24 @@ module Dev
       # The targets these build on, as written: names in the target
       # grammar, each admitting one target.
       const :depends_on, T::Array[String], default: []
+      # The targets whose exports these targets' shipment carries to the
+      # tool's consumers without building on them — an integration's
+      # tooling, admitted by use rather than by the edge (dev#916). Names
+      # in the target grammar, each admitting one target.
+      const :carries, T::Array[String], default: []
 
       # The edge lists by their dev.yml key, for a rule that spans them.
       #
-      # @return [Hash{String => Array<Symbol>, Array<String>}] `deps`, `exports`, `depends_on`
+      # @return [Hash{String => Array<Symbol>, Array<String>}] `deps`, `exports`, `depends_on`, `carries`
       sig { returns(T::Hash[String, T::Array[T.any(Symbol, String)]]) }
       def lists
-        { "deps" => deps, "exports" => exports, "depends_on" => depends_on }
+        { "deps" => deps, "exports" => exports, "depends_on" => depends_on, "carries" => carries }
       end
 
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [environment, deps, exports, depends_on]
+        [environment, deps, exports, depends_on, carries]
       end
     end
   end

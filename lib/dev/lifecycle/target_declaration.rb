@@ -31,11 +31,12 @@ module Dev
     #
     # And its edges (TargetEdges): where its targets run (`environment:`),
     # the lock groups they consume (`deps:`), the groups a consumer of
-    # their artifact inherits (`exports:`), and the targets their own
-    # build on (`depends_on:`). The edges are one set shared by every
-    # platform — the flat form, the four keys at the declaration level —
+    # their artifact inherits (`exports:`), the targets their own
+    # build on (`depends_on:`), and the targets whose exports their
+    # shipment carries (`carries:`). The edges are one set shared by every
+    # platform — the flat form, the five keys at the declaration level —
     # or one set per platform, when `platforms:` is a map of platform to
-    # block holding the four keys; never both. The groups are names the
+    # block holding the five keys; never both. The groups are names the
     # lock declares and the edges names in the target grammar; both are
     # resolved by Closure over the whole project, since an edge reaches
     # another declaration and a group lives in the lock. What is owned
@@ -45,7 +46,7 @@ module Dev
     # declaration's name may not end in a platform or config id.
     #
     # A plain value, not a T::Struct: the constructor takes the flat
-    # form's four edge keywords as sugar over the per-platform edges it
+    # form's five edge keywords as sugar over the per-platform edges it
     # stores, which a struct's generated constructor cannot.
     class TargetDeclaration
       extend T::Sig
@@ -81,12 +82,12 @@ module Dev
       Id = T.type_alias { T.any(Platform, Config, Symbol, String) }
 
       # The `platforms:` key's two shapes: the list — the edges are the
-      # declaration's four keys, shared — or the map of platform to its
+      # declaration's five keys, shared — or the map of platform to its
       # own edges, the block form.
       PlatformsAxis = T.type_alias { T.any(T::Array[Platform], T::Hash[Platform, TargetEdges]) }
 
-      # The dev.yml keys of the four edges, as a message spells them.
-      EDGE_KEYS = T.let(["environment", "deps", "exports", "depends_on"].freeze, T::Array[String])
+      # The dev.yml keys of the five edges, as a message spells them.
+      EDGE_KEYS = T.let(["environment", "deps", "exports", "depends_on", "carries"].freeze, T::Array[String])
 
       # What a declaration with a `builder:` consumes when it names no
       # `deps:`: the toolchain and the project's own pins — what every
@@ -153,7 +154,7 @@ module Dev
       # @param name [String] the `targets:` key
       # @param desc [String]
       # @param platforms [Array<Platform>, Hash{Platform => TargetEdges}] the declared
-      #   subset, first = default — as a list with the edges shared (the four keywords
+      #   subset, first = default — as a list with the edges shared (the five keywords
       #   below), or as a map of each platform to its own edges
       # @param configs [Array<Config>] the declared subset, first = default
       # @param builder [BuilderSpec, nil] how the stage is made; nil for the checkout's tracked files
@@ -165,6 +166,8 @@ module Dev
       #   rather than adding to it, so `[]` opts out
       # @param exports [Array<Symbol>, nil] the groups exported; nil = DEFAULT_EXPORTS
       # @param depends_on [Array<String>, nil] the targets built on, as written; nil = none
+      # @param carries [Array<String>, nil] the targets whose exports the
+      #   shipment carries, as written; nil = none
       # @raise [InvalidTargetNameError]
       # @raise [ReservedTargetSuffixError]
       # @raise [DuplicateAxisValueError]
@@ -183,10 +186,11 @@ module Dev
           deps: T.nilable(T::Array[Symbol]),
           exports: T.nilable(T::Array[Symbol]),
           depends_on: T.nilable(T::Array[String]),
+          carries: T.nilable(T::Array[String]),
         ).void
       end
       def initialize(name:, desc: "(no description)", platforms: [], configs: [], builder: nil, launcher: nil,
-                     packager: PackagerSpec::Archive.new, environment: nil, deps: nil, exports: nil, depends_on: nil)
+                     packager: PackagerSpec::Archive.new, environment: nil, deps: nil, exports: nil, depends_on: nil, carries: nil)
         @name = name
         @desc = desc
         @platforms = T.let((platforms.is_a?(Hash) ? platforms.keys : platforms.dup).freeze, T::Array[Platform])
@@ -199,8 +203,9 @@ module Dev
           deps: deps || TargetDeclaration.default_deps(builder),
           exports: exports || DEFAULT_EXPORTS,
           depends_on: depends_on || [],
+          carries: carries || [],
         )
-        given = { "environment" => environment, "deps" => deps, "exports" => exports, "depends_on" => depends_on }.compact.keys
+        given = { "environment" => environment, "deps" => deps, "exports" => exports, "depends_on" => depends_on, "carries" => carries }.compact.keys
         @edges = T.let(platform_edges(platforms, shared, given), T::Hash[T.nilable(Platform), TargetEdges])
         validate_name!
         validate_unique!("platforms", @platforms, DuplicateAxisValueError)
@@ -347,8 +352,8 @@ module Dev
       end
 
       # The edges per platform from the `platforms:` value: a list shares
-      # +shared+ (the four keywords, settled) across its platforms, under
-      # nil when empty; a map is its own blocks — and then the four
+      # +shared+ (the five keywords, settled) across its platforms, under
+      # nil when empty; a map is its own blocks — and then the five
       # keywords must be left out, the either/or rule: with the map, every
       # edge lives inside each block and nowhere else.
       #
