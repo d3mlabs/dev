@@ -64,7 +64,7 @@ commands:
 require "dev/deps"
 
 Dev::Deps.define do
-  ruby "4.0.6"
+  ruby "4.0.6", tap: "d3mlabs/d3mlabs"
   brew "cmake"
 
   group :test do

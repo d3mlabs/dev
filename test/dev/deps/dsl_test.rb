@@ -971,19 +971,19 @@ class Dev::Deps::DSLTest < Minitest::Test
     config.exports.map(&:name) == ["jq"]
   end
 
-  test "ruby mints a :ruby declaration against the d3mlabs tap's ruby@ family: #{description}" do
-    When "a manifest declares a Ruby"
-    config = Dev::Deps.define { ruby version }
+  test "ruby mints a :ruby declaration against the row's tap's ruby@ family — `tap:` as a brew row spells it: #{description}" do
+    When "a manifest declares a Ruby, naming the tap publishing the family"
+    config = Dev::Deps.define { ruby version, tap: "acme/tools" }
     declaration = config.declarations.fetch(0)
 
-    Then "one declaration named ruby, resolved over the tap's ruby@X.Y.Z formulae with a rubygems requirement"
+    Then "one declaration named ruby, resolved over that tap's ruby@X.Y.Z formulae with a rubygems requirement"
     declaration.name == "ruby"
     declaration.integration == :ruby
-    declaration.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
+    declaration.coordinate == Dev::Deps::TapName.new(name: "acme/tools")
     declaration.requirement == Requirement.parse(requirement)
     declaration.scope.group == Dev::Deps::Scope::ROOT_GROUP
     # The tap is registered for the install, so no tap line is needed.
-    config.taps.map(&:name) == ["d3mlabs/d3mlabs"]
+    config.taps.map(&:name) == ["acme/tools"]
 
     Where
     description                         | version   | requirement
@@ -993,15 +993,30 @@ class Dev::Deps::DSLTest < Minitest::Test
     "a symbol reads as its string"      | :"4.0.6"  | "4.0.6"
   end
 
+  test "a bare ruby line resolves against the default tap until the next release reads `tap:` (dev#920): #{description}" do
+    When
+    config = Dev::Deps.define { ruby "4.0.6", tap: }
+    declaration = config.declarations.fetch(0)
+
+    Then
+    declaration.coordinate == Dev::Deps::TapName.new(name: expected)
+    config.taps.map(&:name) == [expected]
+
+    Where
+    description             | tap                | expected
+    "none given"            | nil                | Dev::Deps::GroupDSL::DEFAULT_RUBY_TAP
+    "a symbol reads as its string" | :"acme/tools" | "acme/tools"
+  end
+
   test "ruby leaves a tap the manifest declares itself alone" do
-    When "the manifest taps d3mlabs with its own URL first"
+    When "the manifest taps acme/tools with its own URL first"
     config = Dev::Deps.define do
-      tap "d3mlabs/d3mlabs", url: "file:///tmp/tap"
-      ruby "4.0.5"
+      tap "acme/tools", url: "file:///tmp/tap"
+      ruby "4.0.5", tap: "acme/tools"
     end
 
     Then
-    config.taps.map { |tap| [tap.name, tap.url.to_s] } == [["d3mlabs/d3mlabs", "file:///tmp/tap"]]
+    config.taps.map { |tap| [tap.name, tap.url.to_s] } == [["acme/tools", "file:///tmp/tap"]]
   end
 
   test "python mints a :python declaration selecting core's python@minor" do
@@ -1026,7 +1041,7 @@ class Dev::Deps::DSLTest < Minitest::Test
       end
       host :linux do
         group :tooling do
-          ruby "4.0.6"
+          ruby "4.0.6", tap: "acme/tools"
         end
       end
       brew "jq"
@@ -1042,9 +1057,10 @@ class Dev::Deps::DSLTest < Minitest::Test
     ruby.scope.group == :tooling
     ruby.scope.environment == Dev::Deps::Environment::Host.new(os: :linux)
     ruby.requirement == Requirement.parse("4.0.6")
+    ruby.coordinate == Dev::Deps::TapName.new(name: "acme/tools")
     jq.scope.group == Dev::Deps::Scope::ROOT_GROUP
     # The tap a grouped ruby resolves against is registered as an ungrouped one's is; the interpreters stay out of the exports.
-    config.taps.map(&:name) == ["d3mlabs/d3mlabs"]
+    config.taps.map(&:name) == ["acme/tools"]
     config.exports.map(&:name) == ["jq"]
   end
 
@@ -1103,7 +1119,7 @@ class Dev::Deps::DSLTest < Minitest::Test
         group :build do
           gh "MsvcWine", github: "o/toolchains", tag: "t2", assets: "msvc-wine-linux-x86_64.tar.zst.*"
         end
-        ruby "4.0.6"
+        ruby "4.0.6", tap: "acme/tools"
       end
     end
 
@@ -1116,7 +1132,7 @@ class Dev::Deps::DSLTest < Minitest::Test
       ["MsvcWine", :build, Dev::Deps::Environment::Image.new(name: "app-linux")],
       ["ruby", :project, Dev::Deps::Environment::Image.new(name: "app-linux")],
     ]
-    config.taps.map(&:name) == [Dev::Deps::GroupDSL::RUBY_TAP]
+    config.taps.map(&:name) == ["acme/tools"]
   end
 
   test "environment blocks are top level: `#{inner}` inside `#{outer}` is refused" do

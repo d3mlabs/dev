@@ -81,11 +81,13 @@ module Dev
       # does not pick its consumer's Ruby.
       #
       # @param version [String, Symbol] a requirement, exact or ranged
+      # @param tap [String, Symbol, nil] the tap publishing the `ruby@X.Y.Z`
+      #   family (GroupDSL#ruby)
       # @return [void]
       # @raise [Requirement::ParseError] if the argument is not a requirement
-      sig { params(version: T.any(String, Symbol)).void }
-      def ruby(version)
-        interpreter(:ruby, version)
+      sig { params(version: T.any(String, Symbol), tap: T.nilable(T.any(String, Symbol))).void }
+      def ruby(version, tap: nil)
+        interpreter(:ruby, version, tap:)
       end
 
       # Declare the project's Python, ungrouped: GroupDSL#python in the
@@ -147,16 +149,17 @@ module Dev
       #
       # @param verb [Symbol] :ruby or :python
       # @param version [String, Symbol] the verb's argument
+      # @param kwargs [Hash] the verb's keywords (`tap:` for ruby)
       # @return [void]
-      sig { params(verb: Symbol, version: T.any(String, Symbol)).void }
-      def interpreter(verb, version)
+      sig { params(verb: Symbol, version: T.any(String, Symbol), kwargs: T.untyped).void }
+      def interpreter(verb, version, **kwargs)
         group_dsl = GroupDSL.new(group: Scope::ROOT_GROUP, environment:, registered_methods:)
-        group_dsl.public_send(verb, version)
+        T.unsafe(group_dsl).public_send(verb, version, **kwargs)
         adopt(group_dsl)
       end
 
       # Take a GroupDSL's declarations into the manifest, registering the
-      # tap a ruby among them resolves against — a `ruby` line needs no
+      # tap each ruby among them resolves against — a `ruby` line needs no
       # `tap` line, grouped or not; one the manifest declares itself (with
       # its own URL) is left alone.
       #
@@ -164,8 +167,11 @@ module Dev
       # @return [void]
       sig { params(group_dsl: GroupDSL).void }
       def adopt(group_dsl)
-        if group_dsl.declarations.any? { |decl| decl.integration == :ruby }
-          taps[GroupDSL::RUBY_TAP] ||= { "name" => GroupDSL::RUBY_TAP, "url" => nil }
+        group_dsl.declarations.each do |decl|
+          next unless decl.integration == :ruby
+
+          tap = decl.declaration.coordinate
+          taps[tap.name] ||= { "name" => tap.name, "url" => nil } if tap.is_a?(TapName)
         end
         declarations.concat(group_dsl.declarations)
       end
@@ -651,8 +657,12 @@ module Dev
     class GroupDSL
       extend T::Sig
 
-      # The tap `ruby` resolves against: the d3mlabs tap's immutable ruby@X.Y.Z family.
-      RUBY_TAP = "d3mlabs/d3mlabs"
+      # The tap a `ruby` line without `tap:` resolves against. Transitional
+      # (dev#920): a row names its own tap as a brew row does, and this
+      # default stands only until the release that reads `tap:` is the
+      # one installed everywhere dev's own manifest is read — then dev's
+      # manifest writes `tap:` and the constant goes with the bare form.
+      DEFAULT_RUBY_TAP = "d3mlabs/d3mlabs"
 
       class EmptyNameError < ManifestError; end
 
@@ -1154,8 +1164,8 @@ module Dev
         )
       end
 
-      # Declare a Ruby: a dependency like any other, minted as a :ruby
-      # declaration the Resolver ranges over the tap's `ruby@X.Y.Z` family
+      # Declare a Ruby: a brew row by another verb, minted as a :ruby
+      # declaration the Resolver ranges over a tap's `ruby@X.Y.Z` family
       # with rubygems ordering (GemScheme), locked to one exact patch, and
       # installed through brew as a keg-only bottle that dev activates in
       # the project shadowenv. The locked version is also the generated
@@ -1165,16 +1175,21 @@ module Dev
       #
       # `"4.0.5"` pins that patch; `"~4.0"` takes the highest 4.0.x the tap
       # has at `dev deps update` (a patch upgrade is a re-lock); a bare minor
-      # `"4.0"` means any patch of it, as `python "3.12"` does.
+      # `"4.0"` means any patch of it, as `python "3.12"` does. `tap:` names
+      # the tap publishing the family, as it does on a brew row; the tap is
+      # registered for the install, so no `tap` line is needed. Absent, the
+      # row resolves against DEFAULT_RUBY_TAP for now.
       #
       # @param version [String, Symbol] a requirement, exact or ranged
+      # @param tap [String, Symbol, nil] "owner/repo"
       # @return [void]
       # @raise [Requirement::ParseError] if the argument is not a requirement
-      sig { params(version: T.any(String, Symbol)).void }
-      def ruby(version)
+      sig { params(version: T.any(String, Symbol), tap: T.nilable(T.any(String, Symbol))).void }
+      def ruby(version, tap: nil)
         requirement = ruby_requirement(version.to_s.strip)
+        coordinate = TapName.new(name: (tap || DEFAULT_RUBY_TAP).to_s)
         @declarations << ScopedDeclaration.new(
-          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate: TapName.new(name: RUBY_TAP)),
+          declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate:),
           scope: Scope.new(group: @group, environment: @environment),
         )
       end
