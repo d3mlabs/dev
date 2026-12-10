@@ -196,10 +196,8 @@ module Dev
       # @raise [ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Target]) }
       def carries(target)
-        per_platform = @carries.fetch(target.declaration) do
-          raise ForeignTargetError, "#{target.name} is not a target of this project"
-        end
-        per_platform.fetch(target.platform)
+        edges_of(target.declaration, target.platform) # the foreign-target refusal
+        @carries.fetch(target.declaration).fetch(target.platform)
       end
 
       # @return [Array] the members that constitute identity

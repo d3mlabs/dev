@@ -461,18 +461,23 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     "three, closing on the second" | [DECLARATION.new(name: "a", depends_on: ["b"]), DECLARATION.new(name: "b", depends_on: ["c"]), DECLARATION.new(name: "c", depends_on: ["b"])] | "b → c → b"
   end
 
-  test "a target of a declaration the closure was not built over is refused" do
+  test "a target of a declaration the closure was not built over is refused, whichever relation is asked: #{relation}" do
     Given
     closure = CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] })
     foreign = Dev::Lifecycle::Target.new(declaration: DECLARATION.new(name: "snappy"))
 
     When
-    closure.groups(foreign)
+    closure.public_send(ask, foreign)
 
     Then
     error = raises(CLOSURE::ForeignTargetError)
     error.message.include?("target 'snappy' is not among the declarations this closure was built over")
     error.message.include?("satisfactory-mod-base, mod-base-tests, mod-base-lint, mod-base-seed-check")
+
+    Where
+    ask      | relation
+    :groups  | "the groups it installs"
+    :carries | "what it carries"
   end
 
   test "closures are values: the declarations and the groups they were resolved against" do
