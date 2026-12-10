@@ -40,7 +40,7 @@ module Dev
   # recursive chown as root, cheap on a volume's real filesystem (no
   # overlay copy-up), idempotent after.
   #
-  # Realigning is bin/container-align-user.sh as root: the image user's
+  # Realigning is share/container/align-user.sh as root: the image user's
   # passwd and group entries take the new ids, and what the old ids held on
   # the container's root filesystem is re-owned (all but the Cellar's keg
   # contents, which Homebrew never writes into), so the next `docker exec`
@@ -51,7 +51,7 @@ module Dev
 
     # The realign script, shipped beside dev's bin so a formula install
     # carries it; its text travels to the container as the `sh -c` argument.
-    SCRIPT = T.let(Pathname.new(File.expand_path("../../bin/container-align-user.sh", __dir__)), Pathname)
+    SCRIPT = T.let(Pathname.new(File.expand_path("../../share/container/align-user.sh", __dir__)), Pathname)
 
     # What the container's user reports about itself and the mounts, in one
     # exec: uid, gid, user name, group name, the data root mount's owner uid

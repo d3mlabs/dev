@@ -14,7 +14,7 @@ module Dev
   # Compare-and-install with a no-op steady state: `dev version` inside the
   # container is probed through `docker exec`; when it differs from the
   # host's (or there is no dev at all — a fresh container, an image whose
-  # bootstrap removed dev-core), bin/container-provision-dev.sh installs the
+  # bootstrap removed dev-core), share/container/provision-dev.sh installs the
   # host's version from the tap's history into the container's Linuxbrew
   # prefix — a named volume the script bootstraps Homebrew into when the
   # image carries none. The host is the only writer of the
@@ -24,7 +24,7 @@ module Dev
 
     # The install script, shipped beside dev's bin so a formula install
     # carries it; its text travels to the container as the `sh -c` argument.
-    SCRIPT = T.let(Pathname.new(File.expand_path("../../bin/container-provision-dev.sh", __dir__)), Pathname)
+    SCRIPT = T.let(Pathname.new(File.expand_path("../../share/container/provision-dev.sh", __dir__)), Pathname)
 
     # Raised when the in-container install exits nonzero.
     class ProvisionFailedError < StandardError

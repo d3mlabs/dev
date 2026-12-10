@@ -1,5 +1,5 @@
 # Shell functions standing in for the three executables
-# bin/container-provision-dev.sh calls: brew, git and dev. A test prepends
+# share/container/provision-dev.sh calls: brew, git and dev. A test prepends
 # this text to the script's own and runs the pair as one `sh -c` program, the
 # way Dev::ContainerDevProvisioner hands the script to `docker exec`.
 # Functions shadow PATH lookup, which a shim directory cannot: the script
