@@ -564,9 +564,15 @@ module Dev
 
         # One archive of the release: which build, the asset's name
         # (`<target>-<version>.<ext>`), its digest and provenance, the
-        # pins it exports and the ones it carries.
+        # pins it exports, the ones it carries, and the ones its build
+        # installs at a destination (`deps`: its closure, whole — what a
+        # publisher that installs the archive declares beside it, a brew
+        # formula's `depends_on` and `resource` blocks).
         class Archive < T::Struct
           extend T::Sig
+
+          # The entry's key for what the build installs.
+          DEPS = "deps"
 
           const :target, Target
           const :name, String
@@ -574,13 +580,15 @@ module Dev
           const :build_id, BuildId
           const :exports, T::Array[Export], default: []
           const :carries, CarriedExports, factory: -> { CarriedExports.none }
+          const :deps, T::Array[Export], default: []
 
           class << self
             extend T::Sig
 
             # @param hash [Hash] one entry of `archives`; one written before
             #   archives carried `exports` reads as exporting nothing, one
-            #   written before they carried `carries` as carrying nothing
+            #   written before they carried `carries` or `deps` as carrying
+            #   and installing nothing
             # @param targets [Array<TargetDeclaration>]
             # @return [Archive]
             # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
@@ -596,11 +604,12 @@ module Dev
                 build_id: BuildId.new(hash.fetch("build_id").to_s),
                 exports: Release.exports_from_json_hash(hash),
                 carries: CarriedExports.from_json_hash(carries),
+                deps: Release.exports_from_json_hash(hash, key: DEPS),
               )
             end
           end
 
-          # @return [Hash] the JSON shape; `carries` only when something is carried
+          # @return [Hash] the JSON shape; `carries` and `deps` only when non-empty
           sig { returns(JsonHash) }
           def to_json_hash
             entry = {
@@ -608,6 +617,7 @@ module Dev
               "exports" => exports.map(&:to_json_hash),
             }
             entry[CarriedExports::KEY] = carries.to_json_hash unless carries.empty?
+            entry[DEPS] = deps.map(&:to_json_hash) unless deps.empty?
             entry
           end
         end
@@ -688,12 +698,13 @@ module Dev
           end
 
           # @param hash [Hash] one entry of `archives`
-          # @return [Array<Export>] its `exports`; none when the entry predates the key
+          # @param key [String] the list to read: `exports`, or `deps`
+          # @return [Array<Export>] the list; none when the entry predates the key
           # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
-          sig(:final) { params(hash: JsonHash).returns(T::Array[Export]) }
-          def exports_from_json_hash(hash)
-            exports = hash.fetch("exports", [])
-            raise TypeError, "exports: expected a list" unless exports.is_a?(Array)
+          sig(:final) { params(hash: JsonHash, key: String).returns(T::Array[Export]) }
+          def exports_from_json_hash(hash, key: "exports")
+            exports = hash.fetch(key, [])
+            raise TypeError, "#{key}: expected a list" unless exports.is_a?(Array)
 
             exports.map { |entry| Export.from_json_hash(entry) }
           end

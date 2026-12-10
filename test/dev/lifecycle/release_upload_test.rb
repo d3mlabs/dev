@@ -205,6 +205,19 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
       uploaded.entry.to_json_hash.fetch("carries")
   end
 
+  test "the entry records what the build installs at a destination: the pins of its closure, whole — here the integration target's own group" do
+    Given
+    (@root / "deps.lock").write(XCODES_LOCK)
+
+    When
+    uploaded = upload(declarations: carrying_declarations).upload(artifact("xcode-integration", declarations: carrying_declarations), tag: TAG)
+
+    Then
+    uploaded.entry.deps == XCODES_CARRIED.by_group.fetch(:xcode)
+    uploaded.entry.carries.empty?
+    JSON.parse(@gh.attached("v1.2.0").fetch("xcode-integration-1.2.0.release.json")).dig("archive", "deps").map { |export| export["name"] } == ["xcodes"]
+  end
+
   test "a second run for the same build id is a probe: the fact read back names it and its asset is on, so nothing is gathered or uploaded — even when `package` re-archived the slot to other bytes" do
     Given "the build on the release, then its slot re-archived (zip stores the atime it read at; the tree is the same)"
     first = upload.upload(artifact("cellbound-3d-win64-release", bytes: "zip bytes"), tag: TAG)

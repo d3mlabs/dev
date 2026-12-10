@@ -60,17 +60,19 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     }
   end
 
-  test "the entry records what the archive carries for the integrations, as handed in, apart from its exports" do
+  test "the entry records what the archive carries for the integrations and what its build installs, as handed in, apart from its exports" do
     Given
     zipped = artifact("cellbound-3d-win64-release", archive: "cellbound-3d-win64-release.zip", files: { "cellbound-3d-win64-release.zip" => "zip bytes" })
 
     When
-    gathered = Dev::Lifecycle::ReleaseAssets.new(dir: @gather).gather(zipped, tag: TAG, carries: XCODES_CARRIED)
+    gathered = Dev::Lifecycle::ReleaseAssets.new(dir: @gather).gather(zipped, tag: TAG, carries: XCODES_CARRIED, deps: XCODES_CARRIED.by_group.fetch(:xcode))
 
     Then
     gathered.archive.carries == XCODES_CARRIED
+    gathered.archive.deps == XCODES_CARRIED.by_group.fetch(:xcode)
     gathered.archive.exports == []
     gathered.archive.to_json_hash.fetch("carries").keys == ["xcode"]
+    gathered.archive.to_json_hash.fetch("deps").map { |export| export["name"] } == ["xcodes"]
   end
 
   test "an extension with dots keeps them: <target>.tar.zst → <target>-<version>.tar.zst" do

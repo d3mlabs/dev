@@ -8,16 +8,18 @@ require_relative "../value_equality"
 module Dev
   module Deps
     # One formula file in a Homebrew tap (`Formula/<name>.rb`), read and
-    # rewritten for the two things a release changes in it. Its **stable
-    # spec** — Homebrew's name for the default `url` and `sha256` pair the
-    # formula builds from. And, when the formula opts in, its **install
-    # region**: the lines of `def install` between a `# dev:install` and a
-    # `# dev:end` marker, which the brew publisher renders from the
-    # archive (dev#914) — the author keeps what is around the markers
-    # (vendoring a gem, a caveat) and dev keeps what describes the archive.
-    # Everything else in the file (the dependency edges, the resources
-    # with their own `url`/`sha256` pairs, a `def install` without the
-    # markers) is the formula author's and is left byte for byte.
+    # rewritten for what a release changes in it. Its **stable spec** —
+    # Homebrew's name for the default `url` and `sha256` pair the formula
+    # builds from. And its **regions**, each the lines between an opening
+    # marker and the `# dev:end` after it, which the brew publisher
+    # renders from the archive and its release entry: `# dev:deps` (the
+    # `depends_on` edges, from what the build installs), `# dev:resources`
+    # (the vendored gems, from the same) and `# dev:install` (the install,
+    # from the archive). A formula opts into each region by carrying its
+    # markers; the author keeps what is around them (a caveat, a test, a
+    # `uses_from_macos`) and dev keeps what describes the build.
+    # Everything else in the file is the formula author's and is left
+    # byte for byte.
     #
     # The stable spec is located by shape, not by what the url says: the
     # first `url "…"` line of the file and the `sha256 "…"` that follows
@@ -39,10 +41,33 @@ module Dev
       class NoStableSpecError < RuntimeError; end
 
       # A region was written to a formula that has no markers to hold it.
-      class NoInstallRegionError < RuntimeError; end
+      class NoRegionError < RuntimeError; end
 
-      # A `# dev:install` marker with no `# dev:end` after it.
-      class UnterminatedInstallRegionError < RuntimeError; end
+      # An opening marker with no `# dev:end` after it.
+      class UnterminatedRegionError < RuntimeError; end
+
+      # The regions dev renders, each named by its opening marker's word.
+      class Region < T::Enum
+        extend T::Sig
+
+        enums do
+          Deps = new("deps")
+          Resources = new("resources")
+          Install = new("install")
+        end
+
+        # @return [String] the opening marker, a comment on a line of its own
+        sig { returns(String) }
+        def open_marker
+          "# dev:#{serialize}"
+        end
+
+        # @return [Regexp] the opening marker's line, its indent captured
+        sig { returns(Regexp) }
+        def open_line
+          /\A(?<indent>\s*)#{Regexp.escape(open_marker)}\s*\z/
+        end
+      end
 
       # The stable spec of a formula: what it downloads and what the
       # download must hash to.
@@ -71,12 +96,9 @@ module Dev
       # `depends_on "name"` / `depends_on "tap/name" => :build`: the name
       # is the quoted word, tap-qualified or not.
       DEPENDS_ON_LINE = /\A\s*depends_on\s+"(?<name>[^"]+)"/
-      # The install region's markers: comments on lines of their own, the
-      # opening one's indent being the region's.
-      INSTALL_OPEN = "# dev:install"
-      INSTALL_CLOSE = "# dev:end"
-      INSTALL_OPEN_LINE = /\A(?<indent>\s*)#{Regexp.escape(INSTALL_OPEN)}\s*\z/
-      INSTALL_CLOSE_LINE = /\A\s*#{Regexp.escape(INSTALL_CLOSE)}\s*\z/
+      # Every region's closing marker: a comment on a line of its own.
+      CLOSE_MARKER = "# dev:end"
+      CLOSE_LINE = /\A\s*#{Regexp.escape(CLOSE_MARKER)}\s*\z/
 
       # @return [Pathname]
       sig { returns(Pathname) }
@@ -94,6 +116,12 @@ module Dev
       sig { returns(String) }
       def name
         @path.basename(EXTENSION).to_s
+      end
+
+      # @return [Boolean] whether the tap carries the file
+      sig { returns(T::Boolean) }
+      def exist?
+        @path.file?
       end
 
       # The formulas this one depends on, as brew resolves a `depends_on`:
@@ -136,65 +164,80 @@ module Dev
         @path.write(lines.join("\n") + (text.end_with?("\n") ? "\n" : ""), encoding: "UTF-8")
       end
 
-      # The install region's lines, dedented by the opening marker's
-      # indent; nil when the formula carries no markers — its `def
-      # install` is the author's.
+      # Write the file whole — a formula the tap had none of, authored
+      # by the publisher. The `Formula/` directory is made as needed.
       #
+      # @param text [String] the file
+      # @return [void]
+      sig { params(text: String).void }
+      def write(text)
+        @path.dirname.mkpath
+        @path.write(text, encoding: "UTF-8")
+      end
+
+      # A region's lines, dedented by its opening marker's indent; nil
+      # when the formula carries no markers for it — that part of the
+      # formula is the author's.
+      #
+      # @param region [Region]
       # @return [Array<String>, nil]
-      # @raise [UnterminatedInstallRegionError]
-      sig { returns(T.nilable(T::Array[String])) }
-      def install_region
+      # @raise [UnterminatedRegionError]
+      sig { params(region: Region).returns(T.nilable(T::Array[String])) }
+      def region(region)
         lines = read_lines
-        bounds = locate_region(lines)
+        bounds = locate_region(lines, region)
         return nil if bounds.nil?
 
         open_index, close_index, indent = bounds
         T.must(lines[(open_index + 1)...close_index]).map { |line| line.delete_prefix(indent) }
       end
 
-      # Replace the install region's lines, each at the opening marker's
-      # indent; the markers and the rest of the file stay.
+      # Replace a region's lines, each at the opening marker's indent; the
+      # markers and the rest of the file stay.
       #
-      # @param region [Array<String>] unindented
+      # @param region [Region]
+      # @param lines [Array<String>] unindented
       # @return [void]
-      # @raise [NoInstallRegionError]
-      # @raise [UnterminatedInstallRegionError]
-      sig { params(region: T::Array[String]).void }
-      def write_install_region(region)
+      # @raise [NoRegionError]
+      # @raise [UnterminatedRegionError]
+      sig { params(region: Region, lines: T::Array[String]).void }
+      def write_region(region, lines)
         text = @path.read(encoding: "UTF-8")
-        lines = text.lines(chomp: true)
-        bounds = locate_region(lines)
+        file_lines = text.lines(chomp: true)
+        bounds = locate_region(file_lines, region)
         if bounds.nil?
-          raise NoInstallRegionError,
-            "#{@path}: no install region — to have `dev deploy brew` render the archive's install, put `#{INSTALL_OPEN}` and " \
-              "`#{INSTALL_CLOSE}` on lines of their own inside `def install`"
+          raise NoRegionError,
+            "#{@path}: no #{region.serialize} region — to have `dev deploy brew` render it, put `#{region.open_marker}` and " \
+              "`#{CLOSE_MARKER}` on lines of their own#{region == Region::Install ? " inside `def install`" : ""}"
         end
 
         open_index, close_index, indent = bounds
-        lines[(open_index + 1)...close_index] = region.map { |line| line.empty? ? line : "#{indent}#{line}" }
-        @path.write(lines.join("\n") + (text.end_with?("\n") ? "\n" : ""), encoding: "UTF-8")
+        file_lines[(open_index + 1)...close_index] = lines.map { |line| line.empty? ? line : "#{indent}#{line}" }
+        @path.write(file_lines.join("\n") + (text.end_with?("\n") ? "\n" : ""), encoding: "UTF-8")
       end
 
       private
 
-      # The indices of the two markers and the opening one's indent; nil
-      # when there is no opening marker.
+      # The indices of a region's two markers and the opening one's
+      # indent; nil when there is no opening marker.
       #
       # @param lines [Array<String>] without their endings
+      # @param region [Region]
       # @return [Array(Integer, Integer, String), nil]
-      # @raise [UnterminatedInstallRegionError]
-      sig { params(lines: T::Array[String]).returns(T.nilable([Integer, Integer, String])) }
-      def locate_region(lines)
-        open_index = lines.index { |line| INSTALL_OPEN_LINE.match?(line) }
+      # @raise [UnterminatedRegionError]
+      sig { params(lines: T::Array[String], region: Region).returns(T.nilable([Integer, Integer, String])) }
+      def locate_region(lines, region)
+        open_line = region.open_line
+        open_index = lines.index { |line| open_line.match?(line) }
         return nil if open_index.nil?
 
-        offset = T.must(lines[(open_index + 1)..]).index { |line| INSTALL_CLOSE_LINE.match?(line) }
+        offset = T.must(lines[(open_index + 1)..]).index { |line| CLOSE_LINE.match?(line) }
         if offset.nil?
-          raise UnterminatedInstallRegionError,
-            "#{@path}: the `#{INSTALL_OPEN}` on line #{open_index + 1} has no `#{INSTALL_CLOSE}` after it"
+          raise UnterminatedRegionError,
+            "#{@path}: the `#{region.open_marker}` on line #{open_index + 1} has no `#{CLOSE_MARKER}` after it"
         end
 
-        indent = T.must(INSTALL_OPEN_LINE.match(T.must(lines[open_index])))[:indent].to_s
+        indent = T.must(open_line.match(T.must(lines[open_index])))[:indent].to_s
         [open_index, open_index + 1 + offset, indent]
       end
 

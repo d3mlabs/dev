@@ -35,6 +35,13 @@ module Dev
     # placement — the installed dev's needs table is built from it, and
     # a tool held on one host installs on that host alone — where an
     # export sheds what the consumer's own walk restates.
+    #
+    # And it records what its build installs (#deps): the pins of the
+    # target's closure, whole, for a publisher whose destination installs
+    # the archive's runtime beside it — a brew formula's `depends_on` and
+    # `resource` blocks. Interpreters and gems are in: they are the
+    # runtime. Images stay out (a place, not a package), as does any pin
+    # without a version.
     class ExportedPins
       extend T::Sig
 
@@ -104,6 +111,24 @@ module Dev
             [group, held.map { |pin| export_of(pin, restate: false) }] unless held.empty?
           end.to_h,
         )
+      end
+
+      # What +target+'s build installs: the pins of its closure
+      # (Closure#groups), whole, in lock order.
+      #
+      # @param target [Target]
+      # @return [Array<Manifest::Release::Export>]
+      # @raise [UnresolvedGraphError]
+      # @raise [Deps::LockfileStore::RetiredBuildLockError]
+      # @raise [Closure::ForeignTargetError]
+      sig { params(target: Target).returns(T::Array[Manifest::Release::Export]) }
+      def deps(target)
+        groups = closure!.groups(target)
+        return [] if groups.empty?
+
+        @lock_store.read.pins
+          .select { |pin| groups.include?(pin.group) && pin.integration != Deps::Dependency::IMAGE_INTEGRATION && pin.version }
+          .map { |pin| export_of(pin, restate: false) }
       end
 
       private

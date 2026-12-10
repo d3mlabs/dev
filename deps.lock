@@ -62,3 +62,234 @@ brew:
     tap: d3mlabs/d3mlabs
     tap_commit: e1548cb41aeeb2be26feacaafb258a20de0c4880
     format: source
+  gh:
+    group: runtime
+    version: 2.106.1
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=def67c635ff2b7157e9c44dd22763eb4799473d73beb0cd189bf5a090d1ce463
+        link: https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:def67c635ff2b7157e9c44dd22763eb4799473d73beb0cd189bf5a090d1ce463
+      arm64_linux:
+        hash: SHA256=89e79b1576a55d874b3390020edf5b658d482b2fd9ffb30e07d1ccf8314dfa25
+        link: https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:89e79b1576a55d874b3390020edf5b658d482b2fd9ffb30e07d1ccf8314dfa25
+      arm64_sequoia:
+        hash: SHA256=2c10a7e2aab910f9770719298c8145362b1f03327a57e4783ec93cde5a9c1612
+        link: https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:2c10a7e2aab910f9770719298c8145362b1f03327a57e4783ec93cde5a9c1612
+      arm64_tahoe:
+        hash: SHA256=214ddc5a57e518b94c03d2d5e66f27efbb1f8b3fac89bcda7cda302f2ec1773d
+        link: https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:214ddc5a57e518b94c03d2d5e66f27efbb1f8b3fac89bcda7cda302f2ec1773d
+      x86_64_linux:
+        hash: SHA256=f533003f1ae630e82ba5660c13933b3190430e26cf73cd8c14361b3c91830fbd
+        link: https://ghcr.io/v2/homebrew/core/gh/blobs/sha256:f533003f1ae630e82ba5660c13933b3190430e26cf73cd8c14361b3c91830fbd
+  git:
+    group: runtime
+    version: 2.56.1
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=8caaa00047a7ca648393c4f4d2903c847803af37d0ee62cec2108889d1d80b6d
+        link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:8caaa00047a7ca648393c4f4d2903c847803af37d0ee62cec2108889d1d80b6d
+      arm64_linux:
+        hash: SHA256=cfd7672ea738aa6a03cd934959dd155080c83536fcb4f03ef66795c3c63e1078
+        link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:cfd7672ea738aa6a03cd934959dd155080c83536fcb4f03ef66795c3c63e1078
+      arm64_sequoia:
+        hash: SHA256=a564068b6421007b7140189381ff070270964669b2128be09e8110e7f9327516
+        link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:a564068b6421007b7140189381ff070270964669b2128be09e8110e7f9327516
+      arm64_tahoe:
+        hash: SHA256=af9b2944636a6e8652de99fb695822c2ef0a71d022959e2601eab9853a02fa91
+        link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:af9b2944636a6e8652de99fb695822c2ef0a71d022959e2601eab9853a02fa91
+      x86_64_linux:
+        hash: SHA256=35689124b38ec283646c1ff25836b119c1c73a72aa797614cd9699d472ba7637
+        link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:35689124b38ec283646c1ff25836b119c1c73a72aa797614cd9699d472ba7637
+  ruby:
+    group: runtime
+    version: 4.0.10
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=3fce03a6413b497c4c53bdd72138b83e5d142dbe32f4b59a10f5e1cdc739f5f3
+        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:3fce03a6413b497c4c53bdd72138b83e5d142dbe32f4b59a10f5e1cdc739f5f3
+      arm64_linux:
+        hash: SHA256=2d35222cc842e18006a3fd04a081b792e87d61f1bb16f06cb466e420e3480e85
+        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:2d35222cc842e18006a3fd04a081b792e87d61f1bb16f06cb466e420e3480e85
+      arm64_sequoia:
+        hash: SHA256=af69ccdbf9562f12659f8a950fb23ed643ccd3aadacafa92fee965ec0280f740
+        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:af69ccdbf9562f12659f8a950fb23ed643ccd3aadacafa92fee965ec0280f740
+      arm64_tahoe:
+        hash: SHA256=e916067f925e9a3d4c84761f7adc51630d425b8679486923d59adcc5537b57b2
+        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:e916067f925e9a3d4c84761f7adc51630d425b8679486923d59adcc5537b57b2
+      x86_64_linux:
+        hash: SHA256=d679b71d100ca6ce8ee9cb37c34bc181e034a4ce6b1863d907e3727813244324
+        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:d679b71d100ca6ce8ee9cb37c34bc181e034a4ce6b1863d907e3727813244324
+  shadowenv:
+    group: runtime
+    version: 3.6.0
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=d5c80c57acb4d28166bc036c8329f3d312871e54995ceb6d1e8b7afdbe30d66e
+        link: https://ghcr.io/v2/homebrew/core/shadowenv/blobs/sha256:d5c80c57acb4d28166bc036c8329f3d312871e54995ceb6d1e8b7afdbe30d66e
+      arm64_linux:
+        hash: SHA256=04d38383a94e29ee45cced67d7ca1f79cd0114277d0364611dbc41d5a7223f56
+        link: https://ghcr.io/v2/homebrew/core/shadowenv/blobs/sha256:04d38383a94e29ee45cced67d7ca1f79cd0114277d0364611dbc41d5a7223f56
+      arm64_sequoia:
+        hash: SHA256=af825b16bfd0f74c3657963dd9bb8ccef7102e9a33ba5a18a96a2e79b53383b3
+        link: https://ghcr.io/v2/homebrew/core/shadowenv/blobs/sha256:af825b16bfd0f74c3657963dd9bb8ccef7102e9a33ba5a18a96a2e79b53383b3
+      arm64_tahoe:
+        hash: SHA256=f71d7e9cd0dc75069a4ddbf5da18c9ff40ec0a6cd6aee9689961b69bd8abdadd
+        link: https://ghcr.io/v2/homebrew/core/shadowenv/blobs/sha256:f71d7e9cd0dc75069a4ddbf5da18c9ff40ec0a6cd6aee9689961b69bd8abdadd
+      x86_64_linux:
+        hash: SHA256=56e62096a6110ddca49ddc225dcfce14afd65e8cb8946e7accb144124048fb16
+        link: https://ghcr.io/v2/homebrew/core/shadowenv/blobs/sha256:56e62096a6110ddca49ddc225dcfce14afd65e8cb8946e7accb144124048fb16
+  colima:
+    group: runtime
+    version: 0.10.3
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=ca04c8325d83d475dad786b1e946b1aa7f2c9e19d81e1121ef29ffa431e65d87
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:ca04c8325d83d475dad786b1e946b1aa7f2c9e19d81e1121ef29ffa431e65d87
+      arm64_linux:
+        hash: SHA256=49146e4d5b549033572324cc922404cd783951c11d725a31c8cdea1d38bd1aa0
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:49146e4d5b549033572324cc922404cd783951c11d725a31c8cdea1d38bd1aa0
+      arm64_sequoia:
+        hash: SHA256=56ea218ab2b408e940c4d690a547c082b5be3cd3cf581ddbfe0f3a0166434ae1
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:56ea218ab2b408e940c4d690a547c082b5be3cd3cf581ddbfe0f3a0166434ae1
+      arm64_sonoma:
+        hash: SHA256=c9ad2203b00fde63c5060b236277fcb8e041b8e78f325efc433b701a55a881c3
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:c9ad2203b00fde63c5060b236277fcb8e041b8e78f325efc433b701a55a881c3
+      arm64_tahoe:
+        hash: SHA256=a9dfd1fa0a4aee62fef75974f39f174e4da774f7ba495c43dd0bcc23633381b8
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:a9dfd1fa0a4aee62fef75974f39f174e4da774f7ba495c43dd0bcc23633381b8
+      sonoma:
+        hash: SHA256=47bdc2c0e4c973fd07e0855800aca386d77db7d22063069210e32a5169e76209
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:47bdc2c0e4c973fd07e0855800aca386d77db7d22063069210e32a5169e76209
+      x86_64_linux:
+        hash: SHA256=e97b386468c0b511c53253c31a5f34cbfdf7bb976a5db656bcf31ebe90edbe63
+        link: https://ghcr.io/v2/homebrew/core/colima/blobs/sha256:e97b386468c0b511c53253c31a5f34cbfdf7bb976a5db656bcf31ebe90edbe63
+    environments:
+      host:
+      - darwin
+  docker:
+    group: runtime
+    version: 29.10.1
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=ea9b8f1d58e571f8107c687386dc86c9c2dd8248cc8285452e4419d7d4b9e6e8
+        link: https://ghcr.io/v2/homebrew/core/docker/blobs/sha256:ea9b8f1d58e571f8107c687386dc86c9c2dd8248cc8285452e4419d7d4b9e6e8
+      arm64_linux:
+        hash: SHA256=3ee02e9402600ab7688a098f45aad7259d4d75928d1a51a4701a01056034b45a
+        link: https://ghcr.io/v2/homebrew/core/docker/blobs/sha256:3ee02e9402600ab7688a098f45aad7259d4d75928d1a51a4701a01056034b45a
+      arm64_sequoia:
+        hash: SHA256=693029c407a07cb708b1f886cdb058e8b322b27ba789c4e08aad25f373fa57f9
+        link: https://ghcr.io/v2/homebrew/core/docker/blobs/sha256:693029c407a07cb708b1f886cdb058e8b322b27ba789c4e08aad25f373fa57f9
+      arm64_tahoe:
+        hash: SHA256=0596022ecfbad4b2551ff32e81b2bc9c74f1711dbeb4d538e1589e3ff7b296db
+        link: https://ghcr.io/v2/homebrew/core/docker/blobs/sha256:0596022ecfbad4b2551ff32e81b2bc9c74f1711dbeb4d538e1589e3ff7b296db
+      x86_64_linux:
+        hash: SHA256=0ea1496cbb669f634817c728e8bdad8706e7801c5f8887f433b23fec7af8dfac
+        link: https://ghcr.io/v2/homebrew/core/docker/blobs/sha256:0ea1496cbb669f634817c728e8bdad8706e7801c5f8887f433b23fec7af8dfac
+    environments:
+      host:
+      - darwin
+  docker-buildx:
+    group: runtime
+    version: 0.39.1
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+        link: https://ghcr.io/v2/homebrew/core/docker-buildx/blobs/sha256:bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+      arm64_linux:
+        hash: SHA256=dfee57450ba56e155212a38f94052c11f79908ee98d90b3bbf58978a946c9431
+        link: https://ghcr.io/v2/homebrew/core/docker-buildx/blobs/sha256:dfee57450ba56e155212a38f94052c11f79908ee98d90b3bbf58978a946c9431
+      arm64_sequoia:
+        hash: SHA256=bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+        link: https://ghcr.io/v2/homebrew/core/docker-buildx/blobs/sha256:bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+      arm64_tahoe:
+        hash: SHA256=bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+        link: https://ghcr.io/v2/homebrew/core/docker-buildx/blobs/sha256:bd90636bf0b17fd072f0aee114ebc8bde6e8ef76ea1b8b7bc6859117ed97a207
+      x86_64_linux:
+        hash: SHA256=3e14c71bc5a57448022287b238f908b3d7c494a047a342d9bb2b937fe2e12205
+        link: https://ghcr.io/v2/homebrew/core/docker-buildx/blobs/sha256:3e14c71bc5a57448022287b238f908b3d7c494a047a342d9bb2b937fe2e12205
+    environments:
+      host:
+      - darwin
+  unzip:
+    group: runtime
+    version: '6.0'
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=525f5587e23a595a3e3e1d11a574c29c5a475585fd19b0c7f675895ef41c9608
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:525f5587e23a595a3e3e1d11a574c29c5a475585fd19b0c7f675895ef41c9608
+      arm64_linux:
+        hash: SHA256=8c82849237d428857a01410f203b89819f02e7ab28651400d6ebefe46f3feca4
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:8c82849237d428857a01410f203b89819f02e7ab28651400d6ebefe46f3feca4
+      arm64_sequoia:
+        hash: SHA256=fe1f7ac37950ec13dde20b2ab1eb86eb45f066a305df1fa6c8349d6de0e14dec
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:fe1f7ac37950ec13dde20b2ab1eb86eb45f066a305df1fa6c8349d6de0e14dec
+      arm64_sonoma:
+        hash: SHA256=e7bb9045e4d39a6409b1eaa113ccd21337374726d74a9b4b2344ea6a87f13543
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:e7bb9045e4d39a6409b1eaa113ccd21337374726d74a9b4b2344ea6a87f13543
+      arm64_tahoe:
+        hash: SHA256=be1cb055cbcf3e1420ea25a48ab6da010c2e70efff5ffe7e4e91dac7231c4ae2
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:be1cb055cbcf3e1420ea25a48ab6da010c2e70efff5ffe7e4e91dac7231c4ae2
+      arm64_ventura:
+        hash: SHA256=28765484286482079acb25eebf967819544b1a86daf3b92f6c19d282296e3915
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:28765484286482079acb25eebf967819544b1a86daf3b92f6c19d282296e3915
+      sonoma:
+        hash: SHA256=ecb59929e280df14e71d9f163de7aa1613f005fb4d44dd40fc1a811ea5d61132
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:ecb59929e280df14e71d9f163de7aa1613f005fb4d44dd40fc1a811ea5d61132
+      ventura:
+        hash: SHA256=76363f884cbb100c668adea01a3d72a8efadc23e5bee125182ad030d6fd3685f
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:76363f884cbb100c668adea01a3d72a8efadc23e5bee125182ad030d6fd3685f
+      x86_64_linux:
+        hash: SHA256=0e3fe87c9f438d2012de977edf649608574a8c3265797fb693923bdca9227a7d
+        link: https://ghcr.io/v2/homebrew/core/unzip/blobs/sha256:0e3fe87c9f438d2012de977edf649608574a8c3265797fb693923bdca9227a7d
+    environments:
+      host:
+      - linux
+  zip:
+    group: runtime
+    version: '3.0'
+    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
+    format: bottle
+    platforms:
+      arm64_golden_gate:
+        hash: SHA256=384ea7c636af67de3b5898885c7f24a79fbdc4409d17aaf41c968a3002b8e3b2
+        link: https://ghcr.io/v2/homebrew/core/zip/blobs/sha256:384ea7c636af67de3b5898885c7f24a79fbdc4409d17aaf41c968a3002b8e3b2
+      arm64_linux:
+        hash: SHA256=93ecf509090250580953fc620ec602735c5ceb6acbb89c8f2d19f61ec7c1f096
+        link: https://ghcr.io/v2/homebrew/core/zip/blobs/sha256:93ecf509090250580953fc620ec602735c5ceb6acbb89c8f2d19f61ec7c1f096
+      arm64_sequoia:
+        hash: SHA256=bf7b94eed4eb68d54de71566aac0c8bbde496d1e122c0124509055f3ffdcb0f1
+        link: https://ghcr.io/v2/homebrew/core/zip/blobs/sha256:bf7b94eed4eb68d54de71566aac0c8bbde496d1e122c0124509055f3ffdcb0f1
+      arm64_tahoe:
+        hash: SHA256=2d31ef9b8ca3f872979468ae9c81ecb927b9b71b78dbefc615377ae20cdf3ed1
+        link: https://ghcr.io/v2/homebrew/core/zip/blobs/sha256:2d31ef9b8ca3f872979468ae9c81ecb927b9b71b78dbefc615377ae20cdf3ed1
+      x86_64_linux:
+        hash: SHA256=6e068e53a73085f4cbf4eb07707b1dee853f4f4071bda1c6ba6a4c73b16dce27
+        link: https://ghcr.io/v2/homebrew/core/zip/blobs/sha256:6e068e53a73085f4cbf4eb07707b1dee853f4f4071bda1c6ba6a4c73b16dce27
+    environments:
+      host:
+      - linux

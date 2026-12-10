@@ -158,6 +158,19 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     Then
     selection.shipments.map(&:carries) == [XCODES_CARRIED]
     selection.shipments.map(&:exports) == [[]]
+    selection.shipments.map(&:deps) == [[]]
+  end
+
+  test "a store artifact carries what its build installs at a destination, read from this host's lock: the pins of its closure" do
+    Given
+    (@root / "deps.lock").write(XCODES_LOCK)
+    stamp("xcode-integration", declarations: carrying_declarations)
+
+    When
+    selection = select(channel("xcode-integration", declarations: carrying_declarations), declarations: carrying_declarations)
+
+    Then
+    selection.shipments.map(&:deps) == [XCODES_CARRIED.by_group.fetch(:xcode)]
   end
 
   test "nothing at deploy time narrows the channel: a positional is refused, naming the channel's definition" do

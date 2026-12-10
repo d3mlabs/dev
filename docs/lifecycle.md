@@ -324,7 +324,10 @@ release, and refuses with the fix named when that is not enough.
    pins of the targets its build `carries:`
    ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)),
    read the same two ways; a publisher that installs the archive writes
-   them beside the tree.
+   them beside the tree. And a shipment carries what its build installs
+   at a destination — its target's `deps:` groups, as the entry's `deps`
+   or this host's lock — for a publisher whose destination installs
+   dependencies by name ([brew](#brew)).
 
 When the project declares a release, every declared channel's targets
 are among the release's — checked at load, so `--release V` always finds
@@ -695,6 +698,17 @@ moved past still locks at the version the upstream built against
 before exports carried the pin is still read; its pins resolve against
 their channels as before.
 
+Beside `exports`, an archive's entry records two more lists when they
+are not empty. `carries`, by group: the pins of the targets the build
+`carries:`, whole ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)).
+`deps`: what the build **installs at a destination** — the lock's pins
+in the groups its target consumes (`deps:`), each whole, placement
+kept, so a publisher that installs the archive somewhere (brew's
+`depends_on` and `resource` regions, [brew](#brew)) renders from what
+the release said and not from the deploying host's lock. Images and
+versionless pins stay out of `deps`; a `gh` consumer reads only
+`exports`.
+
 ## Channels
 
 A project's channels are the ones it declares under `commands: deploy:`
@@ -1010,37 +1024,77 @@ publisher rewrites the formula's stable `url`/`sha256` pair — never a
 `resource`'s or a bottle's — with the asset's download URL as GitHub
 reports it and the digest `release.json` carries.
 
-A formula that opts in also gets its **install region** rendered from the
-archive. Put `# dev:install` and `# dev:end` on lines of their own inside
-`def install`; on every deploy that moves the formula, what lies between
-them becomes the archive's install — the tree whole into
-`libexec/<target>` (the archive is already the target's `files:`
-selection) and one `bin.install_symlink` per executable in the archive's
-`bin/`, the executables contract. A shipment carrying pins
-([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)) also
-gets them written at the tree's root as `carried-exports.json`, one
-heredoc between the tree and the symlinks:
+A formula also gets its **regions** rendered, each where it carries the
+region's markers on lines of their own: an opening marker and the
+`# dev:end` after it. What lies between is rewritten on every deploy that
+moves the formula; what is outside (a `caveats`, a `test`, a
+`uses_from_macos`, a comment) is the author's and is left byte for byte.
+A formula without a region's markers keeps that part as written.
+
+| Region | Markers | Rendered from | Content |
+|---|---|---|---|
+| deps | `# dev:deps` … `# dev:end`, in the class body | the release entry's `deps` — what the build installs at a destination, the lock's pins in the groups its target consumes (`deps:`), placement kept | `depends_on "<tap>/<name>@<suffix>"` for each brew, ruby or python pin: the tap dropped for homebrew/core, the suffix the lock's `version_suffix`; a pin held everywhere or on both hosts is an unconditional edge, one held on one host is inside `on_macos do` / `on_linux do`, one held in images alone is no edge — a formula installs on a host |
+| resources | `# dev:resources` … `# dev:end`, in the class body | the same `deps` | one `resource "<gem>" do url "https://rubygems.org/downloads/<gem>-<version>.gem" sha256 "<hex>" end` per bundler pin, the checksum the lock's; a gem the lock holds without one is refused naming `dev deps update` |
+| install | `# dev:install` … `# dev:end`, inside `def install` | the archive, unpacked in the scratch | the tree whole into `libexec/<target>` (the archive is already the target's `files:` selection); the carried pins' sidecar `carried-exports.json` at the tree's root when the shipment carries any ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)); `GEM_HOME`/`GEM_PATH` into libexec and a `gem install` of each resource's cached download when the build installs gems; one `bin.install_symlink` per executable in the archive's `bin/`, the executables contract |
+
+The deps and resources regions read the **release entry**, not the
+deploying host's lock: the formula says what the release said, and a
+release deployed again renders the same. Other integrations' pins (gh,
+image, …) are not brew's to install and render nothing.
 
 ```ruby
-def install
-  ENV["GEM_HOME"] = libexec          # the author's: vendoring, caveats, anything brew-side
-  # dev:install
-  # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
-  (libexec/"dev-core").install Dir["*"]
-  (libexec/"dev-core/carried-exports.json").write <<~'JSON'
-    {
-      "xcode": [ … ]
-    }
-  JSON
-  bin.install_symlink libexec/"dev-core/bin/dev"
+class DevCore < Formula
+  desc "Find repo with dev.yml and run declared commands"
+  url "https://github.com/d3mlabs/dev/releases/download/v0.9.32/dev-core-0.9.32.zip"
+  sha256 "baa4…"
+
+  # dev:deps
+  # rendered by `dev deploy brew` from the dev-core release entry — hand edits are overwritten
+  depends_on "gh"
+  depends_on "git"
+  depends_on "ruby"
+  depends_on "shadowenv"
+
+  on_macos do
+    depends_on "colima"
+    depends_on "docker"
+    depends_on "docker-buildx"
+  end
+
+  on_linux do
+    depends_on "unzip"
+    depends_on "zip"
+  end
   # dev:end
+
+  resource "cli-ui" do                # the author's, outside any region
+    url "https://rubygems.org/downloads/cli-ui-2.7.0.gem"
+    sha256 "e361…"
+  end
+
+  def install
+    ENV["GEM_HOME"] = libexec          # the author's: vendoring, anything brew-side
+    # dev:install
+    # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
+    (libexec/"dev-core").install Dir["*"]
+    (libexec/"dev-core/carried-exports.json").write <<~'JSON'
+      {
+        "xcode": [ … ]
+      }
+    JSON
+    bin.install_symlink libexec/"dev-core/bin/dev"
+    # dev:end
+  end
 end
 ```
 
-So a release that adds a file to a target needs no tap edit. The rest of
-the formula (`depends_on`, `resource`, `caveats`, `test`; a `def install`
-without the markers) stays hand-authored in the tap. A formula already at
-that pair with its region current is left alone; when none moved, the
+So a release that adds a file to a target, or a dependency to its
+runtime group, needs no tap edit. A build the tap has **no formula for**
+gets one authored whole: the class named as brew names it (`dev-core` →
+`DevCore`), `desc` from the target's, `homepage` as the release's
+repository, the stable spec, and the three regions with their markers —
+thereafter the author's to edit outside them. A formula already at that
+pair with every region current is left alone; when none moved, the
 receipt says `<tap> already points at <tag>: <names>` and nothing is
 committed. Otherwise one commit, `<names>: <version>`, is pushed to the
 tap's default branch, and the receipt is `<tap>@<sha>: <names> → <tag>`
