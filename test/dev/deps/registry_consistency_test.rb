@@ -224,7 +224,7 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     assert_empty unwired, "locker classes missing from Registry::INTEGRATIONS: #{unwired.join(", ")}"
   end
 
-  test "an integration's tooling is dev's own dependency: its tooling group is pinned in dev's deps.lock and owned by a dev.yml target (dev#911)" do
+  test "an integration's tooling is dev's own dependency: its tooling group is pinned in dev's deps.lock, owned and exported by a dev.yml target, and carried by dev-core (dev#911, dev#916)" do
     Given "the integrations declaring a tooling group, dev's lock, and dev's dev.yml targets"
     tooled = Dev::Deps::Registry.integration_classes.filter_map { |symbol, klass| [symbol, klass.tooling_group] if klass.tooling_group }.to_h
     lock = Dev::Deps::LockfileStore.new(dir: Dev::DEV_ROOT).read
@@ -234,12 +234,15 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     unpinned = tooled.reject { |_, group| lock.pins.any? { |pin| pin.group == group } }
     unowned = tooled.reject do |symbol, group|
       target = targets["#{symbol}-integration"]
-      target && target.edges_for(nil).deps == [group] && target.packager == Dev::Lifecycle::PackagerSpec::None.new
+      target && target.edges_for(nil).deps == [group] && target.edges_for(nil).exports == [group] &&
+        target.packager == Dev::Lifecycle::PackagerSpec::None.new
     end
+    uncarried = tooled.keys.map { |symbol| "#{symbol}-integration" } - targets.fetch("dev-core").edges_for(nil).carries
 
-    Then "each group holds a pin — the version the install carries to every adopter — and a `<symbol>-integration` target with `deps: [<group>]` and `packager: none` owns it"
+    Then "each group holds a pin — the version the install carries to every adopter — a `<symbol>-integration` target with `deps: [<group>]`, `exports: [<group>]` and `packager: none` owns it, and dev-core carries that target"
     assert_empty unpinned, "tooling groups dev's lock does not pin: #{unpinned.inspect} — declare them in dependencies.rb and `dev deps update`"
-    assert_empty unowned, "tooling groups no dev.yml target owns: #{unowned.inspect}"
+    assert_empty unowned, "tooling groups no dev.yml target owns and exports: #{unowned.inspect}"
+    assert_empty uncarried, "integration targets dev-core does not carry: #{uncarried.inspect}"
     tooled == { xcode: :xcode, wwise: :wwise }
   end
 
