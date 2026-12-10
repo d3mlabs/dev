@@ -183,23 +183,6 @@ class Dev::Cli::ProjectImagesTest < Minitest::Test
     FileUtils.rm_rf(stale)
   end
 
-  test "containerized? over a retired build-deps.lock is false: dev deps update must still be reachable" do
-    Given "a checkout still carrying build-deps.lock"
-    root = checkout(pins: [brew_pin])
-    (root / "build-deps.lock").write("")
-
-    When
-    images = Dev::Cli::ProjectImages.new(root:)
-    error = assert_raises(Dev::Deps::LockfileStore::RetiredBuildLockError) { images.pinned }
-
-    Then "no membership; the pins themselves still refuse"
-    !images.containerized?
-    error.message.include?("dev deps update")
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
   private
 
   def checkout(pins:)

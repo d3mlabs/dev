@@ -180,7 +180,7 @@ module Dev
       #   interpreter install's: the lock is not written
       sig { params(declarations: T::Array[ScopedDeclaration], within: T::Array[ScopedDeclaration]).returns(Outcome) }
       def lock(declarations, within:)
-        previous = @store.read_for_relock
+        previous = @store.read
         interpreters = install_interpreters(declarations, within:, previous:)
         run_lockers(declarations, within:, lockfile: Lockfile.new(merge(previous, interpreters)))
 
@@ -199,7 +199,6 @@ module Dev
       #
       # @param declarations [Array<ScopedDeclaration>] the manifest's
       # @return [Drift]
-      # @raise [LockfileStore::RetiredBuildLockError] if build-deps.lock is still present
       sig { params(declarations: T::Array[ScopedDeclaration]).returns(Drift) }
       def drift(declarations)
         lockfile = @store.read

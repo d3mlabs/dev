@@ -63,7 +63,6 @@ module Dev
       # @param target [Target]
       # @return [Array<Manifest::Release::Export>]
       # @raise [UnresolvedGraphError]
-      # @raise [Deps::LockfileStore::RetiredBuildLockError]
       # @raise [Closure::ForeignTargetError]
       sig { params(target: Target).returns(T::Array[Manifest::Release::Export]) }
       def exports(target)

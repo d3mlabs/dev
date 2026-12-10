@@ -56,7 +56,6 @@ module Dev
       # The contributed publishers by channel name, in registry order.
       #
       # @return [Hash{String => Lifecycle::Publisher}]
-      # @raise [Deps::LockfileStore::RetiredBuildLockError] the checkout still carries build-deps.lock
       sig { returns(T::Hash[String, Lifecycle::Publisher]) }
       def contributed
         @contributed ||= begin

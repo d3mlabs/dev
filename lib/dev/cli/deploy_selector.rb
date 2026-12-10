@@ -106,8 +106,7 @@ module Dev
       # @raise [Lifecycle::ReleaseArchives::NoReleaseError, Lifecycle::ReleaseArchives::TagMismatchError,
       #   Lifecycle::ReleaseArchives::ChecksumMismatchError, Lifecycle::GithubReleases::Error] reading the release
       # @raise [Lifecycle::Store::MisnamedArtifactError, Lifecycle::Manifest::MalformedManifestError]
-      # @raise [Lifecycle::ExportedPins::UnresolvedGraphError, Deps::LockfileStore::RetiredBuildLockError] reading
-      #   what a store artifact exports from the lock
+      # @raise [Lifecycle::ExportedPins::UnresolvedGraphError] reading what a store artifact exports from the lock
       sig { params(args: Cli::ParsedArgs, state: Lifecycle::GitState).returns(Selection) }
       def select(args, state:)
         unless args.positionals.empty?

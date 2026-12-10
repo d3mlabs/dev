@@ -239,9 +239,6 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
    (ADR-0011), nested by integration (`brew:` → `zlib:` → attrs) so the
    on-disk key carries the same (integration, name) identity the resolver
    keys on; a pin's environments and env are attributes beside its version.
-   A retired `build-deps.lock` beside it is removed by this write, and
-   `dev deps install` refuses to run while one is still present, so a
-   checkout cannot install without its build pins by mistake.
 
 `dev deps install` reads the lockfile and hands each integration its pins,
 one batch per integration instance, in the order the lock's graph
@@ -273,7 +270,7 @@ sequenceDiagram
     Note over svc: DependencyManifestStore reads dependencies.rb into ScopedDeclaration[]; a name it does not declare is refused
     svc->>lock: lock_all(declarations) / lock(named, within: declarations)
     Note over lock: lock_all first asks each declaration's repository to refresh! (brew update; a failure is noted, resolution goes on)
-    lock->>store: read deps.lock as it is (a retired build-deps.lock beside it is not refused here)
+    lock->>store: read deps.lock
     lock->>res: resolve(the ruby / python declarations given)
     Note over lock: merge over the previous lock; install the interpreter pins the run asks for through their integrations, before any locker runs
     lock->>lkr: lock(bundler declarations, floating: the names given, lockfile: the merged lock)
@@ -314,7 +311,7 @@ sequenceDiagram
     Note over lock: merge - a resolved pin replaces the lock's by identity (keeping the lock's provenance when its facts did not change), a new one is appended, a pin the manifest still asks for stays verbatim, a pin nothing asks for is dropped
     lock->>integ: lock(Lockfile) each - the image integration stamps each image pin with the digest this dev computes for it
     lock->>store: write(Lockfile)
-    Note over store: writes deps.lock, nested by integration; an empty lock removes the file; a retired build-deps.lock is removed
+    Note over store: writes deps.lock, nested by integration; an empty lock removes the file
     lock-->>cmd: Outcome (lockfile, previous)
     Note over cmd: report each move - added, moved, dropped - with the rule that chose it; then whether the lockfiles changed
 ```

@@ -79,10 +79,6 @@ module Dev
       sig { returns(T::Boolean) }
       def containerized?
         pins.any?
-      rescue Deps::LockfileStore::RetiredBuildLockError
-        # Membership never blocks the verb that fixes the lock (`dev deps
-        # update`); the verbs that need the pins raise this themselves.
-        false
       end
 
       # Bind an `environment:` reference against the lock. Host binds without

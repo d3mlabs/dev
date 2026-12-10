@@ -74,19 +74,4 @@ class Dev::Cli::ProjectPublishersTest < Minitest::Test
     Cleanup
     FileUtils.rm_rf(root)
   end
-
-  test "a checkout still carrying the retired build-deps.lock is refused, as every lock read is" do
-    Given
-    root = Pathname(Dir.mktmpdir("project-publishers-"))
-    (root / "build-deps.lock").write("")
-
-    When
-    Dev::Cli::ProjectPublishers.new(root:, ui: RecordingUi.new, declared: [], entries: ENTRIES).contributed
-
-    Then
-    raises Dev::Deps::LockfileStore::RetiredBuildLockError
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
 end

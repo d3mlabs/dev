@@ -14,9 +14,6 @@
 #         -o /tmp/install-build-deps.sh && bash /tmp/install-build-deps.sh
 #
 # Optional: pass the directory holding those files as $1 (default: /app).
-# A Dockerfile that still copies the retired build-deps.lock keeps working
-# until its project re-locks: this script is fetched from main, so a hard
-# switch here would break that image build the day it merged.
 #
 # The install is `dev deps install --group build --integration brew`, run
 # by the latest dev *release* from the Homebrew tap — the same channel every
@@ -40,7 +37,7 @@ if [ ! -f "${DEPS_DIR}/dev.yml" ]; then
   echo "  COPY dev.yml dependencies.rb deps.lock ${DEPS_DIR}/" >&2
   exit 1
 fi
-if ! { [ -f "${DEPS_DIR}/deps.lock" ] || [ -f "${DEPS_DIR}/build-deps.lock" ]; }; then
+if [ ! -f "${DEPS_DIR}/deps.lock" ]; then
   echo "docker-install-build-deps.sh: ${DEPS_DIR}/deps.lock not found." >&2
   echo "The Dockerfile must copy the project's dev manifests before this step:" >&2
   echo "  COPY dev.yml dependencies.rb deps.lock ${DEPS_DIR}/" >&2
