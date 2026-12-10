@@ -23,6 +23,44 @@ Dev::Deps.define do
     gh "d3mlabs/ai-flow", "^1", assets: "ai-flow-*.zip"
   end
 
+  # What an installed dev-core runs on: the group its target consumes
+  # (`deps: [runtime]` in dev.yml), which `dev deploy brew` renders as the
+  # formula's `depends_on` edges, from the release entry (dev#917). The
+  # tool's own needs, not org choices: git and gh back clone, plan sync and
+  # the dependency fetchers; ruby runs the CLI itself (the bin/dev
+  # trampoline falls back to brew's); shadowenv applies each project's
+  # environment. A project's own Ruby is a `ruby@X.Y.Z` pin dev installs as
+  # a dependency (ADR-0012), so no rbenv/ruby-build here.
+  group :runtime do
+    brew "gh"
+    brew "git"
+    brew "ruby"
+    brew "shadowenv"
+  end
+
+  # The macOS container engine dev owns: colima is the VM, and the docker
+  # CLI + its buildx plugin replace the ones Docker Desktop bundled (`dev
+  # up` registers the plugin and starts the VM). On Linux / WSL2 the engine
+  # is the distro's dockerd + docker-ce-cli + docker-buildx-plugin, so
+  # these stay out of the way there.
+  host :darwin do
+    group :runtime do
+      brew "colima"
+      brew "docker"
+      brew "docker-buildx"
+    end
+  end
+
+  # dev spawns `zip` and `unzip` at run time (lifecycle/archive.rb and
+  # unpacker.rb, deps/egs_integration.rb). macOS ships both in the base
+  # system; Ubuntu's minimal install does not.
+  host :linux do
+    group :runtime do
+      brew "unzip"
+      brew "zip"
+    end
+  end
+
   # The tooling dev's integrations shell to, one group per integration,
   # each owned and exported by the `<integration>-integration` target of
   # dev.yml and carried by dev-core. dev's lock pins them; the dev install

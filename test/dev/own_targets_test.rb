@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/cli/target_declaration_parser"
 require "dev/deps/brew_repository"
+require "dev/deps/formula_render"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle"
@@ -66,6 +67,7 @@ class Dev::OwnTargetsTest < Minitest::Test
     tooling.map { |target| target.edges_for(nil).deps } == [[:xcode], [:wwise]]
     tooling.map { |target| target.edges_for(nil).exports } == [[:xcode], [:wwise]]
     @targets.fetch("dev-core").edges_for(nil).carries == ["xcode-integration", "wwise-integration"]
+    @targets.fetch("dev-core").edges_for(nil).deps == [:runtime]
     @targets.fetch("dev-core").edges_for(nil).depends_on == []
     (DEV_ROOT / "bin").children.map { |path| path.basename.to_s }.grep(/\Ainstall-/).empty?
   end
@@ -89,6 +91,42 @@ class Dev::OwnTargetsTest < Minitest::Test
     carried.pins.all? { |pin| pin.metadata.key?("environments") || pin.environments.nil? }
     pins.exports(core).none? { |export| %i[xcode wwise].include?(export.address.integration) }
     pins.exports(core).map { |export| export.address.name }.intersection(["xcodes", "wwise-cli"]) == []
+  end
+
+  test "dev-core installs its runtime at a destination — the lock's runtime group, whole — which the brew publisher renders as the formula's depends_on: the core four everywhere, the container engine on macOS, the archivers on Linux (dev#917)" do
+    Given "the graph over dev's own dev.yml and lock"
+    lock_store = Dev::Deps::LockfileStore.new(dir: DEV_ROOT)
+    closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group)
+    pins = Dev::Lifecycle::ExportedPins.new(
+      closure:, lock_store:, repositories: { brew: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new },
+    )
+    core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
+
+    When
+    deps = pins.deps(core)
+    rendered = Dev::Deps::FormulaRender.new.deps("dev-core", deps)
+
+    Then
+    deps.map { |export| export.address.name }.sort == ["colima", "docker", "docker-buildx", "gh", "git", "ruby", "shadowenv", "unzip", "zip"]
+    deps.all? { |export| export.address.integration == :brew }
+    rendered.drop(1) == [
+      'depends_on "gh"',
+      'depends_on "git"',
+      'depends_on "ruby"',
+      'depends_on "shadowenv"',
+      "",
+      "on_macos do",
+      '  depends_on "colima"',
+      '  depends_on "docker"',
+      '  depends_on "docker-buildx"',
+      "end",
+      "",
+      "on_linux do",
+      '  depends_on "unzip"',
+      '  depends_on "zip"',
+      "end",
+    ]
+    Dev::Deps::FormulaRender.new.resources("dev-core", deps).length == 1
   end
 
   test "dev-core ships the org-blank tool: bin/dev alone (the executables contract, dev#669), lib, share, VERSION, LICENSE, README — nothing of dev.yml, the Gemfile, the org payload, nor dev's manifest and lock, which the install's sidecar stands in for (dev#916)" do
