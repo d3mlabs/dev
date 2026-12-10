@@ -458,14 +458,35 @@ what its recipe target exports ([Groups](#groups)); a consumer's lock
 receives them through one `gh` row on the release, and the consumer's
 environments place them (shape 13).
 
+**L. A library dev carries.** An integration's tooling is a group of
+dev's own manifest, owned by a target that ships nothing
+(`xcode-integration: { packager: none, deps: [xcode] }`), pinned in dev's
+lock. A consumer's lock receives the pin through the integration it
+uses — no row for it, no release boundary; the dev install is the
+carrier — and the consumer's using declaration places it (shape 13).
+See [Integration tooling](#integration-tooling).
+
+```ruby
+# dev's own dependencies.rb
+host :darwin do
+  group :xcode do
+    brew "xcodes"
+  end
+end
+```
+
 ### Integration tooling
 
 An integration that needs a tool of its own (`xcode` needs `xcodes`,
-`wwise` needs `wwise-cli`) declares it in a manifest of its own. When your
-project uses the integration, `dev deps update` locks that tool into your
-lock as an ordinary pin marked `needed_by`, and `dev deps install` installs
-it first. Declaring the same tool yourself merges when the versions agree
-and errors when they do not.
+`wwise` needs `wwise-cli`) declares it in dev's own `dependencies.rb`,
+under a group of the integration's name owned by an `<integration>-integration`
+target of dev's `dev.yml`, and dev's own lock pins it. When your project
+uses the integration, `dev deps update` copies that pin into your lock as
+an ordinary pin marked `needed_by`, at the version dev locked — your
+`dev deps update` moves it only when the dev you run moved its own lock
+— and `dev deps install` installs it first. Declaring the same tool
+yourself takes the version over: your row resolves as any other, and the
+pin keeps its `needed_by`.
 
 ### Custom integrations
 

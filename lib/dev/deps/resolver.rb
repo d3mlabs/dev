@@ -14,6 +14,7 @@ require_relative "package_id"
 require_relative "package_version"
 require_relative "repository"
 require_relative "requirement"
+require_relative "scope"
 require_relative "version_scheme"
 
 module Dev
@@ -36,12 +37,13 @@ module Dev
     # Edges come from two places and ride one walk. A chosen version's
     # Resolved declarations claim is the universe's edge (a ficsit mod needs
     # a mod; a dev-released upstream's exported pins, Published and read on
-    # the pick). The *needs table* is the integration's edge: an integration's
-    # own dependencies.rb exports the tooling it shells to (xcode needs
-    # `brew "xcodes"`), and every declaration of that integration pulls those
-    # exports into the project's lock as ordinary pins in their channel, in
-    # the using declaration's scope, with provenance (`needed_by`) the
-    # installer orders by. See docs/deps-architecture.md.
+    # the pick). The *needs table* is the integration's edge: the tooling
+    # an integration shells to, as dev's own lock pins it (xcode needs the
+    # `xcodes` formula; IntegrationNeeds), and every declaration of that
+    # integration pulls those pins into the project's lock as they are —
+    # minted from the carried pin, no universe asked — in the using
+    # declaration's scope, with provenance (`needed_by`) the installer
+    # orders by. See docs/deps-architecture.md.
     class Resolver
       extend T::Sig
 
@@ -58,8 +60,7 @@ module Dev
 
       # The same package is declared twice with disagreeing asks. Carries
       # the package and the asks; the message names the package the way its
-      # manifest line does (name, then channel), and the integration whose
-      # need disagreed when the second ask came from one.
+      # manifest line does (name, then channel).
       class ConflictingDeclarationError < StandardError
         extend T::Sig
 
@@ -69,21 +70,13 @@ module Dev
         sig { returns(T::Array[Ask]) }
         attr_reader :asks
 
-        sig { returns(T.nilable(Symbol)) }
-        attr_reader :needed_by
-
         # @param id [PackageId] the package declared twice
         # @param asks [Array<Ask>] the disagreeing asks, in declaration order
-        # @param needed_by [Symbol, nil] the integration whose need disagreed, if any
-        sig { params(id: PackageId, asks: T::Array[Ask], needed_by: T.nilable(Symbol)).void }
-        def initialize(id:, asks:, needed_by: nil)
+        sig { params(id: PackageId, asks: T::Array[Ask]).void }
+        def initialize(id:, asks:)
           @id = id
           @asks = asks
-          @needed_by = needed_by
-          message = "#{id.name} (#{id.integration}) is declared with disagreeing asks: " \
-            "#{asks.map(&:inspect).join(" vs ")}"
-          message += " (needed by #{needed_by})" if needed_by
-          super(message)
+          super("#{id.name} (#{id.integration}) is declared with disagreeing asks: #{asks.map(&:inspect).join(" vs ")}")
         end
       end
 
@@ -101,17 +94,24 @@ module Dev
       # What two declarations of one package must agree on to resolve once.
       Ask = T.type_alias { T::Hash[Symbol, T.untyped] }
 
+      # The keys of a carried pin's metadata the project's own walk restates:
+      # placement, provenance, the retired per-row axes.
+      RESTATED_METADATA = T.let(
+        [Environment::METADATA_KEY, Dependency::NEEDED_BY, "host", "env"].freeze,
+        T::Array[String],
+      )
+
       # @param repositories [Hash{Symbol => Repository}] integration type → repository
       # @param schemes [Hash{Symbol => VersionScheme}] integration type → requirement semantics
-      # @param needs [Hash{Symbol => Array<ScopedDeclaration>}] integration
-      #   type → the declarations its own manifest exports
+      # @param needs [Hash{Symbol => Array<Dependency>}] integration type →
+      #   the pins of its tooling, as dev's own lock carries them
       #   (IntegrationNeeds#table); absent means the integration needs no
       #   tooling of its own
       sig do
         params(
           repositories: T::Hash[Symbol, Repository],
           schemes: T::Hash[Symbol, VersionScheme],
-          needs: T::Hash[Symbol, T::Array[ScopedDeclaration]],
+          needs: T::Hash[Symbol, T::Array[Dependency]],
         ).void
       end
       def initialize(repositories:, schemes:, needs: {})
@@ -134,18 +134,18 @@ module Dev
       # its own).
       #
       # The needs of a declaration's integration ride the same walk, with the
-      # integration as parent: each export of its manifest is queued under
-      # the using declaration's scope (narrowed by the need's own host/env,
-      # if it states any), and the pin it resolves to records the integration
-      # under `needed_by`. A project declaring the same tool itself merges
-      # with the need when the asks agree and is a ConflictingDeclarationError
-      # when they do not — the Gemfile convention: the library declares, the
-      # project locks, and two asks for one package must be one ask.
+      # integration as parent: each pin of its tooling is queued under the
+      # using declaration's scope (narrowed by where dev's lock holds the
+      # pin, if anywhere in particular), minted from the carried pin when
+      # its turn comes, and records the integration under `needed_by`. A
+      # project declaring the same tool itself takes over: its row resolves
+      # as any other, and the pin keeps the provenance — the project locks
+      # what it declares, dev what it does not.
       #
       # @param declarations [Array<ScopedDeclaration>] declared dependencies to resolve
       # @return [Array<Dependency>] one pin per package identity
       # @raise [ConflictingDeclarationError] if one package is declared with
-      #   disagreeing asks, by the project or by an integration's manifest
+      #   disagreeing asks
       # @raise [UnknownIntegrationError] if a declaration's integration has no repository
       # @raise [UnsupportedRequirementError] if a declaration's channel cannot evaluate its requirement
       # @raise [NoSatisfyingVersionError] if a declaration cannot be satisfied
@@ -159,6 +159,7 @@ module Dev
         chosen = T.let({}, T::Hash[PackageId, PackageVersion])
         needed_by = T.let({}, T::Hash[PackageId, T::Array[Symbol]])
         held = Holdings.new
+        carried = T.let({}, T::Hash[PackageId, PackageVersion])
         queue = declarations.dup
 
         while (decl = queue.shift)
@@ -171,16 +172,20 @@ module Dev
             next unless widened
 
             queue.concat(universe_edges(chosen.fetch(id), decl))
-            queue.concat(needs_under(decl, asks, needed_by))
+            queue.concat(needs_under(decl, asks, needed_by, carried))
             next
           end
 
           named = targets[id] || []
-          picked = decl.revision ? Pick.new(version: address(decl)) : choose(decl, named)
+          picked =
+            if (version = carried[id]) then Pick.new(version:)
+            elsif decl.revision then Pick.new(version: address(decl))
+            else choose(decl, named)
+            end
           pins[id] = mint(picked, decl, named)
           chosen[id] = picked.version
           queue.concat(universe_edges(picked.version, decl))
-          queue.concat(needs_under(decl, asks, needed_by))
+          queue.concat(needs_under(decl, asks, needed_by, carried))
         end
 
         stamp_provenance(stamp_environments(pins, held), needed_by)
@@ -226,36 +231,89 @@ module Dev
         end
       end
 
-      # The needs of the declaration's integration, as requirements under
-      # the declaration's context. A need whose own host/env is disjoint from
-      # the parent's applies nowhere beneath it and is skipped (a darwin-only
-      # tool under a linux-only use); the rest are checked against every ask
-      # seen so far and recorded as needed by this integration — recorded
-      # even when the package is already resolved, so the provenance is
-      # complete whichever path reached it first.
+      # The needs of the declaration's integration, as declarations under
+      # the declaration's context: one per environment dev's lock holds the
+      # pin in (one universal, for a pin held everywhere). A need held
+      # nowhere the parent is placed applies nowhere beneath it and is
+      # skipped (a darwin-only tool under a linux-only use). Each is
+      # recorded as needed by this integration — recorded even when the
+      # package is already resolved, so the provenance is complete
+      # whichever path reached it first — and, unless the project asked
+      # for the package itself, the version the pin is minted from is the
+      # carried one.
       #
       # @param decl [ScopedDeclaration] the using declaration (the parent)
-      # @param asks [Hash{PackageId => Ask}] every ask seen so far, by package; grown here
+      # @param asks [Hash{PackageId => Ask}] the project's asks, by package
       # @param needed_by [Hash{PackageId => Array<Symbol>}] provenance under construction; grown here
+      # @param carried [Hash{PackageId => PackageVersion}] the versions needs are minted from; grown here
       # @return [Array<ScopedDeclaration>] the needs to queue
-      # @raise [ConflictingDeclarationError] if a need disagrees with an earlier ask
       sig do
         params(
           decl: ScopedDeclaration,
           asks: T::Hash[PackageId, Ask],
           needed_by: T::Hash[PackageId, T::Array[Symbol]],
+          carried: T::Hash[PackageId, PackageVersion],
         ).returns(T::Array[ScopedDeclaration])
       end
-      def needs_under(decl, asks, needed_by)
-        @needs.fetch(decl.integration, []).filter_map do |need|
-          scope = need.scope.under(decl.scope)
-          next if scope.nil?
+      def needs_under(decl, asks, needed_by, carried)
+        @needs.fetch(decl.integration, []).flat_map do |pin|
+          declaration = need_declaration(pin)
+          id = pin.id
+          scopes = need_scopes(pin).filter_map { |scope| scope.under(decl.scope) }
+          next [] if scopes.empty?
 
-          reject_disagreement(need, asks, needed_by_integration: decl.integration)
-          scoped = need.with_scope(scope)
-          (needed_by[scoped.id] ||= []) << decl.integration
-          scoped
+          (needed_by[id] ||= []) << decl.integration
+          carried[id] = carried_version(pin) unless asks.key?(id)
+          scopes.map { |scope| ScopedDeclaration.new(declaration:, scope:) }
         end
+      end
+
+      # The ask a carried pin stands for: its package at its address, at
+      # exactly its version.
+      #
+      # @param pin [Dependency] a pin of dev's lock
+      # @return [Declaration]
+      sig { params(pin: Dependency).returns(Declaration) }
+      def need_declaration(pin)
+        repository = @repositories[pin.integration]
+        coordinate = repository&.address_of(pin)&.coordinate
+        Declaration.new(
+          name: pin.name,
+          integration: pin.integration,
+          requirement: Requirement::Exact.new(version: pin.version),
+          coordinate:,
+        )
+      end
+
+      # Where dev's lock holds the pin, as scopes a use narrows: one per
+      # environment, or one universal scope.
+      #
+      # @param pin [Dependency]
+      # @return [Array<Scope>]
+      sig { params(pin: Dependency).returns(T::Array[Scope]) }
+      def need_scopes(pin)
+        environments = pin.environments
+        return [Scope.new] if environments.nil?
+
+        environments.sort_by(&:to_s).map { |environment| Scope.new(environment:) }
+      end
+
+      # The pin as a version to mint from: what dev locked — version, source,
+      # integrity, the integration's facts — less what the project's own walk
+      # restates: where it is held, who needs it, the group it was in.
+      #
+      # @param pin [Dependency]
+      # @return [PackageVersion]
+      sig { params(pin: Dependency).returns(PackageVersion) }
+      def carried_version(pin)
+        metadata = pin.metadata.reject { |key, _| RESTATED_METADATA.include?(key) }
+        PackageVersion.new(
+          version: pin.version,
+          digest: pin.hash,
+          source: pin.source,
+          metadata:,
+          declarations: Declarations::ToolOwned.new,
+        )
       end
 
       # Where each package is held, as the walk learns it: every scope a
@@ -611,32 +669,6 @@ module Dev
 
           [id, T.must(asks.first)]
         end
-      end
-
-      # Hold a need to the ask already made for its package, if any: a
-      # project that declares the tool an integration needs merges with the
-      # need when the asks agree and conflicts when they do not. A need for a
-      # package nobody asked for yet becomes the ask later needs are held to.
-      #
-      # @param need [ScopedDeclaration] the need an integration's manifest exports
-      # @param asks [Hash{PackageId => Ask}] every ask seen so far; grown here
-      # @param needed_by_integration [Symbol] the integration whose manifest exports the need
-      # @return [void]
-      # @raise [ConflictingDeclarationError] if the need disagrees with the earlier ask
-      sig do
-        params(
-          need: ScopedDeclaration,
-          asks: T::Hash[PackageId, Ask],
-          needed_by_integration: Symbol,
-        ).void
-      end
-      def reject_disagreement(need, asks, needed_by_integration:)
-        earlier = asks[need.id]
-        if earlier && earlier != ask(need)
-          raise ConflictingDeclarationError.new(id: need.id, asks: [earlier, ask(need)], needed_by: needed_by_integration)
-        end
-
-        asks[need.id] = ask(need)
       end
 
       # What a declaration asks for — everything two declarations of one

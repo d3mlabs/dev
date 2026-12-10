@@ -207,17 +207,18 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      by `PackageId`); a `Published` claim is read first — the one
      fetch, for the version picked — and walked the same; a `ToolOwned`
      claim has nothing to walk;
-   - queues the declaration's *integration's* needs — what that
-     integration's own `dependencies.rb` exports (see [Integration
-     manifests](#integration-manifests)) — under the declaration's `Scope`
-     (`Scope#under`: the user's group, host and env narrowed by the
-     need's own), recording the integration as the need's `needed_by`.
-     Needs are ordinary declarations from here on: they resolve in their
-     own channel, are held to the same single-ask rule (a project that
-     declares the same tool merges when the asks agree and conflicts
-     through `ConflictingDeclarationError` when they don't), and their
-     integration's needs queue in turn. Provenance is stamped last, as
-     the pin's `needed_by` metadata (sorted integration names).
+   - queues the declaration's *integration's* needs — the pins of its
+     tooling group in dev's own lock (see [Integration
+     tooling](#integration-tooling)) — under the declaration's `Scope`
+     (`Scope#under`: the user's group and environment narrowed by where
+     dev's lock holds the pin), recording the integration as the need's
+     `needed_by`. A need is minted from the carried pin when its turn
+     comes — version, source, integrity and facts as dev locked them, no
+     universe asked — unless the project declares the same package
+     itself, in which case the project's row resolves as any other and
+     the need only adds provenance. A need's integration's needs queue in
+     turn. Provenance is stamped last, as the pin's `needed_by` metadata
+     (sorted integration names).
 3. **Merge** — the resolved pins replace the lock's by identity
    (integration, name), in place; a pin the lock did not have is appended;
    every other pin the manifest still asks for — declared by identity, or
@@ -280,11 +281,13 @@ sequenceDiagram
     lkr->>lkr: write Gemfile from declarations, ruby from the lock's ruby pin
     lkr->>bundler: shadowenv exec -- bundle lock [--update [gem...]]
     bundler-->>lkr: Gemfile.lock written (or LockError)
-    Note over res: IntegrationNeeds reads each integration's own dependencies.rb as a library - its exports are the needs table
+    Note over res: IntegrationNeeds reads dev's own deps.lock - the pins of each integration's tooling group are the needs table
     lock->>res: resolve(the declarations given)
     Note over res: reject disagreeing requirements per (integration, name) - ConflictingDeclarationError
     loop until queue empty (declared + transitive + needs)
-        alt declaration carries a revision (continuous space)
+        alt declaration is an integration's need (carried from dev's lock)
+            Note over res: no repository, no scheme — mint the pin from the carried version
+        else declaration carries a revision (continuous space)
             res->>rep: at(PackageAddress, revision)
             Note over rep: pure lift, no I/O — the address is trusted now, verified at install
             rep-->>res: PackageVersion
@@ -304,7 +307,7 @@ sequenceDiagram
             Note over res: queue its Declarations as ScopedDeclarations under the parent's Scope
         end
         opt the declaration's integration has needs
-            Note over res: queue each need under the declaration's Scope (Scope#under), held to the earlier ask for its package; record needed_by
+            Note over res: queue each tooling pin under the declaration's Scope (Scope#under), carried unless the project asks for the package itself; record needed_by
         end
     end
     Note over res: stamp needed_by provenance onto the needed pins
@@ -651,68 +654,63 @@ rule against the consumer's own rows, and locks every target its version
 publishes — the export's `targets` are a fact recorded, not a narrowing,
 and the install selects by platform as for any pin.
 
-## Integration manifests
+## Integration tooling
 
 An integration may need tooling of its own — `XcodeIntegration` shells
-to the `xcodes` CLI, `WwiseIntegration` to `wwise-cli`. That tooling is
-declared the way a project declares anything: in a `dependencies.rb` the
-integration carries, in the project DSL (ADR-0011). Projects never see it;
-dev resolves it into *their* lock when they use the integration.
+to the `xcodes` CLI, `WwiseIntegration` to `wwise-cli`. In the model
+such an integration is a library dev happens to carry: a separate
+dependency with tooling of its own, which a project reaches by
+declaring the integration. dev#911 models it as exactly that, inside
+dev, without publishing anything.
 
-**Where the manifest lives.** By file convention, beside the class:
-`lib/dev/deps/xcode_integration.rb` carries
-`lib/dev/deps/xcode_integration/dependencies.rb`
-(`Integration.manifest_path` — the class file sans `.rb`, plus
-`dependencies.rb`; nil when absent, meaning the integration needs
-nothing). That is the convention for built-in integrations. One from
-outside dev-core arrives as a dependency, and its needs are declared in
-that dependency's own `dependencies.rb` — the same file that marks it as
-an integration provider ([#300](https://github.com/d3mlabs/dev/issues/300)).
+**Where the tooling is declared.** In dev's own `dependencies.rb`, in a
+group of the integration's name — `host :darwin do group :xcode do brew
+"xcodes" end end`, `group :wwise do brew "wwise-cli", tap:
+"d3mlabs/d3mlabs" end` — and owned by a target of dev's `dev.yml`:
+`xcode-integration: { packager: none, deps: [xcode] }`. The target ships
+nothing; it is the ownership (the group is this target's, not dev's root
+tooling), the `dev up --target xcode-integration` handle, and the thing
+that moves to its own repo if the integration is ever extracted. The
+integration class names the group (`Integration.tooling_group`, nil for
+an integration needing nothing), and the registry consistency test holds
+the three together: a tooling group is pinned in dev's lock and owned by
+its target.
 
-**The export rule** — the Gemfile/gemspec convention, for every verb:
-
-- *Ungrouped declarations export.* `brew "xcodes"` at the top level is
-  what the manifest offers a consumer. Every declaration verb works
-  ungrouped (in the root group, `:project`) and lands in `Config#exports`
-  as well as `Config#declarations`.
-- *Grouped declarations are private.* Anything inside `group :x do … end`
-  (or an `env` block within it) is the library's own business and never
-  exports — the same reason a gemspec's development dependencies don't
-  reach the application.
-- *A library declares ranges; the project locks.* An integration's
-  manifest has no lock of its own that dev consults; its exports resolve
-  against today's universe into the consuming project's lock, under the
-  project's single-ask rule.
-- *`ruby`, `python` and `env` never propagate.* The toolchain directives
-  describe the project, not a library (library mode never reads them);
-  `env` is not a top-level verb at all — an env scope that cannot
-  propagate would contradict an ungrouped line.
-
-**Library mode.** `IntegrationNeeds#table` reads each wired integration's
-manifest through `Dev::Deps.evaluate`, which runs the file and hands back
-its `Config` without disturbing `Dev::Deps.last_config` (the project's).
-The one validation with teeth is `SelfNeedError`: a manifest may not
-export a pin of its own integration type, because the installer orders
-integration batches by the needs graph and a self-edge is a cycle it
-could only refuse. The table — integration symbol → exports — is the
-Resolver's second edge source (the first being a chosen version's
-`Resolved` claim).
+**Where the version is decided.** In dev's `deps.lock`, by dev's own
+`dev deps update`, once. The `dev-core` archive ships `dependencies.rb`
+and `deps.lock` beside `lib/`, so the installed dev carries its lock, and
+`IntegrationNeeds#table` reads it (`DEV_LOCK_DIR/deps.lock`) into the
+needs table: integration symbol → the pins of its tooling group. This is
+the export rule of a library's recipe target (dev#874: the group a target
+`exports:` crosses to the consumer at the version the library locked)
+with the dev install as the carrier instead of a release. A dev with no
+lock beside it — a dev-core installed before one shipped — needs nothing,
+and the integration's own refusal names the missing tool at install.
+The one validation with teeth is `SelfNeedError`: a tooling group may not
+pin the integration's own type, because the installer orders integration
+batches by the needs graph and a self-edge is a cycle it could only
+refuse.
 
 **The walk.** When the Resolver mints a pin for a declaration whose
-integration has needs, it queues each need as a `ScopedDeclaration` under
-the *using declaration's* `Scope`: the need takes the user's group and
-inherits its environment and env, each narrowed by the need's own
-(`xcodes` sits inside `host :darwin` in its manifest; used from `group
-:editor` it locks as `brew`/`xcodes` in `:editor`, held in the darwin
-host; used from inside an image's block it does not apply and is
-dropped). The need's integration is recorded as
-`needed_by`; after the walk every needed pin carries
-`needed_by: [xcode]` (sorted, deduplicated) in its metadata, which the
-lock serializes like any other attribute. A project that also declares
-`brew "xcodes"` merges: one pin, the project's (first-declared) scope,
-provenance kept; a disagreeing ask (another version, tap or revision) is
-the usual `ConflictingDeclarationError`, naming the integration whose
-need disagrees.
+integration has needs, it queues each tooling pin as a
+`ScopedDeclaration` (the package at its address, at exactly the pin's
+version) under the *using declaration's* `Scope`: the need takes the
+user's group and environment, narrowed by where dev's lock holds the pin
+— one declaration per environment it is held in, one universal when it
+is held everywhere (`xcodes` is held on the darwin host in dev's lock;
+used from `group :editor` it locks as `brew`/`xcodes` in `:editor`, held
+in the darwin host; used from inside an image's block it applies nowhere
+and is dropped). When the need's turn comes it is minted from the carried
+pin — `PackageVersion` built from the pin's version, source, integrity
+and metadata less what the project's walk restates (placement,
+provenance) — so no universe is asked and a project's `dev deps update`
+moves a need only when the installed dev's lock moved it. The need's
+integration is recorded as `needed_by`; after the walk every needed pin
+carries `needed_by: [xcode]` (sorted, deduplicated) in its metadata,
+which the lock serializes like any other attribute. A project that also
+declares `brew "xcodes"` takes the version over: its row resolves against
+the universe as any other, one pin in the project's scope, provenance
+kept — the project locks what it declares, dev what it does not.
 
 **Why the installer orders by this graph.** `needed_by` is exactly the
 edge "install me before the integration that needs me". The Installer
@@ -769,12 +767,15 @@ resolution.
    `DependencyTargetSelection` through the constructor (name
    `target_selection` in the registry entry's `integration_needs`),
    fetch the targets it `fetches?` and note the rest through the Ui. If
-   it shells to tooling of its own, declare that tooling ungrouped in a
-   sibling `<integration file sans .rb>/dependencies.rb` — consumers
-   lock and install it with `needed_by:` provenance, before your batch.
-   Needs must be pins of *other* integrations (`SelfNeedError`).
+   it shells to tooling of its own, declare that tooling in dev's
+   `dependencies.rb` under a group of the integration's name, own the
+   group with a `<symbol>-integration` target in dev's `dev.yml`
+   (`packager: none`, `deps: [<group>]`), name the group from the class
+   (`tooling_group`), and `dev deps update` — consumers receive the pin
+   as dev locked it, with `needed_by:` provenance, installed before your
+   batch. Needs must be pins of *other* integrations (`SelfNeedError`).
 5. **Registry** — add the `Entry`. The consistency tests will hold you to
-   it — including that any manifest on disk belongs to a wired class.
+   it — including that a tooling group is pinned and owned.
 6. **DSL** — add the declaration verb in `dsl.rb`, and its symbol to the
    consistency test's `DECLARATION_INTEGRATIONS`.
 

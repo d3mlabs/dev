@@ -64,8 +64,8 @@ module Dev
       #
       # Install order is a topological sort over integration batches. The
       # edges are the lock's own: a pin recorded as `needed_by` an
-      # integration (the tooling that integration's manifest exports — xcodes
-      # for xcode, wwise-cli for wwise) installs before that integration's
+      # integration (the tooling dev's own lock pins for it — xcodes for
+      # xcode, wwise-cli for wwise) installs before that integration's
       # batch; and the host prerequisite (brew, through which every such tool
       # arrives) installs before everything. Groups play no part: they are
       # purpose, selected by --group/--except, and nothing installs first

@@ -6,9 +6,6 @@ require "support/recording_ui"
 require "dev/deps/integration"
 require "dev/deps/lockfile"
 require "dev/deps/repository"
-require "fileutils"
-require "pathname"
-require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::IntegrationTest < Minitest::Test
@@ -49,58 +46,14 @@ class Dev::Deps::IntegrationTest < Minitest::Test
     error.message.include?("installs no tree")
   end
 
-  # Define an Integration subclass from a class file in dir, evaluated under
-  # its own path so the class's source location — what the manifest
-  # convention reads — is that file; the file's last expression hands the
-  # class back.
-  def define_integration_in(dir, file_stem, class_name)
-    class_file = dir / "#{file_stem}.rb"
-    class_file.write(<<~RUBY)
-      require "dev/deps/integration"
-require "dev/deps/lockfile"
-      class #{class_name} < Dev::Deps::Integration; end
-      #{class_name}
-    RUBY
-    Object.class_eval(class_file.read, class_file.to_s, 1)
-  end
-
-  test "manifest_path follows the file convention: <class file sans .rb>/dependencies.rb" do
-    Given "an integration class defined in a file, with a sibling manifest directory"
-    dir = Pathname(Dir.mktmpdir("dev-integration-manifest-"))
-    klass = define_integration_in(dir, "acme_integration", "AcmeManifestedIntegration")
-    (dir / "acme_integration").mkpath
-    (dir / "acme_integration" / "dependencies.rb").write("Dev::Deps.define { brew \"acme-cli\" }\n")
-
-    When "asking for its manifest"
-    manifest = klass.manifest_path
-
-    Then "the sibling file is found"
-    manifest == dir / "acme_integration" / "dependencies.rb"
-
-    Cleanup
-    Object.send(:remove_const, :AcmeManifestedIntegration)
-    FileUtils.rm_rf(dir)
-  end
-
-  test "manifest_path is nil for an integration without a manifest — it needs no tooling of its own" do
-    Given "an integration class defined in a file with no sibling manifest"
-    dir = Pathname(Dir.mktmpdir("dev-integration-manifest-"))
-    klass = define_integration_in(dir, "bare_integration", "BareUnmanifestedIntegration")
+  test "tooling_group is nil by default: an integration needs no tooling of its own unless it names the group of dev's lock that holds it" do
+    Given
+    bare = Class.new(Dev::Deps::Integration)
+    tooled = Class.new(Dev::Deps::Integration) { define_singleton_method(:tooling_group) { :acme } }
 
     Expect
-    klass.manifest_path.nil?
-
-    Cleanup
-    Object.send(:remove_const, :BareUnmanifestedIntegration)
-    FileUtils.rm_rf(dir)
-  end
-
-  test "manifest_path is nil for an anonymous integration class — no file, no convention" do
-    Given "a class with no name"
-    klass = Class.new(Dev::Deps::Integration)
-
-    Expect
-    klass.manifest_path.nil?
+    bare.tooling_group.nil?
+    tooled.tooling_group == :acme
   end
 
   test "an integration is not the host prerequisite unless it says so" do
