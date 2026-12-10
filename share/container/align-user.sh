@@ -32,7 +32,7 @@
 # the enclosing *directories* to be ours — and those are re-owned. The keg
 # contents may stay with the old ids.
 #
-# Usage: sh container-align-user.sh <user> <group> <old uid> <old gid> <uid> <gid>
+# Usage: sh align-user.sh <user> <group> <old uid> <old gid> <uid> <gid>
 #
 # Two seams for the test suite only: ALIGN_ROOT, a tree to treat as /
 # (passwd, group, the Cellar and the sweep all under it), and
@@ -40,7 +40,7 @@
 set -eu
 
 if [ "$#" -ne 6 ]; then
-  echo "dev: container-align-user.sh: expected <user> <group> <old uid> <old gid> <uid> <gid>" >&2
+  echo "dev: align-user.sh: expected <user> <group> <old uid> <old gid> <uid> <gid>" >&2
   exit 2
 fi
 user="$1"; group="$2"; old_uid="$3"; old_gid="$4"; uid="$5"; gid="$6"

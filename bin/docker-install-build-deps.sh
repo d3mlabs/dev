@@ -4,7 +4,7 @@
 #
 # Build containers that own their data root do not use it: there the
 # image is OS + Wine + user, Linuxbrew lives in the container's own
-# prefix volume — bin/container-provision-dev.sh bootstraps it — and the
+# prefix volume — share/container/provision-dev.sh bootstraps it — and the
 # container's `dev up` installs the :build group from the lock. Kept for the
 # images that still bake their toolchain in; nothing new should.
 #
@@ -118,7 +118,7 @@ echo ">>> Removing dev-core from the image"
 # infrastructure" — the image contains no dev). dev-core's own dependencies (gh, git, ruby,
 # shadowenv, …) stay too: Homebrew 7 autoremoves a formula's
 # now-unneeded dependencies on uninstall by default, and every container
-# bin/container-provision-dev.sh later brings to the host's version would
+# share/container/provision-dev.sh later brings to the host's version would
 # pour those ~30 bottles back before installing the one formula it is
 # there for. Keeping them is a minute off every cold container start
 # and changes nothing about which dev the image carries: none.

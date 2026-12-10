@@ -13,12 +13,12 @@
 # finds it and skips the bootstrap. Either way a container whose formulae
 # are already in place installs one formula here.
 #
-# Usage: sh container-provision-dev.sh <version>
+# Usage: sh provision-dev.sh <version>
 set -eu
 
 version="$1"
 if [ -z "$version" ]; then
-  echo "dev: container-provision-dev.sh: a version is required" >&2
+  echo "dev: provision-dev.sh: a version is required" >&2
   exit 2
 fi
 
