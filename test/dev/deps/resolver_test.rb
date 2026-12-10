@@ -567,13 +567,13 @@ class Dev::Deps::ResolverTest < Minitest::Test
     end
     gh_repo = StubRepository.new(universes: {
       "ai-flow" => [
-        version("v1.0.0", declarations: published.call("v1.0.0", [edge("SML", "3.12.0")])),
+        version("v1.0.0", declarations: published.call("v1.0.0", [Dev::Deps::Edge.new(declaration: edge("SML", "3.12.0"))])),
         version("v1.1.2", declarations: published.call("v1.1.2", [
-          edge("SML", "3.12.0"),
-          Dev::Deps::Declaration.new(
+          Dev::Deps::Edge.new(declaration: edge("SML", "3.12.0")),
+          Dev::Deps::Edge.new(declaration: Dev::Deps::Declaration.new(
             name: "dev", integration: :gh, requirement: Requirement::Exact.new(version: "v0.9.1"),
             coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"),
-          ),
+          )),
         ])),
       ],
       "dev" => [version("v0.9.1")],
@@ -596,6 +596,62 @@ class Dev::Deps::ResolverTest < Minitest::Test
       [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }],
     ]
     gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
+  end
+
+  test "a Published edge that carries its pin is minted from it, the universe never asked — a brew pin at a version brew no longer offers locks at that version (dev#915)" do
+    Given "a dev-released upstream exporting a brew pin at 1.7.1 with its source and facts; brew's universe has moved on to 1.8.0"
+    carried = Dev::Deps::PackageVersion.carried(
+      version: "1.7.1", digest: nil, source: "homebrew/core@abc123",
+      metadata: { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" },
+    )
+    jq = Dev::Deps::Declaration.new(
+      name: "jq", integration: :brew, requirement: Requirement::Exact.new(version: "1.7.1"),
+      coordinate: Dev::Deps::TapName.new(name: "homebrew/core"),
+    )
+    gh_repo = StubRepository.new(universes: {
+      "ai-flow" => [version("v1.1.2", declarations: Dev::Deps::Declarations::Published.new { [Dev::Deps::Edge.new(declaration: jq, carried:)] })],
+    })
+    brew_repo = StubRepository.new(universes: { "jq" => [version("1.8.0")] })
+    resolver = Dev::Deps::Resolver.new(
+      repositories: { gh: gh_repo, brew: brew_repo },
+      schemes: { gh: PassthroughScheme.new, brew: PassthroughScheme.new },
+    )
+
+    When "resolving"
+    result = resolver.resolve([declaration(name: "ai-flow", integration: :gh, group: :build)])
+
+    Then "jq is pinned at the carried version with the carried source and facts, in the row's group; brew was never asked"
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.source, pin.group] } == [
+      [:gh, "ai-flow", "v1.1.2", nil, :build],
+      [:brew, "jq", "1.7.1", "homebrew/core@abc123", :build],
+    ]
+    result.last.metadata.slice("tap", "tap_commit", "format") == { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" }
+    result.last.rule.nil?
+    brew_repo.finds.empty?
+  end
+
+  test "the project's own row for a package a Published edge carries takes the version over — the project locks what it declares (dev#911)" do
+    Given "the upstream carries jq at 1.7.1; the project declares jq itself"
+    carried = Dev::Deps::PackageVersion.carried(version: "1.7.1", digest: nil, source: "homebrew/core@abc123", metadata: {})
+    jq = Dev::Deps::Declaration.new(name: "jq", integration: :brew, requirement: Requirement::Exact.new(version: "1.7.1"))
+    gh_repo = StubRepository.new(universes: {
+      "ai-flow" => [version("v1.1.2", declarations: Dev::Deps::Declarations::Published.new { [Dev::Deps::Edge.new(declaration: jq, carried:)] })],
+    })
+    brew_repo = StubRepository.new(universes: { "jq" => [version("1.8.0")] })
+    resolver = Dev::Deps::Resolver.new(
+      repositories: { gh: gh_repo, brew: brew_repo },
+      schemes: { gh: PassthroughScheme.new, brew: PassthroughScheme.new },
+    )
+
+    When "resolving"
+    result = resolver.resolve([
+      declaration(name: "ai-flow", integration: :gh, group: :build),
+      declaration(name: "jq", integration: :brew, group: :build),
+    ])
+
+    Then "jq resolves against brew's universe as the project asked, no conflict raised"
+    result.map { |pin| [pin.name, pin.version] } == [["ai-flow", "v1.1.2"], ["jq", "1.8.0"]]
+    brew_repo.finds.size == 1
   end
 
   test "a ToolOwned claim resolves as a single pin with nothing walked" do

@@ -171,7 +171,7 @@ module Dev
             # this scope. Nothing new to hold, nothing to walk.
             next unless widened
 
-            queue.concat(universe_edges(chosen.fetch(id), decl))
+            queue.concat(universe_edges(chosen.fetch(id), decl, asks, carried))
             queue.concat(needs_under(decl, asks, needed_by, carried))
             next
           end
@@ -184,7 +184,7 @@ module Dev
             end
           pins[id] = mint(picked, decl, named)
           chosen[id] = picked.version
-          queue.concat(universe_edges(picked.version, decl))
+          queue.concat(universe_edges(picked.version, decl, asks, carried))
           queue.concat(needs_under(decl, asks, needed_by, carried))
         end
 
@@ -212,17 +212,36 @@ module Dev
       # context is stamped here, because context is a property of the path,
       # not of the fact.
       #
+      # A Published edge that carries its pin is minted from it when its
+      # turn comes, the universe never asked — unless the project asked for
+      # the package itself, in which case its own row resolves as any other
+      # (the project locks what it declares; the upstream what it does not).
+      #
       # @param chosen [PackageVersion] the version just pinned
       # @param decl [ScopedDeclaration] the declaration it satisfies
+      # @param asks [Hash{PackageId => Ask}] the project's asks, by package
+      # @param carried [Hash{PackageId => PackageVersion}] the versions edges are minted from; grown here
       # @return [Array<ScopedDeclaration>] the edges to queue
-      sig { params(chosen: PackageVersion, decl: ScopedDeclaration).returns(T::Array[ScopedDeclaration]) }
-      def universe_edges(chosen, decl)
+      sig do
+        params(
+          chosen: PackageVersion,
+          decl: ScopedDeclaration,
+          asks: T::Hash[PackageId, Ask],
+          carried: T::Hash[PackageId, PackageVersion],
+        ).returns(T::Array[ScopedDeclaration])
+      end
+      def universe_edges(chosen, decl, asks, carried)
         case (claim = chosen.declarations)
         when Declarations::Resolved
           claim.declarations.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
         when Declarations::Published
           # Fetched now, for the one version picked.
-          claim.read.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
+          claim.read.map do |edge|
+            scoped = ScopedDeclaration.new(declaration: edge.declaration, scope: decl.scope)
+            version = edge.carried
+            carried[scoped.id] = version if version && !asks.key?(scoped.id)
+            scoped
+          end
         when Declarations::ToolOwned
           # The ecosystem's tool owns the closure; there is nothing to walk.
           []
@@ -307,13 +326,7 @@ module Dev
       sig { params(pin: Dependency).returns(PackageVersion) }
       def carried_version(pin)
         metadata = pin.metadata.reject { |key, _| RESTATED_METADATA.include?(key) }
-        PackageVersion.new(
-          version: pin.version,
-          digest: pin.hash,
-          source: pin.source,
-          metadata:,
-          declarations: Declarations::ToolOwned.new,
-        )
+        PackageVersion.carried(version: pin.version, digest: pin.hash, source: pin.source, metadata:)
       end
 
       # Where each package is held, as the walk learns it: every scope a

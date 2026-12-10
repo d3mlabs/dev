@@ -651,9 +651,12 @@ inherits; the cut composes it from the facts before publishing.
       "sha256": "…", "build_id": "1.2.0+0123456789ab",
       "exports": [
         { "integration": "gh", "name": "ai-flow", "coordinate": { "repo": "d3mlabs/ai-flow" },
-          "version": "v1.1.2", "targets": [] },
+          "version": "v1.1.2", "targets": [],
+          "source": "0b19a372029d4df04fe663b61bc436fc0178c43a",
+          "metadata": { "repo": "d3mlabs/ai-flow", "commit": "0b19a372029d4df04fe663b61bc436fc0178c43a" } },
         { "integration": "ficsit", "name": "SML", "version": "3.11.1",
-          "targets": ["SML-win64", "SML-server-linux64"] }
+          "targets": ["SML-win64", "SML-server-linux64"],
+          "metadata": { "targets": { "SML-win64": { "hash": "SHA256=…" }, "SML-server-linux64": { "hash": "SHA256=…" } } } }
       ] }
   ]
 }
@@ -670,7 +673,10 @@ recorded at the address the upstream read it from (`integration`,
 `name`, and the `coordinate` for channels that have one — a tap, a
 repo, a git remote, a url, an image floor, a Steam app and branch, keyed
 by kind), at the version locked, with the targets its pin locks in dev's
-grammar (empty for a universal artifact). The interpreters never export
+grammar (empty for a universal artifact), and carrying the pin itself:
+its `source`, its `hash` where it has one, and its `metadata` — the
+integration's facts, less the placement and provenance the consumer's
+own walk restates. The interpreters never export
 (a library does not pick its consumer's Ruby — [Groups](dependencies.md#groups)),
 nor do the gems and pip pins that install under one, nor an image. The
 pins are read from the releasing host's lock after the build, by
@@ -678,8 +684,12 @@ pins are read from the releasing host's lock after the build, by
 one lock export the same pins.
 
 A consumer's `gh` row naming this release admits the exported pins into
-its own closure, each at its address and exact version
-([Dependencies: gh](dependencies.md#gh)).
+its own closure, each at its address and exact version, minted from the
+carried pin without asking its channel — a formula the tap has since
+moved past still locks at the version the upstream built against
+([Dependencies: gh](dependencies.md#gh)). A `release.json` written
+before exports carried the pin is still read; its pins resolve against
+their channels as before.
 
 ## Channels
 

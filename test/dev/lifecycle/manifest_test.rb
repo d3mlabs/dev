@@ -152,25 +152,33 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
   end
 
   # An archive's exported pins: a gh pin at its repository, a brew pin at
-  # its tap, a registry pin with no coordinate locking two targets.
+  # its tap, a registry pin with no coordinate locking two targets — each
+  # carrying the pin it was locked at (source, integrity, the integration's
+  # facts), so a consumer mints it without asking the universe.
   def exports
     [
       Dev::Lifecycle::Manifest::Release::Export.new(
         address: Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")),
         version: "v1.1.2", targets: [],
+        source: "0b19a372029d4df04fe663b61bc436fc0178c43a", digest: nil,
+        metadata: { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" },
       ),
       Dev::Lifecycle::Manifest::Release::Export.new(
         address: Dev::Deps::PackageAddress.new(integration: :brew, name: "jq", coordinate: Dev::Deps::TapName.new(name: "homebrew/core")),
         version: "1.7.1", targets: [],
+        source: "homebrew/core@abc123", digest: nil,
+        metadata: { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle", "platforms" => { "arm64_tahoe" => { "hash" => "SHA256=64e1" } } },
       ),
       Dev::Lifecycle::Manifest::Release::Export.new(
         address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"),
         version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
+        source: nil, digest: "SHA256=aa",
+        metadata: { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" }, "SML-server-linux64" => { "hash" => "SHA256=bb" } } },
       ),
     ]
   end
 
-  test "an archive's exports round-trip through release.json: each pin's address (coordinate keyed by kind), version and locked targets" do
+  test "an archive's exports round-trip through release.json: each pin's address (coordinate keyed by kind), version and locked targets, and the carried pin — source, hash, metadata" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))
     manifest = Dev::Lifecycle::Manifest::Release.new(
@@ -193,11 +201,43 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     Then
     read == manifest
     read.archives.first.exports == exports
+    exports.all?(&:carried?)
     document["archives"].first["exports"] == [
-      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [] },
-      { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [] },
-      { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64", "SML-server-linux64"] },
+      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [],
+        "source" => "0b19a372029d4df04fe663b61bc436fc0178c43a", "metadata" => { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" } },
+      { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [],
+        "source" => "homebrew/core@abc123",
+        "metadata" => { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle", "platforms" => { "arm64_tahoe" => { "hash" => "SHA256=64e1" } } } },
+      { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64", "SML-server-linux64"],
+        "hash" => "SHA256=aa", "metadata" => { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" }, "SML-server-linux64" => { "hash" => "SHA256=bb" } } } },
     ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an export written as a coordinate — before exports carried the pin — still reads: address, version and targets, carrying nothing" do
+    Given "a release.json whose export has no pin facts"
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{
+        "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b",
+        "exports" => [{ "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [] }],
+      }],
+    }))
+
+    When
+    export = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations).archives.first.exports.first
+
+    Then "a coordinate export: a consumer resolves it against the universe as before"
+    export == Dev::Lifecycle::Manifest::Release::Export.new(
+      address: Dev::Deps::PackageAddress.new(integration: :brew, name: "jq", coordinate: Dev::Deps::TapName.new(name: "homebrew/core")),
+      version: "1.7.1", targets: [],
+    )
+    !export.carried?
+    export.to_json_hash == { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [] }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -271,6 +311,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     "no version"                | [{ "integration" => "gh", "name" => "ai-flow", "targets" => [] }]                                    | "version"
     "targets not a list"        | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => "ai-flow" }]          | "targets: expected a list"
     "a coordinate of no kind"   | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => [], "coordinate" => { "slug" => "a/b" } }] | "expected one key of tap, repo, git, url, image, steam"
+    "metadata not an object"    | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => [], "metadata" => "repo" }] | "metadata: expected an object"
   end
 
   test "reading a directory without the file is a missing manifest" do

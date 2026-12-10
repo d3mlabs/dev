@@ -132,10 +132,11 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     When
     selection = select(channel("cellbound-3d-win64-dev"))
 
-    Then "the shipment says what the archive was built against — what the publisher declares at the destination"
+    Then "the shipment says what the archive was built against — what the publisher declares at the destination, the pin carried"
     selection.shipments.map(&:exports) == [[
       Dev::Lifecycle::Manifest::Release::Export.new(
         address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64"],
+        metadata: { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" } } },
       ),
     ]]
   end

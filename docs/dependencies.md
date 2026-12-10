@@ -269,10 +269,13 @@ derives: [Edges between targets](dev-yml.md#edges-between-targets).
 exports — at their addresses, versions and locked targets ([One
 build](lifecycle.md#one-build)) — and a `gh` row naming a
 release dev cut admits them into the consumer's closure as `depends_on:`
-admits a sibling target's exports: each exported pin resolves in the
-consumer's lock, from its own channel at the address exported, at
-exactly the version the upstream locked, under the `gh` row's group,
-host and env ([gh](#gh-steam-cmake-ficsit-egs)).
+admits a sibling target's exports: each exported pin lands in the
+consumer's lock at exactly the version the upstream locked, minted from
+the pin the release carries (its source, integrity and facts) rather
+than asked of its channel — so a version the channel has since moved
+past still locks — under the `gh` row's group, host and env
+([gh](#gh-steam-cmake-ficsit-egs)). A row the consumer writes for the
+same package is the consumer's: it resolves as any other.
 
 ### image
 

@@ -134,6 +134,31 @@ module Dev
       def equality_members
         [version, platforms, digest, source, artifacts, targets, declarations, metadata]
       end
+
+      class << self
+        extend T::Sig
+
+        # The version a carried pin is minted from — one a lock holds
+        # (dev's own, for an integration's tooling; an upstream's, in the
+        # exports of its release) rather than a universe reports: its
+        # version, source, integrity and the integration's facts, with no
+        # artifacts to project (the pin's metadata already holds the
+        # install facts) and its closure the tool's or the upstream's, not
+        # walked here.
+        #
+        # @param version [String]
+        # @param digest [String, nil] the pin's integrity digest
+        # @param source [String, nil] the service's exact reference for the version
+        # @param metadata [Hash{String => Object}] the pin's facts, less what the consumer's walk restates
+        # @return [PackageVersion]
+        sig do
+          params(version: String, digest: T.nilable(String), source: T.nilable(String), metadata: T::Hash[String, T.untyped])
+            .returns(PackageVersion)
+        end
+        def carried(version:, digest:, source:, metadata:)
+          new(version:, digest:, source:, metadata:, declarations: Declarations::ToolOwned.new)
+        end
+      end
     end
   end
 end

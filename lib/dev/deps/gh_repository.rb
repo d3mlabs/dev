@@ -8,6 +8,7 @@ require "dev/lifecycle/release_tag"
 require "dev/lifecycle/series"
 require_relative "declaration"
 require_relative "declarations"
+require_relative "edge"
 require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
@@ -268,17 +269,19 @@ module Dev
       end
 
       # Read a release's `release.json` and lift each pin its archives
-      # export into a declaration: the package at the address the upstream
-      # read it from, at exactly the version it locked. The integration is
-      # the export's own — an upstream exports pins of any channel.
+      # export into an edge: the package at the address the upstream read
+      # it from, at exactly the version it locked — and, where the export
+      # carries the pin, the version to mint it from without asking its
+      # universe. The integration is the export's own — an upstream exports
+      # pins of any channel.
       #
       # @param repo_slug [String] "owner/repo"
       # @param tag [String] the version's tag, for the message
       # @param asset_path [String] the API path of the `release.json` asset
-      # @return [Array<Declaration>]
+      # @return [Array<Edge>]
       # @raise [ApiError] if the asset cannot be read
       # @raise [MalformedReleaseManifestError] if it does not read as a release manifest
-      sig { params(repo_slug: String, tag: String, asset_path: String).returns(T::Array[Declaration]) }
+      sig { params(repo_slug: String, tag: String, asset_path: String).returns(T::Array[Edge]) }
       def exported_declarations(repo_slug, tag, asset_path)
         out, err, status = download_asset(asset_path)
         unless status.success?
@@ -290,16 +293,31 @@ module Dev
         raise TypeError, "expected a JSON object" unless document.is_a?(Hash)
 
         Lifecycle::Manifest::Release.exported_pins(document).map do |export|
-          Declaration.new(
+          declaration = Declaration.new(
             name: export.address.name,
             integration: export.address.integration,
             requirement: Requirement::Exact.new(version: export.version),
             coordinate: export.address.coordinate,
           )
+          Edge.new(declaration:, carried: carried_version(export))
         end
       rescue JSON::ParserError, KeyError, TypeError, ArgumentError => e
         raise MalformedReleaseManifestError,
           "#{repo_slug}@#{tag}: its #{Lifecycle::Manifest::Release::FILE_NAME} does not read as one dev wrote: #{e.message}"
+      end
+
+      # The version a carried export is minted from; nil for a coordinate
+      # export (written before exports carried the pin), which resolves
+      # against its universe.
+      #
+      # @param export [Lifecycle::Manifest::Release::Export]
+      # @return [PackageVersion, nil]
+      sig { params(export: Lifecycle::Manifest::Release::Export).returns(T.nilable(PackageVersion)) }
+      def carried_version(export)
+        metadata = export.metadata
+        return nil if metadata.nil?
+
+        PackageVersion.carried(version: export.version, digest: export.digest, source: export.source, metadata:)
       end
 
       # Enumerate a paginated list endpoint to exhaustion.

@@ -329,9 +329,22 @@ module Dev
         # locks, empty for a universal artifact. Read on the consuming side
         # without the upstream's target grammar: nothing here names a
         # build.
+        #
+        # An export carries the pin: its source, integrity and the
+        # integration's facts (the pin's metadata, less what the consumer's
+        # own walk restates), so the consumer mints it at that version
+        # without asking a universe that may no longer offer it (a brew
+        # formula moved on). One written before exports carried the pin —
+        # a coordinate — has none of these, and the consumer resolves it
+        # against the universe as before.
         class Export
           extend T::Sig
           include Dev::ValueEquality::Derived
+
+          # The keys of the carried pin, beside the address, version and targets.
+          SOURCE = "source"
+          HASH = "hash"
+          METADATA = "metadata"
 
           # @return [Deps::PackageAddress] where the upstream read the package
           sig { returns(Deps::PackageAddress) }
@@ -345,21 +358,55 @@ module Dev
           sig { returns(T::Array[String]) }
           attr_reader :targets
 
+          # @return [String, nil] the service's exact reference for the
+          #   version, as the upstream's pin holds it
+          sig { returns(T.nilable(String)) }
+          attr_reader :source
+
+          # @return [String, nil] the pin's integrity digest, where it has
+          #   one (the lock's `hash`; named as PackageVersion names it,
+          #   clear of Object#hash)
+          sig { returns(T.nilable(String)) }
+          attr_reader :digest
+
+          # @return [Hash, nil] the integration's facts about the pin; nil
+          #   on a coordinate export
+          sig { returns(T.nilable(JsonHash)) }
+          attr_reader :metadata
+
           # @param address [Deps::PackageAddress]
           # @param version [String]
           # @param targets [Array<String>]
-          sig { params(address: Deps::PackageAddress, version: String, targets: T::Array[String]).void }
-          def initialize(address:, version:, targets:)
+          # @param source [String, nil]
+          # @param digest [String, nil]
+          # @param metadata [Hash, nil] present on a carried export, even empty
+          sig do
+            params(
+              address: Deps::PackageAddress, version: String, targets: T::Array[String],
+              source: T.nilable(String), digest: T.nilable(String), metadata: T.nilable(JsonHash),
+            ).void
+          end
+          def initialize(address:, version:, targets:, source: nil, digest: nil, metadata: nil)
             @address = address
             @version = version
             @targets = T.let(targets.freeze, T::Array[String])
+            @source = source
+            @digest = digest
+            @metadata = T.let(metadata&.freeze, T.nilable(JsonHash))
             freeze
+          end
+
+          # @return [Boolean] whether the export carries the pin, so a
+          #   consumer mints it without a universe
+          sig { returns(T::Boolean) }
+          def carried?
+            !metadata.nil?
           end
 
           # @return [Array] the members that constitute identity
           sig { override.returns(T::Array[T.anything]) }
           def equality_members
-            [address, version, targets]
+            [address, version, targets, source, digest, metadata]
           end
 
           class << self
@@ -373,18 +420,27 @@ module Dev
               targets = hash.fetch("targets")
               raise TypeError, "targets: expected a list" unless targets.is_a?(Array)
 
+              metadata = hash[METADATA]
+              raise TypeError, "#{METADATA}: expected an object" unless metadata.nil? || metadata.is_a?(Hash)
+
               new(
                 address: Deps::PackageAddress.from_json_hash(hash),
                 version: hash.fetch("version").to_s,
                 targets: targets.map(&:to_s),
+                source: hash[SOURCE]&.to_s,
+                digest: hash[HASH]&.to_s,
+                metadata:,
               )
             end
           end
 
-          # @return [Hash] the JSON shape: the address's members, then `version` and `targets`
+          # @return [Hash] the JSON shape: the address's members, `version`
+          #   and `targets`, then the carried pin's `source`, `hash` and
+          #   `metadata` — each only where the pin has one
           sig { returns(JsonHash) }
           def to_json_hash
-            address.to_json_hash.merge("version" => version, "targets" => targets)
+            carried = { SOURCE => source, HASH => digest, METADATA => metadata }.compact
+            address.to_json_hash.merge("version" => version, "targets" => targets).merge(carried)
           end
         end
 
