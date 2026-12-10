@@ -476,16 +476,6 @@ class's rule (`Accessor::TREE_INTEGRATIONS`), with a tree locked to
 another host refused naming the side that holds it. The path is the one
 line on stdout, where `$(dev deps path …)` reads it.
 
-### Retired spellings
-
-No reader of a retired spelling survives here. A manifest keyword dev
-no longer takes is the DSL's unknown-keyword error at load; a pin in a
-shape the lock no longer writes is the integration's own error for what
-is missing (`FicsitIntegration::MissingTargetsError`,
-`SteamIntegration::MissingTargetsError` — both name `dev deps update`).
-The spellings each compatibility window carried, and when it closed, are
-in [DECISIONS.md](DECISIONS.md).
-
 ## Requirement semantics per integration
 
 Every declaration verb takes the same optional positional: a requirement
