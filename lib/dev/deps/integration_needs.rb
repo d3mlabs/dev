@@ -3,6 +3,7 @@
 
 require "pathname"
 require "sorbet-runtime"
+require "dev/lifecycle/manifest"
 require_relative "dependency"
 require_relative "integration"
 require_relative "lockfile_store"
@@ -10,43 +11,50 @@ require_relative "lockfile_store"
 module Dev
   module Deps
     # Builds the needs table the Resolver walks — integration symbol → the
-    # pins of its tooling — from dev's own deps.lock (dev#911).
+    # pins of its tooling — from what the running dev carries (dev#911,
+    # dev#916).
     #
     # An integration that shells to a tool (xcode to the xcodes CLI, wwise
     # to wwise-cli) is, in the model, a library dev happens to carry: its
     # tooling is declared in dev's dependencies.rb under the group the
-    # integration names (Integration.tooling_group), owned by a target of
-    # dev's dev.yml, and pinned by dev's `dev deps update`. The installed
-    # dev ships that lock, so the version every adopter receives is the
-    # one dev locked — the export rule of a library's recipe target, with
-    # the install as the carrier instead of a release. A project's resolve
-    # mints each need from the carried pin rather than asking the tool's
-    # universe, so `dev deps update` in a project moves a need only when
-    # the installed dev's lock moved it.
+    # integration names (Integration.tooling_group), exported by the
+    # integration's target of dev's dev.yml, carried by dev-core
+    # (`carries:`), and pinned by dev's `dev deps update`. An installed
+    # dev has those pins beside its tree as the sidecar its install wrote
+    # (Lifecycle::Manifest::Release::CarriedExports::FILE_NAME); a
+    # checkout has them in its own lock. Either way the version every
+    # adopter receives is the one dev locked — the export rule of a
+    # library's recipe target, with the install as the carrier instead of
+    # a release. A project's resolve mints each need from the carried pin
+    # rather than asking the tool's universe, so `dev deps update` in a
+    # project moves a need only when dev moved it.
     #
     # The one check with teeth is that an integration may not need a pin
     # of its own type: the installer orders integration batches by the
     # needs graph, and such a need would be a self-edge it could only
-    # refuse. A dev without a lock beside it — a dev-core installed before
-    # one shipped — needs nothing: the integration's own refusal names the
-    # missing tool at install.
+    # refuse. A dev with neither beside it — a dev-core installed before
+    # either shipped — needs nothing: the integration's own refusal names
+    # the missing tool at install.
     class IntegrationNeeds
       extend T::Sig
 
       # An integration's tooling group holds a pin of the integration's own type.
       class SelfNeedError < StandardError; end
 
-      # Where the running dev's own lock sits: its root — the checkout, or
-      # the installed dev-core tree, which ships dependencies.rb and
-      # deps.lock for this read. Spelled from this file rather than through
-      # Dev::DEV_ROOT: the deps layer loads before dev's entry point does.
-      DEV_LOCK_DIR = T.let(Pathname(File.expand_path("../../..", __dir__)), Pathname)
+      # The running dev's root — the checkout, or the installed dev-core
+      # tree — where the sidecar or the lock sits. Spelled from this file
+      # rather than through Dev::DEV_ROOT: the deps layer loads before
+      # dev's entry point does.
+      DEV_DIR = T.let(Pathname(File.expand_path("../../..", __dir__)), Pathname)
 
-      # @param lock_store [LockfileStore] where dev's own lock is read from;
-      #   the installed dev's root by default
-      sig { params(lock_store: LockfileStore).void }
-      def initialize(lock_store: LockfileStore.new(dir: DEV_LOCK_DIR))
+      # @param lock_store [LockfileStore] where dev's own lock is read from
+      #   when there is no sidecar; the running dev's root by default
+      # @param sidecar [Pathname] where the install wrote the carried pins;
+      #   the running dev's root by default
+      sig { params(lock_store: LockfileStore, sidecar: Pathname).void }
+      def initialize(lock_store: LockfileStore.new(dir: DEV_DIR), sidecar: DEV_DIR / Lifecycle::Manifest::Release::CarriedExports::FILE_NAME)
         @lock_store = lock_store
+        @sidecar = sidecar
       end
 
       # The needs table for these integrations. Integrations declaring no
@@ -55,7 +63,7 @@ module Dev
       # @param integrations [Hash{Symbol => Class}] integration symbol → the
       #   Integration class that installs it
       # @return [Hash{Symbol => Array<Dependency>}] symbol → the pins of its
-      #   tooling group, as dev's lock carries them
+      #   tooling group, as dev carries them
       # @raise [SelfNeedError] if a group holds a pin of the integration's own type
       sig do
         params(
@@ -63,7 +71,7 @@ module Dev
         ).returns(T::Hash[Symbol, T::Array[Dependency]])
       end
       def table(integrations)
-        pins = @lock_store.exists? ? @lock_store.read.pins : []
+        pins = carried_pins
         integrations.each_with_object({}) do |(symbol, klass), table|
           group = klass.tooling_group
           next unless group
@@ -74,7 +82,18 @@ module Dev
 
       private
 
-      # @param pins [Array<Dependency>] dev's lock
+      # The pins dev carries: the sidecar's where the install wrote one,
+      # else the lock's where dev runs from a checkout, else none.
+      #
+      # @return [Array<Dependency>]
+      sig { returns(T::Array[Dependency]) }
+      def carried_pins
+        return Lifecycle::Manifest::Release::CarriedExports.read(@sidecar).pins if @sidecar.file?
+
+        @lock_store.exists? ? @lock_store.read.pins : []
+      end
+
+      # @param pins [Array<Dependency>] the pins dev carries
       # @param group [Symbol] the integration's tooling group
       # @param symbol [Symbol] the integration the group belongs to
       # @return [Array<Dependency>] the group's pins
@@ -85,7 +104,7 @@ module Dev
         self_needs = needs.select { |need| need.integration == symbol }
         if self_needs.any?
           raise SelfNeedError,
-            "dev's lock group #{group.inspect} pins #{self_needs.map(&:name).join(", ")} of its own integration (#{symbol}) — " \
+            "dev's group #{group.inspect} pins #{self_needs.map(&:name).join(", ")} of its own integration (#{symbol}) — " \
               "an integration's needs are pins of other integrations, installed before it"
         end
 

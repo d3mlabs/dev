@@ -6,6 +6,7 @@ require "dev/deps"
 require "dev/deps/integration_needs"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
+require "dev/lifecycle/manifest"
 require "dev/deps/xcode_integration"
 require "dev/deps/wwise_integration"
 require "fileutils"
@@ -57,6 +58,33 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     table[:tool][0].metadata == { "tap" => "acme/tools", "tap_commit" => "abc", "environments" => { "host" => ["darwin"] } }
   end
 
+  test "an installed dev reads its needs from the sidecar its install wrote — the pins dev-core carried, whole — before any lock beside it" do
+    Given "the sidecar carrying xcodes under the xcode group, and a lock saying otherwise"
+    @store.write(Dev::Deps::Lockfile.new([pin("other-cli", integration: :brew, group: :xcode, version: "0.1.0")]))
+    sidecar = @dir / Dev::Lifecycle::Manifest::Release::CarriedExports::FILE_NAME
+    sidecar.write(Dev::Lifecycle::Manifest::Release::CarriedExports.new({
+      xcode: [
+        Dev::Lifecycle::Manifest::Release::Export.new(
+          address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
+          version: "1.6.2", targets: [], source: "xcodesorg/made@def456",
+          metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+        ),
+      ],
+    }).render)
+
+    When
+    table = Dev::Deps::IntegrationNeeds.new(lock_store: @store, sidecar:).table({ xcode: integration(tooling_group: :xcode), bare: integration })
+
+    Then
+    table.keys == [:xcode]
+    table[:xcode].map(&:name) == ["xcodes"]
+    table[:xcode][0].group == :xcode
+    table[:xcode][0].version == "1.6.2"
+    table[:xcode][0].source == "xcodesorg/made@def456"
+    table[:xcode][0].metadata == { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } }
+    table[:xcode][0].environments == Set[Dev::Deps::Environment::Host.new(os: :darwin)]
+  end
+
   test "a tooling group the lock does not hold is an empty need set: the integration shells to a tool nothing locked" do
     Given
     @store.write(Dev::Deps::Lockfile.new([pin("ruby", integration: :ruby, group: :project)]))
@@ -65,7 +93,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ tool: integration(tooling_group: :tool) }) == { tool: [] }
   end
 
-  test "no lock beside dev — a dev-core installed before it shipped one — is no needs at all, not a failure" do
+  test "neither sidecar nor lock beside dev — a dev-core installed before either shipped — is no needs at all, not a failure" do
     Expect
     Dev::Deps::IntegrationNeeds.new(lock_store: @store).table({ tool: integration(tooling_group: :tool) }) == { tool: [] }
   end
