@@ -253,6 +253,8 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
         "exports" => [
           { "integration" => "gh", "name" => "dev", "coordinate" => { "repo" => "d3mlabs/dev" }, "version" => "v0.9.1", "targets" => [] },
           { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64"] },
+          { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [],
+            "source" => "homebrew/core@abc123", "metadata" => { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" } },
         ],
       },
     ],
@@ -280,23 +282,33 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     package.version("v1.1.2").declarations.is_a?(Dev::Deps::Declarations::Published)
   end
 
-  test "reading the claim downloads release.json and lifts each exported pin into a declaration at its address and exact version — the consumer's closure admits them as depends_on admits a sibling's exports" do
+  test "reading the claim downloads release.json and lifts each exported pin into an edge at its address and exact version — carrying the pin where the upstream wrote one, so the consumer mints it without a universe; a coordinate export resolves as before" do
     Given
     repo = Dev::Deps::GhRepository.new
 
     When "the version is found and its claim read"
-    declarations = repo.find(dev_released_id).version("v1.1.2").declarations.read
+    edges = repo.find(dev_released_id).version("v1.1.2").declarations.read
 
     Then
     _ * Open3.capture3("gh", "api", releases_path(slug: "d3mlabs/ai-flow")) >> gh_ok([DEV_RELEASE])
     _ * Open3.capture3("gh", "api", tags_path(slug: "d3mlabs/ai-flow")) >> gh_ok([tag_json("v1.1.2", "0b19a372029d")])
     1 * Open3.capture3("gh", "api", "-H", "Accept: application/octet-stream", release_json_asset_path) >> gh_ok(DEV_RELEASE_MANIFEST)
-    declarations == [
-      Dev::Deps::Declaration.new(
+    edges == [
+      Dev::Deps::Edge.new(declaration: Dev::Deps::Declaration.new(
         name: "dev", integration: :gh, requirement: Dev::Deps::Requirement::Exact.new(version: "v0.9.1"),
         coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"),
+      )),
+      Dev::Deps::Edge.new(declaration: Dev::Deps::Declaration.new(name: "SML", integration: :ficsit, requirement: Dev::Deps::Requirement::Exact.new(version: "3.11.1"))),
+      Dev::Deps::Edge.new(
+        declaration: Dev::Deps::Declaration.new(
+          name: "jq", integration: :brew, requirement: Dev::Deps::Requirement::Exact.new(version: "1.7.1"),
+          coordinate: Dev::Deps::TapName.new(name: "homebrew/core"),
+        ),
+        carried: Dev::Deps::PackageVersion.carried(
+          version: "1.7.1", digest: nil, source: "homebrew/core@abc123",
+          metadata: { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" },
+        ),
       ),
-      Dev::Deps::Declaration.new(name: "SML", integration: :ficsit, requirement: Dev::Deps::Requirement::Exact.new(version: "3.11.1")),
     ]
   end
 

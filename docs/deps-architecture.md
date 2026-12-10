@@ -571,7 +571,7 @@ attribute, repository enum, or resolver guard to drift out of sync.
 | Regime | Integrations | Claim | How transitives happen |
 | --- | --- | --- | --- |
 | dev-resolved | ficsit | `Resolved(declarations)` | The resolver walks the declarations, inheriting the parent's `Scope`; every transitive becomes its own pin. The declarations are the `Plugins` references the version's `.uplugin` was uploaded with; for a mod dev deploys, the `ficsit` publisher writes them from the lock's exported pins (`FicsitPeer`), so the edge a consumer walks is the upstream's lock. |
-| dev-resolved, published | gh, for a release dev cut | `Published(reader)` | The release's `release.json` records the pins its archives export (`Lifecycle::Manifest::Release::Export`: address, exact version, locked targets). The listing that enumerates the universe does not carry them, and only the version picked is walked, so the claim is read on the pick — one asset download — and each export becomes a declaration at its address and exact version, walked as a Resolved edge under the row's `Scope`. |
+| dev-resolved, published | gh, for a release dev cut | `Published(reader)` | The release's `release.json` records the pins its archives export (`Lifecycle::Manifest::Release::Export`: address, exact version, locked targets, and the carried pin — source, digest, the integration's facts). The listing that enumerates the universe does not carry them, and only the version picked is walked, so the claim is read on the pick — one asset download — and each export becomes an `Edge` under the row's `Scope`: a declaration at its address and exact version, minted from the carried pin without asking its universe (a brew formula the tap has moved past still locks at the upstream's version), or resolved against the universe when the export was written as a coordinate alone. A package the project declares itself is the project's: its own row resolves, the carried version is not used. |
 | tool-locked | bundler | `ToolOwned` | `BundlerLocker` makes the tool solve the whole set up front (`bundle lock`); the repository reads pinned versions back. |
 | tool-at-install | pip, luarocks, brew | `ToolOwned` | The tool resolves the closure when it installs; dev pins top-level packages only. |
 | self-contained | steam, git, xcode, wwise, url, egs — and gh, for a release without `release.json` | `Resolved([])` | Nothing to resolve: the artifact carries everything it needs. steam/git/xcode/wwise/url/egs guarantee it by construction; gh's is a usage contract (prebuilt assets are baked; a source build's needs are declared by the consuming project) until subproject resolution lands. |
@@ -617,10 +617,13 @@ those of the targets it `depends_on:`, never its `deps:` — and
 `Lifecycle::ExportedPins` reads the lock's pins in those groups into one
 `Manifest::Release::Export` each: the pin's address as its repository
 reads it back (`Repository#address_of`, the coordinate written
-self-describing by kind), the exact version locked, and the targets its
-`targets:` block keys. The interpreters, the gems and pip pins under
-them, and images never export. The exports ride the build's fact into
-the archive's `release.json` entry ([lifecycle-architecture.md](lifecycle-architecture.md)).
+self-describing by kind), the exact version locked, the targets its
+`targets:` block keys, and the pin itself — its `source`, its `hash`
+and its metadata less the placement and provenance the consumer's own
+walk restates (`Resolver::RESTATED_METADATA`). The interpreters, the
+gems and pip pins under them, and images never export. The exports ride
+the build's fact into the archive's `release.json` entry
+([lifecycle-architecture.md](lifecycle-architecture.md)).
 
 The read side is the `Published` claim. `GhRepository#find` enumerates
 the repo's releases without their assets' content; a version whose

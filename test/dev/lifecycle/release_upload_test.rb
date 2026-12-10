@@ -175,9 +175,10 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     When
     uploaded = upload.upload(artifact("cellbound-3d-win64-release"), tag: TAG)
 
-    Then "the entry and the fact on the forge say the same"
+    Then "the entry and the fact on the forge say the same: the pin at its address, carried with its source and facts"
     uploaded.entry.to_json_hash.fetch("exports") == [
-      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [] },
+      { "integration" => "gh", "name" => "ai-flow", "coordinate" => { "repo" => "d3mlabs/ai-flow" }, "version" => "v1.1.2", "targets" => [],
+        "source" => "0b19a372029d4df04fe663b61bc436fc0178c43a", "metadata" => { "repo" => "d3mlabs/ai-flow" } },
     ]
     JSON.parse(@gh.attached("v1.2.0").fetch("cellbound-3d-win64-release-1.2.0.release.json")).dig("archive", "exports") ==
       uploaded.entry.to_json_hash.fetch("exports")

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "declaration"
+require_relative "edge"
 require_relative "../value_equality"
 
 module Dev
@@ -21,7 +22,9 @@ module Dev
     #   its artifacts (a dev-released upstream's `release.json`), facts dev
     #   can walk but has not fetched: the listing that enumerated the
     #   universe did not carry them, and only the version the Resolver
-    #   picks is walked, so the fetch waits for the pick.
+    #   picks is walked, so the fetch waits for the pick. Each is an Edge:
+    #   the ask, with the pin the upstream locked where its record carries
+    #   one, minted from without a universe.
     # - ToolOwned: the ecosystem's tool (bundler, pip, luarocks, brew) owns
     #   transitive resolution; dev sees only the top-level asks.
     #
@@ -69,7 +72,7 @@ module Dev
         extend T::Sig
         include Dev::ValueEquality::Derived
 
-        Reader = T.type_alias { T.proc.returns(T::Array[Declaration]) }
+        Reader = T.type_alias { T.proc.returns(T::Array[Edge]) }
 
         # @param reader [Proc] fetches and normalizes the version's declared
         #   deps, integration-stamped by the reporting Repository; raises the
@@ -80,8 +83,9 @@ module Dev
           freeze
         end
 
-        # @return [Array<Declaration>] the version's declared dependencies
-        sig { returns(T::Array[Declaration]) }
+        # @return [Array<Edge>] the version's declared dependencies, each
+        #   with the pin it carries, if any
+        sig { returns(T::Array[Edge]) }
         def read
           @reader.call
         end

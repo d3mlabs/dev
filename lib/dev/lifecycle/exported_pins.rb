@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
+require "dev/deps/resolver"
 require_relative "closure"
 require_relative "manifest"
 require_relative "target"
@@ -84,7 +85,10 @@ module Dev
       end
 
       # @param pin [Deps::Dependency]
-      # @return [Manifest::Release::Export] the pin at its address, version and locked targets
+      # @return [Manifest::Release::Export] the pin at its address, version
+      #   and locked targets, carrying what the consumer mints it from:
+      #   source, digest and the integration's facts, less the placement
+      #   and provenance the consumer's own walk restates
       sig { params(pin: Deps::Dependency).returns(Manifest::Release::Export) }
       def export_of(pin)
         targets = pin.metadata[Deps::Dependency::TARGETS]
@@ -92,6 +96,9 @@ module Dev
           address: @repositories.fetch(pin.integration).address_of(pin),
           version: pin.version,
           targets: targets ? targets.keys.map(&:to_s) : [],
+          source: pin.source,
+          digest: pin.hash,
+          metadata: pin.metadata.reject { |key, _| Deps::Resolver::RESTATED_METADATA.include?(key) },
         )
       end
     end

@@ -32,6 +32,10 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
         source: 0b19a372029d4df04fe663b61bc436fc0178c43a
         repo: d3mlabs/ai-flow
         commit: 0b19a372029d4df04fe663b61bc436fc0178c43a
+        environments:
+        - linux
+        needed_by:
+        - ficsit
     cask:
       cursor-cli:
         group: project
@@ -102,19 +106,40 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     Dev::Lifecycle::ExportedPins.new(closure:, lock_store: Dev::Deps::LockfileStore.new(dir: @root), repositories:)
   end
 
+  # Each export carries its pin: source, digest and the integration's facts,
+  # less what the consumer's walk restates (placement, needed_by).
   AI_FLOW = EXPORT.new(
     address: ADDRESS.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")),
     version: "v1.1.2", targets: [],
+    source: "0b19a372029d4df04fe663b61bc436fc0178c43a", digest: nil,
+    metadata: { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" },
   )
-  SML = EXPORT.new(address: ADDRESS.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"])
+  SML = EXPORT.new(
+    address: ADDRESS.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
+    source: nil, digest: nil,
+    metadata: { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" }, "SML-server-linux64" => { "hash" => "SHA256=bb" } } },
+  )
   SDK = EXPORT.new(
     address: ADDRESS.new(integration: :url, name: "sdk", coordinate: Dev::Deps::Url.new(url: "https://example.com/sdk-2.0.0.tar.gz")),
     version: "2.0.0", targets: [],
+    source: nil, digest: nil, metadata: { "url" => "https://example.com/sdk-2.0.0.tar.gz" },
   )
 
   test "the pins of the groups a target exports, each at its address, version and locked targets, in lock order — never the interpreter, a gem under it, the image, nor a versionless pin a consumer could not lock" do
     Expect
     exported_pins.exports(target("lib")) == [AI_FLOW, SML]
+  end
+
+  test "each export carries the pin — source, digest, the integration's facts — less the placement and provenance the consumer's own walk restates" do
+    When
+    ai_flow = exported_pins.exports(target("lib")).fetch(0)
+
+    Then
+    ai_flow.carried?
+    ai_flow.source == "0b19a372029d4df04fe663b61bc436fc0178c43a"
+    ai_flow.metadata == { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" }
+    !ai_flow.metadata.key?("environments")
+    !ai_flow.metadata.key?("needed_by")
   end
 
   test "a target exporting nothing of its own still exports what the targets it builds on export: the artifact carries theirs" do

@@ -11,6 +11,11 @@ class Dev::Deps::DeclarationsTest < Minitest::Test
     Dev::Deps::Declaration.new(name: name, integration: :ficsit, requirement: Dev::Deps::Requirement.parse("^1.0"))
   end
 
+  # A published edge: the ask alone, nothing carried.
+  def edge(name)
+    Dev::Deps::Edge.new(declaration: atom(name))
+  end
+
   test "Resolved carries the declared dependency list" do
     Given "a resolved claim over two declarations"
     resolved = Dev::Deps::Declarations::Resolved.new([atom("SML"), atom("AreaActions")])
@@ -80,26 +85,38 @@ class Dev::Deps::DeclarationsTest < Minitest::Test
     empty != tool_owned
   end
 
-  test "Published reads its declarations through the reader, each time it is asked — nothing is fetched at construction" do
+  test "Published reads its edges through the reader, each time it is asked — nothing is fetched at construction" do
     Given "a claim whose reader counts its reads"
     reads = 0
     published = Dev::Deps::Declarations::Published.new do
       reads += 1
-      [atom("SML")]
+      [edge("SML")]
     end
 
     Expect "construction read nothing; a read fetches"
     reads == 0
-    published.read == [atom("SML")]
+    published.read == [edge("SML")]
     reads == 1
+  end
+
+  test "a published edge carries the pin it was locked at when the upstream wrote one, and nothing otherwise" do
+    Given "an edge with the version to mint from, and a bare one"
+    carried = Dev::Deps::PackageVersion.carried(version: "1.7.1", digest: nil, source: "homebrew/core@abc", metadata: { "tap" => "homebrew/core" })
+    with_pin = Dev::Deps::Edge.new(declaration: atom("jq"), carried:)
+
+    Expect
+    with_pin.carried == carried
+    edge("jq").carried.nil?
+    with_pin != edge("jq")
+    with_pin == Dev::Deps::Edge.new(declaration: atom("jq"), carried:)
   end
 
   test "Published claims are equal through one reader and not through two: what is read is not known until it is" do
     Given
-    reader = -> { [atom("SML")] }
+    reader = -> { [edge("SML")] }
     a = Dev::Deps::Declarations::Published.new(&reader)
     b = Dev::Deps::Declarations::Published.new(&reader)
-    other = Dev::Deps::Declarations::Published.new { [atom("SML")] }
+    other = Dev::Deps::Declarations::Published.new { [edge("SML")] }
 
     Expect
     a == b
@@ -112,7 +129,7 @@ class Dev::Deps::DeclarationsTest < Minitest::Test
     Given "one claim of each variant"
     claims = [
       Dev::Deps::Declarations::Resolved.new([atom("SML")]),
-      Dev::Deps::Declarations::Published.new { [atom("SML")] },
+      Dev::Deps::Declarations::Published.new { [edge("SML")] },
       Dev::Deps::Declarations::ToolOwned.new,
     ]
 
