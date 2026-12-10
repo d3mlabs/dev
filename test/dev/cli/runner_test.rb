@@ -1236,7 +1236,7 @@ class RunnerTest < Minitest::Test
     (@tmp_roots ||= []).push(root)
     (root / "exe").mkpath
     (root / "exe/ai-flow").write("#!/usr/bin/env ruby\n")
-    (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\" }\n")
+    (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\", tap: \"d3mlabs/d3mlabs\" }\n")
     (root / "deps.lock").write("ruby:\n  ruby:\n    group: project\n    version: 4.0.6\n")
     outside = Pathname.new(Dir.mktmpdir("runner-test-"))
     @tmp_roots.push(outside)
@@ -1532,7 +1532,7 @@ class RunnerTest < Minitest::Test
     File.write(root / "dependencies.rb", <<~RUBY)
       require "dev/deps"
       Dev::Deps.define do
-        ruby "9.9.9"
+        ruby "9.9.9", tap: "d3mlabs/d3mlabs"
         python "3.12"
       end
     RUBY

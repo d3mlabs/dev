@@ -81,7 +81,7 @@ class Dev::SpawnSeamsTest < Minitest::Test
     Given "a self-contained tree with gems and an executable, binstubbed"
     root = Pathname(Dir.mktmpdir("dev-spawn-seams-"))
     (root / "exe").mkpath
-    (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\" }\n")
+    (root / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\", tap: \"d3mlabs/d3mlabs\" }\n")
     (root / "deps.lock").write("ruby:\n  ruby:\n    group: project\n    version: 4.0.6\n")
     (root / "Gemfile").write(%(source "https://rubygems.org"\n))
     (root / "exe/tool").write("#!/usr/bin/env ruby\n")

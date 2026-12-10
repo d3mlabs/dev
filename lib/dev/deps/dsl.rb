@@ -657,14 +657,11 @@ module Dev
     class GroupDSL
       extend T::Sig
 
-      # The tap a `ruby` line without `tap:` resolves against. Transitional
-      # (dev#920): a row names its own tap as a brew row does, and this
-      # default stands only until the release that reads `tap:` is the
-      # one installed everywhere dev's own manifest is read — then dev's
-      # manifest writes `tap:` and the constant goes with the bare form.
-      DEFAULT_RUBY_TAP = "d3mlabs/d3mlabs"
-
       class EmptyNameError < ManifestError; end
+
+      # A `ruby` line without `tap:`: there is no tap to range the
+      # `ruby@X.Y.Z` family over, and dev guesses none.
+      class NoRubyTapError < ManifestError; end
 
       # A commit pin (cmake commit:, gh sha:) that is not a full 40-char SHA.
       # Conflict rejection compares revisions textually, so only the
@@ -1176,18 +1173,26 @@ module Dev
       # `"4.0.5"` pins that patch; `"~4.0"` takes the highest 4.0.x the tap
       # has at `dev deps update` (a patch upgrade is a re-lock); a bare minor
       # `"4.0"` means any patch of it, as `python "3.12"` does. `tap:` names
-      # the tap publishing the family, as it does on a brew row; the tap is
-      # registered for the install, so no `tap` line is needed. Absent, the
-      # row resolves against DEFAULT_RUBY_TAP for now.
+      # the tap publishing the family, as it does on a brew row, and is
+      # required: homebrew/core publishes no `ruby@X.Y.Z` family, and dev
+      # guesses no tap. The tap is registered for the install, so no `tap`
+      # line is needed.
       #
       # @param version [String, Symbol] a requirement, exact or ranged
       # @param tap [String, Symbol, nil] "owner/repo"
       # @return [void]
       # @raise [Requirement::ParseError] if the argument is not a requirement
+      # @raise [NoRubyTapError] if the line names no tap
       sig { params(version: T.any(String, Symbol), tap: T.nilable(T.any(String, Symbol))).void }
       def ruby(version, tap: nil)
+        if tap.nil?
+          raise NoRubyTapError,
+            "`ruby #{version.to_s.inspect}` names no tap: the ruby@X.Y.Z family is a tap's, so write " \
+              "`ruby #{version.to_s.inspect}, tap: \"owner/repo\"`"
+        end
+
         requirement = ruby_requirement(version.to_s.strip)
-        coordinate = TapName.new(name: (tap || DEFAULT_RUBY_TAP).to_s)
+        coordinate = TapName.new(name: tap.to_s)
         @declarations << ScopedDeclaration.new(
           declaration: Declaration.new(name: "ruby", integration: :ruby, requirement: requirement, coordinate:),
           scope: Scope.new(group: @group, environment: @environment),
