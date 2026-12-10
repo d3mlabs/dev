@@ -112,15 +112,12 @@ module Dev
       # implementation of selection, shared by the Installer and by callers
       # that must know the selection before installing.
       #
-      # env/host: a pin without the axis in its metadata installs everywhere;
-      # a pin with it only where the detected value matches (the Mac editor
-      # never downloads on Linux CI, the Linux engine never on a Mac). No
-      # detected value (nil) disables the axis. The selection is the
-      # operator's ask on the other axes — groups, integrations
-      # (Selection#covers?).
+      # env: a pin without the axis in its metadata installs everywhere; a
+      # pin with it only where the detected value matches. No detected value
+      # (nil) disables the axis. The selection is the operator's ask on the
+      # other axes — groups, integrations (Selection#covers?).
       #
       # @param env [String, nil] environment name ("dev" / "ci")
-      # @param host [String, nil] detected host OS ("darwin" / "linux")
       # @param environment [Environment, nil] the environment the install
       #   runs in — the image this machine was provisioned from or runs a
       #   container of, else its OS's host; a pin is kept when it is held
@@ -130,23 +127,21 @@ module Dev
       sig do
         params(
           env: T.nilable(String),
-          host: T.nilable(String),
           environment: T.nilable(Environment),
           selection: Selection,
         ).returns(T::Array[Dependency])
       end
-      def installable(env: nil, host: nil, environment: nil, selection: Selection::ALL)
+      def installable(env: nil, environment: nil, selection: Selection::ALL)
         @pins.select do |pin|
           matches_scope?(pin.metadata["env"], env) &&
-            matches_scope?(pin.metadata["host"], host) &&
             (environment.nil? || pin.held_in?(environment)) &&
             selection.covers?(pin)
         end
       end
 
       # Identity is what the lock records of each pin, as a set keyed by
-      # integration and name: a pin's `rule` and `post_install` are the
-      # resolution's, never written, and the file's order is the writer's,
+      # integration and name: a pin's `rule` is the resolution's, never
+      # written, and the file's order is the writer's,
       # so a lock read back equals the lock that was written. (Dependency
       # itself cannot be a member: its `hash` member — the integrity hash —
       # shadows Data#hash.)

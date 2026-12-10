@@ -106,7 +106,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     lock(image_pin("cellbound-3d-linux"), image_pin("cellbound-3d-server"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
-        "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
+        "platforms" => { "linux64" => { "environment" => "cellbound-3d-linux" }, "macos" => { "environment" => "host" } },
       },
       "cellbound-3d" => {
         "platforms" => ["win64", "linux64"], "configs" => ["dev", "release"], "environment" => "cellbound-3d-linux",
@@ -141,8 +141,8 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
   end
 
   test "a build of any platform binds to the image it names: what the image produces is the project's claim, proven by the build (dev#876)" do
-    Given "a Linux image whose lock written before the retirement still lists what it produced, asked for a win64 build"
-    lock(image_pin("cellbound-3d-linux", extra: { "target_platforms" => ["linux64"] }))
+    Given "a Linux image, asked for a win64 build"
+    lock(image_pin("cellbound-3d-linux"))
     targets = parse_targets(
       "cellbound-3d" => { "platforms" => ["linux64", "win64"], "configs" => ["dev"], "environment" => "cellbound-3d-linux" },
     )
@@ -160,7 +160,7 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     lock(image_pin("cellbound-3d-linux"))
     targets = parse_targets(
       "cellbound-3d-editor" => {
-        "platforms" => ["linux64", "macos"], "environment" => { "linux64" => "cellbound-3d-linux", "macos" => "host" },
+        "platforms" => { "linux64" => { "environment" => "cellbound-3d-linux" }, "macos" => { "environment" => "host" } },
       },
     )
 
@@ -286,11 +286,11 @@ class Dev::Cli::PlacementBinderTest < Minitest::Test
     Dev::Deps::LockfileStore.new(dir: @root).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new(pins)))
   end
 
-  def image_pin(name, extra: {})
+  def image_pin(name)
     metadata = {
       "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64",
       "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
-    }.merge(extra)
+    }
     Dev::Deps::Dependency.new(
       name: name, integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: metadata,
     )

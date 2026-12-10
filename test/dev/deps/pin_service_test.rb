@@ -33,13 +33,13 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, source:, metadata:)
   end
 
-  def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, host: nil, env: nil, revision: nil,
+  def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, env: nil, revision: nil,
                environment: nil)
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Dev::Deps::Requirement.parse(requirement), coordinate:, revision:,
       ),
-      scope: Dev::Deps::Scope.new(group:, host:, env:, environment:),
+      scope: Dev::Deps::Scope.new(group:, env:, environment:),
     )
   end
 
@@ -64,8 +64,8 @@ class Dev::Deps::PinServiceTest < Minitest::Test
   test "a pin answers only a declaration with the same group and scope" do
     Expect
     match.satisfies?(pin("cmake", group: :build), declared("cmake", group: :app)) == false
-    match.satisfies?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake", host: "darwin"))
-    match.satisfies?(pin("cmake", metadata: { "host" => "darwin" }), declared("cmake")) == false
+    match.satisfies?(pin("cmake", metadata: { "env" => "ci" }), declared("cmake", env: "ci"))
+    match.satisfies?(pin("cmake", metadata: { "env" => "ci" }), declared("cmake")) == false
     match.satisfies?(pin("cmake"), declared("cmake", env: "ci")) == false
   end
 
@@ -114,11 +114,11 @@ class Dev::Deps::PinServiceTest < Minitest::Test
 
   test "a pin without a version (a cask) answers an unconstrained declaration and no other" do
     Given
-    cask = pin("blender", integration: :cask, group: :asset, version: nil, source: nil, metadata: { "cask" => true, "host" => "darwin" })
+    cask = pin("blender", integration: :cask, group: :asset, version: nil, source: nil, metadata: { "cask" => true })
 
     Expect
-    match.satisfies?(cask, declared("blender", integration: :cask, group: :asset, host: "darwin"))
-    match.satisfies?(cask, declared("blender", integration: :cask, group: :asset, host: "darwin", requirement: ">= 4")) == false
+    match.satisfies?(cask, declared("blender", integration: :cask, group: :asset))
+    match.satisfies?(cask, declared("blender", integration: :cask, group: :asset, requirement: ">= 4")) == false
     match.satisfies?(pin("cmake", version: nil), declared("cmake", requirement: "^4.4")) == false
   end
 

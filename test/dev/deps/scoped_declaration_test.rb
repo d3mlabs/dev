@@ -20,7 +20,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
 
   test "marries a declaration to the context it resolves under" do
     Given "an atom and an explicit scope"
-    scope = Dev::Deps::Scope.new(group: :build, host: :darwin, env: "ci")
+    scope = Dev::Deps::Scope.new(group: :build, environment: Dev::Deps::Environment::Host.new(os: :darwin), env: "ci")
     scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom, scope: scope)
 
     Expect "both halves are reachable and distinct"
@@ -43,14 +43,13 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped.options == { "target" => "Windows" }
   end
 
-  test "defaults to the default scope, every published target, no hook, no materialization" do
+  test "defaults to the default scope, every published target, no materialization" do
     Given "a scoped declaration with only an atom"
     scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom)
 
     Expect
     scoped.scope == Dev::Deps::Scope.new
     scoped.targets == []
-    scoped.post_install.nil?
     scoped.materialization == {}
   end
 
@@ -150,13 +149,12 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
 
   test "with_scope re-homes the same ask under another context, keeping everything but the scope" do
     Given "a fully-dressed scoped declaration"
-    hook = -> {}
     linux = Dev::Deps::DependencyTarget.parse("boost-linux64", dependency: "boost")
     original = Dev::Deps::ScopedDeclaration.new(
       declaration: atom, scope: Dev::Deps::Scope.new(group: :app), targets: [linux],
-      post_install: hook, materialization: { "asset_pattern" => "boost-*.zip" },
+      materialization: { "asset_pattern" => "boost-*.zip" },
     )
-    target_scope = Dev::Deps::Scope.new(group: :editor, host: :darwin)
+    target_scope = Dev::Deps::Scope.new(group: :editor, environment: Dev::Deps::Environment::Host.new(os: :darwin))
 
     When "re-scoping"
     rescoped = original.with_scope(target_scope)
@@ -165,7 +163,6 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     rescoped.scope == target_scope
     rescoped.declaration == atom
     rescoped.targets == [linux]
-    rescoped.post_install.equal?(hook)
     rescoped.materialization == { "asset_pattern" => "boost-*.zip" }
     original.scope == Dev::Deps::Scope.new(group: :app)
   end

@@ -88,35 +88,6 @@ class Dev::Deps::ImageDSLTest < Minitest::Test
     !materialization.key?("run_env")
   end
 
-  test "platform and target_platforms are retired: each read with a deprecated: line naming the drop, and reaching no lock (dev#876)" do
-    When "the block as cellbound-3d wrote it before the retirement"
-    config = Dev::Deps.define do
-      image "cellbound-3d-linux", from: FLOOR do
-        platform "linux/amd64"
-        target_platforms :win64, :linux64
-        apt "winbind"
-      end
-    end
-
-    Then "the materialization is as if the lines were not there; each note names the image and says to drop the line"
-    config.declarations[0].materialization == {
-      "apt" => ["winbind"],
-      "registry" => "ghcr.io/d3mlabs",
-    }
-    config.deprecations == [
-      "deprecated: `platform \"linux/amd64\"` on image \"cellbound-3d-linux\" is retired — the platform is the floor's, " \
-        "read from the registry and recorded in the lock at `dev deps update`; drop the line. A coming dev release refuses it.",
-      "deprecated: `target_platforms :win64, :linux64` on image \"cellbound-3d-linux\" is retired — what an environment " \
-        "builds is said by the dev.yml targets placed in it, and nothing checks the list; drop the line. " \
-        "A coming dev release refuses it.",
-    ]
-  end
-
-  test "a block without platform or target_platforms tells no deprecation" do
-    Expect
-    Dev::Deps.define { image "x", from: FLOOR }.deprecations.empty?
-  end
-
   test "several blocks declare several images: the design assumes none is the only one" do
     When
     config = Dev::Deps.define do

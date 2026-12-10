@@ -280,13 +280,6 @@ in the linux64 block is reported as `targets.app-tests.platforms.linux64.deps`,
 a cycle through one platform's `depends_on:` with the target names it
 runs through (`app-win64 → tool-win64 → app-win64`).
 
-The earlier spelling of a per-platform environment alone —
-`environment: { linux64: cellbound-3d-linux, macos: host }` beside a
-`platforms:` list — is retired. A `dev.yml` still carrying it loads as the
-equivalent blocks and every run prints a `deprecated:` note naming the
-block form, as a retired `dependencies.rb` keyword is noted; it is read
-until the cleanup release.
-
 ### Edges between targets
 
 A declaration says what it consumes from the lock and what it needs built

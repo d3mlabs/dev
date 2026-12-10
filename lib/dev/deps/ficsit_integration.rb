@@ -30,11 +30,7 @@ module Dev
     # bytes are is asked of ficsit.app when they are wanted
     # (FicsitRepository#download_url), as the gh integration asks its forge
     # — the content-cache check comes first, so a cached install asks
-    # nothing. A lock written before dev#835 carries a `link` beside each
-    # hash; it is not read.
-    #
-    # A lock written before dev#837 keys the same block `platforms:` by
-    # SMR's names; it still installs, with a note naming `dev deps update`.
+    # nothing.
     #
     # Extraction into a game/server Mods/ directory is a consume-time concern:
     # a mod has more than one home (the Windows PC at deploy, the Linux server's
@@ -52,10 +48,6 @@ module Dev
       class MissingModIdError < StandardError; end
       class DownloadError < StandardError; end
       class IntegrityError < StandardError; end
-
-      # The block a lock written before dev#837 carries instead of
-      # `targets:`, keyed by SMR's target names.
-      RETIRED_PLATFORMS_KEY = "platforms"
 
       class << self
         extend T::Sig
@@ -93,9 +85,8 @@ module Dev
 
         # The targets a ficsit pin locks, each as SMR names it, to its
         # install facts: read from the pin's `targets:` block through
-        # FicsitTarget's table, or from the `platforms:` block a lock
-        # written before dev#837 carries ({.retired_shape?}). Shared with
-        # the `dev deps path` accessor, which answers from the same block.
+        # FicsitTarget's table. Shared with the `dev deps path` accessor,
+        # which answers from the same block.
         #
         # @param dep [Dependency] a locked ficsit mod
         # @return [Hash{FicsitTarget => Hash}] each target's `{ "hash" }`, in lock order
@@ -103,22 +94,9 @@ module Dev
         # @raise [DependencyTarget::NotOfDependencyError] if a `targets:` key is not the mod's
         sig { params(dep: Dependency).returns(T::Hash[FicsitTarget, T::Hash[String, T.untyped]]) }
         def locked_targets(dep)
-          if (targets = dep.metadata[Dependency::TARGETS])
-            targets.to_h do |name, facts|
-              [FicsitTarget.of_dependency_target(DependencyTarget.parse(name, dependency: dep.name)), facts]
-            end
-          else
-            (dep.metadata[RETIRED_PLATFORMS_KEY] || {}).to_h { |name, facts| [FicsitTarget.parse(name), facts] }
+          (dep.metadata[Dependency::TARGETS] || {}).to_h do |name, facts|
+            [FicsitTarget.of_dependency_target(DependencyTarget.parse(name, dependency: dep.name)), facts]
           end
-        end
-
-        # Whether the pin carries the block under its pre-dev#837 key.
-        #
-        # @param dep [Dependency] a locked ficsit mod
-        # @return [Boolean]
-        sig { params(dep: Dependency).returns(T::Boolean) }
-        def retired_shape?(dep)
-          !dep.metadata.key?(Dependency::TARGETS) && dep.metadata.key?(RETIRED_PLATFORMS_KEY)
         end
       end
 
@@ -167,7 +145,6 @@ module Dev
             "#{dep.name}@#{dep.version} has no locked targets — run dev deps update"
         end
 
-        note_retired_shape(dep, targets.keys) if self.class.retired_shape?(dep)
         fetched, left = targets.partition { |target, _facts| @target_selection.fetches?(target.dependency_target(dep.name), group: dep.group) }
         note_left(dep, left.map(&:first)) if left.any?
         fetched.each { |target, facts| install_target(dep, target, facts) }
@@ -187,20 +164,6 @@ module Dev
         @ui.note(
           "{{i}} #{dep.name}@#{dep.version}: #{names.join(", ")} left in the lock — " \
             "this install fetches targets for #{fetched_for}; `dev up --target <t>` for a target that builds for another",
-        )
-      end
-
-      # The one-release note for a lock still keyed by SMR's names: it
-      # installs as before, and the next relock writes dev's.
-      #
-      # @param dep [Dependency]
-      # @param targets [Array<FicsitTarget>] what the retired block locks
-      sig { params(dep: Dependency, targets: T::Array[FicsitTarget]).void }
-      def note_retired_shape(dep, targets)
-        renamed = targets.map { |target| target.dependency_target(dep.name).name }
-        @ui.note(
-          "deprecated: #{dep.name}'s pin locks its targets under `#{RETIRED_PLATFORMS_KEY}:`, keyed by ficsit.app's names — " \
-            "run dev deps update to relock them under `#{Dependency::TARGETS}:` as #{renamed.join(", ")}",
         )
       end
 

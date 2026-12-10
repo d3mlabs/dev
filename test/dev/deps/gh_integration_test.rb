@@ -685,17 +685,12 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     tarball
   end
 
-  # A source-tree pin: no asset pattern, and the retired `build` key only
-  # when a test hands one.
-  def source_dep(build: nil, tag: "5.6.1-release")
+  # A source-tree pin: no asset pattern.
+  def source_dep(tag: "5.6.1-release")
     Dev::Deps::Dependency.new(
       name: "UnrealEngine", integration: :gh, group: :game,
       version: tag, hash: nil,
-      metadata: {
-        "repo" => "EpicGames/UnrealEngine",
-        "build" => build,
-        "commit" => "abc123",
-      }.compact,
+      metadata: { "repo" => "EpicGames/UnrealEngine", "commit" => "abc123" },
     )
   end
 
@@ -709,77 +704,12 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     )
   end
 
-  test "install_all publishes a source-tree pin's extracted tree unchanged, and says nothing retired of it" do
-    Given "a source tarball and a dependency with neither assets nor build"
+  test "install_all publishes a source-tree pin's extracted tree unchanged" do
+    Given "a source tarball and a dependency with no assets"
     dir = Dir.mktmpdir("dev-gh-src-test-")
     tarball = build_source_tarball(dir, files: { "include/lib.h" => "#pragma once" })
     tree_dir = File.join(dir, "gh", "EpicGames", "UnrealEngine")
     dep = source_dep(tag: "v1.0")
-    ui = RecordingUi.new
-    integration = build_source_integration(tarball, File.join(dir, "project"), dir, ui:)
-
-    When "installing"
-    integration.install_all([dep])
-
-    Then "the source tree itself becomes the version dir, marker included; no deprecation is noted"
-    version_dir = File.join(tree_dir, "v1.0")
-    File.read(File.join(version_dir, "include", "lib.h")) == "#pragma once"
-    File.read(File.join(version_dir, ".dev-gh-release")) == "v1.0"
-    Dir.glob(File.join(tree_dir, ".staging-*")).empty?
-    ui.events.none? { |event| event.text.start_with?("deprecated:") }
-    ui.events.any? { |event| event.kind == :note && event.text == "UnrealEngine@v1.0: publishing the source tree as-is" }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "install_all still runs a pin's retired build: recipe via a project-relative script and publishes the output, noting the replacement" do
-    Given "a source tarball and a project build script that populates DEV_INSTALL_DIR"
-    dir = Dir.mktmpdir("dev-gh-src-test-")
-    tarball = build_source_tarball(dir, files: { "hello.txt" => "engine source" })
-    project_root = File.join(dir, "project")
-    FileUtils.mkdir_p(File.join(project_root, "bin"))
-    File.write(File.join(project_root, "bin", "build.sh"), <<~SH)
-      #!/usr/bin/env bash
-      set -euo pipefail
-      cp "$DEV_SOURCE_DIR/hello.txt" "$DEV_INSTALL_DIR/built.txt"
-      echo "$DEV_VERSION" > "$DEV_INSTALL_DIR/version.txt"
-    SH
-    tree_dir = File.join(dir, "gh", "EpicGames", "UnrealEngine")
-    dep = source_dep(build: "bin/build.sh")
-    ui = RecordingUi.new
-    integration = build_source_integration(tarball, project_root, dir, ui:)
-
-    When "installing"
-    integration.install_all([dep])
-
-    Then "the build output lands under the identity base/<tag>/ with the marker, no staging remains; " \
-      "the note names the recipe and where it goes, before the fetch"
-    version_dir = File.join(tree_dir, "5.6.1-release")
-    File.read(File.join(version_dir, "built.txt")) == "engine source"
-    File.read(File.join(version_dir, "version.txt")).strip == "5.6.1-release"
-    File.read(File.join(version_dir, ".dev-gh-release")) == "5.6.1-release"
-    !File.exist?(File.join(tree_dir, "current"))
-    Dir.glob(File.join(tree_dir, ".staging-*")).empty?
-    integration.download_count == 1
-    ui.rows.first == [
-      :note,
-      'deprecated: UnrealEngine@5.6.1-release\'s pin builds its source with build: "bin/build.sh" — ' \
-        "move the recipe to a dev.yml target with a `builder:` whose `deps:` names the pin's group, " \
-        "drop build: from the gh row and relock",
-      0,
-    ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "install_all with the retired build: none publishes the source tree as a bare pin does, noting that the key says nothing" do
-    Given "a source tarball and a header-only (build: none) dependency"
-    dir = Dir.mktmpdir("dev-gh-src-test-")
-    tarball = build_source_tarball(dir, files: { "include/lib.h" => "#pragma once" })
-    tree_dir = File.join(dir, "gh", "EpicGames", "UnrealEngine")
-    dep = source_dep(build: "none", tag: "v1.0")
     ui = RecordingUi.new
     integration = build_source_integration(tarball, File.join(dir, "project"), dir, ui:)
 
@@ -791,34 +721,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     File.read(File.join(version_dir, "include", "lib.h")) == "#pragma once"
     File.read(File.join(version_dir, ".dev-gh-release")) == "v1.0"
     Dir.glob(File.join(tree_dir, ".staging-*")).empty?
-    ui.rows.first == [
-      :note,
-      "deprecated: UnrealEngine@v1.0's pin says build: none — a gh row with neither assets: nor build: " \
-        "is the source tree; drop build: from the gh row and relock",
-      0,
-    ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "install_all notes a retired build: key on a pin whose tree is already installed — the manifest is what to change" do
-    Given "a version dir with a matching marker, and a pin still carrying build: none"
-    dir = Dir.mktmpdir("dev-gh-src-test-")
-    tarball = build_source_tarball(dir, files: { "include/lib.h" => "#pragma once" })
-    version_dir = File.join(dir, "gh", "EpicGames", "UnrealEngine", "v1.0")
-    FileUtils.mkdir_p(version_dir)
-    File.write(File.join(version_dir, ".dev-gh-release"), "v1.0")
-    ui = RecordingUi.new
-    integration = build_source_integration(tarball, File.join(dir, "project"), dir, ui:)
-
-    When "installing"
-    integration.install_all([source_dep(build: "none", tag: "v1.0")])
-
-    Then "nothing is fetched, and the note still lands ahead of the installed fact"
-    integration.download_count == 0
-    ui.rows[0][1].start_with?("deprecated: UnrealEngine@v1.0's pin says build: none")
-    ui.rows[1][1] == "{{v}} UnrealEngine@v1.0 is installed at #{version_dir}"
+    ui.events.any? { |event| event.kind == :note && event.text == "{{v}} UnrealEngine@v1.0 installed at #{version_dir}" }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -886,7 +789,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install_all skips the source build when the version dir already records the tag" do
+  test "install_all skips the source fetch when the version dir already records the tag" do
     Given "a version dir with a matching marker"
     dir = Dir.mktmpdir("dev-gh-src-test-")
     tarball = build_source_tarball(dir, files: { "hello.txt" => "x" })
@@ -894,7 +797,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     version_dir = File.join(tree_dir, "5.6.1-release")
     FileUtils.mkdir_p(version_dir)
     File.write(File.join(version_dir, ".dev-gh-release"), "5.6.1-release")
-    dep = source_dep(build: "bin/build.sh")
+    dep = source_dep
     integration = build_source_integration(tarball, File.join(dir, "project"), dir)
 
     When "installing again"
@@ -902,29 +805,6 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
 
     Then
     integration.download_count == 0
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "install_all raises BuildError and publishes no version when a retired build: recipe fails" do
-    Given "a build recipe that exits non-zero"
-    dir = Dir.mktmpdir("dev-gh-src-test-")
-    tarball = build_source_tarball(dir, files: { "hello.txt" => "x" })
-    tree_dir = File.join(dir, "gh", "EpicGames", "UnrealEngine")
-    dep = source_dep(build: "exit 7")
-    integration = build_source_integration(tarball, File.join(dir, "project"), dir)
-
-    When "installing"
-    error = assert_raises(Dev::Deps::Integration::PartialInstallError) do
-      integration.install_all([dep])
-    end
-
-    Then "no version dir is published and staging is cleaned up"
-    error.failures[0][1].is_a?(Dev::Deps::GhIntegration::BuildError)
-    error.message.include?("UnrealEngine")
-    !File.exist?(File.join(tree_dir, "5.6.1-release"))
-    Dir.glob(File.join(tree_dir, ".staging-*")).empty?
 
     Cleanup
     FileUtils.rm_rf(dir)

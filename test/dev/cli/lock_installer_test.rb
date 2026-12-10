@@ -62,7 +62,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     Then
     _ * trust.ensure! >> true
     1 * installer.install(
-      env: Dev::Deps.detect_env, host: Dev::Deps.detect_host,
+      env: Dev::Deps.detect_env,
       environment: Dev::Deps::Environment::Host.new(os: Dev::Deps.detect_host.to_sym), selection:,
     )
 
@@ -89,7 +89,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
 
     Then
     _ * trust.ensure! >> true
-    1 * installer.install(env: Dev::Deps.detect_env, host: Dev::Deps.detect_host, environment:, selection: Dev::Deps::Selection::ALL)
+    1 * installer.install(env: Dev::Deps.detect_env, environment:, selection: Dev::Deps::Selection::ALL)
 
     Cleanup
     FileUtils.rm_rf(root)

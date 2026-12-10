@@ -37,9 +37,9 @@ module Dev
       class MissingDigestError < StandardError; end
 
       MARKER_FILE = ".dev-cmake-source"
-      # The checkout-side path a consumer's CMake (and post-install hooks)
-      # read a dep's source from: FetchContent's own layout, so a project
-      # pointing FETCHCONTENT_SOURCE_DIR_<NAME> there finds it.
+      # The checkout-side path a consumer's CMake reads a dep's source
+      # from: FetchContent's own layout, so a project pointing
+      # FETCHCONTENT_SOURCE_DIR_<NAME> there finds it.
       SOURCES_DIR = "build/_deps"
       SOURCE_SUFFIX = "-src"
       # The sources directory as the repo-relative .gitignore line covering
@@ -124,8 +124,8 @@ module Dev
         @project_root = T.let(Pathname(project_root), Pathname)
       end
 
-      # Install all cmake dependencies: fetch sources, run any retired
-      # post_install hooks, generate deps.cmake and deps.targets.cmake.
+      # Install all cmake dependencies: fetch sources, generate deps.cmake
+      # and deps.targets.cmake.
       #
       # On any per-dep failure the batch artifacts are NOT rewritten: a file
       # generated from a partial set would silently drop the failed deps'
@@ -136,10 +136,7 @@ module Dev
       # @raise [PartialInstallError] if any dep fails; the rest were attempted
       sig { params(dependencies: T::Array[Dependency]).void }
       def install_all(dependencies)
-        failures = collect_failures(dependencies) do |dep|
-          install_source(dep)
-          run_post_install(dep)
-        end
+        failures = collect_failures(dependencies) { |dep| install_source(dep) }
         raise PartialInstallError, failures if failures.any?
 
         write_deps_cmake(dependencies)
@@ -147,23 +144,6 @@ module Dev
       end
 
       private
-
-      # Run a dependency's retired post_install hooks, if any, with the
-      # one-release note naming where the step belongs. Each callable
-      # receives the dependency and the project root.
-      #
-      # @param dep [Dependency]
-      sig { params(dep: Dependency).void }
-      def run_post_install(dep)
-        return unless dep.post_install
-
-        @ui.note(
-          "deprecated: #{dep.name}@#{dep.version} runs a post_install: hook — move the step to a dev.yml target " \
-            "with a `builder:` whose `deps:` names the pin's group, and drop post_install: from the row",
-        )
-        hooks = Array(dep.post_install)
-        hooks.each { |hook| hook.call(dep, @project_root) }
-      end
 
       # Make a dependency's source readable at build/_deps/<name>-src: the
       # published tree, published first when the store has none, linked

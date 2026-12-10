@@ -436,44 +436,6 @@ class ProjectManifestLoaderTest < Minitest::Test
     manifest.targets["opencell"].environment_for(nil).nil?
     manifest.commands == {}
     manifest.channels.keys == ["staging"]
-    manifest.deprecations == []
-
-    Cleanup
-    tmp.close!
-  end
-
-  test "#load reads a target's environment: map — the retired spelling of the platforms: blocks — as written, with a deprecation line naming the move (dev#877)" do
-    Given "cellbound-3d's editor as its dev.yml spelled it before the block form, beside a target spelled the current way"
-    tmp = write_dev_yml(<<~YAML)
-      name: cellbound-3d
-      targets:
-        cellbound-3d-editor:
-          platforms: [linux64, macos]
-          environment: { linux64: cellbound-3d-linux, macos: host }
-          builder: ./bin/build-editor
-          deps: [editor, project]
-        cellbound-3d:
-          platforms: [win64, linux64]
-          environment: cellbound-3d-linux
-    YAML
-
-    When
-    manifest = build_loader.load(Pathname.new(tmp.path))
-
-    Then "the map is one block per platform, each carrying the declaration's other edges, and one deprecated: line names the block form"
-    manifest.lifecycle_fault.nil?
-    manifest.targets["cellbound-3d-editor"].edges == {
-      Dev::Lifecycle::Platform::Linux64 => Dev::Lifecycle::TargetEdges.new(
-        environment: Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux"), deps: [:editor, :project], exports: [:project],
-      ),
-      Dev::Lifecycle::Platform::Macos => Dev::Lifecycle::TargetEdges.new(
-        environment: Dev::EnvironmentRef::Host.new, deps: [:editor, :project], exports: [:project],
-      ),
-    }
-    manifest.deprecations.size == 1
-    manifest.deprecations.first.start_with?("deprecated: target 'cellbound-3d-editor' spells `environment:` as a map")
-    manifest.deprecations.first.include?("platforms: { linux64: { environment: cellbound-3d-linux, … }, macos: { environment: host, … } }")
-    manifest.deprecations.first.include?("read until the cleanup release")
 
     Cleanup
     tmp.close!

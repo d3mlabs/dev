@@ -73,6 +73,10 @@ end
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::ResolverTest < Minitest::Test
+  LINUX_IMAGE = Dev::Deps::Environment::Image.new(name: "app-linux")
+  DARWIN = Dev::Deps::Environment::Host.new(os: :darwin)
+  LINUX = Dev::Deps::Environment::Host.new(os: :linux)
+
   include SorbetHelper
 
   Requirement = Dev::Deps::Requirement
@@ -116,14 +120,14 @@ class Dev::Deps::ResolverTest < Minitest::Test
   # the requirement is an expression in dev's language, the targets names
   # in dev's target grammar.
   def declaration(name:, integration:, requirement: nil, options: {}, coordinate: nil, revision: nil, group: :app,
-                  targets: [], host: nil, env: nil, environment: nil, post_install: nil, materialization: {})
+                  targets: [], env: nil, environment: nil, materialization: {})
     Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(
         name:, integration:, requirement: Requirement.parse(requirement), options:, coordinate:, revision:,
       ),
-      scope: Dev::Deps::Scope.new(group:, host:, env:, environment:),
+      scope: Dev::Deps::Scope.new(group:, env:, environment:),
       targets: targets.map { |target| Dev::Deps::DependencyTarget.parse(target, dependency: name) },
-      post_install:, materialization:,
+      materialization:,
     )
   end
 
@@ -457,35 +461,35 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo.finds == [{ id: Dev::Deps::PackageAddress.new(integration: :gh, name: "engine", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/unreal-engine")) }]
   end
 
-  test "attaches host and env from the declaration onto minted metadata" do
-    Given "declarations carrying the install-scoping axes"
+  test "attaches env from the declaration onto minted metadata" do
+    Given "declarations with and without the install-scoping axis"
     repo = StubRepository.new(universes: {
       "UnrealEngineMac" => [version("5.8.0", metadata: { "repo" => "d3mlabs/unreal-engine" })],
       "ruby" => [version("4.0")],
     })
     declarations = [
-      declaration(name: "UnrealEngineMac", integration: :gh, group: :editor, host: :darwin),
+      declaration(name: "UnrealEngineMac", integration: :gh, group: :editor),
       declaration(name: "ruby", integration: :gh, group: :build, env: "ci"),
     ]
 
     When "resolving"
     result = resolver_for(:gh, repo).resolve(declarations)
 
-    Then "host/env land in metadata, existing metadata intact, axes never reach find"
+    Then "env lands in metadata, existing metadata intact, the axis never reaches find"
     mac = result.find { |d| d.name == "UnrealEngineMac" }
-    mac.metadata["host"] == "darwin"
+    mac.metadata.key?("env") == false
     mac.metadata["repo"] == "d3mlabs/unreal-engine"
     result.find { |d| d.name == "ruby" }.metadata["env"] == "ci"
   end
 
-  test "walks transitive edges, inheriting group, host, and env" do
+  test "walks transitive edges, inheriting group, environment, and env" do
     Given "a scoped parent whose chosen version has an edge"
     repo = StubRepository.new(universes: {
       "parent" => [version("1.0.0", dependencies: [edge("child", "^2.0")])],
       "child" => [version("2.0.0"), version("3.0.0")],
     })
     declarations = [
-      declaration(name: "parent", integration: :ficsit, group: :test, host: :darwin, env: "ci"),
+      declaration(name: "parent", integration: :ficsit, group: :test, environment: DARWIN, env: "ci"),
     ]
 
     When "resolving"
@@ -495,7 +499,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     child = result.find { |d| d.name == "child" }
     child.version == "2.0.0"
     child.group == :test
-    child.metadata["host"] == "darwin"
+    child.metadata["environments"] == { "host" => ["darwin"] }
     child.metadata["env"] == "ci"
   end
 
@@ -579,17 +583,17 @@ class Dev::Deps::ResolverTest < Minitest::Test
       repositories: { gh: gh_repo, ficsit: ficsit_repo },
       schemes: { gh: PassthroughScheme.new, ficsit: Dev::Deps::SemverScheme.new },
     )
-    declarations = [declaration(name: "ai-flow", integration: :gh, group: :build, host: :linux)]
+    declarations = [declaration(name: "ai-flow", integration: :gh, group: :build, environment: LINUX)]
 
     When "resolving"
     result = resolver.resolve(declarations)
 
-    Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and host, each from its own universe at the coordinate exported"
+    Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and environment, each from its own universe at the coordinate exported"
     reads == ["v1.1.2"]
-    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["host"]] } == [
-      [:gh, "ai-flow", "v1.1.2", :build, "linux"],
-      [:ficsit, "SML", "3.12.0", :build, "linux"],
-      [:gh, "dev", "v0.9.1", :build, "linux"],
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"]] } == [
+      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }],
+      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }],
+      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }],
     ]
     gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
   end
@@ -1044,33 +1048,6 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result[0].metadata["cask"] == true
   end
 
-  test "carries post_install from declaration to resolved dependency" do
-    Given "a declaration with a post_install hook"
-    hook = ->(dep, root) {}
-    repo = StubRepository.new(universes: { "gtest" => [version("sha1")] })
-    declarations = [
-      declaration(name: "gtest", integration: :cmake, group: :test, post_install: hook),
-    ]
-
-    When "resolving"
-    result = resolver_for(:cmake, repo).resolve(declarations)
-
-    Then
-    result[0].post_install == hook
-  end
-
-  test "post_install is nil when declaration has none" do
-    Given "a declaration without post_install"
-    repo = StubRepository.new(universes: { "boost" => [version("sha1")] })
-    declarations = [declaration(name: "boost", integration: :cmake, group: :app)]
-
-    When "resolving"
-    result = resolver_for(:cmake, repo).resolve(declarations)
-
-    Then
-    result[0].post_install.nil?
-  end
-
   test "a repository that cannot report its universe fails the resolution as it failed: the universe may hold what this host cannot see" do
     Given "a registry that refuses one declaration and answers the next"
     denied = Dev::Deps::OciRepository::AccessDeniedError.new("the registry refused gh's token")
@@ -1123,9 +1100,6 @@ class Dev::Deps::ResolverTest < Minitest::Test
   end
 
   # -- the needs walk: an integration's tooling, as dev's lock carries it, into the project lock (ADR-0011, dev#911) --
-
-  DARWIN = Dev::Deps::Environment::Host.new(os: :darwin)
-  LINUX = Dev::Deps::Environment::Host.new(os: :linux)
 
   # A pin of dev's own lock: what an integration's tooling group holds.
   def carried(name, integration:, version:, environments: nil, metadata: {}, source: nil, hash: nil)
@@ -1288,9 +1262,6 @@ class Dev::Deps::ResolverTest < Minitest::Test
     result.map(&:name) == ["jq"]
   end
 
-  LINUX_IMAGE = Dev::Deps::Environment::Image.new(name: "app-linux")
-  MAC_HOST = Dev::Deps::Environment::Host.new(os: :darwin)
-
   test "a pin's environments are the union over the rows that declare it; a universal row makes it universal (dev#875)" do
     Given "one package declared in #{rows.size} row(s)"
     repo = StubRepository.new(universes: { "zstd" => [version("1.5.7")] })
@@ -1304,12 +1275,12 @@ class Dev::Deps::ResolverTest < Minitest::Test
     pin.environments == (recorded && Set.new(rows.compact))
 
     Where
-    rows                                   | recorded
-    [nil]                                  | nil
-    [LINUX_IMAGE]                          | { "image" => ["app-linux"] }
-    [LINUX_IMAGE, MAC_HOST]                | { "host" => ["darwin"], "image" => ["app-linux"] }
-    [MAC_HOST, LINUX_IMAGE, MAC_HOST]      | { "host" => ["darwin"], "image" => ["app-linux"] }
-    [LINUX_IMAGE, nil]                     | nil
+    rows                          | recorded
+    [nil]                         | nil
+    [LINUX_IMAGE]                 | { "image" => ["app-linux"] }
+    [LINUX_IMAGE, DARWIN]         | { "host" => ["darwin"], "image" => ["app-linux"] }
+    [DARWIN, LINUX_IMAGE, DARWIN] | { "host" => ["darwin"], "image" => ["app-linux"] }
+    [LINUX_IMAGE, nil]            | nil
   end
 
   test "a transitive dependency is held wherever a row that pulls it in is held, whichever row the walk reached first" do
@@ -1320,7 +1291,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     })
     declarations = [
       declaration(name: "app", integration: :brew, environment: LINUX_IMAGE),
-      declaration(name: "app", integration: :brew, environment: MAC_HOST),
+      declaration(name: "app", integration: :brew, environment: DARWIN),
     ]
 
     When
@@ -1328,7 +1299,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then "both pins are held in both environments"
     pins.map(&:name) == ["app", "lib"]
-    pins.map(&:environments).uniq == [Set[LINUX_IMAGE, MAC_HOST]]
+    pins.map(&:environments).uniq == [Set[LINUX_IMAGE, DARWIN]]
   end
 
   test "one package in two blocks with two specs is one conflict: the rows must agree to be one pin" do
@@ -1336,7 +1307,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo = StubRepository.new(universes: { "zstd" => [version("1.5.7"), version("1.5.6")] })
     declarations = [
       declaration(name: "zstd", integration: :brew, requirement: "1.5.7", environment: LINUX_IMAGE),
-      declaration(name: "zstd", integration: :brew, requirement: "1.5.6", environment: MAC_HOST),
+      declaration(name: "zstd", integration: :brew, requirement: "1.5.6", environment: DARWIN),
     ]
 
     When

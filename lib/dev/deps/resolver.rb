@@ -95,9 +95,9 @@ module Dev
       Ask = T.type_alias { T::Hash[Symbol, T.untyped] }
 
       # The keys of a carried pin's metadata the project's own walk restates:
-      # placement, provenance, the retired per-row axes.
+      # placement, provenance, the env axis.
       RESTATED_METADATA = T.let(
-        [Environment::METADATA_KEY, Dependency::NEEDED_BY, "host", "env"].freeze,
+        [Environment::METADATA_KEY, Dependency::NEEDED_BY, "env"].freeze,
         T::Array[String],
       )
 
@@ -206,7 +206,7 @@ module Dev
 
       # The chosen version's declared deps as requirements under the parent's
       # context. Transitive deps inherit the declaring dep's Scope wholesale:
-      # a dep only needed in one group/host/env can't need its transitive
+      # a dep only needed in one group/environment/env can't need its transitive
       # closure anywhere else. Each Declaration arrives finished from the
       # Repository (integration stamped, requirement normalized); only the
       # context is stamped here, because context is a property of the path,
@@ -592,7 +592,6 @@ module Dev
           metadata: metadata,
           rule: picked.rule,
         )
-        dependency = dependency.with(post_install: decl.post_install) if decl.post_install
         attach_install_scoping(dependency, decl)
       end
 
@@ -608,8 +607,7 @@ module Dev
       # keyed by those names, so the lock speaks dev's target grammar and
       # the publisher's spelling stays inside its integration; it covers
       # the targets the rows name, else every target the version publishes
-      # — unspecified is universal, a `targets:` narrows, as `host:` works
-      # (dev#838) — in the publisher's order either way. A target's entry
+      # — unspecified is universal, a `targets:` narrows (dev#838) — in the publisher's order either way. A target's entry
       # is identity and integrity, the hash alone: where the bytes are is
       # the integration's to ask its forge at install (dev#835), never a
       # URL the lock would carry past the forge's rotation of it. A version
@@ -654,8 +652,8 @@ module Dev
       # resolution being right for everyone; disagreeing asset globs would
       # otherwise let one row's materialization win silently. Grouping is per
       # (integration, name): the same name under two integrations is two
-      # packages, free to carry different asks. (Targets, group, host, and
-      # env may differ — they are axes, not asks.)
+      # packages, free to carry different asks. (Targets, group, environment
+      # and env may differ — they are axes, not asks.)
       #
       # @param declarations [Array<ScopedDeclaration>]
       # @return [Hash{PackageId => Ask}] the one ask per package,
@@ -687,9 +685,9 @@ module Dev
         }
       end
 
-      # Stamp the declaration's install-scoping axes (host, env) onto the
-      # resolved dependency's metadata so they serialize into the lockfile and
-      # the installer can filter on them. Done here, uniformly, so no
+      # Stamp the declaration's install-scoping axis (env) onto the resolved
+      # dependency's metadata so it serializes into the lockfile and the
+      # installer can filter on it. Done here, uniformly, so no
       # repository has to know these axes exist — a repository resolves what a
       # dep IS; where it installs is resolver/installer plumbing. The
       # environment axis is stamped once the walk is complete

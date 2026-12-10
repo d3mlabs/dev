@@ -20,10 +20,10 @@ two roles.
 | Dependency target | `DependencyTarget` | One of a dependency's published variants, named as dev.yml names its own targets: `<dependency>[-<role>][-<platform>]` (`SML-win64`, `SML-server-linux64`, `SatisfactoryServer-linux64`). What a pin's `targets:` block is keyed by and what a verb names. The forge's spelling of the same variant (`FicsitTarget`'s `LinuxServer`, steamcmd's `linux`) is the integration's, mapped in one table it owns and read both ways; nothing outside the integration sees it. |
 | Declaration | `Declaration` | The shared atom: name + integration + `requirement` + `options` + optional `coordinate` + optional `revision` address. The requirement is a `Requirement` — what is asked of the package's versions, in dev's one language (`Any` when nothing is asked); the options are the integration's own vocabulary beside it (a gem's `require:`, a pip `host:`). A revision is a direct address into an ecosystem's continuous space (a git commit SHA, an exact Xcode version) that forgoes resolution entirely — declaring one beside a requirement or options is a loud error. Stated by whoever authored the thing — a project's `dependencies.rb` row or an upstream manifest — and context-free by type: where/when *you* install is not part of what is declared about a package. |
 | Requirement | `Requirement` | The one language every declaration speaks: `Any`, `Exact(v)`, `Caret(v)`, `Tilde(v)` or `Bounds([op, v]…)`, parsed from semver range syntax (`"4.0.1"`, `"^1.2"`, `"~18"`, `">=2 <3"`). `^v` and `~v` are defined once over semver's version shape (`SemverVersion`), for every channel; bundler's `~>` is refused naming the semver spelling. The version inside a comparator is kept as written; what it means is the channel's. |
-| Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `host`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`targets` — the published `DependencyTarget`s the row narrows the pin to, empty meaning every one; `materialization` — install instructions like asset globs; and `post_install`, a retired hook read one release more as written, whose step is a dev.yml `builder:` target's). What the DSL produces and the Resolver consumes; the retired group `platform:` and ficsit `target:` never reach it — the DSL reads each as a `targets` entry and records a `deprecated:` line in `Config#deprecations`, beside the line it records per row still spelling `gh build:` or `post_install:`, which `Dev::Cli::DependencyService` notes through the Ui each time it loads the manifest. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
+| Scoped declaration | `ScopedDeclaration` | A `Declaration` married to the context it resolves under: a `Scope` (`group`, `environment`, `env` — inherited down the walk as one unit) plus the per-row axes that deliberately don't inherit (`targets` — the published `DependencyTarget`s the row narrows the pin to, empty meaning every one; `materialization` — install instructions like asset globs). What the DSL produces and the Resolver consumes. Composition, not a subclass: a scoped declaration must never pass where a context-free `Declaration` is expected. |
 | Dependency target selection | `DependencyTargetSelection` | Which of a pin's locked targets one install fetches: the platforms a platform-bound target is fetched for — the one the installing side executes (the host's OS; inside a container, the image's, as `EnvironmentImage#executes?` answers) and the ones the ask's dev.yml targets build for (`Demand#platforms`: the named targets' and the targets they build on, or every declared target's when nothing was named). A target with no platform is fetched everywhere. Composed by `Cli::LockInstaller` where the machine's axes are read, handed through the Registry to the integrations whose pins lock several targets (`FicsitIntegration`), which read it against each `DependencyTarget` and note what they leave in the lock. The lock itself is universal: every target is in it with its hash, on every machine. |
 | Ficsit peer | `FicsitPeer` | A ficsit-published mod a plugin is built against — compiled against, deployed beside, never bundled — as the `ficsit` publisher declares it in the uploaded `.uplugin`: the mod's reference and the caret range over the version the lock holds (`SML ^3.11.1`). Derived from the ficsit pins the shipments export (`Lifecycle::Manifest::Release::Export`), each mod once, two versions of one mod refused; the pins of every other integration are no peer. `PluginDescriptor` is the `.uplugin` the peers are declared in: the engine's `Plugins` references, a referenced mod given the range, an unreferenced one added enabled, the rest left as the project wrote it — written to the merged zip's laid-out copies only, the archives untouched. What SMR reads back as the version's `dependencies`, so a consumer's `find` sees what the upstream's lock said. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group, host and env it was minted under). |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group and env it was minted under, and the environments holding it). |
 | Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
@@ -194,7 +194,8 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      `DependencyTarget` names, when the version names its variants as dev
      targets (`PackageVersion#targets`), over the targets the rows name,
      else over *every* target the version publishes (unspecified is
-     universal and `targets:` narrows, the rule `host:` follows); or
+     universal and `targets:` narrows, as a row outside every environment
+     block is held everywhere); or
      `platforms`, keyed by the publisher's own names, over every one
      (brew bottles: the lock describes the universe, not the machine that
      wrote it); a version without named platforms takes the version
@@ -237,12 +238,10 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
 4. **Write** — every pin goes to `deps.lock`, whatever its group
    (ADR-0011), nested by integration (`brew:` → `zlib:` → attrs) so the
    on-disk key carries the same (integration, name) identity the resolver
-   keys on; a pin's host/env scoping is an attribute beside its version.
+   keys on; a pin's environments and env are attributes beside its version.
    A retired `build-deps.lock` beside it is removed by this write, and
    `dev deps install` refuses to run while one is still present, so a
-   checkout cannot install without its build pins by mistake. The reader
-   also accepts the pre-nesting flat format; that shim is deleted once
-   every consumer repo's lockfile has been rewritten by `dev deps update`.
+   checkout cannot install without its build pins by mistake.
 
 `dev deps install` reads the lockfile and hands each integration its pins,
 one batch per integration instance, in the order the lock's graph
@@ -340,8 +339,8 @@ sequenceDiagram
     Note over guard: a lock that no longer answers the manifest, or one this machine has not installed, is a warning (an error in CI) naming the verb that fixes it
     up->>store: read
     store-->>up: Lockfile
-    up->>inst: install(env:, host:, selection:)
-    Note over inst: Lockfile#installable - filter by env/host and the Selection; batch per integration, order by the graph - host prerequisite (brew) first, then a pin's batch before each integration in its needed_by; cycle refused
+    up->>inst: install(env:, environment:, selection:)
+    Note over inst: Lockfile#installable - filter by env, the installing environment and the Selection; batch per integration, order by the graph - host prerequisite (brew) first, then a pin's batch before each integration in its needed_by; cycle refused
     inst->>integ: install_all(pins)
     Note over integ: a pin locking several targets fetches the ones its DependencyTargetSelection selects - the side's executing platform and the ask's targets' platforms - and notes the rest
     integ->>tool: shadowenv exec -- bundle install / brew / pip / steamcmd ...
@@ -474,20 +473,6 @@ wwise tree is `store.tree(placed_by.tree_key(pin))`, the placing
 class's rule (`Accessor::TREE_INTEGRATIONS`), with a tree locked to
 another host refused naming the side that holds it. The path is the one
 line on stdout, where `$(dev deps path …)` reads it.
-
-### Aliases in flight
-
-Each retired spelling is read for one release where it arrives, reported
-once through the channel its reader has, and refused by the cleanup
-release; nothing else in the codebase knows it existed.
-
-| Retired | Read where | Reported how |
-| --- | --- | --- |
-| group `platform:`, ficsit `target:` | `GroupDSL#read_retired_knob`, through `FicsitTarget`, into the row's `targets` — never onto `ScopedDeclaration` | one `deprecated:` line each in `Config#deprecations`, naming the `targets:` to write; `Cli::DependencyService` notes them through the Ui whenever it loads the manifest. A group `platform:` no ficsit or steam row reads gets a line saying so; a spelling outside ficsit.app's three is `UnknownPlatformSpellingError` at load |
-| `gh build:`, `post_install:` | `GroupDSL`, as written, into the materialization and `ScopedDeclaration#post_install`; `GhIntegration` still runs the recipe, `CmakeIntegration` still fires the hook | a `deprecated:` line per row in `Config#deprecations` naming the `builder:` target that replaces it; the integration says the same through the Ui at install. `assets:` beside `build:` is `AssetsWithBuildError` |
-| the ficsit pin's `platforms:` block, keyed by ficsit.app's names | `FicsitIntegration.locked_targets`, which reads either block into `FicsitTarget` keys; `SteamIntegration#retired_platform_type` for a steam pin's bare `platform` | the install notes the relock that moves the pin under `targets:`, through the Ui |
-| a `link` beside a ficsit target's `hash` | nowhere: `FicsitIntegration#install_target` reads the hash and asks ficsit.app where the bytes are | silently; `dev deps update` writes the entry without it |
-| `dev deps path ficsit <mod> <target>`, the target in either spelling | `Accessor#alias_path` (`Accessor::ALIAS_INTEGRATION`) | a `deprecated:` line on stderr naming `dev deps path <target>`; stdout stays the path alone |
 
 ## Requirement semantics per integration
 

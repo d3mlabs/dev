@@ -150,15 +150,9 @@ target with a `builder:` whose `deps:` names the row's group
 environment, with edges to what it needs; a recipe in the manifest had
 none of those.
 
-Two keywords said how, and are retired: `gh … build:` (a script dev ran
-over the source, or `:none` for the tree as-is — which a row with no
-`build:` already is) and `post_install:` on any row (a callable run after
-the fetch). Both are still read as written for one release: the recipe
-runs and the hook fires as before, and one `deprecated:` line per row
-still spelling either — naming the row and the `builder:` target that
-replaces it — prints whenever the manifest is loaded, before a command
-and on `dev deps update`; an install of such a pin says the same through
-its integration. A coming release refuses the keywords at manifest load.
+The manifest has no keyword for a step dev runs over a fetched row: a
+`gh` row with no `assets:` is the source tree as-is, and a row carries no
+hook.
 
 ### Scoping a declaration
 
@@ -178,10 +172,6 @@ records the set), and the rows must ask for the same thing; a bare row
 among them holds the pin everywhere. The shapes this gives a manifest,
 from a universal row to a dependency split per platform, are the
 [Placement catalog](#placement-catalog).
-
-`host:` on a group or a row (`group :editor, host: :darwin`) is retired in
-favour of the block: it is still read, with a line naming the block to
-move the row into, and is refused inside a block.
 
 Nothing installs first because of its group's name; install order follows
 the lock's dependency graph.
@@ -231,17 +221,9 @@ group was fetched for; a script that wants one elsewhere names a
 target that builds for it. A `steam` depot is one target decided by its
 row ([Directives](#directives)).
 
-Two retired keywords spelled one variant in ficsit.app's words — a group's
-`platform:` (`group :integration, platform: "LinuxServer"`) and ficsit's
-`target:` — and are read, for one release, as the `targets:` entry they
-mean: `LinuxServer` is `SML-server-linux64` on a ficsit row and
-`SatisfactoryServer-linux64` on a steam row, `WindowsServer` the `win64`
-server, `Windows` the client. Each use prints a `deprecated:` line naming
-the row's `targets:` whenever the manifest is loaded — before a command
-and on `dev deps update` — and a group `platform:` that no ficsit or steam
-row reads prints one saying so; a spelling outside the three is refused.
-Nothing defaults a ficsit target any more: a bare row is every one. Once
-every adopter has relocked, the keywords are refused at load.
+`targets:` is the one way to name a variant: ficsit.app's own spellings
+(`LinuxServer`, `Windows`) are the integration's, read nowhere in a
+manifest. Nothing defaults a ficsit target: a bare row is every one.
 
 ### Groups
 
@@ -322,12 +304,6 @@ What the image can *build* is nothing it declares. A target placed in it
 with the rows its build needs is the project's claim, proven by the
 build: `cellbound-3d-win64` builds in the Linux image because the MSVC
 toolchain row is in its block, not because the image lists `win64`.
-
-Two lines are retired: `platform "linux/amd64"` (the base's platform,
-once the author's word) and `target_platforms :win64, :linux64`. Each is
-read with a `deprecated:` line naming the drop and written to no lock —
-a lock written under a `platform` line relocks to the base's at the next
-`dev deps update`; a coming release refuses both.
 
 The block also holds dependency rows and groups (`gh "ue", …`, `group
 :build do … end`): they are installed in the image's environment — its
@@ -562,16 +538,10 @@ publisher whose variants are not dev targets — brew's bottle tags
 (`arm64_tahoe`, `x86_64_linux`) — keeps a `platforms:` block keyed by its
 own names.
 
-A ficsit pin written before dev#837 carries the same block as `platforms:`
-keyed by ficsit.app's names; it still installs, and `dev up` notes the
-relock that moves it, until the shape is refused.
-
 An `image` pin carries the floor's tag and digest, the platforms the floor
 publishes and the one the image is (`platform:`, read from the floor),
 the sorted `apt` set, and the generated Dockerfile's digest. A dev that computes a different digest for the lock
-on disk refuses to run and names `dev deps update`. A pin written before
-dev#876 may carry a `target_platforms:` list; it is not read, and the next
-`dev deps update` drops it.
+on disk refuses to run and names `dev deps update`.
 
 A pin declared inside environment blocks carries where it is held, under
 `environments:` — the hosts by OS and the images by name, sorted:
@@ -797,12 +767,6 @@ environment the command runs in — `` SML@v3.12.1 lives in `image
 for it from inside: a command placed there `` — rather than an install.
 The environment is the image this machine was provisioned from, else the
 host of its OS; the same resolution the install filters the lock by.
-
-`dev deps path ficsit <mod> <target>` — the form scripts wrote before
-dev#845, the target in dev's grammar or in ficsit.app's spelling
-(`LinuxServer`) — still answers for one release, with a note on stderr
-naming the target form; the path stays alone on stdout, where `$(…)` reads
-it. The next release drops the alias.
 
 ## What `dev up` does per directive
 

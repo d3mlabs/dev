@@ -6,7 +6,6 @@ require "dev/deps/config"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
-require "dev/ui"
 
 module Dev
   module Cli
@@ -22,12 +21,6 @@ module Dev
     # path): does the lock answer the manifest (LockfileService#drift), and
     # is the lock what was last installed (InstallStamp#current?). Each
     # message names the verb that fixes it.
-    #
-    # The manifest is loaded here and nowhere else on the command path, so
-    # this is where what it has to tell about itself is told: a retired
-    # keyword it still uses is a `deprecated:` note through the Ui each
-    # time it is loaded — before a command, by the guard, and by `dev deps
-    # update`, which locks it (Dev::Deps::Config#deprecations).
     class DependencyService
       extend T::Sig
 
@@ -42,7 +35,6 @@ module Dev
       NEVER_INSTALLED = "dependencies have never been installed on this machine — run dev up"
       LOCK_CHANGED = "lockfiles changed since the last install — run dev up"
 
-      # @param ui [Dev::Ui] where the manifest's deprecation notes go
       # @param manifest_store [Dev::Deps::DependencyManifestStore] the project's dependencies.rb, present or not
       # @param lockfile_service [Dev::Deps::LockfileService] the project's lock
       # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
@@ -50,15 +42,13 @@ module Dev
       #   stale state is a pipeline bug rather than a reminder
       sig do
         params(
-          ui: Dev::Ui,
           manifest_store: Dev::Deps::DependencyManifestStore,
           lockfile_service: Dev::Deps::LockfileService,
           install_stamp: Dev::Deps::InstallStamp,
           env: String,
         ).void
       end
-      def initialize(ui:, manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env)
-        @ui = ui
+      def initialize(manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env)
         @manifest_store = manifest_store
         @lockfile_service = lockfile_service
         @install_stamp = install_stamp
@@ -141,16 +131,11 @@ module Dev
 
       private
 
-      # The manifest, read, with what it has to tell about itself told: one
-      # note per retired keyword it still uses, naming the replacement.
-      #
-      # @return [Dev::Deps::Config]
+      # @return [Dev::Deps::Config] the manifest, read
       # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
       sig { returns(Dev::Deps::Config) }
       def read_manifest
-        config = @manifest_store.read
-        config.deprecations.each { |line| @ui.note(line) }
-        config
+        @manifest_store.read
       end
 
       # Does the lock answer the manifest? A project without a manifest

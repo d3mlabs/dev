@@ -224,27 +224,25 @@ class Dev::Deps::SteamIntegrationTest < Minitest::Test
     "SatisfactoryServer"         | "linux"
   end
 
-  test "a pin written before dev#837 carries the group's platform #{declared.inspect} and is read as before: #{expected.inspect}" do
-    Given "a pin with no targets block"
+  test "a pin with no targets block is refused: #{shape} — a relock writes the target" do
+    Given "a pin resolved before targets were projected"
     dir = Dir.mktmpdir("dev-steam-int-test-")
     integration = build_integration(dir, manifest_build: "1")
 
     When "reading the platform type"
-    result = integration.send(:platform_type, pin_with(declared.nil? ? {} : { "platform" => declared }))
+    integration.send(:platform_type, pin_with(metadata))
 
     Then
-    result == expected
+    e = raises Dev::Deps::SteamIntegration::MissingTargetsError
+    e.message == "SatisfactoryServer@15321746 has no locked target — run dev deps update"
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    declared        | expected
-    "LinuxServer"   | "linux"
-    "WindowsServer" | "windows"
-    "Windows"       | "windows"
-    nil             | "linux"
-    "MacOS"         | "macos"
+    shape                              | metadata
+    "nothing at all"                   | {}
+    "the pre-dev#837 platform word"    | { "platform" => "LinuxServer" }
   end
 
   test "a targets block naming several depots is refused: a steam pin is one depot in one tree" do

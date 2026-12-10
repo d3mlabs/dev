@@ -5,7 +5,6 @@ require "sorbet-runtime"
 require "yaml"
 require "fileutils"
 require "pathname"
-require_relative "brew_repository"
 require_relative "dependency"
 require_relative "lockfile"
 
@@ -31,11 +30,7 @@ module Dev
     #
     # A lock that pins nothing is no file: a project that declares nothing
     # has an empty lock, and writing the empty lock removes the file. The
-    # reader also accepts the flat format (name-keyed, integration recorded
-    # in the value hash) so a lock written in it still installs until its
-    # next `dev deps update`, lifts a brew pin's source from the `tap_commit`
-    # a lock written before pins carried one records, and ignores the
-    # comment header older devs wrote.
+    # reader ignores the comment header.
     class LockfileStore
       extend T::Sig
 
@@ -52,7 +47,7 @@ module Dev
 
       # The pin attributes with a slot of their own; everything else in an
       # entry is metadata.
-      ATTRIBUTE_KEYS = T.let(%w[integration group version hash source].freeze, T::Array[String])
+      ATTRIBUTE_KEYS = T.let(%w[group version hash source].freeze, T::Array[String])
 
       DEPS_LOCK_FILE = "deps.lock"
 
@@ -166,69 +161,32 @@ module Dev
       def yaml_hash_to_deps(yaml)
         deps = T.let([], T::Array[Dependency])
 
-        yaml.each do |key, value|
-          next unless value.is_a?(Hash)
+        yaml.each do |integration, section|
+          next unless section.is_a?(Hash)
 
-          deps.concat(entry_to_deps(key, value))
+          section.each { |name, attrs| deps << hash_to_dep(name, attrs, integration: integration.to_sym) }
         end
 
         deps
       end
 
-      # One lockfile entry, current or legacy format. An integration section
-      # maps names to attrs; a legacy entry is name-keyed and records its
-      # integration in the value hash — the discriminator, since the writer
-      # always recorded it there and never records it in sections.
-      #
-      # @param key [String] integration name, or a dep name (legacy)
-      # @param value [Hash] name → attrs section, or a dep's attrs (legacy)
-      # @return [Array<Dependency>]
-      sig { params(key: String, value: T::Hash[String, T.untyped]).returns(T::Array[Dependency]) }
-      def entry_to_deps(key, value)
-        return [hash_to_dep(key, value)] if value.key?("integration")
-
-        value.map { |name, attrs| hash_to_dep(name, attrs, integration: key.to_sym) }
-      end
-
       # @param name [String] the dep's name
       # @param attrs [Hash] the dep's value hash
-      # @param integration [Symbol, nil] from the section key; nil for legacy
-      #   entries, which carry it in attrs
+      # @param integration [Symbol] the section key
       # @return [Dependency]
-      sig do
-        params(
-          name: String,
-          attrs: T::Hash[String, T.untyped],
-          integration: T.nilable(Symbol),
-        ).returns(Dependency)
-      end
-      def hash_to_dep(name, attrs, integration: nil)
+      sig { params(name: String, attrs: T::Hash[String, T.untyped], integration: Symbol).returns(Dependency) }
+      def hash_to_dep(name, attrs, integration:)
         metadata = attrs.reject { |k, _| ATTRIBUTE_KEYS.include?(k) }
 
         Dependency.new(
           name: name,
-          integration: integration || attrs["integration"].to_sym,
+          integration: integration,
           group: attrs["group"].to_sym,
           version: attrs["version"],
           hash: attrs["hash"],
-          source: attrs["source"] || lifted_source(metadata),
+          source: attrs["source"],
           metadata: metadata.empty? ? {} : metadata,
         )
-      end
-
-      # The source of a pin written before pins carried one, where the lock
-      # already records it under another name: a brew pin's `tap_commit` is
-      # the commit of its tap, which is the formula's source. Every other
-      # channel's pin stays source-less until its next resolution.
-      #
-      # @param metadata [Hash] the entry's metadata
-      # @return [String, nil]
-      sig { params(metadata: T::Hash[String, T.untyped]).returns(T.nilable(String)) }
-      def lifted_source(metadata)
-        commit = metadata[BrewRepository::TAP_COMMIT]
-        return nil if commit.nil?
-
-        BrewRepository.source_at(metadata["tap"], commit.to_s)
       end
     end
   end

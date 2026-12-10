@@ -70,9 +70,9 @@ module Dev
       end
 
       # Install what the project's lock pins for this machine, inside the
-      # selection: filtered to the detected env and host OS so e.g. a Mac
-      # never downloads the Linux engine, to the pins the environment this
-      # install runs in holds (#environment), then to what the ask names;
+      # selection: filtered to the detected env, to the pins the environment
+      # this install runs in holds (#environment) so e.g. a Mac never
+      # downloads the Linux engine, then to what the ask names;
       # and within a pin locking several targets, to the ones this machine
       # executes and the ask's targets build for.
       #
@@ -100,7 +100,7 @@ module Dev
         # The environment this install runs in: the image this machine was
         # provisioned from (its marker), else the host of this OS.
         environment = Dev::Deps::Environment.current(image: @host_environment.name, host_os: host)
-        installer.install(env: Dev::Deps.detect_env, host:, environment:, selection:)
+        installer.install(env: Dev::Deps.detect_env, environment:, selection:)
       end
 
       private

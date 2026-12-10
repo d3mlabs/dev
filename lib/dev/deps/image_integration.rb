@@ -30,9 +30,8 @@ module Dev
 
       # Every image pin stamped with the platform read from its floor and
       # the digest this dev computes for it — both re-read, whatever the
-      # pin carried (a stale digest, a platform written under the retired
-      # `platform` line): the re-lock is where staleness is cured. Other
-      # pins untouched.
+      # pin carried: the re-lock is where staleness is cured. Other pins
+      # untouched.
       #
       # @param lockfile [Lockfile] the lock about to be written
       # @return [Lockfile]

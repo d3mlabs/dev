@@ -261,18 +261,18 @@ class Dev::Deps::InstallerTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "install filters deps by host when host is set" do
-    Given "deps with host metadata for both OSes"
+  test "install filters deps by the environment it runs in" do
+    Given "deps held in each host OS, and a universal one"
     dir = Dir.mktmpdir("installer-test-")
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=aaa", metadata: {}),
       Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :game,
         version: "5.8.0-wine-7", hash: nil,
-        metadata: { "host" => "linux" }),
+        metadata: { "environments" => { "host" => ["linux"] } }),
       Dev::Deps::Dependency.new(name: "UnrealEngineMac", integration: :gh, group: :editor,
         version: "5.8.0-mac-editor-1", hash: nil,
-        metadata: { "host" => "darwin" }),
+        metadata: { "environments" => { "host" => ["darwin"] } }),
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
@@ -281,10 +281,10 @@ class Dev::Deps::InstallerTest < Minitest::Test
       ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int, gh: gh_int },
     )
 
-    When "installing for a darwin host"
-    installer.install(host: "darwin")
+    When "installing on a darwin host"
+    installer.install(environment: Dev::Deps::Environment::Host.new(os: :darwin))
 
-    Then "the linux-hosted engine is filtered out; unhosted and darwin deps install"
+    Then "the linux-held engine is filtered out; universal and darwin-held deps install"
     brew_int.installed_deps.map(&:name) == ["cmake"]
     gh_int.installed_deps.map(&:name) == ["UnrealEngineMac"]
 

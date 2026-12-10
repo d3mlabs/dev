@@ -20,8 +20,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   WIN_HASH = "SHA256=#{"a" * 64}".freeze
   LIN_HASH = "SHA256=#{"b" * 64}".freeze
 
-  # The SML pin under the given block (`targets:` as the resolver writes
-  # it, or `platforms:` as a lock before dev#837 did).
+  # The SML pin under the given `targets:` block.
   def sml_pin(metadata: sml_targets)
     Dev::Deps::Dependency.new(name: "SML", integration: :ficsit, group: :app, version: "3.12.0", hash: nil, metadata: metadata)
   end
@@ -47,15 +46,6 @@ class Dev::Deps::AccessorTest < Minitest::Test
       "targets" => {
         "SML-win64" => { "hash" => WIN_HASH },
         "SML-server-linux64" => { "hash" => LIN_HASH },
-      },
-    }
-  end
-
-  def sml_retired_platforms
-    {
-      "platforms" => {
-        "Windows" => { "hash" => WIN_HASH, "link" => "https://example/win" },
-        "LinuxServer" => { "hash" => LIN_HASH, "link" => "https://example/lin" },
       },
     }
   end
@@ -203,7 +193,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     [accessor, version_dir]
   end
 
-  test "path answers a steam pin written before dev#837 — no targets block — by the dependency's name" do
+  test "path answers a pin with no targets block by the dependency's name" do
     Given "a locked and installed steam depot, its pin carrying no targets block"
     dir = Dir.mktmpdir("dev-accessor-test-")
     accessor, version_dir = setup_locked_steam(dir)
@@ -383,7 +373,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
       ),
     ])
     accessor = Dev::Deps::Accessor.new(
-      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "darwin",
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir),
       environment: Dev::Deps::Environment::Host.new(os: :darwin),
     )
 
@@ -409,7 +399,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
       ),
     ])
     accessor = Dev::Deps::Accessor.new(
-      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "linux",
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir),
       environment: Dev::Deps::Environment::Image.new(name: "satisfactory-mod-base-linux"),
     )
 
@@ -430,7 +420,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     pin = sml_pin(metadata: sml_targets.merge("environments" => { "image" => ["snappy-linux"] }))
     lockfile = Dev::Deps::Lockfile.new([pin])
     accessor = Dev::Deps::Accessor.new(
-      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "darwin",
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir),
       environment: Dev::Deps::Environment::Host.new(os: :darwin),
     )
 
@@ -445,18 +435,19 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "path for a tree locked to another host says whose data root holds it, not 'run dev up' (ADR-0008)" do
-    Given "a Mac host asking for the linux engine, which only the container's data root holds"
+  test "path for a tree held by another host says whose data root holds it, not 'run dev up' (ADR-0008)" do
+    Given "a Mac host asking for the linux engine, which only the Linux host's data root holds"
     dir = Dir.mktmpdir("dev-accessor-test-")
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
         name: "UnrealEngine", integration: :gh, group: :build,
         version: GH_ENGINE_TAG, hash: nil,
-        metadata: { "repo" => "d3mlabs/unreal-engine", "host" => "linux" },
+        metadata: { "repo" => "d3mlabs/unreal-engine", "environments" => { "host" => ["linux"] } },
       ),
     ])
     accessor = Dev::Deps::Accessor.new(
-      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), host: "darwin",
+      lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir),
+      environment: Dev::Deps::Environment::Host.new(os: :darwin),
     )
 
     When "asking for the engine"
@@ -464,9 +455,8 @@ class Dev::Deps::AccessorTest < Minitest::Test
       accessor.path("UnrealEngine")
     end
 
-    Then "the message names the owning host and says to ask from inside, and never suggests dev up here"
-    error.message.include?("linux")
-    error.message.include?("build host")
+    Then "the message names the holding host and says to ask from inside, and never suggests dev up here"
+    error.message.include?("`host :linux`'s data root")
     error.message.include?("inside")
     !error.message.include?("run dev up")
 
@@ -549,18 +539,6 @@ class Dev::Deps::AccessorTest < Minitest::Test
     Then "it matches the store's blob path and the file exists"
     result == store.blob_path(linux_server_key)
     File.exist?(result)
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "path reads a ficsit pin written before dev#837 — a platforms block keyed by ficsit.app's names — under the target's dev name" do
-    Given "a locked SML in the retired shape"
-    dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, store = setup_locked_sml(dir, pins: [sml_pin(metadata: sml_retired_platforms)])
-
-    Expect "the dev name finds the zip"
-    accessor.path("SML-server-linux64") == store.blob_path(linux_server_key)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -712,98 +690,35 @@ class Dev::Deps::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  # --- print_path: the three argv shapes ---
+  # --- print_path: the two argv shapes ---
 
-  test "print_path prints the target's path to the output stream and nothing to err" do
+  test "print_path prints the target's path to the output stream" do
     Given "a locked and installed gh engine"
     dir = Dir.mktmpdir("dev-accessor-test-")
     accessor, version_dir = setup_locked_gh(dir)
     out = StringIO.new
-    err = StringIO.new
 
     When "running deps path UnrealEngineMac"
-    accessor.print_path(["UnrealEngineMac"], out: out, err: err)
+    accessor.print_path(["UnrealEngineMac"], out: out)
 
     Then
     out.string == "#{version_dir}\n"
-    err.string.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "print_path with an integration and a target is the qualified form, printed with no note: the old `gh <name>` reads as it" do
+  test "print_path with an integration and a target is the qualified form" do
     Given "a locked and installed gh engine"
     dir = Dir.mktmpdir("dev-accessor-test-")
     accessor, version_dir = setup_locked_gh(dir)
     out = StringIO.new
-    err = StringIO.new
 
     When "running deps path gh UnrealEngineMac"
-    accessor.print_path(["gh", "UnrealEngineMac"], out: out, err: err)
+    accessor.print_path(["gh", "UnrealEngineMac"], out: out)
 
     Then
     out.string == "#{version_dir}\n"
-    err.string.empty?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "print_path keeps `ficsit <mod> <target>` one release as an alias — #{operand} — printing the path alone on out and the replacement on err" do
-    Given "a locked SML with a cached Linux server zip"
-    dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, store = setup_locked_sml(dir)
-    out = StringIO.new
-    err = StringIO.new
-
-    When "running the alias as snappy's scripts did before dev#845"
-    accessor.print_path(["ficsit", "SML", operand], out: out, err: err)
-
-    Then "out is the path a `$(…)` captures, err names the target form and the drop"
-    out.string == "#{store.blob_path(linux_server_key)}\n"
-    err.string == "deprecated: `dev deps path ficsit SML #{operand}` — a target is named on its own: " \
-      "`dev deps path SML-server-linux64`; the alias goes with the next release\n"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-
-    Where
-    operand
-    "SML-server-linux64"
-    "LinuxServer"
-  end
-
-  test "print_path's alias raises NotLockedError when the mod is not in the lockfile" do
-    Given "an empty lockfile"
-    dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor = Dev::Deps::Accessor.new(
-      lockfile: Dev::Deps::Lockfile::EMPTY,
-      store: Dev::Deps::LocalStore.new(data_root: dir),
-    )
-
-    When "running the alias"
-    accessor.print_path(["ficsit", "SML", "LinuxServer"], out: StringIO.new, err: StringIO.new)
-
-    Then
-    e = raises Dev::Deps::Accessor::NotLockedError
-    e.message.include?("run dev deps update")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "print_path's alias raises TargetNotLockedError for a target the mod does not lock, in either spelling" do
-    Given "a locked SML without a Windows server target"
-    dir = Dir.mktmpdir("dev-accessor-test-")
-    accessor, = setup_locked_sml(dir)
-
-    When "running the alias for the Windows server"
-    accessor.print_path(["ficsit", "SML", "WindowsServer"], out: StringIO.new, err: StringIO.new)
-
-    Then
-    e = raises Dev::Deps::Accessor::TargetNotLockedError
-    e.message == "SML has no locked WindowsServer target (locked: SML-win64, SML-server-linux64)"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -818,7 +733,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
     )
 
     When "printing the path"
-    accessor.print_path(args, out: StringIO.new, err: StringIO.new)
+    accessor.print_path(args, out: StringIO.new)
 
     Then
     raises Dev::Deps::Accessor::UsageError
@@ -830,8 +745,8 @@ class Dev::Deps::AccessorTest < Minitest::Test
     label | args
     "no operand" | []
     "a qualifier naming no integration deps path answers" | ["bogus", "SML-win64"]
-    "three operands not of the ficsit alias" | ["gh", "SML", "SML-win64"]
-    "too many operands" | ["ficsit", "SML", "Windows", "extra"]
+    "three operands" | ["gh", "SML", "SML-win64"]
+    "four operands" | ["ficsit", "SML", "Windows", "extra"]
   end
 
   test "#{error} is a #{parent}: the CLI boundary prints it as a clean `dev:` line, never a backtrace" do
@@ -841,7 +756,6 @@ class Dev::Deps::AccessorTest < Minitest::Test
     Where
     error | parent
     Dev::Deps::Accessor::UsageError | RuntimeError
-    Dev::Deps::Accessor::NotLockedError | ArgumentError
     Dev::Deps::Accessor::TargetNotLockedError | ArgumentError
     Dev::Deps::Accessor::AmbiguousTargetError | ArgumentError
     Dev::Deps::Accessor::NotCachedError | RuntimeError
