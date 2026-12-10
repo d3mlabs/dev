@@ -762,14 +762,21 @@ resolution.
    `target_selection` in the registry entry's `integration_needs`),
    fetch the targets it `fetches?` and note the rest through the Ui. If
    it shells to tooling of its own, declare that tooling in dev's
-   `dependencies.rb` under a group of the integration's name, own the
-   group with a `<symbol>-integration` target in dev's `dev.yml`
-   (`packager: none`, `deps: [<group>]`), name the group from the class
-   (`tooling_group`), and `dev deps update` — consumers receive the pin
-   as dev locked it, with `needed_by:` provenance, installed before your
-   batch. Needs must be pins of *other* integrations (`SelfNeedError`).
+   `dependencies.rb` under a group of the integration's name, own and
+   export the group with a `<symbol>-integration` target in dev's
+   `dev.yml` (`packager: none`, `deps: [<group>]`, `exports: [<group>]`),
+   add the target to `dev-core`'s `carries:`, name the group from the
+   class (`tooling_group`), and `dev deps update` — consumers receive
+   the pin as dev locked it, with `needed_by:` provenance, installed
+   before your batch. Needs must be pins of *other* integrations
+   (`SelfNeedError`). The three ownerships are one rule: the tooling is
+   a group of the manifest that owns the integration, named by the
+   class, locked there, and carried to consumers by the publisher of
+   the channel the integration arrives through — for a built-in, dev's
+   own manifest and the brew formula's sidecar.
 5. **Registry** — add the `Entry`. The consistency tests will hold you to
-   it — including that a tooling group is pinned and owned.
+   it — including that a tooling group is pinned, owned, exported and
+   carried.
 6. **DSL** — add the declaration verb in `dsl.rb`, and its symbol to the
    consistency test's `DECLARATION_INTEGRATIONS`.
 
