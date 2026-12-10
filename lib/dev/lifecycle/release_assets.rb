@@ -52,16 +52,25 @@ module Dev
       # @param tag [ReleaseTag] the release the assets are named for
       # @param exports [Array<Manifest::Release::Export>] the pins the
       #   archive exports to a consumer of the release, as its entry records
+      # @param carries [Manifest::Release::CarriedExports] the pins it
+      #   carries for the integrations, recorded apart
       # @return [Gathered]
       # @raise [UnnamedArchiveError]
       # @raise [PartList::MalformedPartListError]
-      sig { params(artifact: Artifact, tag: ReleaseTag, exports: T::Array[Manifest::Release::Export]).returns(Gathered) }
-      def gather(artifact, tag:, exports: [])
+      sig do
+        params(
+          artifact: Artifact,
+          tag: ReleaseTag,
+          exports: T::Array[Manifest::Release::Export],
+          carries: Manifest::Release::CarriedExports,
+        ).returns(Gathered)
+      end
+      def gather(artifact, tag:, exports: [], carries: Manifest::Release::CarriedExports.none)
         @dir.mkpath
         name = asset_name(artifact.manifest.archive, artifact:, tag:)
         split = artifact.manifest.archive.end_with?(".#{Archive::Form::Tar::MANIFEST_EXTENSION}")
         files, sha256 = split ? gather_split(artifact, name, tag:) : [[link(artifact.archive, name)], artifact.manifest.archive_sha256]
-        entry = Manifest::Release::Archive.new(target: artifact.target, name:, sha256:, build_id: artifact.manifest.build_id, exports:)
+        entry = Manifest::Release::Archive.new(target: artifact.target, name:, sha256:, build_id: artifact.manifest.build_id, exports:, carries:)
         Gathered.new(archive: entry, files:)
       end
 

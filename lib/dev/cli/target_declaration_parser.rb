@@ -26,13 +26,13 @@ module Dev
     # ProjectManifestLoader's.
     #
     # The edges — `environment:` as a name, `deps:` and `exports:` as lists
-    # of group names, `depends_on:` as a list of target names — are read as
+    # of group names, `depends_on:` and `carries:` as lists of target names — are read as
     # declared and left unresolved: a group is the lock's to admit and a
     # target name resolves only over every declaration, so both are
     # Lifecycle::Closure's, built by the composition root. They live at the
     # declaration level when `platforms:` is absent or a list, shared by
     # every platform, or inside each block when `platforms:` is a map of
-    # platform id to the four keys (Lifecycle::TargetEdges). Absent, the
+    # platform id to the five keys (Lifecycle::TargetEdges). Absent, the
     # declaration's defaults apply wherever the keys live
     # (TargetDeclaration.default_deps, DEFAULT_EXPORTS): the declaration
     # fills the flat form's, this parser a block's; declared empty they
@@ -51,7 +51,7 @@ module Dev
       # `platforms:` or `configs:` not a list of ids, or an id outside the set.
       class InvalidAxisError < ArgumentError; end
 
-      # A `platforms:` map whose block is not a mapping of the four edge
+      # A `platforms:` map whose block is not a mapping of the five edge
       # keys — a bare value, or a key that is the declaration's.
       class InvalidPlatformBlockError < ArgumentError; end
 
@@ -74,7 +74,7 @@ module Dev
       # `deps:` or `exports:` that is not a list of group names.
       class InvalidGroupsError < ArgumentError; end
 
-      # `depends_on:` that is not a list of target names.
+      # `depends_on:` or `carries:` that is not a list of target names.
       class InvalidDependsOnError < ArgumentError; end
 
       PLATFORMS_KEY = "platforms"
@@ -83,6 +83,7 @@ module Dev
       DEPS_KEY = "deps"
       EXPORTS_KEY = "exports"
       DEPENDS_ON_KEY = "depends_on"
+      CARRIES_KEY = "carries"
       BUILDER_KEY = "builder"
       RUN_KEY = "run"
       PACKAGER_KEY = "packager"
@@ -100,13 +101,13 @@ module Dev
         [ARCHIVE_FORMAT_KEY, ARCHIVE_SPLIT_KEY, ARCHIVE_VENDOR_KEY, ARCHIVE_FILES_KEY].freeze,
         T::Array[String],
       )
-      # What a `platforms:` block holds: the four edge keys and nothing else.
-      BLOCK_KEYS = T.let([ENVIRONMENT_KEY, DEPS_KEY, EXPORTS_KEY, DEPENDS_ON_KEY].freeze, T::Array[String])
+      # What a `platforms:` block holds: the five edge keys and nothing else.
+      BLOCK_KEYS = T.let([ENVIRONMENT_KEY, DEPS_KEY, EXPORTS_KEY, DEPENDS_ON_KEY, CARRIES_KEY].freeze, T::Array[String])
 
       TargetHash = T.type_alias { T::Hash[String, T.untyped] }
       PlatformBlocks = T.type_alias { T::Hash[Lifecycle::Platform, Lifecycle::TargetEdges] }
 
-      # The four edge keys at the declaration level, as read: nil where
+      # The five edge keys at the declaration level, as read: nil where
       # the key is absent, for the declaration to fill with its default —
       # or to refuse beside a `platforms:` map, where a value means the
       # key was spelled.
@@ -115,6 +116,7 @@ module Dev
         const :deps, T.nilable(T::Array[Symbol]), default: nil
         const :exports, T.nilable(T::Array[Symbol]), default: nil
         const :depends_on, T.nilable(T::Array[String]), default: nil
+        const :carries, T.nilable(T::Array[String]), default: nil
       end
 
       # Parse the whole `targets:` mapping; absent means none declared.
@@ -146,7 +148,7 @@ module Dev
           unless entry.is_a?(Hash)
             raise InvalidTargetError,
               "target '#{name}': expected a mapping " \
-                "(desc, platforms, configs, environment, builder, run, packager, deps, exports, depends_on)"
+                "(desc, platforms, configs, environment, builder, run, packager, deps, exports, depends_on, carries)"
           end
 
           [name, parse(name, entry)]
@@ -176,7 +178,7 @@ module Dev
         # Coerces NilClass, TrueClass and FalseClass to String, as CommandParser does.
         desc = target_hash["desc"].to_s
         builder = parse_builder(name, target_hash)
-        # The four edge keys as read — absent is nil, and the declaration
+        # The five edge keys as read — absent is nil, and the declaration
         # fills its own defaults, or refuses a key beside a `platforms:` map.
         flat = parse_flat_edges(name, target_hash)
         Lifecycle::TargetDeclaration.new(
@@ -191,6 +193,7 @@ module Dev
           deps: flat.deps,
           exports: flat.exports,
           depends_on: flat.depends_on,
+          carries: flat.carries,
         )
       end
 
@@ -253,7 +256,7 @@ module Dev
         end
       end
 
-      # The four edge keys at the declaration level, as read.
+      # The five edge keys at the declaration level, as read.
       #
       # @param name [String] the target, for messages
       # @param target_hash [TargetHash]
@@ -267,7 +270,8 @@ module Dev
           environment: parse_environment(name, target_hash, where: ""),
           deps: parse_groups(name, DEPS_KEY, target_hash, where: ""),
           exports: parse_groups(name, EXPORTS_KEY, target_hash, where: ""),
-          depends_on: parse_depends_on(name, target_hash, where: ""),
+          depends_on: parse_targets(name, DEPENDS_ON_KEY, target_hash, where: ""),
+          carries: parse_targets(name, CARRIES_KEY, target_hash, where: ""),
         )
       end
 
@@ -288,7 +292,8 @@ module Dev
           environment: parse_environment(name, block, where:),
           deps: parse_groups(name, DEPS_KEY, block, where:) || Lifecycle::TargetDeclaration.default_deps(builder),
           exports: parse_groups(name, EXPORTS_KEY, block, where:) || Lifecycle::TargetDeclaration::DEFAULT_EXPORTS,
-          depends_on: parse_depends_on(name, block, where:) || [],
+          depends_on: parse_targets(name, DEPENDS_ON_KEY, block, where:) || [],
+          carries: parse_targets(name, CARRIES_KEY, block, where:) || [],
         )
       end
 
@@ -313,23 +318,25 @@ module Dev
           "target '#{name}': #{where}`#{key}:` is a list of group names from dependencies.rb (`[build, project]`), got #{raw.inspect}"
       end
 
-      # The `depends_on:` list of target names, as declared; absent is nil.
-      # Whether each names one declared target is Lifecycle::Closure's to say.
+      # A list of target names under +key+ (`depends_on:` or `carries:`),
+      # as declared; absent is nil. Whether each names one declared target
+      # is Lifecycle::Closure's to say.
       #
       # @param name [String] the target, for messages
+      # @param key [String] DEPENDS_ON_KEY or CARRIES_KEY
       # @param target_hash [TargetHash] the entry, or one platform's block
       # @param where [String] the block, for messages; empty at the declaration level
       # @return [Array<String>, nil]
       # @raise [InvalidDependsOnError]
-      sig { params(name: String, target_hash: TargetHash, where: String).returns(T.nilable(T::Array[String])) }
-      def parse_depends_on(name, target_hash, where:)
-        return nil unless target_hash.key?(DEPENDS_ON_KEY)
+      sig { params(name: String, key: String, target_hash: TargetHash, where: String).returns(T.nilable(T::Array[String])) }
+      def parse_targets(name, key, target_hash, where:)
+        return nil unless target_hash.key?(key)
 
-        raw = target_hash[DEPENDS_ON_KEY]
+        raw = target_hash[key]
         return raw if raw.is_a?(Array) && raw.all? { |target| target.is_a?(String) && !target.empty? }
 
         raise InvalidDependsOnError,
-          "target '#{name}': #{where}`#{DEPENDS_ON_KEY}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
+          "target '#{name}': #{where}`#{key}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
       end
 
       # The builder declaration: `builder: <command>`, or none. A mapping is

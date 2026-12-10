@@ -53,10 +53,49 @@ module LifecycleFixtures
   end
 
   # @param name [String] a fully-qualified build name
+  # @param declarations [Array<Dev::Lifecycle::TargetDeclaration>] the grammar to read it in
   # @return [Dev::Lifecycle::Target]
-  def target(name)
-    Dev::Lifecycle::Target.parse(name, all_declarations)
+  def target(name, declarations: all_declarations)
+    Dev::Lifecycle::Target.parse(name, declarations)
   end
+
+  # @return [Array<Dev::Lifecycle::TargetDeclaration>] the four and dev's
+  #   own shape beside them: `xcode-integration`, whose group `xcode`
+  #   holds the xcode integration's tooling and which exports it, and
+  #   `dev-core`, which carries that target (dev#916)
+  def carrying_declarations
+    all_declarations + [
+      Dev::Lifecycle::TargetDeclaration.new(name: "xcode-integration", desc: "The xcode integration's tooling", deps: [:xcode], exports: [:xcode]),
+      Dev::Lifecycle::TargetDeclaration.new(name: "dev-core", desc: "dev", carries: ["xcode-integration"]),
+    ]
+  end
+
+  # A lock pinning the xcode integration's tooling: `xcodes` from its tap,
+  # in group `xcode`, held on darwin.
+  XCODES_LOCK = <<~YAML
+    brew:
+      xcodes:
+        group: xcode
+        version: 1.6.2
+        source: xcodesorg/made@def456
+        tap: xcodesorg/made
+        tap_commit: def456
+        environments:
+          host:
+          - darwin
+  YAML
+
+  # What dev-core carries under XCODES_LOCK: the pin whole, placement kept.
+  XCODES_CARRIED = Dev::Lifecycle::Manifest::Release::CarriedExports.new({
+    xcode: [
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
+        version: "1.6.2", targets: [],
+        source: "xcodesorg/made@def456", digest: nil,
+        metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+      ),
+    ],
+  })
 
   # What a release records as exported when the project's lock pins
   # nothing: the graph over +declarations+ with no lock groups, read

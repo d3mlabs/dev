@@ -383,6 +383,8 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
       snappy-format:
         run: ./bin/format.sh
         deps: []
+      snappy-tool:
+        carries: [snappy-tool-integration]
     YAML
 
     When
@@ -395,9 +397,11 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     targets["snappy-tests"].edges_for(nil) ==
       Dev::Lifecycle::TargetEdges.new(deps: [:test], exports: [:project], depends_on: ["snappy-editor-linux64"])
     targets["snappy-format"].edges_for(nil).deps == []
+    targets["snappy-tool"].edges_for(nil).carries == ["snappy-tool-integration"]
+    targets["snappy-format"].edges_for(nil).carries == []
   end
 
-  test "platforms: as a map holds each platform's edges in its block — the four keys, each defaulting as the flat form's would (dev#877)" do
+  test "platforms: as a map holds each platform's edges in its block — the five keys, each defaulting as the flat form's would (dev#877)" do
     Given "the plan's app-tests, and an editor whose exports differ per platform beside a block left to the defaults"
     raw = YAML.safe_load(<<~YAML)
       app-tests:
@@ -420,13 +424,14 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
       mod-base-lint:
         run: ./bin/lint.sh
         platforms:
-          linux64: { deps: [shell] }
+          linux64: { deps: [shell], carries: [lint-integration] }
     YAML
 
     When
     targets = Dev::Cli::TargetDeclarationParser.new.parse_all(raw)
 
     Then "the platforms are the map's keys, in order, and each block is its platform's edges"
+    targets["mod-base-lint"].edges_for(Dev::Lifecycle::Platform::Linux64).carries == ["lint-integration"]
     targets["app-tests"].platforms == [Dev::Lifecycle::Platform::Win64, Dev::Lifecycle::Platform::Linux64]
     targets["app-tests"].edges_for(Dev::Lifecycle::Platform::Win64) == Dev::Lifecycle::TargetEdges.new(
       environment: Dev::EnvironmentRef::Image.new(name: "app-win"),
@@ -448,7 +453,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     targets["cellbound-3d-editor"].edges_for(Dev::Lifecycle::Platform::Linux64) ==
       Dev::Lifecycle::TargetEdges.new(deps: [:build, :project], exports: [:project])
     targets["mod-base-lint"].edges_for(Dev::Lifecycle::Platform::Linux64) ==
-      Dev::Lifecycle::TargetEdges.new(deps: [:shell], exports: [:project])
+      Dev::Lifecycle::TargetEdges.new(deps: [:shell], exports: [:project], carries: ["lint-integration"])
   end
 
   test "an edge key beside a platforms: map is refused naming the move: #{key}" do
@@ -476,7 +481,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     "depends_on"  | "[app-win64]"
   end
 
-  test "a platforms: block must be a mapping of the four edge keys: #{fault}" do
+  test "a platforms: block must be a mapping of the five edge keys: #{fault}" do
     When
     Dev::Cli::TargetDeclarationParser.new.parse("app-tests", { "platforms" => YAML.safe_load(platforms) })
 
@@ -489,7 +494,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     fault                            | platforms                                | error_class                                                  | says
     "a bare value"                   | "{ win64: app-win }"                     | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`platforms: win64:` is a mapping of the platform's edges"
     "a null block"                   | "{ win64: ~ }"                           | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`{}` for the defaults), got nil"
-    "a port in a block"              | "{ win64: { builder: ./bin/build.sh } }" | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`platforms: win64:` takes environment, deps, exports, depends_on, not builder"
+    "a port in a block"              | "{ win64: { builder: ./bin/build.sh } }" | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "`platforms: win64:` takes environment, deps, exports, depends_on, carries, not builder"
     "configs in a block"             | "{ win64: { configs: [dev] } }"          | Dev::Cli::TargetDeclarationParser::InvalidPlatformBlockError | "never one platform's"
     "a key outside the id set"       | "{ Win64: {} }"                          | Dev::Cli::TargetDeclarationParser::InvalidAxisError          | "platforms: unknown platform \"Win64\""
     "a malformed deps inside"        | "{ win64: { deps: build } }"             | Dev::Cli::TargetDeclarationParser::InvalidGroupsError        | "`platforms: win64:` `deps:` is a list of group names"
@@ -515,21 +520,23 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     "exports" | ["project", nil]
   end
 
-  test "depends_on: must be a list of target names: #{raw.inspect}" do
+  test "#{key}: must be a list of target names: #{raw.inspect}" do
     When
-    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "depends_on" => raw })
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { key => raw })
 
     Then
     error = raises(Dev::Cli::TargetDeclarationParser::InvalidDependsOnError)
-    error.message.include?("target 'opencell': `depends_on:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}")
+    error.message.include?("target 'opencell': `#{key}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}")
 
     Where
-    raw
-    nil
-    "snappy-editor"
-    [1]
-    [""]
-    { "snappy-editor" => "linux64" }
+    key          | raw
+    "depends_on" | nil
+    "depends_on" | "snappy-editor"
+    "depends_on" | [1]
+    "depends_on" | [""]
+    "depends_on" | { "snappy-editor" => "linux64" }
+    "carries"    | "xcode-integration"
+    "carries"    | [1]
   end
 
   test "an edge list naming a value twice surfaces from the declaration's constructor: #{key}" do

@@ -24,10 +24,11 @@ Dev::Deps.define do
   end
 
   # The tooling dev's integrations shell to, one group per integration,
-  # each owned by the `<integration>-integration` target of dev.yml
-  # (dev#911). dev's lock pins them; the installed dev ships that lock, and
-  # a project declaring the integration receives its tooling pin as locked
-  # here (IntegrationNeeds) — the version is dev's to move, in one place.
+  # each owned and exported by the `<integration>-integration` target of
+  # dev.yml and carried by dev-core. dev's lock pins them; the dev install
+  # carries the pins beside its tree, and a project declaring the
+  # integration receives its tooling pin as locked here (IntegrationNeeds)
+  # — the version is dev's to move, in one place.
   # The CLI that downloads and installs Xcode bundles. A macOS tool for a
   # macOS toolchain: the Mac host's environment, so a Linux box that merely
   # resolves the lock never installs it.

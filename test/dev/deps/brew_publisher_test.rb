@@ -7,6 +7,7 @@ require "dev/deps/tap"
 require "dev/lifecycle"
 require "digest"
 require "fileutils"
+require "json"
 require "pathname"
 require "support/fake_gh"
 require "time"
@@ -142,14 +143,14 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     end
   end
 
-  def release_shipment(build_name, bytes: "zip of #{build_name}")
+  def release_shipment(build_name, bytes: "zip of #{build_name}", carries: Dev::Lifecycle::Manifest::Release::CarriedExports.none)
     target = Dev::Lifecycle::Target.parse(build_name, @targets)
     name = "#{build_name}-0.8.0.zip"
     archive = @workspace / "store" / ".releases" / "v0.8.0" / name
     archive.dirname.mkpath
     archive.write(bytes)
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      target:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"),
+      target:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"), carries:,
     )
     Dev::Lifecycle::Shipment.of_release(entry, archive:, tag: TAG, sha: RELEASE_SHA)
   end
@@ -232,6 +233,44 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     receipt.summary.end_with?(": dev-core → v0.8.0")
     # The archive was read in the channel's scratch, beside the tap's clone.
     (@scratch / "archives" / "dev-core-0.8.0" / "bin" / "dev").file?
+  end
+
+  # What dev-core carries for the xcode integration: the xcodes pin, whole.
+  XCODES_CARRIED = Dev::Lifecycle::Manifest::Release::CarriedExports.new({
+    xcode: [
+      Dev::Lifecycle::Manifest::Release::Export.new(
+        address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
+        version: "1.6.2", targets: [], source: "xcodesorg/made@def456",
+        metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+      ),
+    ],
+  })
+
+  test "a shipment carrying pins for the integrations gets them written beside the installed tree as the sidecar, the install region's one heredoc — what the installed dev builds its needs table from (dev#916)" do
+    Given "dev-core.rb opted in, and dev-core's archive carrying the xcode integration's tooling"
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""), carries: XCODES_CARRIED)
+
+    When
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    formula = origin_formula("dev-core")
+
+    Then "the sidecar is written after the tree, at the tree's root, as CarriedExports renders it; the symlinks follow"
+    formula.include?(<<~RUBY.gsub(/^/, "    "))
+      (libexec/"dev-core").install Dir["*"]
+      (libexec/"dev-core/carried-exports.json").write <<~'JSON'
+      #{XCODES_CARRIED.render.chomp.gsub(/^/, "  ")}
+      JSON
+      bin.install_symlink libexec/"dev-core/bin/dev"
+    RUBY
+    formula.include?('"tap": "xcodesorg/made"')
+    # Ruby reads the heredoc back as the document: the sidecar reads whole.
+    Dev::Lifecycle::Manifest::Release::CarriedExports.from_json_hash(
+      JSON.parse(formula[/<<~'JSON'\n(.*?)\n\s*JSON\n/m, 1]),
+    ) == XCODES_CARRIED
   end
 
   test "an archive with no bin/ renders the tree line alone" do

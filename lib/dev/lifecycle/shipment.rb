@@ -86,13 +86,16 @@ module Dev
     # One archive as `deploy` hands it to a channel's publisher: the file
     # (read-only; a split set's `MANIFEST` with the parts beside it), the
     # build it is of, the id it was packaged under, its digest, its
-    # Provenance, and the pins its build exports across the release
-    # boundary (Manifest::Release::Export) — what the archive was built
-    # against and a consumer gets beside it. A publisher ships a shipment
-    # the same way whichever source it came from, and reads the provenance
-    # only where the source matters; the exports are one fact over both
-    # sources, read from the lock the archive was packaged under (this
-    # host's for a store artifact, `release.json`'s for a release's).
+    # Provenance, the pins its build exports across the release boundary
+    # (Manifest::Release::Export) — what the archive was built against
+    # and a consumer gets beside it — and the ones it carries for the
+    # integrations (Manifest::Release::CarriedExports), which a publisher
+    # installing the archive writes beside the tree. A publisher ships a
+    # shipment the same way whichever source it came from, and reads the
+    # provenance only where the source matters; exports and carries are
+    # one fact over both sources, read from the lock the archive was
+    # packaged under (this host's for a store artifact, `release.json`'s
+    # for a release's).
     class Shipment < T::Struct
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -103,6 +106,7 @@ module Dev
       const :archive_sha256, String
       const :provenance, Provenance
       const :exports, T::Array[Manifest::Release::Export]
+      const :carries, Manifest::Release::CarriedExports
 
       class << self
         extend T::Sig
@@ -113,9 +117,17 @@ module Dev
         # @param exports [Array<Manifest::Release::Export>] what its build
         #   exports, read from this host's lock (ExportedPins) — the store's
         #   manifest does not carry them
+        # @param carries [Manifest::Release::CarriedExports] what its build
+        #   carries for the integrations, read the same way
         # @return [Shipment]
-        sig { params(artifact: Artifact, exports: T::Array[Manifest::Release::Export]).returns(Shipment) }
-        def of_artifact(artifact, exports:)
+        sig do
+          params(
+            artifact: Artifact,
+            exports: T::Array[Manifest::Release::Export],
+            carries: Manifest::Release::CarriedExports,
+          ).returns(Shipment)
+        end
+        def of_artifact(artifact, exports:, carries: Manifest::Release::CarriedExports.none)
           manifest = artifact.manifest
           new(
             archive: artifact.archive,
@@ -124,11 +136,12 @@ module Dev
             archive_sha256: manifest.archive_sha256,
             provenance: Provenance::Store.new(state: manifest.state, packaged_at: manifest.packaged_at),
             exports:,
+            carries:,
           )
         end
 
         # One archive of a release, downloaded and verified; its exports
-        # are the entry's, as the releasing host recorded them.
+        # and carries are the entry's, as the releasing host recorded them.
         #
         # @param entry [Manifest::Release::Archive] the archive's `release.json` entry
         # @param archive [Pathname] where it was downloaded to
@@ -144,6 +157,7 @@ module Dev
             archive_sha256: entry.sha256,
             provenance: Provenance::Release.new(tag:, sha:),
             exports: entry.exports,
+            carries: entry.carries,
           )
         end
       end
@@ -170,7 +184,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [archive, target, build_id, archive_sha256, provenance, exports]
+        [archive, target, build_id, archive_sha256, provenance, exports, carries]
       end
     end
   end

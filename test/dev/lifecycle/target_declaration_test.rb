@@ -190,7 +190,7 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     Then
     error = raises(Dev::Lifecycle::TargetDeclaration::EdgeBesidePlatformsMapError)
     error.message.include?("target 'app-tests': #{given.keys.map { |key| "`#{key}:`" }.join(", ")} beside a `platforms:` map")
-    error.message.include?("every edge key (environment, deps, exports, depends_on) lives inside each platform's block; move it there")
+    error.message.include?("every edge key (environment, deps, exports, depends_on, carries) lives inside each platform's block; move it there")
 
     Where
     given
@@ -198,6 +198,7 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     { deps: [:build] }
     { exports: [] }
     { depends_on: ["app-win64"] }
+    { carries: ["xcode-integration"] }
     { deps: [:build], depends_on: ["app-win64"] }
   end
 
@@ -232,6 +233,18 @@ class Dev::Lifecycle::TargetDeclarationTest < Minitest::Test
     :deps       | :shell
     :exports    | :runtime
     :depends_on | "snappy-editor-linux64"
+    :carries    | "xcode-integration"
+  end
+
+  test "carries: is the fifth edge — the targets whose exports this one's shipment carries without building on them (dev#916); absent is none" do
+    Given
+    carrier = Dev::Lifecycle::TargetDeclaration.new(name: "dev-core", carries: ["xcode-integration", "wwise-integration"])
+
+    Expect
+    carrier.edges_for(nil).carries == ["xcode-integration", "wwise-integration"]
+    Dev::Lifecycle::TargetDeclaration.new(name: "dev").edges_for(nil).carries == []
+    Dev::Lifecycle::TargetEdges.new(carries: ["a"]).lists.fetch("carries") == ["a"]
+    Dev::Lifecycle::TargetEdges.new(carries: ["a"]) != Dev::Lifecycle::TargetEdges.new
   end
 
   test "an edge list in one platform's block may not name a value twice, and the refusal names the block" do

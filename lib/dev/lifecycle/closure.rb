@@ -12,7 +12,7 @@ require_relative "../value_equality"
 module Dev
   module Lifecycle
     # The project's dependency graph as its declarations state it — `deps:`,
-    # `exports:` and `depends_on:` — resolved against the lock's groups and
+    # `exports:`, `depends_on:` and `carries:` — resolved against the lock's groups and
     # the project's own targets, and the one place that derives from it what
     # a verb installs and builds before acting on a target:
     #
@@ -59,11 +59,11 @@ module Dev
       # `deps:` or `exports:` names a group the lock pins nothing in.
       class UnknownGroupError < ArgumentError; end
 
-      # A `depends_on:` entry the target grammar refuses: no declaration
-      # spells it, or an axis it names is not the declaration's.
+      # A `depends_on:` or `carries:` entry the target grammar refuses: no
+      # declaration spells it, or an axis it names is not the declaration's.
       class InvalidDependencyError < ArgumentError; end
 
-      # A `depends_on:` entry that leaves a declared axis open, admitting
+      # A `depends_on:` or `carries:` entry that leaves a declared axis open, admitting
       # several targets: a config left out, or a bare name read from a
       # node whose platform the dependency has no target on.
       class AmbiguousDependencyError < ArgumentError; end
@@ -105,7 +105,8 @@ module Dev
         @declarations = T.let(declarations.freeze, T::Array[TargetDeclaration])
         @lock_groups = T.let(lock_groups.freeze, T::Hash[Symbol, T::Array[Symbol]])
         @admitted = T.let((NAMED_GROUPS + lock_groups.keys).uniq.freeze, T::Array[Symbol])
-        @edges = T.let(resolve_edges.freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
+        @edges = T.let(resolve_edges("depends_on").freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
+        @carries = T.let(resolve_edges("carries").freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
         validate_groups!
         validate_acyclic!
         validate_interpreters!
@@ -183,6 +184,22 @@ module Dev
         edges_of(target.declaration, target.platform)
       end
 
+      # The targets whose exports +target+'s shipment carries: its
+      # platform's `carries`, resolved, in declaration order. Not an edge:
+      # nothing of them is built or installed for +target+, and nothing of
+      # them enters its groups or its exports — a consumer of the shipment
+      # admits what is carried by use, not by consuming the shipment
+      # (dev#916).
+      #
+      # @param target [Target] a target of one of the declarations
+      # @return [Array<Target>]
+      # @raise [ForeignTargetError]
+      sig { params(target: Target).returns(T::Array[Target]) }
+      def carries(target)
+        edges_of(target.declaration, target.platform) # the foreign-target refusal
+        @carries.fetch(target.declaration).fetch(target.platform)
+      end
+
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
@@ -236,45 +253,49 @@ module Dev
         target.declaration.edges_for(target.platform)
       end
 
-      # Every node's edges, each entry resolved to the one target it names.
+      # Every node's entries under one target-naming key (`depends_on` or
+      # `carries`), each resolved to the one target it names.
       #
+      # @param key [String] the edge list's dev.yml key
       # @return [Hash{TargetDeclaration => Hash{Platform, nil => Array<Target>}}] in declaration order
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
-      sig { returns(T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]]) }
-      def resolve_edges
+      sig { params(key: String).returns(T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]]) }
+      def resolve_edges(key)
         @declarations.to_h do |declaration|
           per_platform = declaration.edges.to_h do |platform, set|
-            [platform, set.depends_on.map { |name| resolve_edge(declaration, platform, name) }]
+            names = T.cast(set.lists.fetch(key), T::Array[String])
+            [platform, names.map { |name| resolve_edge(declaration, platform, key, name) }]
           end
           [declaration, per_platform]
         end
       end
 
-      # One `depends_on:` entry read from its node: the name's platform
-      # segment, when it omits one the dependency declares, is the node's
-      # (TargetPattern#on_platform); the config segment is never supplied,
-      # since configs multiply targets, not edges.
+      # One `depends_on:` or `carries:` entry read from its node: the
+      # name's platform segment, when it omits one the dependency declares,
+      # is the node's (TargetPattern#on_platform); the config segment is
+      # never supplied, since configs multiply targets, not edges.
       #
       # @param declaration [TargetDeclaration] the declaration carrying the edge, for the message
       # @param platform [Platform, nil] the node's platform; nil for a platform-less declaration
+      # @param key [String] the edge list's dev.yml key, for the message
       # @param name [String] the entry, as written
       # @return [Target]
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
-      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform), name: String).returns(Target) }
-      def resolve_edge(declaration, platform, name)
+      sig { params(declaration: TargetDeclaration, platform: T.nilable(Platform), key: String, name: String).returns(Target) }
+      def resolve_edge(declaration, platform, key, name)
         pattern = TargetPattern.parse(name, @declarations).on_platform(platform)
         return pattern.target if pattern.fully_qualified?
 
         spanned = pattern.targets
         spanned_phrase = "#{spanned.size} #{spanned.one? ? "target" : "targets"} (#{spanned.map(&:name).join(", ")})"
         raise AmbiguousDependencyError,
-          "#{subject(declaration, platform)}.depends_on: '#{name}' omits a declared axis: it is a pattern over " \
+          "#{subject(declaration, platform)}.#{key}: '#{name}' omits a declared axis: it is a pattern over " \
             "#{spanned_phrase} — name one fully#{same_platform_clause(declaration, platform, pattern)}"
       rescue TargetPattern::UnknownTargetError, TargetPattern::UnsupportedPlatformError,
              TargetPattern::UnsupportedConfigError, TargetPattern::TrailingSegmentError => e
-        raise InvalidDependencyError, "#{subject(declaration, platform)}.depends_on: #{e.message}"
+        raise InvalidDependencyError, "#{subject(declaration, platform)}.#{key}: #{e.message}"
       end
 
       # Why a bare name stayed open on its platform axis, when that is

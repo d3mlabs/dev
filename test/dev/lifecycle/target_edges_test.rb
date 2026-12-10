@@ -9,7 +9,7 @@ class Dev::Lifecycle::TargetEdgesTest < Minitest::Test
   LINUX = Dev::EnvironmentRef::Image.new(name: "cellbound-3d-linux")
   HOST = Dev::EnvironmentRef::Host.new
 
-  test "an edge set left out is no edges at all: no environment, nothing consumed, exported or built on" do
+  test "an edge set left out is no edges at all: no environment, nothing consumed, exported, built on or carried" do
     Given
     edges = Dev::Lifecycle::TargetEdges.new
 
@@ -18,7 +18,8 @@ class Dev::Lifecycle::TargetEdgesTest < Minitest::Test
     edges.deps == []
     edges.exports == []
     edges.depends_on == []
-    edges.lists == { "deps" => [], "exports" => [], "depends_on" => [] }
+    edges.carries == []
+    edges.lists == { "deps" => [], "exports" => [], "depends_on" => [], "carries" => [] }
   end
 
   test "edge sets are values: equal by environment, deps, exports and depends_on" do

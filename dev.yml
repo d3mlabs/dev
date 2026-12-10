@@ -5,16 +5,19 @@ name: dev
 # selection into the release asset the formula points at.
 targets:
   dev-core:
-    desc: The org-blank tool (bin, lib, share, VERSION, dev's own manifest and lock)
+    desc: The org-blank tool (bin, lib, share, VERSION)
     # The formula owns dev-core's runtime, so the tree is framework-dependent
-    # by design; dependencies.rb and deps.lock ride along as data, not as an
-    # install — the installed dev reads its own lock for the tooling its
-    # integrations shell to (dev#911). The org payload is the sibling `dev`
-    # target's; nothing of it is here. bin/ ships `dev` alone: the archive's
-    # bin/ is the executables contract the brew publisher renders the
-    # formula's symlinks from (dev#914, dev#669); the dev scripts beside it
-    # (tapioca, tc.rb, console, …) are the checkout's. Anchored (gitignore
-    # syntax): a bare `lib` would also take test/lib.
+    # by design. The tooling dev's integrations shell to rides along as
+    # `carries:` (dev#916): the pins of the integration targets' groups, as
+    # dev's lock holds them, written beside the installed tree by the brew
+    # publisher — the installed dev reads its needs from there. The org
+    # payload is the sibling `dev` target's; nothing of it is here. bin/
+    # ships `dev` alone: the archive's bin/ is the executables contract the
+    # brew publisher renders the formula's symlinks from (dev#914, dev#669);
+    # the dev scripts beside it (tapioca, tc.rb, console, …) are the
+    # checkout's. Anchored (gitignore syntax): a bare `lib` would also take
+    # test/lib.
+    carries: [xcode-integration, wwise-integration]
     packager:
       archive:
         files:
@@ -24,8 +27,6 @@ targets:
           - /VERSION
           - /LICENSE
           - /README.md
-          - /dependencies.rb
-          - /deps.lock
   dev:
     desc: The d3mlabs deployment of dev (config.yml + Brewfile)
     # Paths as in the checkout; Formula/dev.rb installs them by name. README
@@ -41,17 +42,20 @@ targets:
   # The tooling dev's integrations shell to, each a target of its own that
   # ships nothing (dev#911): the target owns its group of dependencies.rb
   # (`deps:`), so `dev up --target xcode-integration` installs that tooling
-  # alone, and dev's lock pins it for every adopter — the model of a
-  # library's recipe target, carried by the dev install rather than a
-  # release. Extracting an integration into its own repo moves the target.
+  # alone, and exports it (`exports:`), so dev-core carries it for every
+  # adopter — the model of a library's recipe target, carried by the dev
+  # install rather than a release (dev#916). Extracting an integration into
+  # its own repo moves the target.
   xcode-integration:
     desc: The xcode integration's tooling (the xcodes CLI), pinned here for every project declaring an Xcode
     packager: none
     deps: [xcode]
+    exports: [xcode]
   wwise-integration:
     desc: The wwise integration's tooling (wwise-cli), pinned here for every project declaring a Wwise SDK
     packager: none
     deps: [wwise]
+    exports: [wwise]
 commands:
   up:
     desc: Setup dev environment (install bundler from dependencies.rb, bundle install)

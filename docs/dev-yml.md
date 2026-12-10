@@ -45,6 +45,8 @@ names:
 - `deps:` — the groups installed before it is built or run;
 - `exports:` — the groups a target that depends on it gets along with it;
 - `depends_on:` — the targets built before it, whose `exports:` it inherits;
+- `carries:` — the targets whose `exports:` its archive carries as data for
+  the tool installed from it, without building on them;
 - `environment:` — the image, or the host, its build and run are placed in.
 
 An image is a dependency like any other: an `image` block in the
@@ -212,9 +214,9 @@ says how the port is filled: a string is a **script** (a shell command
 run from the repo root), a built-in's name or a map of one built-in's
 name to its options is that **built-in**.
 
-A declaration has four **edge keys** — `environment`, `deps`, `exports`
-and `depends_on` — that say where its targets are placed and what they
-consume, export and build on. They live in one of two places: at the
+A declaration has five **edge keys** — `environment`, `deps`, `exports`,
+`depends_on` and `carries` — that say where its targets are placed and
+what they consume, export, build on and carry. They live in one of two places: at the
 declaration level, shared by every target (`cellbound-3d` above), or
 inside each platform's block when `platforms:` is a map (the editor
 above). See [Edges per platform](#edges-per-platform).
@@ -222,7 +224,7 @@ above). See [Edges per platform](#edges-per-platform).
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `desc` | string | no | `(no description)` | — | One line. |
-| `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports` or `depends_on` beside it | The target platforms the declaration builds for ([Two platforms](#two-platforms)). Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
+| `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports`, `depends_on` or `carries` beside it | The target platforms the declaration builds for ([Two platforms](#two-platforms)). Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
 | `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. Order carries no meaning. |
 | `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets build and run — the environment whose rows they consume ([Two platforms](#two-platforms)): one value for every target here, or one per platform inside each `platforms:` block. |
 | `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
@@ -231,6 +233,7 @@ above). See [Edges per platform](#edges-per-platform).
 | `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted) and exists where the targets are placed; no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). A group resolves within the targets' environment: its rows inside that environment's block plus its universal rows ([Scoping a declaration](dependencies.md#scoping-a-declaration)). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). |
 | `exports` | list of group names | no | `[project]` | as `deps` | The lock groups a target that `depends_on:` one of these gets with it. Naming a group here alone never installs it: it enters along an edge. |
 | `depends_on` | list of target names | no | none | each names exactly one declared target; no cycle; no name twice; a cross edge's platform is one the consumer's environment executes | The targets built before these: their stage is in place and their `exports` installed. A bare declaration name (`app`) from a target with a platform is that platform's target (`app-win64` from the win64 one); a qualified name (`pak-tool-linux64`) is that target, and of another platform a **cross edge** — a build-host tool. A name still admitting several targets (`snappy-editor` from a platform-less target, or from a platform it has no target of) is refused with the targets to pick. See [Edges between targets](#edges-between-targets). |
+| `carries` | list of target names | no | none | each names exactly one declared target, read as a `depends_on` name is; no name twice | The targets whose `exports:` these targets' archives carry as data, apart from their own `exports:`. Nothing of a carried target is built, installed or inherited; a publisher installing the archive writes the carried pins beside the installed tree, and the tool installed from it reads them there. See [Carrying pins for a tool](#carrying-pins-for-a-tool). |
 
 ### Edges per platform
 
@@ -370,6 +373,41 @@ row and nothing beside it ([Groups](dependencies.md#groups)). A project
 whose target exports the group holding its `ficsit "SML"` row releases
 that pin with the archive; a consumer's `gh` row on the release locks
 SML, every published target of it, without a row of its own.
+
+### Carrying pins for a tool
+
+`carries:` names targets whose exported groups ride in this target's
+archive as data. It is for a target that ships a tool which itself
+installs dependencies for its users: the tool's archive carries the pins
+of the tooling it will need, and the tool reads them from its installed
+tree rather than from a lock it would have to ship.
+
+A carried target is not built on. Nothing of it enters the carrier's
+`deps:`, its closure or its `exports:`; `dev build` does not build it
+first, and a consumer of the carrier's release inherits none of it.
+`release.json` records the carried pins per archive under `carries`, by
+group, apart from `exports`; a store artifact's shipment reads them from
+this host's lock. A pin carried keeps the placement its lock recorded,
+so a tool held on one host installs on that host alone. The brew
+publisher writes the carried pins into `libexec/<target>/carried-exports.json`
+when it renders a formula's install region
+([brew](lifecycle.md#brew)).
+
+dev's own `dev.yml` is the case: `xcode-integration` and
+`wwise-integration` own and export the groups pinning `xcodes` and
+`wwise-cli`, and `dev-core` carries both, so the installed dev holds the
+tooling versions dev locked and a project's resolve mints each need from
+them ([Integration tooling](deps-architecture.md#integration-tooling)).
+
+```yaml
+targets:
+  dev-core:
+    carries: [xcode-integration, wwise-integration]
+  xcode-integration:
+    packager: none
+    deps: [xcode]
+    exports: [xcode]
+```
 
 The closure is derived, never declared. For a target `T`:
 
@@ -589,7 +627,7 @@ The shapes a `targets:` declaration takes, by what varies across its
 platforms. Each pairs with a placement shape in `dependencies.rb`, named
 by letter from the [Placement
 catalog](dependencies.md#placement-catalog). The rules the shapes
-follow: [Edges per platform](#edges-per-platform) for where the four
+follow: [Edges per platform](#edges-per-platform) for where the five
 edge keys live, [Edges between targets](#edges-between-targets) for what
 `deps:`, `exports:` and `depends_on:` mean.
 

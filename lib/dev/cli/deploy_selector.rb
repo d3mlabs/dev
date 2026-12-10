@@ -150,15 +150,16 @@ module Dev
         Selection.new(shipments: shipments.values, stale: stale.map { |artifact| shipments.fetch(artifact) }, track: Lifecycle::Track::Testing)
       end
 
-      # A store artifact as a shipment, with what its build exports read
-      # from this host's lock.
+      # A store artifact as a shipment, with what its build exports and
+      # carries read from this host's lock.
       #
       # @param artifact [Lifecycle::Artifact]
       # @return [Lifecycle::Shipment]
       # @raise [Lifecycle::ExportedPins::UnresolvedGraphError]
       sig { params(artifact: Lifecycle::Artifact).returns(Lifecycle::Shipment) }
       def shipment_of(artifact)
-        Lifecycle::Shipment.of_artifact(artifact, exports: @exports.exports(artifact.target))
+        target = artifact.target
+        Lifecycle::Shipment.of_artifact(artifact, exports: @exports.exports(target), carries: @exports.carries(target))
       end
 
       # The release's selection: one of its archives per accepted target,
