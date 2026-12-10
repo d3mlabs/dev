@@ -42,14 +42,6 @@ class Dev::BinDockerInstallBuildDepsTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "an image still copying the retired build-deps.lock passes the preflight until its re-lock" do
-    Given "the image bootstrap script"
-    script = File.read(SCRIPT)
-
-    Expect "the lock check accepts either file (the script is fetched from main by consumer Dockerfiles)"
-    script.include?('[ -f "${DEPS_DIR}/deps.lock" ] || [ -f "${DEPS_DIR}/build-deps.lock" ]')
-  end
-
   test "the script parses under bash -n" do
     Expect "a clean syntax check"
     system("bash", "-n", SCRIPT)

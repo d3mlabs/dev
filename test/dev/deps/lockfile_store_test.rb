@@ -114,7 +114,6 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     yaml["brew"]["cmake"]["group"] == "build"
     yaml["brew"]["powershell"] == { "group" => "build", "version" => "7.4.0", "env" => "ci", "tap" => "d3mlabs/d3mlabs" }
     !yaml.key?("env")
-    !File.exist?(File.join(@dir, "build-deps.lock"))
   end
 
   test "the file records nothing about the manifest or the resolution: no digest, no unkeepable note" do
@@ -171,31 +170,5 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
 
     Expect
     @service.read.pins.map(&:name) == ["zlib", "SatisfactoryServer"]
-  end
-
-  test "write removes a retired build-deps.lock beside the deps.lock it writes" do
-    Given "a checkout last locked by a dev that wrote two files"
-    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
-
-    When "re-locking"
-    @service.write(Dev::Deps::Lockfile.new([dep("cmake", :brew, group: :build, version: "3.31.4")]))
-
-    Then "the retired file is gone and the pin is in deps.lock"
-    !File.exist?(File.join(@dir, "build-deps.lock"))
-    @service.read.pins.map(&:name) == ["cmake"]
-  end
-
-  test "read refuses a checkout that still carries build-deps.lock; read_for_relock reads deps.lock beside it so the re-lock can run" do
-    Given "a deps.lock beside a retired build-deps.lock"
-    File.write(File.join(@dir, "deps.lock"), "cmake:\n  boost: { group: app, version: '1.90.0' }\n")
-    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
-
-    When "reading"
-    error = assert_raises(Dev::Deps::LockfileStore::RetiredBuildLockError) { @service.read }
-
-    Then "the refusal names the file and the command that folds it in; the relock read returns deps.lock's pins alone"
-    error.message.include?("build-deps.lock")
-    error.message.include?("dev deps update")
-    @service.read_for_relock.pins.map(&:name) == ["boost"]
   end
 end

@@ -250,22 +250,6 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     lock_text == before
   end
 
-  test "lock reads deps.lock beside a retired build-deps.lock, which read refuses, and the write removes it" do
-    Given "a deps.lock beside a retired build-deps.lock"
-    File.write(File.join(@dir, "deps.lock"), "brew:\n  boost: { group: build, version: '1.90.0', tap: homebrew/core }\n")
-    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
-    @resolver.stubs(:refresh!)
-    @resolver.stubs(:resolve).returns([brew("boost", "1.90.0"), brew("cmake", "4.4.4")])
-
-    When "locking all"
-    outcome = service.lock_all([declared("boost"), declared("cmake")])
-
-    Then "the lock started from deps.lock's pins alone; cmake is added from today's resolution; the retired file is gone"
-    outcome.previous.pins.map(&:name) == ["boost"]
-    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["cmake", nil, "4.4.4"]]
-    !File.exist?(File.join(@dir, "build-deps.lock"))
-  end
-
   # -- inside one lock: interpreters, lockers, the integrations' say --
 
   test "lock installs the interpreters among the declarations before any locker runs, and the locker sees the lock with them pinned" do
@@ -404,16 +388,5 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     service.drift([declared("jq", group: :app)]).none?
     service.drift([declared("jq", group: Dev::Deps::Scope::ROOT_GROUP)]).unanswered.map(&:name) == ["jq"]
     service.drift([declared("jq", group: Dev::Deps::Scope::ROOT_GROUP)]).orphans == []
-  end
-
-  test "drift refuses a checkout that still carries build-deps.lock, as the store does" do
-    Given
-    File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
-
-    When "reading the drift"
-    service.drift([declared("cmake")])
-
-    Then
-    raises Dev::Deps::LockfileStore::RetiredBuildLockError
   end
 end

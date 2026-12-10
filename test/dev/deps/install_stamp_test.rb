@@ -49,17 +49,6 @@ class Dev::Deps::InstallStampTest < Minitest::Test
     stamp.current?
   end
 
-  test "a retired build-deps.lock is not part of what an install consumed" do
-    Given "a recorded project that then gains a stray build-deps.lock"
-    project = build_locked_project
-    stamp = build_stamp(project)
-    stamp.record!
-    File.write(File.join(project, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
-
-    Expect "the install digest does not move: the file is LockfileStore#read's to refuse, not a lock input"
-    stamp.current?
-  end
-
   test "a lock change after the last install is not current" do
     Given "a recorded project whose lock then changes (e.g. git pull)"
     project = build_locked_project

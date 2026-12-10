@@ -109,7 +109,7 @@ A library's manifest follows the Gemfile/gemspec convention, for every verb: **u
 
 A `gh` tree that carries a `dependencies.rb` **and** a `deps.lock` is not a library but a **tool**, and the rule inverts: it exports nothing. It is installed **self-contained** — the Ruby and gems its executables run under are converged into the tree at install from its own lock, or shipped inside the asset when the producer vendored them at release. Nothing from it enters the consumer's lock, gem home or environment; the consumer records one pin and gets the tree's `bin/` on PATH. See [Self-contained trees](dependencies.md#self-contained-trees).
 
-One lockfile, `deps.lock`, every group in it ([dev#293](https://github.com/d3mlabs/dev/issues/293)). `build-deps.lock` is retired with the image-membership role it existed for.
+One lockfile, `deps.lock`, every group in it.
 
 ## How warmth survives
 

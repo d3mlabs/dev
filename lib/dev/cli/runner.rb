@@ -385,7 +385,7 @@ module Dev
       # `deploy` does.
       #
       # A lock out of step with the manifest (a pin locked by another dev's
-      # template, a build-deps.lock, a group `deps:` names that the lock
+      # template, a group `deps:` names that the lock
       # does not pin yet or pins only in another environment's block, a
       # closure whose pip pins or gems have no
       # interpreter in the lock) is a different failure: its remediation
@@ -429,8 +429,7 @@ module Dev
           commands: binder.bind(manifest.commands), targets:, channels: bound,
           offered: channel_binder.offered(manifest.channels), publishers:, closure:,
         )
-      rescue EnvironmentImage::StaleDigestError, Deps::LockfileStore::RetiredBuildLockError,
-             DepsPlacementCheck::GroupHeldElsewhereError,
+      rescue EnvironmentImage::StaleDigestError, DepsPlacementCheck::GroupHeldElsewhereError,
              Lifecycle::Closure::UnknownGroupError, Lifecycle::Closure::MissingInterpreterError => e
         $stderr.puts "dev: #{e.message}"
         unbound = manifest.channels.transform_values { |channel| BoundChannel.new(channel:, placement: nil) }
