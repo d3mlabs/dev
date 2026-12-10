@@ -31,9 +31,9 @@ Take whichever you need:
 
 1. **Commands only** — a `dev.yml`, no `dependencies.rb`. dev runs your
    scripts and touches nothing else.
-2. **A pinned interpreter** — `dependencies.rb` with only `ruby "4.0.6"`.
-   dev installs that Ruby and every command runs under it. Your Gemfile
-   stays yours.
+2. **A pinned interpreter** — `dependencies.rb` with only
+   `ruby "4.0.6", tap: "d3mlabs/d3mlabs"`. dev installs that Ruby and
+   every command runs under it. Your Gemfile stays yours.
 3. **Managed dependencies** — gems, formulae, engine archives and so on in
    `dependencies.rb`. dev generates the `Gemfile` from `gem` declarations
    and installs everything from the lock.
@@ -44,7 +44,7 @@ Take whichever you need:
 require "dev/deps"
 
 Dev::Deps.define do
-  ruby "4.0.6"                 # the project Ruby
+  ruby "4.0.6", tap: "d3mlabs/d3mlabs"  # the project Ruby, from that tap's ruby@X.Y.Z formulae
   python "3.12"                # optional: a Python and a project .venv
   gem "cli-ui"                 # ungrouped: the root group, `project`
   tap "d3mlabs/d3mlabs"        # a brew tap formulae below may come from
@@ -114,7 +114,7 @@ takes none or that version.
 
 | Directive | Declares | Installed by |
 |---|---|---|
-| `ruby "X.Y.Z"` | The project Ruby. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. Ungrouped or inside a group ([Groups](#groups)). | brew, from the d3mlabs tap's `ruby@X.Y.Z` formulae |
+| `ruby "X.Y.Z", tap: "owner/repo"` | The project Ruby: a brew row by another verb. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. `tap:` names the tap publishing the `ruby@X.Y.Z` family, as on a brew row, and registers it — no `tap` line needed. Ungrouped or inside a group ([Groups](#groups)). | brew, from the tap's `ruby@X.Y.Z` formulae |
 | `python "3.12"` | The project Python and a `.venv` built on it. Ungrouped or inside the group whose `pip` pins need it. | brew (`python@3.12`), then `venv` |
 | `gem "name" [, "req"]` | A gem. The requirement is written into the generated `Gemfile` as the comparators it means (`"^1.17"` → `">= 1.17.0", "< 2.0.0"`); dev generates `Gemfile.lock`. A group becomes a bundler group. Other keywords (`require:`, `git:`) are gem options. | `bundle install` |
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |
