@@ -243,6 +243,144 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # What an archive carries for the integrations (dev#916): the pins of a
+  # carried target's exported group, placement kept — a tool held on one
+  # host installs on that host alone.
+  XCODES = Dev::Lifecycle::Manifest::Release::Export.new(
+    address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
+    version: "1.6.2", targets: [],
+    source: "xcodesorg/made@def456", digest: nil,
+    metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+  )
+  WWISE_CLI = Dev::Lifecycle::Manifest::Release::Export.new(
+    address: Dev::Deps::PackageAddress.new(integration: :gh, name: "wwise-cli", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/wwise-cli")),
+    version: "v0.3.0", targets: [],
+    source: "9a8b", digest: nil, metadata: { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" },
+  )
+
+  def carried
+    Dev::Lifecycle::Manifest::Release::CarriedExports.new({ xcode: [XCODES], wwise: [WWISE_CLI] })
+  end
+
+  test "an archive's carries round-trip through release.json under their groups, apart from its exports; a consumer of the archive's exports never sees them" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    manifest = Dev::Lifecycle::Manifest::Release.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
+      tag: "v1.2.0",
+      sha: "3f2a1c9d8e7b",
+      archives: [
+        Dev::Lifecycle::Manifest::Release::Archive.new(
+          target: target("rspock"), name: "rspock-1.2.0.gem",
+          sha256: "ef" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), exports: [exports.fetch(0)], carries: carried,
+        ),
+      ],
+    )
+
+    When
+    manifest.write(dir)
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+    document = JSON.parse((dir / "release.json").read)
+
+    Then
+    read == manifest
+    read.archives.first.carries == carried
+    !read.archives.first.carries.empty?
+    read.archives.first.exports == [exports.fetch(0)]
+    Dev::Lifecycle::Manifest::Release.exported_pins(document) == [exports.fetch(0)]
+    document["archives"].first["carries"] == {
+      "xcode" => [{ "integration" => "brew", "name" => "xcodes", "coordinate" => { "tap" => "xcodesorg/made" }, "version" => "1.6.2", "targets" => [],
+                    "source" => "xcodesorg/made@def456",
+                    "metadata" => { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } } }],
+      "wwise" => [{ "integration" => "gh", "name" => "wwise-cli", "coordinate" => { "repo" => "d3mlabs/wwise-cli" }, "version" => "v0.3.0", "targets" => [],
+                    "source" => "9a8b", "metadata" => { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" } }],
+    }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "carried exports read back as the pins dev locked, each in its group — what the installed dev's needs table is built from" do
+    Expect
+    carried.pins == [
+      Dev::Deps::Dependency.new(
+        name: "xcodes", integration: :brew, group: :xcode, version: "1.6.2", hash: nil, source: "xcodesorg/made@def456",
+        metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+      ),
+      Dev::Deps::Dependency.new(
+        name: "wwise-cli", integration: :gh, group: :wwise, version: "v0.3.0", hash: nil, source: "9a8b",
+        metadata: { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" },
+      ),
+    ]
+    carried.pins.first.environments == Set[Dev::Deps::Environment::Host.new(os: :darwin)]
+  end
+
+  test "carried exports render to a sidecar document and read back from it whole" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    path = dir / Dev::Lifecycle::Manifest::Release::CarriedExports::FILE_NAME
+
+    When
+    path.write(carried.render)
+
+    Then
+    path.basename.to_s == "carried-exports.json"
+    carried.render.end_with?("\n")
+    Dev::Lifecycle::Manifest::Release::CarriedExports.read(path) == carried
+    Dev::Lifecycle::Manifest::Release::CarriedExports.none.empty?
+    Dev::Lifecycle::Manifest::Release::CarriedExports.none.pins == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an archive carrying nothing writes no carries key, and one written before archives carried reads as carrying nothing" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{ "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "exports" => [] }],
+    }))
+
+    When
+    entry = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations).archives.first
+
+    Then
+    entry.carries == Dev::Lifecycle::Manifest::Release::CarriedExports.none
+    entry.carries.empty?
+    !entry.to_json_hash.key?("carries")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "malformed carries are refused as the manifest's reader maps them — #{what}" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    (dir / "release.json").write(JSON.generate({
+      "stamp" => { "schema" => 1, "dev_version" => "0.7.2", "written_at" => "2026-11-04T12:00:00Z" },
+      "tag" => "v1.2.0", "sha" => "3f2a1c9d8e7b",
+      "archives" => [{ "build" => "rspock", "name" => "rspock-1.2.0.gem", "sha256" => "ef" * 32, "build_id" => "1.2.0+3f2a1c9d8e7b", "carries" => carries }],
+    }))
+
+    When
+    Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+
+    Then
+    error = raises(Dev::Lifecycle::Manifest::MalformedManifestError)
+    error.message.include?(said)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                  | carries                                                   | said
+    "not an object"       | [{ "integration" => "brew" }]                             | "carries: expected an object"
+    "a group not a list"  | { "xcode" => { "integration" => "brew" } }                | "carries: xcode: expected a list"
+    "a malformed export"  | { "xcode" => [{ "integration" => "brew", "name" => "xcodes", "targets" => [] }] } | "version"
+  end
+
   test "a release.json written before archives carried exports reads as exporting nothing" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))

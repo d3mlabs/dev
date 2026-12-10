@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require "dev/version"
+require "dev/deps/dependency"
 require "dev/deps/package_address"
 require_relative "target"
 require_relative "build_id"
@@ -444,9 +445,126 @@ module Dev
           end
         end
 
+        # What an archive carries for the integrations, apart from what it
+        # exports (dev#916): the pins of the groups each target its build
+        # `carries:` exports, under those groups. A consumer of the
+        # release's exports never reads them; the publisher that installs
+        # the archive writes them beside the tree as the sidecar
+        # FILE_NAME, and the installed dev builds its needs table from
+        # the sidecar (Deps::IntegrationNeeds) — the install is the
+        # carrier, and the tool a project's integration shells to is the
+        # one dev locked. Placement stays in each export's metadata: a
+        # tool held on one host installs on that host alone.
+        class CarriedExports
+          extend T::Sig
+          include Dev::ValueEquality::Derived
+
+          # The sidecar's name, at the root of the installed tree.
+          FILE_NAME = "carried-exports.json"
+
+          # The `archives` entry's key.
+          KEY = "carries"
+
+          # @return [Hash{Symbol => Array<Export>}] group → the pins carried under it, in carry order
+          sig { returns(T::Hash[Symbol, T::Array[Export]]) }
+          attr_reader :by_group
+
+          # @param by_group [Hash{Symbol => Array<Export>}]
+          sig { params(by_group: T::Hash[Symbol, T::Array[Export]]).void }
+          def initialize(by_group = {})
+            @by_group = T.let(by_group.transform_values(&:freeze).freeze, T::Hash[Symbol, T::Array[Export]])
+            freeze
+          end
+
+          class << self
+            extend T::Sig
+
+            # Carrying nothing.
+            #
+            # @return [CarriedExports]
+            sig { returns(CarriedExports) }
+            def none
+              new
+            end
+
+            # @param hash [Hash] the `carries` object: group → list of exports
+            # @return [CarriedExports]
+            # @raise [TypeError, KeyError, ArgumentError] on a malformed shape
+            sig { params(hash: JsonHash).returns(CarriedExports) }
+            def from_json_hash(hash)
+              by_group = hash.to_h do |group, exports|
+                raise TypeError, "#{KEY}: #{group}: expected a list" unless exports.is_a?(Array)
+
+                [group.to_sym, exports.map { |entry| Export.from_json_hash(entry) }]
+              end
+              new(by_group)
+            end
+
+            # The sidecar at +path+, as #render wrote it.
+            #
+            # @param path [Pathname]
+            # @return [CarriedExports]
+            # @raise [TypeError, KeyError, ArgumentError, JSON::ParserError] on a malformed document
+            sig { params(path: Pathname).returns(CarriedExports) }
+            def read(path)
+              document = JSON.parse(path.read(encoding: "UTF-8"))
+              raise TypeError, "#{KEY}: expected an object" unless document.is_a?(Hash)
+
+              from_json_hash(document)
+            end
+          end
+
+          # @return [Boolean] whether nothing is carried
+          sig { returns(T::Boolean) }
+          def empty?
+            @by_group.values.all?(&:empty?)
+          end
+
+          # The carried pins as a lock holds them, each in its group — the
+          # needs table's input.
+          #
+          # @return [Array<Deps::Dependency>] in carry order
+          sig { returns(T::Array[Deps::Dependency]) }
+          def pins
+            @by_group.flat_map do |group, exports|
+              exports.map do |export|
+                Deps::Dependency.new(
+                  name: export.address.name,
+                  integration: export.address.integration,
+                  group:,
+                  version: export.version,
+                  hash: export.digest,
+                  metadata: export.metadata || {},
+                  source: export.source,
+                )
+              end
+            end
+          end
+
+          # @return [Hash] the JSON shape: group → its exports
+          sig { returns(JsonHash) }
+          def to_json_hash
+            @by_group.to_h { |group, exports| [group.to_s, exports.map(&:to_json_hash)] }
+          end
+
+          # The sidecar document.
+          #
+          # @return [String]
+          sig { returns(String) }
+          def render
+            "#{JSON.pretty_generate(to_json_hash)}\n"
+          end
+
+          # @return [Array] the members that constitute identity
+          sig { override.returns(T::Array[T.anything]) }
+          def equality_members
+            [@by_group]
+          end
+        end
+
         # One archive of the release: which build, the asset's name
-        # (`<target>-<version>.<ext>`), its digest and provenance, and the
-        # pins it exports.
+        # (`<target>-<version>.<ext>`), its digest and provenance, the
+        # pins it exports and the ones it carries.
         class Archive < T::Struct
           extend T::Sig
 
@@ -455,34 +573,42 @@ module Dev
           const :sha256, String
           const :build_id, BuildId
           const :exports, T::Array[Export], default: []
+          const :carries, CarriedExports, factory: -> { CarriedExports.none }
 
           class << self
             extend T::Sig
 
             # @param hash [Hash] one entry of `archives`; one written before
-            #   archives carried `exports` reads as exporting nothing
+            #   archives carried `exports` reads as exporting nothing, one
+            #   written before they carried `carries` as carrying nothing
             # @param targets [Array<TargetDeclaration>]
             # @return [Archive]
             # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
             sig { params(hash: JsonHash, targets: T::Array[TargetDeclaration]).returns(Archive) }
             def from_json_hash(hash, targets:)
+              carries = hash.fetch(CarriedExports::KEY, {})
+              raise TypeError, "#{CarriedExports::KEY}: expected an object" unless carries.is_a?(Hash)
+
               new(
                 target: Target.parse(hash.fetch("build").to_s, targets),
                 name: hash.fetch("name").to_s,
                 sha256: hash.fetch("sha256").to_s,
                 build_id: BuildId.new(hash.fetch("build_id").to_s),
                 exports: Release.exports_from_json_hash(hash),
+                carries: CarriedExports.from_json_hash(carries),
               )
             end
           end
 
-          # @return [Hash] the JSON shape
+          # @return [Hash] the JSON shape; `carries` only when something is carried
           sig { returns(JsonHash) }
           def to_json_hash
-            {
+            entry = {
               "build" => target.name, "name" => name, "sha256" => sha256, "build_id" => build_id.to_s,
               "exports" => exports.map(&:to_json_hash),
             }
+            entry[CarriedExports::KEY] = carries.to_json_hash unless carries.empty?
+            entry
           end
         end
 
