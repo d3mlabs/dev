@@ -40,8 +40,7 @@ module Dev
       # then the packager, writing `<target>.<ext>` beside the stage;
       # `after` hashes the archive, derives the build id and stamps the
       # manifest — last, so a directory without one reads as unpackaged —
-      # reports the artifact with any deprecation the ports that ran have
-      # to tell, and names it to the enclosing Actions step when there is
+      # reports the artifact and names it to the enclosing Actions step when there is
       # one, which is how the generic workflow knows what `--fetch`
       # uploads. A dispatch that carried the verb out with `--fetch` lands
       # the artifact in this machine's store instead, and `before` names
@@ -284,7 +283,6 @@ module Dev
           )
           @out.puts "build skipped: #{env.build_skipped}" if env.build_skipped
           @out.puts "packaged #{artifact.name} → #{artifact.archive} (#{artifact.manifest.build_id})"
-          deprecations(env).each { |line| @out.puts line }
           name_to_step(artifact)
         end
 
@@ -315,15 +313,6 @@ module Dev
           )
         end
 
-        # What the ports that ran have to tell: the builder's only when it
-        # ran (a skipped builder read nothing), the packager's always.
-        #
-        # @param env [PackageEnv]
-        # @return [Array<String>]
-        sig { params(env: PackageEnv).returns(T::Array[String]) }
-        def deprecations(env)
-          (env.build_skipped.nil? ? env.builder.deprecations : []) + env.packager.deprecations
-        end
 
         # The verb as a remote host runs it: the target fully qualified and
         # the verb's own flags kept — `--fetch` among them, so every dev in

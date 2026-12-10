@@ -212,26 +212,6 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     @out.string == "built rspock → #{store.stage_dir(Dev::Lifecycle::Target.parse("rspock", targets))}\n"
   end
 
-  test "a build: script that still reads $DEV_INSTALL builds through the one-release alias, and the verb says so after the report (dev#678)" do
-    Given "a script file, named by the builder: line, written for the old key"
-    (@project / "build.sh").write(<<~SH)
-      #!/bin/sh
-      set -eu
-      echo "$DEV_TARGET" > "$DEV_INSTALL/built.txt"
-    SH
-
-    When
-    execute(command, "cellbound-3d-linux64-dev")
-
-    Then
-    stage = store.stage_dir(Dev::Lifecycle::Target.parse("cellbound-3d-linux64-dev", targets))
-    (stage / "built.txt").read == "cellbound-3d\n"
-    @out.string == <<~OUT
-      built cellbound-3d-linux64-dev → #{stage}
-      deprecated: the builder: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — read $DEV_STAGE; the next dev release drops $DEV_INSTALL
-    OUT
-  end
-
   test "a target with no build: has the checkout as its stage: the tracked files fill the stage, untracked ones never do (dev#674)" do
     Given "a checkout tracking the build script, with an untracked file beside it"
     commit_project

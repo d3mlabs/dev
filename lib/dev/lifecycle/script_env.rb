@@ -29,11 +29,6 @@ module Dev
       PLATFORM = "DEV_PLATFORM"
       CONFIG = "DEV_CONFIG"
       STAGE = "DEV_STAGE"
-      # One release's alias of STAGE, the key's earlier name: exported
-      # beside it so a script written for `$DEV_INSTALL` keeps working,
-      # and named in the verb's output when a script reads it
-      # (`stage_alias_deprecation`). Delete with the next release.
-      STAGE_ALIAS = "DEV_INSTALL"
       ARTIFACT = "DEV_ARTIFACT"
       CHANNEL = "DEV_CHANNEL"
       TRACK = "DEV_TRACK"
@@ -61,7 +56,7 @@ module Dev
         # @return [Hash{String => String}]
         sig { params(target: Target, stage: Pathname).returns(Env) }
         def for_build(target, stage:)
-          axes(target).merge(STAGE => stage.to_s, STAGE_ALIAS => stage.to_s)
+          axes(target).merge(STAGE => stage.to_s)
         end
 
         # The env a `packager:` script runs with.
@@ -87,17 +82,6 @@ module Dev
           axes(target).merge(STAGE => stage.to_s)
         end
 
-        # The line a verb prints when a script still reads the alias: what
-        # to change, and when the alias goes.
-        #
-        # @param script [String] the dev.yml key of the script that reads it
-        #   (`builder:`, `packager:`)
-        # @return [String]
-        sig { params(script: String).returns(String) }
-        def stage_alias_deprecation(script:)
-          "deprecated: the #{script} script reads $#{STAGE_ALIAS}, one release's alias of $#{STAGE} — " \
-            "read $#{STAGE}; the next dev release drops $#{STAGE_ALIAS}"
-        end
 
         # The env a channel's `run:` ships one archive with.
         #

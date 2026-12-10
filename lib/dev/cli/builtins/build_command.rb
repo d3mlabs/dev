@@ -38,7 +38,7 @@ module Dev
       # `depends_on:` first — as this verb, so each dispatches where its
       # own placement says — then runs the builder, writing the stage into
       # the store's directory for the target (`DEV_STAGE`); `after` reports
-      # it, and any deprecation the builder has to tell. A declaration with
+      # it. A declaration with
       # no `builder:` has the checkout's tracked files as its stage (the
       # identity builder), so every target builds; one with no edges and
       # no `deps:` installs nothing before it.
@@ -138,7 +138,6 @@ module Dev
         def after(env, context:)
           _ = context
           @out.puts "built #{env.target} → #{env.stage}"
-          env.builder.deprecations.each { |line| @out.puts line }
         end
 
         # Make a target's stage where this process runs: install what the

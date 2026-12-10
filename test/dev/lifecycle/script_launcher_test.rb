@@ -27,7 +27,7 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
       pwd > ran.txt
       echo "$DEV_TARGET $DEV_PLATFORM $DEV_CONFIG" >> ran.txt
       echo "$DEV_STAGE" >> ran.txt
-      echo "${DEV_INSTALL:-unset} ${DEV_ARTIFACT:-unset}" >> ran.txt
+      echo "${DEV_ARTIFACT:-unset}" >> ran.txt
       for arg; do echo "[$arg]" >> ran.txt; done
     SH
     launcher = Dev::Lifecycle::ScriptLauncher.new(command: "sh ./run.sh", project_root: project)
@@ -36,9 +36,9 @@ class Dev::Lifecycle::ScriptLauncherTest < Minitest::Test
     When
     launcher.launch(target("cellbound-3d-win64-dev"), stage, ["-NullRHI", "-ExecCmds=Automation RunTests Snappy", ""])
 
-    Then "no alias and no artifact key: the run contract is the axes and the stage; each word arrived as one"
+    Then "no artifact key: the run contract is the axes and the stage; each word arrived as one"
     (project / "ran.txt").read.lines.map(&:chomp) == [
-      project.realpath.to_s, "cellbound-3d win64 dev", stage.to_s, "unset unset",
+      project.realpath.to_s, "cellbound-3d win64 dev", stage.to_s, "unset",
       "[-NullRHI]", "[-ExecCmds=Automation RunTests Snappy]", "[]",
     ]
     launcher.command == "sh ./run.sh"

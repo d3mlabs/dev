@@ -62,11 +62,6 @@ module Dev
         @packager.package(target, stage, archive, acceptance:)
       end
 
-      # The wrapped packager's: vendoring deprecates nothing of its own.
-      sig { override.returns(T::Array[String]) }
-      def deprecations
-        @packager.deprecations
-      end
 
       # The declaration as `dev help` renders it: the wrapped packager's,
       # then the vendoring.

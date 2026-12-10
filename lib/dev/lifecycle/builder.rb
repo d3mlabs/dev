@@ -102,15 +102,6 @@ module Dev
       sig { abstract.returns(T.nilable(String)) }
       def version; end
 
-      # What the verb tells the operator after this builder ran: each line
-      # names something the declaration relies on that the next release
-      # drops, and what to change. Nothing, for most builders.
-      #
-      # @return [Array<String>]
-      sig { overridable.returns(T::Array[String]) }
-      def deprecations
-        []
-      end
 
       private
 

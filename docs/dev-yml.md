@@ -839,7 +839,6 @@ environment, never from flags:
 | `DEV_TARGET` | always |
 | `DEV_PLATFORM`, `DEV_CONFIG` | the target declares that axis |
 | `DEV_STAGE` | always; the stage — emptied and recreated before a `builder:` script runs (a previous build's files are never there to clear), as `dev build` left it for a `run:` or `packager:` script |
-| `DEV_INSTALL` | `builder:` and `packager:` scripts, for one release: the same path under the key's old name. `dev build` and `dev package` end with a `deprecated:` line when the script's line, or a file it names, reads it; the next release drops it. Never set for `run:`, which is younger than the alias |
 | `DEV_ARTIFACT` | `packager:` scripts only; the archive path **without** its extension |
 
 Map dev's ids to the toolchain's switches in the script (`dev → Development`,

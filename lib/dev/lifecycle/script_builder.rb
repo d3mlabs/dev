@@ -5,7 +5,6 @@ require "pathname"
 require_relative "target"
 require_relative "builder"
 require_relative "script_env"
-require_relative "script_source"
 require_relative "shell"
 
 module Dev
@@ -39,7 +38,6 @@ module Dev
         @command = command
         @project_root = project_root
         @shell = shell
-        @source = T.let(ScriptSource.new(command:, project_root:), ScriptSource)
       end
 
       # @param target [Target]
@@ -77,13 +75,6 @@ module Dev
         nil
       end
 
-      # The one-release alias of `DEV_STAGE`, when the script reads it.
-      sig { override.returns(T::Array[String]) }
-      def deprecations
-        return [] unless @source.mentions?(ScriptEnv::STAGE_ALIAS)
-
-        [ScriptEnv.stage_alias_deprecation(script: "builder:")]
-      end
 
       # The declaration as `dev help` renders it: the line itself.
       sig { returns(String) }

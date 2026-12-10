@@ -60,7 +60,6 @@ class Dev::Lifecycle::ArchiveTest < Minitest::Test
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/cellbound-3d-win64-dev.zip")
     packed.name == "cellbound-3d-win64-dev.zip"
     !packed.split?
-    Dev::Lifecycle::Archive.new.deprecations == []
     packed.files == [packed.archive]
     listing = Open3.capture2("unzip", "-Z1", packed.archive.to_s).first.lines.map(&:chomp).sort
     listing == ["Binaries/", "Binaries/game.exe", "link.txt", "readme.txt"]

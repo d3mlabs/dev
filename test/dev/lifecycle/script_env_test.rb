@@ -69,7 +69,6 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
       { "DEV_SHA" => "unknown", "DEV_DIRTY" => "true", "DEV_ARTIFACT" => "/store/rspock/rspock.gem", "DEV_TRACK" => "testing" }
     !env.key?("DEV_PLATFORM")
     !env.key?("DEV_STAGE")
-    !env.key?("DEV_INSTALL")
     !env.key?("DEV_RELEASE_VERSION")
   end
 
@@ -101,14 +100,13 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     }
   end
 
-  test "a build: script sees the build's declared axes and the stage as DEV_STAGE — and as DEV_INSTALL, one release's alias of it (dev#678)" do
+  test "a build: script sees the build's declared axes and the stage as DEV_STAGE" do
     Expect
     Dev::Lifecycle::ScriptEnv.for_build(target("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
       "DEV_TARGET" => "cellbound-3d",
       "DEV_PLATFORM" => "win64",
       "DEV_CONFIG" => "dev",
       "DEV_STAGE" => "/data/stage",
-      "DEV_INSTALL" => "/data/stage",
     }
   end
 
@@ -117,11 +115,10 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
     Dev::Lifecycle::ScriptEnv.for_build(target("rspock"), stage: Pathname("/data/stage")) == {
       "DEV_TARGET" => "rspock",
       "DEV_STAGE" => "/data/stage",
-      "DEV_INSTALL" => "/data/stage",
     }
   end
 
-  test "a target's run: sees the build's declared axes and the stage as DEV_STAGE — without the alias, which predates the key (dev#754)" do
+  test "a target's run: sees the build's declared axes and the stage as DEV_STAGE" do
     Expect
     Dev::Lifecycle::ScriptEnv.for_run(target("cellbound-3d-win64-dev"), stage: Pathname("/data/stage")) == {
       "DEV_TARGET" => "cellbound-3d",
@@ -146,15 +143,7 @@ class Dev::Lifecycle::ScriptEnvTest < Minitest::Test
       "DEV_PLATFORM" => "linux64",
       "DEV_CONFIG" => "release",
       "DEV_STAGE" => "/data/stage",
-      "DEV_INSTALL" => "/data/stage",
       "DEV_ARTIFACT" => "/data/store/cellbound-3d-server-linux64-release",
     }
-  end
-
-  test "the deprecation line names the script's key, the alias and what to read instead" do
-    Expect
-    Dev::Lifecycle::ScriptEnv.stage_alias_deprecation(script: "packager:") ==
-      "deprecated: the packager: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — " \
-        "read $DEV_STAGE; the next dev release drops $DEV_INSTALL"
   end
 end
