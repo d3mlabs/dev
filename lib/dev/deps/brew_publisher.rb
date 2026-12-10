@@ -80,7 +80,7 @@ module Dev
       # The channel option naming the destination tap.
       TAP_OPTION = "tap"
       # How the option is spelled in a fix.
-      TAP_OPTION_FIX = "#{CHANNEL}: { #{TAP_OPTION}: owner/repo }".freeze
+      TAP_OPTION_FIX = T.let("#{CHANNEL}: { #{TAP_OPTION}: owner/repo }".freeze, String)
       TAP_NAME = %r{\A[^/\s]+/[^/\s]+\z}
 
       # Where a shipment's archive is unpacked to be read, under the scratch.
