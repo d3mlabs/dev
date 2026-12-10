@@ -681,12 +681,6 @@ module Dev
       # no asset and has nothing to spell.
       class SpellingWithoutAssetsError < ManifestError; end
 
-      # `install_dir:` on a tree dep (gh, steam, wwise). The store places a
-      # tree from its identity, so the manifest does not say where. Refused
-      # rather than ignored, because a project still saying it has a tree at
-      # the old path to move.
-      class InstallDirRemovedError < ManifestError; end
-
       # `apt` outside an `image` block. A distro package is not a dependency
       # dev can lock; the image its packages produce is, so the lines live in
       # the block that produces it.
@@ -933,8 +927,6 @@ module Dev
       def gh(name_or_slug, requirement = nil, tag: nil, sha: nil, github: nil, repo: nil, assets: nil, os: nil, arch: nil, **spec)
         slug = (github || repo || name_or_slug).to_s
         name = (github || repo) ? name_or_slug.to_s : T.must(slug.split("/").last)
-        reject_install_dir!("gh", name, spec, place: "gh/#{slug}")
-
         if assets.nil? && (os || arch)
           raise SpellingWithoutAssetsError,
             "gh #{name.inspect}: os:/arch: spell an assets: pattern's {os}/{arch} for the upstream, and there is no assets:"
@@ -999,7 +991,6 @@ module Dev
         ).void
       end
       def steam(name, requirement = nil, app:, branch: SteamBranch::DEFAULT_BRANCH, buildid: nil, targets: nil, **spec)
-        reject_install_dir!("steam", name.to_s, spec, place: "steam/#{app}")
         # Sorted into fields: the app id and branch are the coordinate
         # (which branch's universe — SteamBranch), the buildid is the
         # requirement, and the depot SteamCMD provisions (an install
@@ -1024,7 +1015,6 @@ module Dev
       # @return [void]
       sig { params(name: T.any(String, Symbol), url: String, spec: T.untyped).void }
       def egs(name = BuildPatchTool::NAME, url: BuildPatchTool::DOWNLOAD_URL, **spec)
-        reject_install_dir!("egs", name.to_s, spec, place: "egs/#{name}")
         add_declaration(name, :egs, spec, coordinate: Url.new(url:))
       end
 
@@ -1115,7 +1105,6 @@ module Dev
       end
       def wwise(name, sdk:, integration:, ue:, packages: WWISE_DEFAULT_PACKAGES,
         deployment_platforms: WWISE_DEFAULT_DEPLOYMENT_PLATFORMS, **spec)
-        reject_install_dir!("wwise", name.to_s, spec, place: "wwise")
         { sdk:, integration:, ue: }.each do |field, value|
           next unless value.strip.empty?
 
@@ -1273,30 +1262,6 @@ module Dev
       sig { params(version: String).returns(Requirement) }
       def ruby_requirement(version)
         Requirement.parse(version.match?(/\A\d+\.\d+\z/) ? "#{Requirement::TILDE}#{version}" : version)
-      end
-
-      # Refuse `install_dir:` on a tree verb, telling the author where the
-      # store places the tree and how to move one already on disk. Mutates
-      # spec: the key is removed so a caller that rescues sees a clean spec.
-      #
-      # @param verb [String] the DSL verb ("gh", "steam", "wwise")
-      # @param name [String] the declaration name
-      # @param spec [Hash] the verb's remaining options
-      # @param place [String] the identity path under ~/.dev the store uses
-      # @return [void]
-      # @raise [InstallDirRemovedError] if spec carries :install_dir
-      sig { params(verb: String, name: String, spec: T::Hash[Symbol, T.untyped], place: String).void }
-      def reject_install_dir!(verb, name, spec, place:)
-        return unless spec.key?(:install_dir)
-
-        old = spec.delete(:install_dir)
-        new_base = "#{Dev::DataRoot::HOME_ROOT}/#{place}/"
-        raise InstallDirRemovedError, <<~MSG.strip
-          #{verb} #{name.inspect}: install_dir: is gone — the store places trees by identity, \
-          under #{new_base}<version>. Remove the option and re-lock. \
-          A tree already installed moves with: mv #{old}/<version> #{new_base} \
-          (or let `dev up` fetch it again).
-        MSG
       end
 
       # Refuse a commit pin that is not spelled canonically. A nil revision

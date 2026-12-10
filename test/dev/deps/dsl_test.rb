@@ -404,7 +404,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.requirement == Requirement::Exact.new(version: "5.6.1-css-83")
     decl.options == {}
     decl.materialization["asset_pattern"] == "UnrealEngine-CSS-Editor-Linux.tar.zst.*"
-    !decl.materialization.key?("install_dir")
   end
 
   test "gh() without assets: is the source tree: github: shorthand names the dep, the slug is the coordinate, nothing rides materialization" do
@@ -603,7 +602,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     decl.coordinate == Dev::Deps::SteamBranch.new(app: "1690800", branch: "public")
     decl.requirement.any?
     decl.options == {}
-    !decl.materialization.key?("install_dir")
     decl.materialization == { "targets" => { "SatisfactoryServer-linux64" => {} } }
   end
 
@@ -643,23 +641,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     raises Dev::Deps::GroupDSL::TwoRequirementsError
   end
 
-  test "install_dir: is refused with the migration spelled out — the store owns placement" do
-    When "declaring a tree dep with the retired option"
-    error = assert_raises(Dev::Deps::GroupDSL::InstallDirRemovedError) do
-      Dev::Deps.define do
-        group :game do
-          gh "UnrealEngine", github: "d3mlabs/unreal-engine", tag: "5.8.0-wine-8",
-            assets: "*.tar.zst.*", install_dir: "~/.dev/engines/ue5"
-        end
-      end
-    end
-
-    Then "the message names the dep, where the store puts it now, and how to move an existing tree"
-    error.message.include?("gh \"UnrealEngine\"")
-    error.message.include?("~/.dev/gh/d3mlabs/unreal-engine/")
-    error.message.include?("mv ~/.dev/engines/ue5/<version> ~/.dev/gh/d3mlabs/unreal-engine/")
-  end
-
   test "egs() declares Epic's BuildPatchTool by its public zip unless a url: names a mirror (dev#426)" do
     When "declaring the tool, once bare and once from a mirror"
     config = Dev::Deps.define do
@@ -675,38 +656,6 @@ class Dev::Deps::DSLTest < Minitest::Test
       ["BuildPatchTool", :egs, Dev::Deps::Url.new(url: Dev::Deps::BuildPatchTool::DOWNLOAD_URL), Requirement::Any.new, {}, {}]
     [mirrored.name, mirrored.coordinate, mirrored.scope.environment] ==
       ["BuildPatchToolMirror", Dev::Deps::Url.new(url: "https://mirror.example.com/BuildPatchTool.zip"), Dev::Deps::Environment::Host.new(os: :darwin)]
-  end
-
-  test "install_dir: is refused on egs, naming its place" do
-    When
-    error = assert_raises(Dev::Deps::GroupDSL::InstallDirRemovedError) do
-      Dev::Deps.define { egs "BuildPatchTool", install_dir: "~/.dev/bpt" }
-    end
-
-    Then
-    error.message.include?("~/.dev/egs/BuildPatchTool/")
-  end
-
-  test "install_dir: is refused on steam and wwise too, each naming its own place" do
-    When "declaring each with the retired option"
-    steam_error = assert_raises(Dev::Deps::GroupDSL::InstallDirRemovedError) do
-      Dev::Deps.define do
-        group :integration do
-          steam "SatisfactoryServer", app: 1690800, install_dir: "~/.dev/satisfactory-server"
-        end
-      end
-    end
-    wwise_error = assert_raises(Dev::Deps::GroupDSL::InstallDirRemovedError) do
-      Dev::Deps.define do
-        group :build do
-          wwise "Wwise", sdk: "2023.1.14.8770", integration: "2023.1.14.3555", ue: "5.6", install_dir: "~/.dev/wwise"
-        end
-      end
-    end
-
-    Then
-    steam_error.message.include?("~/.dev/steam/1690800/")
-    wwise_error.message.include?("~/.dev/wwise/")
   end
 
   test "cmake commit: is an address — full SHA to the revision slot, requirement stays Any" do
@@ -1211,7 +1160,6 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::GroupDSL::TwoRequirementsError
     Dev::Deps::GroupDSL::AssetsAtCommitError
     Dev::Deps::GroupDSL::SpellingWithoutAssetsError
-    Dev::Deps::GroupDSL::InstallDirRemovedError
     Dev::Deps::GroupDSL::AptOutsideImageError
     Dev::Deps::GroupDSL::TargetNotOfDependencyError
     Dev::Deps::GroupDSL::SeveralDepotTargetsError
