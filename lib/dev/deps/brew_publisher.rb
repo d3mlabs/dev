@@ -14,6 +14,7 @@ require "dev/lifecycle/shipment"
 require "dev/lifecycle/track"
 require "dev/lifecycle/unpacker"
 require_relative "formula_file"
+require_relative "formula_render"
 require_relative "tap"
 require_relative "tap_clone"
 
@@ -26,25 +27,27 @@ module Dev
     # asset and `sha256` = the digest `release.json` records, and the
     # rewritten formulas are committed and pushed together.
     #
-    # A formula that opts in (the `# dev:install` / `# dev:end` markers
-    # inside its `def install`) also gets its **install region** rendered
-    # from the archive (dev#914): the tree whole into `libexec/<target>`
-    # — the archive is already the target's `files:` selection — and one
-    # `bin.install_symlink` per executable in the archive's `bin/`, the
-    # executables contract. The archive is unpacked into the channel's
-    # scratch to be read. A shipment carrying pins for the integrations
-    # (Lifecycle::Shipment#carries, dev#916) gets them written at the
-    # tree's root as the sidecar the installed dev reads its needs table
-    # from (Manifest::Release::CarriedExports::FILE_NAME), one heredoc in
-    # the region. What the archive holds is dev's to say, so a release
-    # that adds a file to a target needs no tap edit; what is around the
-    # markers (vendoring a gem) stays the author's. A formula without the
-    # markers keeps its `def install` as written.
+    # A formula's **regions** (FormulaFile::Region) are rendered from the
+    # shipment by FormulaRender, each when the formula carries its markers
+    # (dev#914, dev#917): `# dev:deps` gets the `depends_on` edges and
+    # `# dev:resources` the vendored gems, both from what the build
+    # installs at a destination (its release entry's `deps`, so the
+    # formula says what the release said, not what the deploying host's
+    # lock says); `# dev:install` gets the tree whole into
+    # `libexec/<target>`, the carried pins' sidecar when the shipment
+    # carries any (dev#916), the gems vendored into libexec when the build
+    # installs any, and one `bin.install_symlink` per executable in the
+    # archive's `bin/`. The archive is unpacked into the channel's scratch
+    # to be read. What is outside the markers is the author's and is left
+    # byte for byte; a formula without a region's markers keeps that part
+    # as written.
     #
     # Releases only: a formula points at a release asset by tag, so a
     # working artifact from the store is refused; the channel is reached
-    # with `dev deploy brew --release <version>`. The formula must exist:
-    # dev rewrites a formula and never authors one.
+    # with `dev deploy brew --release <version>`. A formula the tap has
+    # none of is authored whole (FormulaRender#whole) — class, `desc`,
+    # `homepage`, the stable spec, the three regions — and is thereafter
+    # the author's to edit outside its markers.
     #
     # The destination is the channel's `tap:` option (`brew: { tap:
     # owner/repo }` under the channel in dev.yml) or, absent, the one tap
@@ -94,19 +97,24 @@ module Dev
       # @param taps [Array<Tap>] the taps the lock pins formulae from (Registry.publishers' context)
       # @param releases [Lifecycle::GithubReleases] the release archive the asset urls are read from
       # @param unpacker [Lifecycle::Unpacker] what opens an archive so its install can be rendered
+      # @param render [FormulaRender] what a region reads as
       sig do
-        params(project_root: Pathname, taps: T::Array[Tap], releases: Lifecycle::GithubReleases, unpacker: Lifecycle::Unpacker).void
+        params(
+          project_root: Pathname, taps: T::Array[Tap], releases: Lifecycle::GithubReleases, unpacker: Lifecycle::Unpacker, render: FormulaRender,
+        ).void
       end
       def initialize(project_root:, taps:, releases: Lifecycle::GithubReleases.new(gh: Lifecycle::Gh.new(root: project_root)),
-        unpacker: Lifecycle::Unpacker.new)
+        unpacker: Lifecycle::Unpacker.new, render: FormulaRender.new)
         @project_root = project_root
         @taps = taps
         @releases = releases
         @unpacker = unpacker
+        @render = render
       end
 
       # Point each shipment's formula at its release asset, render the
-      # install region of each that opts in, commit and push.
+      # regions of each that opts in, author each the tap has none of,
+      # commit and push.
       #
       # @param shipments [Array<Lifecycle::Shipment>] a release's archives, in the channel's accept order
       # @param channel [Lifecycle::Channel]
@@ -117,9 +125,9 @@ module Dev
       # @raise [NoTapError]
       # @raise [AmbiguousTapError]
       # @raise [InvalidTapOptionError]
-      # @raise [TapClone::FormulaMissingError]
       # @raise [FormulaFile::NoStableSpecError]
-      # @raise [FormulaFile::UnterminatedInstallRegionError]
+      # @raise [FormulaFile::UnterminatedRegionError]
+      # @raise [FormulaRender::MissingGemDigestError]
       # @raise [Lifecycle::Unpacker::UnpackFailedError] and its siblings, for an archive that opts in
       # @raise [Lifecycle::GithubReleases::Error] an asset the release does not carry, a refused read
       # @raise [Lifecycle::Git::CommandFailedError] the tap unreachable, or a push it refuses
@@ -260,16 +268,18 @@ module Dev
         scratch / T.must(user) / "homebrew-#{repo}"
       end
 
-      # Point a formula at a shipment's asset and render its install
-      # region, each when it does not already read so.
+      # Point a formula at a shipment's asset and render each region it
+      # carries, each when it does not already read so; author the
+      # formula whole when the tap has none.
       #
       # @param formula [FormulaFile]
       # @param shipment [Lifecycle::Shipment] its archive's name is the asset's
       # @param tag [Lifecycle::ReleaseTag]
       # @param scratch [Pathname]
-      # @return [FormulaFile, nil] the formula when it was rewritten
+      # @return [FormulaFile, nil] the formula when it was written
       # @raise [FormulaFile::NoStableSpecError]
-      # @raise [FormulaFile::UnterminatedInstallRegionError]
+      # @raise [FormulaFile::UnterminatedRegionError]
+      # @raise [FormulaRender::MissingGemDigestError]
       # @raise [Lifecycle::Unpacker::UnpackFailedError] and its siblings
       # @raise [Lifecycle::GithubReleases::Error]
       sig do
@@ -279,49 +289,58 @@ module Dev
       def point(formula, shipment, tag, scratch)
         url = @releases.asset_url(tag, shipment.archive.basename.to_s)
         spec = FormulaFile::StableSpec.new(url:, sha256: shipment.archive_sha256)
-        region = formula.install_region
-        rendered = region.nil? ? nil : render_install(shipment, scratch)
-        return nil if formula.stable_spec == spec && region == rendered
+        return author(formula, shipment, spec, scratch) unless formula.exist?
+
+        current = FormulaFile::Region.values.to_h { |region| [region, formula.region(region)] }
+        rendered = current.to_h { |region, lines| [region, lines.nil? ? nil : render(region, shipment, scratch)] }
+        return nil if formula.stable_spec == spec && current == rendered
 
         formula.write_stable_spec(spec) unless formula.stable_spec == spec
-        formula.write_install_region(T.must(rendered)) unless region == rendered
+        rendered.each { |region, lines| formula.write_region(region, lines) unless lines.nil? || current.fetch(region) == lines }
         formula
       end
 
-      # The install region for a shipment, read from its archive: the
-      # tree whole into `libexec/<target>`, the carried pins' sidecar at
-      # its root when the shipment carries any, then the executables of
-      # its `bin/`, sorted, symlinked onto brew's bin — none when it has
-      # none.
+      # A formula the tap has none of, written whole with every region.
       #
+      # @param formula [FormulaFile] the file to be
+      # @param shipment [Lifecycle::Shipment]
+      # @param spec [FormulaFile::StableSpec]
+      # @param scratch [Pathname]
+      # @return [FormulaFile]
+      # @raise [FormulaRender::MissingGemDigestError]
+      # @raise [Lifecycle::Unpacker::UnpackFailedError] and its siblings
+      sig { params(formula: FormulaFile, shipment: Lifecycle::Shipment, spec: FormulaFile::StableSpec, scratch: Pathname).returns(FormulaFile) }
+      def author(formula, shipment, spec, scratch)
+        formula.write(@render.whole(
+          shipment.name, desc: shipment.target.declaration.desc, spec:,
+          deps: render(FormulaFile::Region::Deps, shipment, scratch),
+          resources: render(FormulaFile::Region::Resources, shipment, scratch),
+          install: render(FormulaFile::Region::Install, shipment, scratch),
+        ))
+        formula
+      end
+
+      # One region's lines for a shipment.
+      #
+      # @param region [FormulaFile::Region]
       # @param shipment [Lifecycle::Shipment]
       # @param scratch [Pathname]
       # @return [Array<String>] unindented
+      # @raise [FormulaRender::MissingGemDigestError]
       # @raise [Lifecycle::Unpacker::UnpackFailedError] and its siblings
-      sig { params(shipment: Lifecycle::Shipment, scratch: Pathname).returns(T::Array[String]) }
-      def render_install(shipment, scratch)
-        tree = @unpacker.unpack(shipment.archive, into: scratch / ARCHIVES_DIR / shipment.archive.basename(".*").to_s)
-        name = shipment.name
-        executables = (tree / "bin").glob("*").select(&:file?).map { |path| path.basename.to_s }.sort
-        lines = [
-          "# rendered by `dev deploy brew` from the #{name} archive — hand edits are overwritten",
-          "(libexec/\"#{name}\").install Dir[\"*\"]",
-        ]
-        lines.concat(render_sidecar(name, shipment.carries)) unless shipment.carries.empty?
-        lines << "bin.install_symlink #{executables.map { |executable| "libexec/\"#{name}/bin/#{executable}\"" }.join(", ")}" unless executables.empty?
-        lines
-      end
-
-      # The sidecar's write: the document as a squiggly heredoc (quoted,
-      # so nothing in it interpolates), its lines indented under the call.
-      #
-      # @param name [String] the target, the installed tree's directory under libexec
-      # @param carries [Lifecycle::Manifest::Release::CarriedExports]
-      # @return [Array<String>] unindented
-      sig { params(name: String, carries: Lifecycle::Manifest::Release::CarriedExports).returns(T::Array[String]) }
-      def render_sidecar(name, carries)
-        body = carries.render.chomp.lines(chomp: true).map { |line| "  #{line}" }
-        ["(libexec/\"#{name}/#{Lifecycle::Manifest::Release::CarriedExports::FILE_NAME}\").write <<~'JSON'", *body, "JSON"]
+      sig { params(region: FormulaFile::Region, shipment: Lifecycle::Shipment, scratch: Pathname).returns(T::Array[String]) }
+      def render(region, shipment, scratch)
+        case region
+        when FormulaFile::Region::Deps then @render.deps(shipment.name, shipment.deps)
+        when FormulaFile::Region::Resources then @render.resources(shipment.name, shipment.deps)
+        when FormulaFile::Region::Install
+          tree = @unpacker.unpack(shipment.archive, into: scratch / ARCHIVES_DIR / shipment.archive.basename(".*").to_s)
+          @render.install(shipment.name, tree, carries: shipment.carries, deps: shipment.deps)
+        else
+          # simplecov:disable — the enum has no other member; T.absurd keeps the static proof.
+          T.absurd(region)
+          # simplecov:enable
+        end
       end
     end
   end

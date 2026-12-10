@@ -143,16 +143,23 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     end
   end
 
-  def release_shipment(build_name, bytes: "zip of #{build_name}", carries: Dev::Lifecycle::Manifest::Release::CarriedExports.none)
+  def release_shipment(build_name, bytes: "zip of #{build_name}", carries: Dev::Lifecycle::Manifest::Release::CarriedExports.none, deps: [])
     target = Dev::Lifecycle::Target.parse(build_name, @targets)
     name = "#{build_name}-0.8.0.zip"
     archive = @workspace / "store" / ".releases" / "v0.8.0" / name
     archive.dirname.mkpath
     archive.write(bytes)
     entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-      target:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"), carries:,
+      target:, name:, sha256: Digest::SHA256.hexdigest(bytes), build_id: Dev::Lifecycle::BuildId.new("0.8.0+#{RELEASE_SHA[0, 12]}"), carries:, deps:,
     )
     Dev::Lifecycle::Shipment.of_release(entry, archive:, tag: TAG, sha: RELEASE_SHA)
+  end
+
+  # A pin as the release entry's `deps` records it: whole, placement kept.
+  def export(integration, name, version: "1.0", digest: nil, metadata: {})
+    Dev::Lifecycle::Manifest::Release::Export.new(
+      address: Dev::Deps::PackageAddress.new(integration:, name:), version:, targets: [], digest:, metadata:,
+    )
   end
 
   def store_shipment(build_name)
@@ -285,7 +292,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
-    Dev::Deps::FormulaFile.new(path: @scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev-core.rb").install_region == [
+    Dev::Deps::FormulaFile.new(path: @scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev-core.rb").region(Dev::Deps::FormulaFile::Region::Install) == [
       "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
       '(libexec/"dev-core").install Dir["*"]',
     ]
@@ -299,7 +306,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
     core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""))
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    Dev::Deps::FormulaFile.new(path: dir / "Formula" / "dev-core.rb").write_install_region(["# by hand"])
+    Dev::Deps::FormulaFile.new(path: dir / "Formula" / "dev-core.rb").write_region(Dev::Deps::FormulaFile::Region::Install, ["# by hand"])
     GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: by hand"])
     GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
 
@@ -388,16 +395,125 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
   end
 
   test "the clone is made in the scratch when absent, under brew's own layout, before any formula is read" do
-    Given "no clone yet, and a build the tap has no formula for — so the run ends right after the clone"
-    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No formula")
+    Given "no clone yet, and a build the release has no asset for — so the run ends right after the clone"
+    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No asset")
 
     When
-    publisher(forge(lookups: 0)).publish([release_shipment("dev-extra")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    publisher(forge(lookups: 1)).publish([release_shipment("dev-extra")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
-    raises(Dev::Deps::TapClone::FormulaMissingError)
+    raises(Dev::Lifecycle::GithubReleases::AssetMissingError)
     (@scratch / "d3mlabs" / "homebrew-d3mlabs" / ".git").directory?
     (@scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev.rb").file?
+  end
+
+  test "a formula whose deps and resources regions opt in gets them rendered from the release entry: what the build installs, as depends_on edges and vendored gems (dev#917)" do
+    Given "dev-core.rb with the three regions, and a release entry recording dev's runtime"
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(<<~RUBY)
+      class DevCore < Formula
+        desc "Find repo with dev.yml and run declared commands"
+        url "#{SOURCE_TARBALL}"
+        sha256 "#{OLD_SHA}"
+
+        # dev:deps
+        # dev:end
+
+        # dev:resources
+        # dev:end
+
+        def install
+          # dev:install
+          # dev:end
+        end
+      end
+    RUBY
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: regions"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    deps = [
+      export(:brew, "gh"),
+      export(:brew, "colima", metadata: { "environments" => { "host" => ["darwin"] } }),
+      export(:bundler, "cli-ui", version: "2.7.0", digest: "SHA256=#{RESOURCE_SHA}"),
+    ]
+    core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""), deps:)
+
+    When "a deploy, then a second"
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    formula = origin_formula("dev-core")
+    receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then "each region at its markers' indent; the install vendors the gems into libexec; the second deploy finds every region current"
+    formula.include?(<<~RUBY.gsub(/^(?!$)/, "  "))
+      # dev:deps
+      # rendered by `dev deploy brew` from the dev-core release entry — hand edits are overwritten
+      depends_on "gh"
+
+      on_macos do
+        depends_on "colima"
+      end
+      # dev:end
+
+      # dev:resources
+      # rendered by `dev deploy brew` from the dev-core release entry — hand edits are overwritten
+      resource "cli-ui" do
+        url "https://rubygems.org/downloads/cli-ui-2.7.0.gem"
+        sha256 "#{RESOURCE_SHA}"
+      end
+      # dev:end
+    RUBY
+    formula.include?(<<~RUBY.gsub(/^/, "    "))
+      (libexec/"dev-core").install Dir["*"]
+      ENV["GEM_HOME"] = libexec
+      ENV["GEM_PATH"] = libexec
+      resources.each { |r| system "gem", "install", r.cached_download, "--no-document", "--ignore-dependencies", "--install-dir", libexec }
+      bin.install_symlink libexec/"dev-core/bin/dev"
+    RUBY
+    receipt.summary == "d3mlabs/d3mlabs already points at v0.8.0: dev-core"
+  end
+
+  test "a build the tap has no formula for gets one authored whole: class, desc from the target, homepage, the stable spec and the three regions — and the next deploy rewrites its regions (dev#917)" do
+    Given "a third target the tap has no formula for, with a runtime"
+    prepare_clone
+    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "The extra tool")
+    gh = forge(lookups: 0).answers(["release", "view", "v0.8.0"], with: [{ "name" => "dev-extra-0.8.0.zip", "url" => "#{DOWNLOADS}/dev-extra-0.8.0.zip" }])
+    extra = release_shipment("dev-extra", bytes: zip_bytes("bin/extra" => "#!/bin/sh"), deps: [export(:brew, "jq")])
+
+    When
+    receipt = publisher(gh).publish([extra], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    formula = origin_formula("dev-extra")
+
+    Then
+    receipt.summary.end_with?(": dev-extra → v0.8.0")
+    receipt.hint == "To update locally: brew update && brew upgrade d3mlabs/d3mlabs/dev-extra"
+    formula == <<~RUBY
+      # dev-extra: authored by `dev deploy brew` from the dev-extra release. The regions
+      # between a `# dev:…` marker and its `# dev:end` are rewritten on every deploy
+      # that moves this formula; what is outside them is yours to edit.
+      class DevExtra < Formula
+        desc "The extra tool"
+        homepage "https://github.com/d3mlabs/dev"
+        url "#{DOWNLOADS}/dev-extra-0.8.0.zip"
+        sha256 "#{extra.archive_sha256}"
+
+        # dev:deps
+        # rendered by `dev deploy brew` from the dev-extra release entry — hand edits are overwritten
+        depends_on "jq"
+        # dev:end
+
+        # dev:resources
+        # rendered by `dev deploy brew` from the dev-extra release entry — hand edits are overwritten
+        # dev:end
+
+        def install
+          # dev:install
+          # rendered by `dev deploy brew` from the dev-extra archive — hand edits are overwritten
+          (libexec/"dev-extra").install Dir["*"]
+          bin.install_symlink libexec/"dev-extra/bin/extra"
+          # dev:end
+        end
+      end
+    RUBY
+    origin_git.capture(["log", "-1", "--format=%s", "main"]).strip == "dev-extra: 0.8.0"
   end
 
   test "a working artifact from the store is refused: a formula points at a release asset, never at a store file" do
@@ -473,18 +589,20 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     ""
   end
 
-  test "a build whose formula the tap does not carry is refused before anything is committed" do
-    Given "a third target the tap has no formula for"
-    prepare_clone
-    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No formula")
-    gh = forge(lookups: 2).answers(["release", "view", "v0.8.0"], with: [{ "name" => "dev-extra-0.8.0.zip", "url" => "#{DOWNLOADS}/dev-extra-0.8.0.zip" }])
+  test "a gem the release entry holds without a checksum is refused before anything is committed" do
+    Given
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(DEV_CORE_FORMULA.sub(/  resource .*?  end\n/m, "  # dev:resources\n  # dev:end\n"))
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: resources region"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", deps: [export(:bundler, "cli-ui", version: "2.7.0")])
 
     When
-    publisher(gh).publish([release_shipment("dev-core"), release_shipment("dev-extra")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
-    raises(Dev::Deps::TapClone::FormulaMissingError)
-    origin_git.capture(["log", "--format=%s", "main"]).lines.length == 1
+    raises(Dev::Deps::FormulaRender::MissingGemDigestError)
+    origin_git.capture(["log", "-1", "--format=%s", "main"]).strip == "dev-core: resources region"
   end
 
   test "to_s is the channel's name, as dev help renders a protocol; the head is pointed, the formula's stable spec being the pointer" do

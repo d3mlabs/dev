@@ -23,9 +23,6 @@ module Dev
     class TapClone
       extend T::Sig
 
-      # The tap carries no formula of the name asked for.
-      class FormulaMissingError < RuntimeError; end
-
       FORMULA_DIR = "Formula"
       REMOTE = "origin"
       # The clone's record of the remote's default branch (`git clone` sets
@@ -91,21 +88,15 @@ module Dev
         @git.capture(["rev-parse", "--abbrev-ref", REMOTE_HEAD]).strip.delete_prefix("#{REMOTE}/")
       end
 
-      # A formula the tap carries.
+      # A formula of the tap, by name: the file at brew's place for it,
+      # whether the tap carries it yet (FormulaFile#exist?) — the
+      # publisher authors one the tap has none for.
       #
       # @param name [String] the formula's name
       # @return [FormulaFile]
-      # @raise [FormulaMissingError]
       sig { params(name: String).returns(FormulaFile) }
       def formula(name)
-        path = @dir / FORMULA_DIR / "#{name}#{FormulaFile::EXTENSION}"
-        unless path.file?
-          raise FormulaMissingError,
-            "#{@tap.name} carries no #{FORMULA_DIR}/#{name}#{FormulaFile::EXTENSION} — dev updates a formula's url and sha256, it does not " \
-              "author one; add the formula to the tap first"
-        end
-
-        FormulaFile.new(path:)
+        FormulaFile.new(path: @dir / FORMULA_DIR / "#{name}#{FormulaFile::EXTENSION}")
       end
 
       # Commit the given files on the default branch.

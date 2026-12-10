@@ -90,17 +90,17 @@ class Dev::Deps::TapCloneTest < Minitest::Test
     clone_git.capture(["status", "--porcelain"]).strip.empty?
   end
 
-  test "a formula the tap does not carry is refused, naming the file and that dev does not author one" do
+  test "a formula the tap does not carry is the file it would be, not yet existing: the publisher authors it (dev#917)" do
     Given
     @clone.sync!
 
     When
-    @clone.formula("dev-core")
+    formula = @clone.formula("dev-core")
 
     Then
-    error = raises(Dev::Deps::TapClone::FormulaMissingError)
-    error.message.include?("d3mlabs/d3mlabs carries no Formula/dev-core.rb")
-    error.message.include?("does not author one")
+    !formula.exist?
+    formula.path == @workspace / "scratch" / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev-core.rb"
+    formula.name == "dev-core"
   end
 
   test "commit! then push! publishes the rewritten formulas to the tap's default branch" do
