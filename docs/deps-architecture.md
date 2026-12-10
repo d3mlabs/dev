@@ -238,12 +238,10 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
 4. **Write** — every pin goes to `deps.lock`, whatever its group
    (ADR-0011), nested by integration (`brew:` → `zlib:` → attrs) so the
    on-disk key carries the same (integration, name) identity the resolver
-   keys on; a pin's host/env scoping is an attribute beside its version.
+   keys on; a pin's environments and env are attributes beside its version.
    A retired `build-deps.lock` beside it is removed by this write, and
    `dev deps install` refuses to run while one is still present, so a
-   checkout cannot install without its build pins by mistake. The reader
-   also accepts the pre-nesting flat format; that shim is deleted once
-   every consumer repo's lockfile has been rewritten by `dev deps update`.
+   checkout cannot install without its build pins by mistake.
 
 `dev deps install` reads the lockfile and hands each integration its pins,
 one batch per integration instance, in the order the lock's graph

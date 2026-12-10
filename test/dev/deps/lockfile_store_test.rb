@@ -173,49 +173,6 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     @service.read.pins.map(&:name) == ["zlib", "SatisfactoryServer"]
   end
 
-  test "read lifts a brew pin's source from the tap commit a lock written before sources recorded" do
-    Given "a lock as an older dev wrote it: tap commits in metadata, no source anywhere"
-    File.write(File.join(@dir, "deps.lock"), <<~YAML)
-      brew:
-        cmake: { group: build, version: 4.4.4, tap_commit: 0f1ba9ea }
-        xcodes: { group: app, version: 1.6.1, tap: xcodesorg/made, tap_commit: 0f1ba9ea }
-        docker: { group: app, version: 4.4.4 }
-      pip:
-        kimimaro: { group: app, version: 5.8.5 }
-    YAML
-
-    When "reading"
-    sources = @service.read.pins.to_h { |pin| [pin.name, pin.source] }
-
-    Then "a core formula's source is core at its commit, a tapped one its tap's; a pin without a commit, and a pip pin, have none"
-    sources == { "cmake" => "homebrew/core@0f1ba9ea", "xcodes" => "xcodesorg/made@0f1ba9ea", "docker" => nil, "kimimaro" => nil }
-  end
-
-  test "read accepts the legacy flat format, name-keyed with the integration in the value" do
-    # Migration shim: delete this test with the legacy read path once every
-    # consumer repo's lockfiles have been rewritten by dev deps update (issue #146).
-    Given "a lock in the pre-nested format"
-    File.write(File.join(@dir, "deps.lock"), <<~YAML)
-      boost:
-        integration: cmake
-        group: app
-        version: 1.90.0
-        hash: SHA256=deadbeef
-      ccache:
-        integration: brew
-        group: build
-        version: 4.10.2
-        env: ci
-    YAML
-
-    When "reading"
-    lockfile = @service.read
-
-    Then "every entry parses with its recorded integration"
-    lockfile.pin(Dev::Deps::PackageId.new(integration: :cmake, name: "boost")).version == "1.90.0"
-    lockfile.pin(Dev::Deps::PackageId.new(integration: :brew, name: "ccache")).metadata["env"] == "ci"
-  end
-
   test "write removes a retired build-deps.lock beside the deps.lock it writes" do
     Given "a checkout last locked by a dev that wrote two files"
     File.write(File.join(@dir, "build-deps.lock"), "brew:\n  cmake: { group: build, version: '3.31' }\n")
