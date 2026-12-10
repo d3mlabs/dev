@@ -180,7 +180,6 @@ class Dev::Cli::DepsPlacementCheckTest < Minitest::Test
       metadata: {
         "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64",
         "platforms" => ["linux/amd64"], "registry" => "ghcr.io/d3mlabs", "apt" => [],
-        "target_platforms" => ["win64", "linux64"],
       },
     )
   end

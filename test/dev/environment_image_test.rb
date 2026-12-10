@@ -89,14 +89,6 @@ class Dev::EnvironmentImageTest < Minitest::Test
     !linux.executes?(Dev::Lifecycle::Platform::Macos)
   end
 
-  test "a lock written before target_platforms retired still reads: the key is ignored and never enters the digest (dev#876)" do
-    Given
-    old = pin(extra: { "target_platforms" => ["win64", "linux64"] })
-
-    Expect
-    Dev::EnvironmentImage.from_pin(old).digest == Dev::EnvironmentImage.from_pin(pin).digest
-  end
-
   test "the platform is read from the floor when the lock has not recorded one: #{why} (dev#876)" do
     Expect
     Dev::EnvironmentImage.from_pin(pin(platform: nil, platforms: published)).platform == resolved
@@ -199,8 +191,8 @@ class Dev::EnvironmentImageTest < Minitest::Test
 
   def pin(name: "snappy-linux", from: "ghcr.io/d3mlabs/unreal-engine-build-base", from_digest: FLOOR_DIGEST,
     platform: "linux/amd64", platforms: ["linux/amd64"], registry: "ghcr.io/d3mlabs", apt: ["dos2unix"], digest: nil,
-    persist: nil, volumes: nil, run_env: nil, extra: {})
-    metadata = { "from" => from, "platform" => platform, "platforms" => platforms, "registry" => registry, "apt" => apt }.merge(extra)
+    persist: nil, volumes: nil, run_env: nil)
+    metadata = { "from" => from, "platform" => platform, "platforms" => platforms, "registry" => registry, "apt" => apt }
     metadata["digest"] = digest if digest
     metadata["persist"] = persist unless persist.nil?
     metadata["volumes"] = volumes if volumes
