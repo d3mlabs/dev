@@ -270,7 +270,7 @@ module Dev
       private
 
       # The prefix dev's keg is installed under: a brew keg puts dev's root at
-      # `<prefix>/Cellar/<formula>/<version>/libexec/dev`, so the Cellar is
+      # `<prefix>/Cellar/<formula>/<version>/libexec/<target>`, so the Cellar is
       # the root's fourth ancestor and the prefix the Cellar's parent. The
       # root is read through its realpath so brew's `opt/<formula>` link
       # resolves into the Cellar too. nil for a root of any other shape — a

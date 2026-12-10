@@ -102,6 +102,46 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     )
   end
 
+  # dev-core.rb once its install opts in to dev's render (dev#914): the
+  # gem vendoring stays the author's, the region is dev's.
+  OPTED_IN_FORMULA = <<~RUBY.freeze
+    class DevCore < Formula
+      desc "Find repo with dev.yml and run declared commands"
+      url "#{SOURCE_TARBALL}"
+      sha256 "#{OLD_SHA}"
+
+      def install
+        ENV["GEM_HOME"] = libexec
+        # dev:install
+        (libexec/"dev").install "bin", "lib"
+        # dev:end
+        bin.install_symlink libexec/"dev/bin/dev"
+      end
+    end
+  RUBY
+
+  # As rendered into OPTED_IN_FORMULA, at the markers' indent.
+  RENDERED_REGION = <<~RUBY.gsub(/^/, "    ").freeze
+    # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
+    (libexec/"dev-core").install Dir["*"]
+    bin.install_symlink libexec/"dev-core/bin/dev"
+  RUBY
+
+  # A zip holding +entries+ (paths → contents), as `dev release` packs one.
+  def zip_bytes(entries)
+    Dir.mktmpdir("brew-publisher-zip-") do |dir|
+      root = Pathname(dir)
+      entries.each do |path, contents|
+        (root / path).dirname.mkpath
+        (root / path).write(contents)
+      end
+      out = @workspace / "zips" / "#{entries.keys.join.hash.abs}.zip"
+      out.dirname.mkpath
+      system("zip", "-q", "-r", out.to_s, *entries.keys.map { |path| path.split("/").first }.uniq, chdir: dir, exception: true)
+      out.binread
+    end
+  end
+
   def release_shipment(build_name, bytes: "zip of #{build_name}")
     target = Dev::Lifecycle::Target.parse(build_name, @targets)
     name = "#{build_name}-0.8.0.zip"
@@ -172,6 +212,96 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
       hint: "To update locally: brew update && brew upgrade d3mlabs/d3mlabs/dev",
     )
     gh.calls.map(&:argv).uniq == [["release", "view", "v0.8.0", "--json", "assets", "--jq", ".assets"]]
+  end
+
+  test "a formula that opts its install region in gets it rendered from the archive: the tree whole into libexec/<target>, one symlink per bin/ executable; the author's lines around the markers stay (dev#914)" do
+    Given "dev-core.rb with the markers around a hand-written install, and an archive whose bin/ holds dev and a helper"
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "bin/dev-helper" => "#!/bin/sh", "lib/dev.rb" => "", "VERSION" => "0.8.0"))
+
+    When
+    receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then "the stable spec moved and the region holds the render; the symlink line names both executables, sorted"
+    origin_formula("dev-core") == OPTED_IN_FORMULA
+      .sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
+      .sub("    (libexec/\"dev\").install \"bin\", \"lib\"\n", RENDERED_REGION.sub("bin/dev\"\n", "bin/dev\", libexec/\"dev-core/bin/dev-helper\"\n"))
+    receipt.summary.end_with?(": dev-core → v0.8.0")
+    # The archive was read in the channel's scratch, beside the tap's clone.
+    (@scratch / "archives" / "dev-core-0.8.0" / "bin" / "dev").file?
+  end
+
+  test "an archive with no bin/ renders the tree line alone" do
+    Given
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", bytes: zip_bytes("lib/dev.rb" => "", "VERSION" => "0.8.0"))
+
+    When
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    Dev::Deps::FormulaFile.new(path: @scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev-core.rb").install_region == [
+      "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
+      '(libexec/"dev-core").install Dir["*"]',
+    ]
+  end
+
+  test "a formula at the release whose region is stale is rewritten: the region is part of what `already points at` means" do
+    Given "a first deploy rendered the region, then a hand edit"
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""))
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    Dev::Deps::FormulaFile.new(path: dir / "Formula" / "dev-core.rb").write_install_region(["# by hand"])
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: by hand"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+
+    When
+    receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    receipt.summary.end_with?(": dev-core → v0.8.0")
+    origin_formula("dev-core").include?(RENDERED_REGION)
+    origin_git.capture(["log", "--format=%s", "main"]).lines.first.strip == "dev-core: 0.8.0"
+  end
+
+  test "a formula already at the release with its region current is left alone: a second deploy commits nothing" do
+    Given
+    dir = prepare_clone
+    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
+    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
+    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""))
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+    published = origin_git.capture(["rev-parse", "main"]).strip
+
+    When
+    receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    receipt.summary == "d3mlabs/d3mlabs already points at v0.8.0: dev-core"
+    origin_git.capture(["rev-parse", "main"]).strip == published
+  end
+
+  test "a formula without the markers is rewritten as before: its `def install` is the author's, and the archive is not opened" do
+    Given
+    prepare_clone
+    core = release_shipment("dev-core")
+
+    When
+    publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    origin_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
+    !(@scratch / "archives").exist?
   end
 
   test "a formula already at the release is left alone: a second deploy commits nothing and says so" do
