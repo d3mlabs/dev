@@ -95,10 +95,10 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     dir
   end
 
-  def channel
+  def channel(options: {})
     Dev::Lifecycle::Channel.new(
       name: "brew", desc: "The tap", accepts: @targets.map { |target| Dev::Lifecycle::TargetPattern.new(declaration: target) },
-      publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "brew"),
+      publisher: Dev::Lifecycle::PublisherSpec::Integration.new(name: "brew"), options:,
     )
   end
 
@@ -375,7 +375,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     origin_git.capture(["log", "--format=%s", "main"]).lines.length == 1
   end
 
-  test "a lock pinning from #{what} has no destination" do
+  test "a lock pinning from #{what} and no `tap:` option has no destination; the refusal names the option (dev#919)" do
     Given
     taps = names.map { |name| Dev::Deps::Tap.new(name:) }
 
@@ -385,11 +385,53 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     Then
     e = raises(error)
     names.all? { |name| e.message.include?(name) }
+    e.message.include?("brew: { tap: owner/repo }")
 
     Where
     what           | names                                | error
     "no tap"       | []                                   | Dev::Deps::BrewPublisher::NoTapError
     "several taps" | ["d3mlabs/d3mlabs", "acme/tools"]    | Dev::Deps::BrewPublisher::AmbiguousTapError
+  end
+
+  test "the channel's `tap:` option is the destination: a lock pinning from two taps publishes to the named one, with the lock's url for it (dev#919)" do
+    Given "the lock pins from the test tap (a file:// url) and from another; the channel names the test tap"
+    prepare_clone
+    taps = [Dev::Deps::Tap.new(name: "acme/tools"), @tap]
+    core = release_shipment("dev-core")
+
+    When
+    receipt = publisher(forge(lookups: 1), taps:).publish([core], channel: channel(options: { "tap" => "d3mlabs/d3mlabs" }), track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    receipt.summary.end_with?(": dev-core → v0.8.0")
+    origin_formula("dev-core").include?(core.archive_sha256)
+  end
+
+  test "a `tap:` the lock pins nothing from is still the destination — publishing to a tap is not pinning from it (dev#919)" do
+    Given "a lock with no tap pins at all; the channel names the test tap by name, whose clone is already in the scratch"
+    prepare_clone
+    core = release_shipment("dev-core")
+
+    When
+    receipt = publisher(forge(lookups: 1), taps: []).publish([core], channel: channel(options: { "tap" => "d3mlabs/d3mlabs" }), track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    receipt.summary.end_with?(": dev-core → v0.8.0")
+  end
+
+  test "a `tap:` option that is not an owner/repo string is refused: #{raw.inspect}" do
+    When
+    publisher(forge(lookups: 0)).publish([release_shipment("dev-core")], channel: channel(options: { "tap" => raw }), track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    e = raises(Dev::Deps::BrewPublisher::InvalidTapOptionError)
+    e.message.include?("brew: { tap:")
+
+    Where
+    raw
+    "d3mlabs"
+    ["d3mlabs/d3mlabs"]
+    ""
   end
 
   test "a build whose formula the tap does not carry is refused before anything is committed" do

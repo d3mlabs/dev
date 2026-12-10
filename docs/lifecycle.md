@@ -1032,11 +1032,24 @@ committed. Otherwise one commit, `<names>: <version>`, is pushed to the
 tap's default branch, and the receipt is `<tap>@<sha>: <names> → <tag>`
 with the hint `To update locally: brew update && brew upgrade …`.
 
-The tap is the lock's: the one tap the brew-family pins come from (two is
-refused). It is cloned into the scratch (`.brew/<user>/homebrew-<repo>`)
-and reset to the remote's default branch on every run; an archive whose
-formula opts in is unpacked beside it (`.brew/archives/<archive>`) to be
-read.
+The tap is the channel's. Name it under the channel in `dev.yml`:
+
+```yaml
+deploy:
+  commands:
+    brew:
+      desc: The d3mlabs tap
+      brew:
+        tap: d3mlabs/d3mlabs
+```
+
+Absent, it is the one tap the lock's brew-family pins come from — two
+taps in the lock with no `tap:` is refused naming the option, since
+where a project pins from (its Ruby, a tool) and where it publishes to
+are two facts. The tap is cloned into the scratch
+(`.brew/<user>/homebrew-<repo>`) and reset to the remote's default branch
+on every run; an archive whose formula opts in is unpacked beside it
+(`.brew/archives/<archive>`) to be read.
 
 #### gh
 
