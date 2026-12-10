@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/cli/flag_vocabulary"
 require "dev/cli/command"
 require "dev/cli/deploy_selector"
+require "dev/deps/brew_repository"
 require "dev/deps/ficsit_repository"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle"
@@ -58,39 +59,44 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
     super
   end
 
-  def store
-    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: all_declarations, data_root: @root.to_s)
+  def store(declarations: all_declarations)
+    Dev::Lifecycle::Store.new(project_name: "cellbound-3d", targets: declarations, data_root: @root.to_s)
   end
 
-  def release_archives
-    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store:, targets: all_declarations)
+  def release_archives(declarations: all_declarations)
+    Dev::Lifecycle::ReleaseArchives.new(releases: Dev::Lifecycle::GithubReleases.new(gh: @gh), store: store(declarations:), targets: declarations)
   end
 
-  def channel(*patterns)
+  def channel(*patterns, declarations: all_declarations)
     Dev::Lifecycle::Channel.new(
-      name: "staging", accepts: patterns.map { |name| Dev::Lifecycle::TargetPattern.parse(name, all_declarations) },
+      name: "staging", accepts: patterns.map { |name| Dev::Lifecycle::TargetPattern.parse(name, declarations) },
       publisher: Dev::Lifecycle::PublisherSpec::Script.new(command: "./bin/stage"),
     )
   end
 
-  def stamp(build_name, state: CLEAN)
-    store.stamp(
+  def stamp(build_name, state: CLEAN, declarations: all_declarations)
+    store(declarations:).stamp(
       Dev::Lifecycle::Manifest::Artifact.new(
         stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
-        target: target(build_name), state:, packaged_at: NOON, builder: "script", builder_version: nil,
+        target: target(build_name, declarations:), state:, packaged_at: NOON, builder: "script", builder_version: nil,
         build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{state.sha}"), archive: "#{build_name}.zip", archive_sha256: "ab" * 32,
       ),
     )
   end
 
   # The selector over this project's lock — none, unless a test writes one
-  # at @root — and the ficsit repository, the one its pins need read back.
-  def select(channel, *words, state: CLEAN)
+  # at @root — and the repositories its pins need read back through.
+  def select(channel, *words, state: CLEAN, declarations: all_declarations)
     exports = Dev::Lifecycle::ExportedPins.new(
-      closure: Dev::Lifecycle::Closure.new(declarations: all_declarations, lock_groups: lock_store.read.integrations_by_group),
-      lock_store:, repositories: { ficsit: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client: FakeFicsitClient.new({})) },
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group),
+      lock_store:,
+      repositories: {
+        ficsit: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client: FakeFicsitClient.new({})),
+        brew: Dev::Deps::BrewRepository.new,
+      },
     )
-    Dev::Cli::DeploySelector.new(channel:, store:, release_archives:, exports:).select(parsed_args(SelectingVerb.new, words), state:)
+    Dev::Cli::DeploySelector.new(channel:, store: store(declarations:), release_archives: release_archives(declarations:), exports:)
+      .select(parsed_args(SelectingVerb.new, words), state:)
   end
 
   def lock_store
@@ -139,6 +145,19 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
         metadata: { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" } } },
       ),
     ]]
+  end
+
+  test "a store artifact carries what its build carries for the integrations, read from this host's lock, apart from its exports" do
+    Given "a lock pinning xcodes in the xcode group; dev-core carries the xcode integration"
+    (@root / "deps.lock").write(XCODES_LOCK)
+    stamp("dev-core", declarations: carrying_declarations)
+
+    When
+    selection = select(channel("dev-core", declarations: carrying_declarations), declarations: carrying_declarations)
+
+    Then
+    selection.shipments.map(&:carries) == [XCODES_CARRIED]
+    selection.shipments.map(&:exports) == [[]]
   end
 
   test "nothing at deploy time narrows the channel: a positional is refused, naming the channel's definition" do

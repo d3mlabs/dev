@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/brew_repository"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle"
@@ -46,18 +47,18 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     Dev::Lifecycle::GithubReleases.new(gh: @gh)
   end
 
-  def facts
-    Dev::Lifecycle::ReleaseFacts.new(releases:, targets: all_declarations, store: @store, clock: -> { NOON })
+  def facts(declarations: all_declarations)
+    Dev::Lifecycle::ReleaseFacts.new(releases:, targets: declarations, store: @store, clock: -> { NOON })
   end
 
   # The upload over this project's lock — none, unless a test writes one
-  # at @root — and the gh repository, the one its pins need read back.
-  def upload
+  # at @root — and the repositories its pins need read back through.
+  def upload(declarations: all_declarations)
     exports = Dev::Lifecycle::ExportedPins.new(
-      closure: Dev::Lifecycle::Closure.new(declarations: all_declarations, lock_groups: lock_store.read.integrations_by_group),
-      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new },
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group),
+      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new, brew: Dev::Deps::BrewRepository.new },
     )
-    Dev::Lifecycle::ReleaseUpload.new(releases:, facts:, store: @store, exports:)
+    Dev::Lifecycle::ReleaseUpload.new(releases:, facts: facts(declarations:), store: @store, exports:)
   end
 
   def lock_store
@@ -66,8 +67,8 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
 
   # An artifact in the store: the archive written with these bytes, the
   # manifest stamped from this tree state.
-  def artifact(build_name, bytes: "zip bytes", state: CLEAN, build_id: "1.2.0+0123456789ab")
-    target = target(build_name)
+  def artifact(build_name, bytes: "zip bytes", state: CLEAN, build_id: "1.2.0+0123456789ab", declarations: all_declarations)
+    target = target(build_name, declarations:)
     dir = @store.dir(target)
     dir.mkpath
     archive = "#{build_name}.zip"
@@ -182,6 +183,26 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
     ]
     JSON.parse(@gh.attached("v1.2.0").fetch("cellbound-3d-win64-release-1.2.0.release.json")).dig("archive", "exports") ==
       uploaded.entry.to_json_hash.fetch("exports")
+  end
+
+  test "the entry carries, apart from its exports, the tooling of the integrations its build carries: the pins of the groups each carried target exports, whole" do
+    Given "a lock pinning xcodes in the xcode group, held on darwin; dev-core carries the xcode integration"
+    (@root / "deps.lock").write(XCODES_LOCK)
+
+    When
+    uploaded = upload(declarations: carrying_declarations).upload(artifact("dev-core", declarations: carrying_declarations), tag: TAG)
+
+    Then "the entry and the fact on the forge say the same: the pin whole, placement kept, under its group; nothing of it among the exports"
+    uploaded.entry.exports == []
+    uploaded.entry.carries == XCODES_CARRIED
+    uploaded.entry.to_json_hash.fetch("carries") == {
+      "xcode" => [
+        { "integration" => "brew", "name" => "xcodes", "coordinate" => { "tap" => "xcodesorg/made" }, "version" => "1.6.2", "targets" => [],
+          "source" => "xcodesorg/made@def456", "metadata" => { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } } },
+      ],
+    }
+    JSON.parse(@gh.attached("v1.2.0").fetch("dev-core-1.2.0.release.json")).dig("archive", "carries") ==
+      uploaded.entry.to_json_hash.fetch("carries")
   end
 
   test "a second run for the same build id is a probe: the fact read back names it and its asset is on, so nothing is gathered or uploaded — even when `package` re-archived the slot to other bytes" do

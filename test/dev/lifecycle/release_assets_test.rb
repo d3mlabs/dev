@@ -60,6 +60,19 @@ class Dev::Lifecycle::ReleaseAssetsTest < Minitest::Test
     }
   end
 
+  test "the entry records what the archive carries for the integrations, as handed in, apart from its exports" do
+    Given
+    zipped = artifact("cellbound-3d-win64-release", archive: "cellbound-3d-win64-release.zip", files: { "cellbound-3d-win64-release.zip" => "zip bytes" })
+
+    When
+    gathered = Dev::Lifecycle::ReleaseAssets.new(dir: @gather).gather(zipped, tag: TAG, carries: XCODES_CARRIED)
+
+    Then
+    gathered.archive.carries == XCODES_CARRIED
+    gathered.archive.exports == []
+    gathered.archive.to_json_hash.fetch("carries").keys == ["xcode"]
+  end
+
   test "an extension with dots keeps them: <target>.tar.zst → <target>-<version>.tar.zst" do
     Given
     tarred = artifact("rspock", archive: "rspock.tar.zst", files: { "rspock.tar.zst" => "tar" })
