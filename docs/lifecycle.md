@@ -320,7 +320,11 @@ release, and refuses with the fix named when that is not enough.
    host's lock says now — the artifact was packaged from this checkout.
    A publisher whose destination installs the archive's dependencies
    beside it (ficsit's `.uplugin` `Plugins`) reads them there, the same
-   way from either source.
+   way from either source. Beside the exports, a shipment carries the
+   pins of the targets its build `carries:`
+   ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)),
+   read the same two ways; a publisher that installs the archive writes
+   them beside the tree.
 
 When the project declares a release, every declared channel's targets
 are among the release's — checked at load, so `--release V` always finds
@@ -1012,7 +1016,10 @@ archive. Put `# dev:install` and `# dev:end` on lines of their own inside
 them becomes the archive's install — the tree whole into
 `libexec/<target>` (the archive is already the target's `files:`
 selection) and one `bin.install_symlink` per executable in the archive's
-`bin/`, the executables contract:
+`bin/`, the executables contract. A shipment carrying pins
+([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)) also
+gets them written at the tree's root as `carried-exports.json`, one
+heredoc between the tree and the symlinks:
 
 ```ruby
 def install
@@ -1020,6 +1027,11 @@ def install
   # dev:install
   # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
   (libexec/"dev-core").install Dir["*"]
+  (libexec/"dev-core/carried-exports.json").write <<~'JSON'
+    {
+      "xcode": [ … ]
+    }
+  JSON
   bin.install_symlink libexec/"dev-core/bin/dev"
   # dev:end
 end

@@ -645,36 +645,45 @@ An integration may need tooling of its own — `XcodeIntegration` shells
 to the `xcodes` CLI, `WwiseIntegration` to `wwise-cli`. In the model
 such an integration is a library dev happens to carry: a separate
 dependency with tooling of its own, which a project reaches by
-declaring the integration. dev#911 models it as exactly that, inside
-dev, without publishing anything.
+declaring the integration. dev models it as exactly that, inside dev,
+without publishing anything.
 
 **Where the tooling is declared.** In dev's own `dependencies.rb`, in a
 group of the integration's name — `host :darwin do group :xcode do brew
 "xcodes" end end`, `group :wwise do brew "wwise-cli", tap:
 "d3mlabs/d3mlabs" end` — and owned by a target of dev's `dev.yml`:
-`xcode-integration: { packager: none, deps: [xcode] }`. The target ships
-nothing; it is the ownership (the group is this target's, not dev's root
-tooling), the `dev up --target xcode-integration` handle, and the thing
-that moves to its own repo if the integration is ever extracted. The
-integration class names the group (`Integration.tooling_group`, nil for
-an integration needing nothing), and the registry consistency test holds
-the three together: a tooling group is pinned in dev's lock and owned by
-its target.
+`xcode-integration: { packager: none, deps: [xcode], exports: [xcode] }`.
+The target ships nothing; it is the ownership (the group is this
+target's, not dev's root tooling), the `dev up --target
+xcode-integration` handle, and the thing that moves to its own repo if
+the integration is ever extracted. The integration class names the group
+(`Integration.tooling_group`, nil for an integration needing nothing),
+and the registry consistency test holds the three together: a tooling
+group is pinned in dev's lock and owned by its target.
 
 **Where the version is decided.** In dev's `deps.lock`, by dev's own
-`dev deps update`, once. The `dev-core` archive ships `dependencies.rb`
-and `deps.lock` beside `lib/`, so the installed dev carries its lock, and
-`IntegrationNeeds#table` reads it (`DEV_LOCK_DIR/deps.lock`) into the
-needs table: integration symbol → the pins of its tooling group. This is
-the export rule of a library's recipe target (dev#874: the group a target
-`exports:` crosses to the consumer at the version the library locked)
-with the dev install as the carrier instead of a release. A dev with no
-lock beside it — a dev-core installed before one shipped — needs nothing,
+`dev deps update`, once. The pins reach an installed dev as **carried
+exports**: `dev-core` declares `carries: [xcode-integration,
+wwise-integration]`, so `release <version> dev-core` records in its
+`release.json` entry, under `carries` and by group, the pins of the
+groups those targets export (`Lifecycle::ExportedPins#carries`,
+`Manifest::Release::CarriedExports`) — each pin whole, placement
+included, since the needs table is built from it. The brew publisher
+writes them into the installed tree as `carried-exports.json` when it
+renders the formula's install region, and `IntegrationNeeds#table`
+reads that sidecar into the needs table: integration symbol → the pins
+of its tooling group. In dev's checkout there is no sidecar and the
+table is read from the checkout's own lock. This is the export rule of
+a library's recipe target (the group a target `exports:` crosses to the
+consumer at the version the library locked) with the dev install as the
+carrier instead of a release; a consumer of a `dev-core` release
+through a `gh` row sees the archive's `exports` and nothing of its
+`carries`. A dev with neither sidecar nor lock beside it needs nothing,
 and the integration's own refusal names the missing tool at install.
-The one validation with teeth is `SelfNeedError`: a tooling group may not
-pin the integration's own type, because the installer orders integration
-batches by the needs graph and a self-edge is a cycle it could only
-refuse.
+The one validation with teeth is `SelfNeedError`: a tooling group may
+not pin the integration's own type, because the installer orders
+integration batches by the needs graph and a self-edge is a cycle it
+could only refuse.
 
 **The walk.** When the Resolver mints a pin for a declaration whose
 integration has needs, it queues each tooling pin as a
@@ -689,7 +698,7 @@ and is dropped). When the need's turn comes it is minted from the carried
 pin — `PackageVersion` built from the pin's version, source, integrity
 and metadata less what the project's walk restates (placement,
 provenance) — so no universe is asked and a project's `dev deps update`
-moves a need only when the installed dev's lock moved it. The need's
+moves a need only when the installed dev's carried pins moved. The need's
 integration is recorded as `needed_by`; after the walk every needed pin
 carries `needed_by: [xcode]` (sorted, deduplicated) in its metadata,
 which the lock serializes like any other attribute. A project that also
