@@ -92,14 +92,6 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     )
   end
 
-  # A declaration whose builder still reads the stage's old key.
-  def legacy
-    Dev::Lifecycle::TargetDeclaration.new(
-      name: "legacy", desc: "Reads DEV_INSTALL", builder: Dev::Lifecycle::BuilderSpec::Script.new(command: "test -d \"$DEV_INSTALL\""),
-      launcher: Dev::Lifecycle::LauncherSpec::Script.new(command: "sh ./run.sh"),
-    )
-  end
-
   def gem_declaration
     Dev::Lifecycle::TargetDeclaration.new(name: "rspock", desc: "The gem")
   end
@@ -292,23 +284,6 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
     raises(Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError)
     seam_log == []
     @out.string == ""
-  end
-
-  test "what the builder has to tell is reported after the run, when it ran: #{extra.inspect}" do
-    Given "the legacy target, staged already so the flag has something to run"
-    @targets = [legacy, gem_declaration]
-    stage_for("legacy")
-
-    When
-    execute(command, "legacy", *extra)
-
-    Then
-    @out.string == "ran legacy (sh ./run.sh)\n#{deprecation}"
-
-    Where
-    extra          | deprecation
-    []             | "deprecated: the builder: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — read $DEV_STAGE; the next dev release drops $DEV_INSTALL\n"
-    ["--no-build"] | ""
   end
 
   test "a name spanning both platforms resolves to the one this host executes: the linux64 target on a linux64 host, which produces no win64" do

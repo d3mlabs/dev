@@ -38,11 +38,6 @@ module Dev
 
     # The comment heading dev's block in a repo's .gitignore.
     HEADER = "# dev-managed paths — rematerialized by `dev up` / `dev deps install` / `dev plan`, never committed"
-    # One release's alias of HEADER, from when the block held agent links
-    # only: a block under it is dev's and takes new lines (its header is
-    # rewritten to HEADER on the way), so no adopter gets a second block.
-    # Delete with the next release.
-    LEGACY_HEADER = "# dev-managed agent links — rematerialized by `dev up` / `dev deps install` / `dev plan`, never committed"
 
     # Every path dev materializes into a project, from its owner: the
     # activation state first, in the order `dev up` writes it, then the
@@ -160,17 +155,15 @@ module Dev
 
       # Add the paths inside dev's block: right after its last line when the
       # header exists (the block runs to the next blank line or EOF), else as
-      # a fresh block after a separating blank line. A block still under the
-      # legacy header is the same block; its header is brought current.
+      # a fresh block after a separating blank line.
       #
       # @param lines [Array<String>] mutated in place
       # @param paths [Array<String>]
       # @return [void]
       sig { params(lines: T::Array[String], paths: T::Array[String]).void }
       def insert(lines, paths)
-        header_at = lines.index(HEADER) || lines.index(LEGACY_HEADER)
+        header_at = lines.index(HEADER)
         if header_at
-          lines[header_at] = HEADER
           at = header_at + 1
           at += 1 while at < lines.size && !T.must(lines[at]).strip.empty?
           paths.each_with_index { |path, offset| lines.insert(at + offset, path) }

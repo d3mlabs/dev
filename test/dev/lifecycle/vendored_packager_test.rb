@@ -73,7 +73,6 @@ class Dev::Lifecycle::VendoredPackagerTest < Minitest::Test
     archiver.packaged == [[released, stage, root / "store/ai-flow", acceptance]]
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/ai-flow.zip")
     packager.to_s == "archive, vendored"
-    packager.deprecations == []
 
     Cleanup
     FileUtils.rm_rf(root)

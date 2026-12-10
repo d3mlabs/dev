@@ -42,16 +42,6 @@ module Dev
       # @return [PackedArchive] what was written
       sig { abstract.params(target: Target, stage: Pathname, archive: Pathname, acceptance: Acceptance).returns(PackedArchive) }
       def package(target, stage, archive, acceptance: Acceptance.unconditional); end
-
-      # What the verb tells the operator after this packager ran: each line
-      # names something the declaration relies on that the next release
-      # drops, and what to change. Nothing, for most packagers.
-      #
-      # @return [Array<String>]
-      sig { overridable.returns(T::Array[String]) }
-      def deprecations
-        []
-      end
     end
   end
 end

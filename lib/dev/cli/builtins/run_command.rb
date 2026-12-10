@@ -186,13 +186,10 @@ module Dev
           env.launcher.launch(env.target, env.stage, env.args)
         end
 
-        # The builder's deprecations only when it ran: a skipped builder
-        # read nothing.
         sig { override.params(env: RunEnv, context: ExecutionContext).void }
         def after(env, context:)
           _ = context
           @out.puts "ran #{env.target} (#{env.launcher})"
-          env.builder.deprecations.each { |line| @out.puts line } unless env.build_skipped
         end
 
         private

@@ -36,29 +36,7 @@ class Dev::Lifecycle::ScriptPackagerTest < Minitest::Test
     packed == Dev::Lifecycle::PackedArchive.new(archive: root / "store/cellbound-3d-win64-release/cellbound-3d-win64-release.zip")
     packed.archive.read == "zip bytes"
     (project / "env.txt").read == "cellbound-3d win64 release #{stage}\n"
-    packager.deprecations == []
     packager.command == "sh ./package.sh"
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "a package: line that reads $DEV_INSTALL inline still packages through the alias, and reports the deprecation (dev#678)" do
-    Given
-    root = Pathname(Dir.mktmpdir("script-packager-"))
-    (root / "stage").mkpath
-    (root / "stage/mod.zip").write("zip bytes")
-    packager = Dev::Lifecycle::ScriptPackager.new(command: 'cp "$DEV_INSTALL/mod.zip" "$DEV_ARTIFACT.zip"', project_root: root)
-
-    When
-    packed = packager.package(target("rspock"), root / "stage", root / "store/rspock")
-
-    Then
-    packed.archive.read == "zip bytes"
-    packager.deprecations == [
-      "deprecated: the packager: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — " \
-        "read $DEV_STAGE; the next dev release drops $DEV_INSTALL",
-    ]
 
     Cleanup
     FileUtils.rm_rf(root)

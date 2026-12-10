@@ -80,24 +80,6 @@ class Dev::FootprintTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "ensure adds a missing path inside a block under the legacy header, bringing the header current" do
-    Given "a repo whose dev block carries the agent-links header, followed by more user content"
-    dir = Dir.mktmpdir("dev-footprint-test-")
-    root = git_repo(dir)
-    (root / ".gitignore").write("*.log\n\n#{Dev::Footprint::LEGACY_HEADER}\n#{PATHS.join("\n")}\n\n# later\nbuild/\n")
-
-    When "ensuring the venv links"
-    added = Dev::Footprint::Gitignore.new(paths: [".venv", ".venv-container"]).apply(root)
-
-    Then "the links join that block, its header reads the current wording, and no second block opens"
-    added == [".venv", ".venv-container"]
-    (root / ".gitignore").read ==
-      "*.log\n\n#{Dev::Footprint::HEADER}\n#{PATHS.join("\n")}\n.venv\n.venv-container\n\n# later\nbuild/\n"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
   test "ensure in a repo without a .gitignore writes the block" do
     Given "a fresh git repo"
     dir = Dir.mktmpdir("dev-footprint-test-")

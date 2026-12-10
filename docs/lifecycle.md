@@ -154,14 +154,6 @@ and entries of another owner left as they are. An entry another owner
 left without the group's write bit — a builder that ran a container as
 root — is what the next build's error names.
 
-For one release the stage is also exported as `DEV_INSTALL`, its earlier
-name: a script written for it still builds, and `dev build` (or `dev
-package`, for a `packager:` script) ends with a `deprecated:` line when
-the script's line, or a file it names, reads the old key. The next
-release drops it. A store an earlier dev wrote keeps each build's old
-stage at `<store>/<target>/install/`, which nothing reads now; reclaim it
-by hand (`rm -rf <data root>/artifacts/<project>/<target>/install`).
-
 Where the script runs is decided by the target's `environment:`; see
 [Where a verb runs](#where-a-verb-runs).
 

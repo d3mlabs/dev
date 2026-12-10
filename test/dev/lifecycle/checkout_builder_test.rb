@@ -70,7 +70,6 @@ class Dev::Lifecycle::CheckoutBuilderTest < Minitest::Test
     (@stage / "bin/tool").executable?
     (@stage / "lib/alias.rb").symlink?
     File.readlink((@stage / "lib/alias.rb").to_s) == "tool.rb"
-    builder.deprecations == []
     !(@stage / "coverage").exist?
     !(@stage / "vendor").exist?
     !(@stage / "scratch.txt").exist?

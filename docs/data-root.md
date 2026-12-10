@@ -115,9 +115,6 @@ rewriting it, so the release keeps what was attached), and `deploy
 from the host that cut it, crosses the wire at most once. A file that does
 not verify is deleted and fetched again.
 
-A store an earlier dev wrote keeps each build's old stage at
-`<target>/install/`, which nothing reads now; reclaim it by hand.
-
 ## dev cache gc
 
 ```bash

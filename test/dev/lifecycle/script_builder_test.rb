@@ -12,7 +12,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
   include LifecycleFixtures
 
-  test "the build: line runs at the project root with the build in its env and DEV_STAGE created for it; a script reading DEV_STAGE deprecates nothing" do
+  test "the build: line runs at the project root with the build in its env and DEV_STAGE created for it" do
     Given "a project whose build script records its env and stages a file"
     root = Pathname(Dir.mktmpdir("script-builder-"))
     project = root / "project"
@@ -34,7 +34,6 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     Then
     (project / "env.txt").read.lines.map(&:chomp) == [project.realpath.to_s, "cellbound-3d win64 dev", "unset"]
     (stage / "game.txt").read == "staged\n"
-    builder.deprecations == []
     builder.command == "sh ./build.sh"
     builder.to_s == "sh ./build.sh"
     builder.target_options_schema == []
@@ -76,29 +75,6 @@ class Dev::Lifecycle::ScriptBuilderTest < Minitest::Test
     Then
     error = raises(Dev::Lifecycle::ScriptBuilder::BuildScriptFailedError)
     error.message == "build script `exit 2` for cellbound-3d-server-linux64-dev exited 2"
-
-    Cleanup
-    FileUtils.rm_rf(root)
-  end
-
-  test "a script written for $DEV_INSTALL still stages through the alias, and the builder reports the deprecation (dev#678)" do
-    Given "a script file the builder: line names, reading the old key"
-    root = Pathname(Dir.mktmpdir("script-builder-"))
-    (root / "bin").mkpath
-    (root / "bin/build").write("#!/bin/sh\nset -eu\necho staged > \"$DEV_INSTALL/game.txt\"\n")
-    (root / "bin/build").chmod(0o755)
-    builder = Dev::Lifecycle::ScriptBuilder.new(command: "./bin/build", project_root: root)
-    stage = root / "store/cellbound-3d-win64-dev/stage"
-
-    When
-    builder.build(target("cellbound-3d-win64-dev"), stage)
-
-    Then
-    (stage / "game.txt").read == "staged\n"
-    builder.deprecations == [
-      "deprecated: the builder: script reads $DEV_INSTALL, one release's alias of $DEV_STAGE — " \
-        "read $DEV_STAGE; the next dev release drops $DEV_INSTALL",
-    ]
 
     Cleanup
     FileUtils.rm_rf(root)
