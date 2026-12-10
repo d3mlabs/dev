@@ -72,7 +72,7 @@ exit 1
 #!ruby
 # frozen_string_literal: true
 
-# Resolve symlink so Homebrew's bin/dev finds libexec/dev/lib. When this file is in bin/, it is at repo root.
+# Resolve the symlink so Homebrew's bin/dev finds the lib/ beside it in the keg. When this file is in bin/, it is at repo root.
 script_dir = File.dirname(File.realpath(__FILE__))
 root = (File.basename(script_dir) == "bin") ? File.dirname(script_dir) : script_dir
 lib = File.join(root, "lib")
@@ -80,7 +80,8 @@ $LOAD_PATH.unshift(lib) unless $LOAD_PATH.include?(lib)
 
 # An installed dev's gem path is exactly two directories: the libexec the
 # formula vendored its runtime gems into (sorbet-runtime, cli-ui — found by
-# position, libexec/dev/bin/dev beside libexec/specifications) and the
+# position: the keg's tree sits one directory under libexec, so this file's
+# grandparent is where libexec/specifications lives) and the
 # running Ruby's own gem dir, where its *bundled* gems live (reline, and
 # readline on it — what CLI::UI::Prompt requires on every tty or CI run;
 # default gems such as json resolve from the stdlib regardless). Nothing

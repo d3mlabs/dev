@@ -10,7 +10,7 @@ module Dev
   module Version
     extend T::Sig
 
-    # dev's root: a source checkout, or the formula's `libexec/dev`.
+    # dev's root: a source checkout, or the formula's `libexec/<target>` (`libexec/dev-core`).
     ROOT = T.let(File.expand_path("../..", __dir__), String)
 
     # Raised when the root carries no VERSION file — a dev-core installed

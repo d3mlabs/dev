@@ -62,13 +62,13 @@ class Dev::OwnTargetsTest < Minitest::Test
     (DEV_ROOT / "bin").children.map { |path| path.basename.to_s }.grep(/\Ainstall-/).empty?
   end
 
-  test "dev-core ships the org-blank tool: bin, lib, share, VERSION, LICENSE, README, and dev's own manifest and lock as data — nothing of dev.yml, the Gemfile or the org payload" do
+  test "dev-core ships the org-blank tool: bin/dev alone (the executables contract, dev#669), lib, share, VERSION, LICENSE, README, and dev's own manifest and lock as data — nothing of dev.yml, the Gemfile or the org payload" do
     When
     entries = archive_entries("dev-core")
 
     Then
     entries.map { |entry| entry.split("/").first }.uniq.sort == %w[LICENSE README.md VERSION bin dependencies.rb deps.lock lib share]
-    entries.include?("bin/dev")
+    entries.grep(%r{\Abin/.}) == ["bin/dev"]
     entries.include?("lib/dev/lifecycle/archive.rb")
     entries.include?("VERSION")
     entries.none? { |entry| %w[dev.yml Gemfile deploy/ test/].any? { |kept_out| entry.start_with?(kept_out) } }

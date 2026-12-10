@@ -134,6 +134,86 @@ class Dev::Deps::FormulaFileTest < Minitest::Test
     "two urls before the first sha256"    | "class Dev < Formula\n  url \"https://x/a.zip\"\n  mirror \"y\"\n  url \"https://x/b.zip\"\n  sha256 \"#{"ab" * 32}\"\nend\n"
   end
 
+  # dev-core.rb's install, once it opts its region in (dev#914): the gem
+  # vendoring is the author's, the region between the markers is dev's.
+  INSTALL = <<~RUBY.freeze
+    class DevCore < Formula
+      url "https://example.com/dev-core-0.8.0.zip"
+      sha256 "#{SHA}"
+
+      def install
+        ENV["GEM_HOME"] = libexec
+        # dev:install
+        (libexec/"dev").install "bin", "lib"
+        bin.install_symlink libexec/"dev/bin/dev"
+        # dev:end
+        ohai "done"
+      end
+    end
+  RUBY
+
+  test "the install region is what lies between the `# dev:install` and `# dev:end` markers, dedented by the opening marker's indent" do
+    Expect
+    formula(INSTALL).install_region == ['(libexec/"dev").install "bin", "lib"', 'bin.install_symlink libexec/"dev/bin/dev"']
+  end
+
+  test "a formula without the markers has no install region: its `def install` is the author's" do
+    Expect
+    formula.install_region.nil?
+  end
+
+  test "write_install_region replaces the region's lines only, at the opening marker's indent: the markers, what is around them and the rest of the file stay" do
+    Given
+    file = formula(INSTALL)
+
+    When
+    file.write_install_region(["# rendered", '(libexec/"dev-core").install Dir["*"]'])
+
+    Then
+    file.path.read(encoding: "UTF-8") == INSTALL.sub(
+      "    (libexec/\"dev\").install \"bin\", \"lib\"\n    bin.install_symlink libexec/\"dev/bin/dev\"\n",
+      "    # rendered\n    (libexec/\"dev-core\").install Dir[\"*\"]\n",
+    )
+    file.install_region == ["# rendered", '(libexec/"dev-core").install Dir["*"]']
+  end
+
+  test "an empty region — the markers back to back, as the author first writes them — reads as empty and takes a render" do
+    Given
+    file = formula(INSTALL.sub("    (libexec/\"dev\").install \"bin\", \"lib\"\n    bin.install_symlink libexec/\"dev/bin/dev\"\n", ""))
+
+    When
+    before = file.install_region
+    file.write_install_region(["x"])
+
+    Then
+    before == []
+    file.install_region == ["x"]
+  end
+
+  test "a `# dev:install` marker with no `# dev:end` after it is refused, naming the file and the line" do
+    Given
+    file = formula(INSTALL.sub("    # dev:end\n", ""))
+
+    When
+    file.install_region
+
+    Then
+    e = raises(Dev::Deps::FormulaFile::UnterminatedInstallRegionError)
+    e.message.include?("dev-core.rb")
+    e.message.include?("line 7")
+    e.message.include?("# dev:end")
+  end
+
+  test "writing a region into a formula that has none is refused with the markers named as the fix" do
+    When
+    formula.write_install_region(["x"])
+
+    Then
+    e = raises(Dev::Deps::FormulaFile::NoInstallRegionError)
+    e.message.include?("# dev:install")
+    e.message.include?("# dev:end")
+  end
+
   test "two specs are equal when url and sha256 are, and print as one line" do
     Given
     a = SPEC.new(url: URI.parse(ASSET), sha256: SHA)

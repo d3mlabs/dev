@@ -1000,19 +1000,43 @@ self-update, the `d3mlabs/dev/up` action) by reinstalling at the tap's
 version — `brew upgrade` alone never goes down.
 
 One formula per shipment, named as the build: `Formula/<target>.rb`. The
-publisher rewrites only the formula's stable `url`/`sha256` pair — never a
+publisher rewrites the formula's stable `url`/`sha256` pair — never a
 `resource`'s or a bottle's — with the asset's download URL as GitHub
-reports it and the digest `release.json` carries. The formula's body
-(`depends_on`, `install`, `caveats`) stays hand-authored in the tap. A
-formula already at that pair is left alone; when none moved, the receipt
-says `<tap> already points at <tag>: <names>` and nothing is committed.
-Otherwise one commit, `<names>: <version>`, is pushed to the tap's
-default branch, and the receipt is `<tap>@<sha>: <names> → <tag>` with
-the hint `To update locally: brew update && brew upgrade …`.
+reports it and the digest `release.json` carries.
+
+A formula that opts in also gets its **install region** rendered from the
+archive. Put `# dev:install` and `# dev:end` on lines of their own inside
+`def install`; on every deploy that moves the formula, what lies between
+them becomes the archive's install — the tree whole into
+`libexec/<target>` (the archive is already the target's `files:`
+selection) and one `bin.install_symlink` per executable in the archive's
+`bin/`, the executables contract:
+
+```ruby
+def install
+  ENV["GEM_HOME"] = libexec          # the author's: vendoring, caveats, anything brew-side
+  # dev:install
+  # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
+  (libexec/"dev-core").install Dir["*"]
+  bin.install_symlink libexec/"dev-core/bin/dev"
+  # dev:end
+end
+```
+
+So a release that adds a file to a target needs no tap edit. The rest of
+the formula (`depends_on`, `resource`, `caveats`, `test`; a `def install`
+without the markers) stays hand-authored in the tap. A formula already at
+that pair with its region current is left alone; when none moved, the
+receipt says `<tap> already points at <tag>: <names>` and nothing is
+committed. Otherwise one commit, `<names>: <version>`, is pushed to the
+tap's default branch, and the receipt is `<tap>@<sha>: <names> → <tag>`
+with the hint `To update locally: brew update && brew upgrade …`.
 
 The tap is the lock's: the one tap the brew-family pins come from (two is
 refused). It is cloned into the scratch (`.brew/<user>/homebrew-<repo>`)
-and reset to the remote's default branch on every run.
+and reset to the remote's default branch on every run; an archive whose
+formula opts in is unpacked beside it (`.brew/archives/<archive>`) to be
+read.
 
 #### gh
 

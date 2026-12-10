@@ -10,12 +10,15 @@ targets:
     # by design; dependencies.rb and deps.lock ride along as data, not as an
     # install — the installed dev reads its own lock for the tooling its
     # integrations shell to (dev#911). The org payload is the sibling `dev`
-    # target's; nothing of it is here. Anchored (gitignore syntax): a bare
-    # `lib` would also take test/lib.
+    # target's; nothing of it is here. bin/ ships `dev` alone: the archive's
+    # bin/ is the executables contract the brew publisher renders the
+    # formula's symlinks from (dev#914, dev#669); the dev scripts beside it
+    # (tapioca, tc.rb, console, …) are the checkout's. Anchored (gitignore
+    # syntax): a bare `lib` would also take test/lib.
     packager:
       archive:
         files:
-          - /bin
+          - /bin/dev
           - /lib
           - /share
           - /VERSION

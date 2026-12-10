@@ -38,9 +38,13 @@ the next version.
 
 `dev deploy brew --release <version>` clones the tap into a scratch under
 the data root, rewrites each formula's `url` and `sha256` from
-`release.json`, commits and pushes. Formula bodies — dependencies, the
-install block, caveats — stay hand-authored in the tap. Releases only: a
-formula points at a release asset, never at a store file.
+`release.json`, renders the install region of each formula that opts in
+(`# dev:install` … `# dev:end`: the archive's tree and its `bin/`
+executables, so `dev-core.rb` names no file of the archive), commits and
+pushes. The rest of a formula — dependencies, resources, caveats — stays
+hand-authored in the tap ([the brew channel](lifecycle.md#brew)).
+Releases only: a formula points at a release asset, never at a store
+file.
 
 `dev deploy gh --release <version>` moves dev's series tag — `v0` while
 dev is 0.x, `v1` from 1.0 — to the release's commit and designates it
