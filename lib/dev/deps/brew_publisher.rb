@@ -32,10 +32,14 @@ module Dev
     # — the archive is already the target's `files:` selection — and one
     # `bin.install_symlink` per executable in the archive's `bin/`, the
     # executables contract. The archive is unpacked into the channel's
-    # scratch to be read. What the archive holds is dev's to say, so a
-    # release that adds a file to a target needs no tap edit; what is
-    # around the markers (vendoring a gem) stays the author's. A formula
-    # without the markers keeps its `def install` as written.
+    # scratch to be read. A shipment carrying pins for the integrations
+    # (Lifecycle::Shipment#carries, dev#916) gets them written at the
+    # tree's root as the sidecar the installed dev reads its needs table
+    # from (Manifest::Release::CarriedExports::FILE_NAME), one heredoc in
+    # the region. What the archive holds is dev's to say, so a release
+    # that adds a file to a target needs no tap edit; what is around the
+    # markers (vendoring a gem) stays the author's. A formula without the
+    # markers keeps its `def install` as written.
     #
     # Releases only: a formula points at a release asset by tag, so a
     # working artifact from the store is refused; the channel is reached
@@ -285,8 +289,10 @@ module Dev
       end
 
       # The install region for a shipment, read from its archive: the
-      # tree whole into `libexec/<target>`, then the executables of its
-      # `bin/`, sorted, symlinked onto brew's bin — none when it has none.
+      # tree whole into `libexec/<target>`, the carried pins' sidecar at
+      # its root when the shipment carries any, then the executables of
+      # its `bin/`, sorted, symlinked onto brew's bin — none when it has
+      # none.
       #
       # @param shipment [Lifecycle::Shipment]
       # @param scratch [Pathname]
@@ -301,8 +307,21 @@ module Dev
           "# rendered by `dev deploy brew` from the #{name} archive — hand edits are overwritten",
           "(libexec/\"#{name}\").install Dir[\"*\"]",
         ]
+        lines.concat(render_sidecar(name, shipment.carries)) unless shipment.carries.empty?
         lines << "bin.install_symlink #{executables.map { |executable| "libexec/\"#{name}/bin/#{executable}\"" }.join(", ")}" unless executables.empty?
         lines
+      end
+
+      # The sidecar's write: the document as a squiggly heredoc (quoted,
+      # so nothing in it interpolates), its lines indented under the call.
+      #
+      # @param name [String] the target, the installed tree's directory under libexec
+      # @param carries [Lifecycle::Manifest::Release::CarriedExports]
+      # @return [Array<String>] unindented
+      sig { params(name: String, carries: Lifecycle::Manifest::Release::CarriedExports).returns(T::Array[String]) }
+      def render_sidecar(name, carries)
+        body = carries.render.chomp.lines(chomp: true).map { |line| "  #{line}" }
+        ["(libexec/\"#{name}/#{Lifecycle::Manifest::Release::CarriedExports::FILE_NAME}\").write <<~'JSON'", *body, "JSON"]
       end
     end
   end
