@@ -279,19 +279,21 @@ class Dev::ContainerEngineTest < Minitest::Test
     127    | nil
   end
 
-  test "exec_into replaces the process with the invocation: the engine's env and the per-call env in it, its status the process's" do
+  # The exec seam is stubbed, as in the command runner's tests: a real
+  # exec-replace runs only in a child that replaces itself, so nothing
+  # the test (or coverage) could observe survives it.
+  test "exec_into hands the process to the invocation: the per-call env over the engine's, then the prefix and the args" do
     Given "a shell engine with a marker in its env"
-    engine = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"], env: { "DEV_ENGINE_MARKER" => "on" })
+    engine = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"], env: { "DEV_ENGINE_MARKER" => "on", "DOCKER_HOST" => "engine" })
 
-    When "a forked child hands itself over to a command that checks both envs, then exits 3"
-    pid = fork do
-      engine.exec_into(['test "$DEV_ENGINE_MARKER" = on && test "$DEV_CALL_MARKER" = yes && exit 3'], env: { "DEV_CALL_MARKER" => "yes" })
-      exit 99
-    end
-    Process.wait(pid)
+    When "it execs a command with a per-call env that overrides one engine key"
+    engine.exec_into(["echo hi"], env: { "DOCKER_HOST" => "call", "DEV_CALL_MARKER" => "yes" })
 
-    Then "the child's status is the command's own: nothing of Ruby ran after the handover"
-    $?.exitstatus == 3
+    Then "one exec: the merged env first, the engine's prefix, the args"
+    1 * Kernel.exec(
+      { "DEV_ENGINE_MARKER" => "on", "DOCKER_HOST" => "call", "DEV_CALL_MARKER" => "yes" },
+      "sh", "-c", "echo hi"
+    )
   end
 
   test "status reads a signal-killed child as 128 + the signal, and a child that never spawned as 127 (the shell's conventions)" do
