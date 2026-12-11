@@ -887,14 +887,19 @@ For a repository that already has a hand-written gemspec and Gemfile:
 
 1. On the gem's target in `dev.yml`: `packager: { rubygem: { files:
    [lib, exe, LICENSE, README.md], name: <gem name if not the target's> }
-   }`; `root:` for a gem not at the project root.
+   }`; `root:` for a gem not at the project root; `deps: [runtime,
+   project]` — the gem's group and the group holding the Ruby pin, since
+   bundler rows install under a Ruby and the target must reach it (`dev
+   up` refuses one that does not, naming the two ways to).
 2. In the gemspec, put `# dev:dependencies` / `# dev:end` around the
    `add_dependency` lines and `# dev:files` / `# dev:end` around `files =`.
    Keep `version`, `authors` and the rest as they are.
 3. Move the dev and test gems from the hand Gemfile into
    `dependencies.rb` groups the check targets consume (`group :test do
    gem "minitest" end`, `deps: [test]` on the target that runs them); the
-   runtime gems into the group the gem target's `deps:` names.
+   runtime gems into the gem target's own group (`runtime` above). A
+   target name takes no underscore: a gem named `ast_transform` is a
+   target `ast-transform` with `name: ast_transform`.
 4. Delete the hand Gemfile. `dev deps update`.
 5. Commit `Gemfile`, `Gemfile.lock`, `deps.lock` and the gemspec.
 
