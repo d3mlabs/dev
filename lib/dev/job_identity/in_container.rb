@@ -65,9 +65,11 @@ module Dev
                      executor: Executor.new,
                      data_root: DataRoot::LINUX_ROOT, systemd_dir: SYSTEMD_DIR)
         # No brew and no tap: the identity reads no prefix on the host, so
-        # there is no lock dir to share and no trust to establish.
+        # there is no lock dir to share and no trust to establish — and no
+        # owner is ever asked for (JobIdentity consults owner_of only
+        # behind a brew executable), so Linux's default stands.
         super(user: user, ui: ui, runner_user: runner_user, executor: executor, data_root: data_root,
-          systemd_dir: systemd_dir, brew_executable: nil, owner_of: ->(_path) { nil }, tap: nil)
+          systemd_dir: systemd_dir, brew_executable: nil, tap: nil)
       end
 
       # Converge what the container writes through: the runner user in the
