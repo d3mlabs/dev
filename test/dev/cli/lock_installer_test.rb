@@ -6,6 +6,7 @@ require "support/recording_ui"
 require "dev/cli/execution_context"
 require "dev/cli/lock_installer"
 require "dev/deps"
+require "dev/deps/activation_check"
 require "dev/deps/demand"
 require "dev/deps/dependency"
 require "dev/deps/dependency_target_selection"
@@ -24,6 +25,10 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::LockInstallerTest < Minitest::Test
   include SorbetHelper
+
+  GEM_DEP = Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project, version: "13.0.0", hash: nil, metadata: {})
+  BREW_BUILD_DEP = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.3", hash: nil, metadata: {})
+  RUBY_DEP = Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {})
 
   test "install trusts the project's shadowenv for this user before any integration runs — trust is the user's, not the files'" do
     Given "a trust collaborator and an installer both expecting, in order"
@@ -193,14 +198,69 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "after the install, the pins it covered — the selection's — go to the activation check, which probes the interpreters among them (dev#948)" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
+    lock(root, gem_dep, brew_build_dep, ruby_dep)
+    installer = typed_mock(Dev::Deps::Installer)
+    trust = typed_mock(Dev::ShadowenvTrust)
+    check = typed_mock(Dev::Deps::ActivationCheck)
+    roots = []
+    factory = ->(project_root) { roots << project_root && check }
+    lock_installer = build_lock_installer(installer:, trust:, activation_check: factory)
+
+    When
+    lock_installer.install(project: project(root), selection:, ui: RecordingUi.new)
+
+    Then
+    _ * trust.ensure! >> true
+    1 * installer.install(env: Dev::Deps.detect_env, environment: Dev::Deps::Environment::Host.new(os: Dev::Deps.detect_host.to_sym), selection:)
+    1 * check.check!(probed)
+    roots == [root]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+
+    Where
+    selection                                                | probed
+    Dev::Deps::Selection::ALL                                | [GEM_DEP, BREW_BUILD_DEP, RUBY_DEP]
+    Dev::Deps::Selection.new(groups: [:build])               | [BREW_BUILD_DEP]
+    Dev::Deps::Selection.new(integration_types: [:bundler])  | [GEM_DEP]
+  end
+
+  test "an install that fails is reported as the install's failure; the activation is not probed over a tree that did not install" do
+    Given
+    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
+    lock(root, ruby_dep)
+    installer = typed_mock(Dev::Deps::Installer)
+    trust = typed_mock(Dev::ShadowenvTrust)
+    check = typed_mock(Dev::Deps::ActivationCheck)
+    trust.stubs(:ensure!)
+    installer.stubs(:install).raises(Dev::Deps::Installer::InstallFailedError, ["ruby: boom"])
+    lock_installer = build_lock_installer(installer:, trust:, activation_check: ->(_root) { check })
+
+    When
+    lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: RecordingUi.new)
+
+    Then
+    0 * check.check!
+    raises(Dev::Deps::Installer::InstallFailedError)
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   private
 
   # A bare host: no /etc/dev/environment marker, whatever this machine has.
-  def build_lock_installer(installer:, trust:)
+  # The activation check is a stub unless a test is about it: these tests
+  # install into a tmpdir no interpreter was activated in.
+  def build_lock_installer(installer:, trust:, activation_check: ->(_root) { typed_mock(Dev::Deps::ActivationCheck).tap { |check| check.stubs(:check!) } })
     Dev::Cli::LockInstaller.new(
       installer_factory: ->(_lockfile, _integrations, _ui) { installer },
       shadowenv_trust: trust,
       host_environment: Dev::HostEnvironment.new(path: "/nonexistent/dev/environment"),
+      activation_check:,
     )
   end
 
@@ -211,11 +271,15 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
   end
 
   def gem_dep
-    Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project, version: "13.0.0", hash: nil, metadata: {})
+    GEM_DEP
   end
 
   def brew_build_dep
-    Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.3", hash: nil, metadata: {})
+    BREW_BUILD_DEP
+  end
+
+  def ruby_dep
+    RUBY_DEP
   end
 
   def project(root)

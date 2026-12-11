@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "dev/deps"
+require "dev/deps/activation_check"
 require "dev/deps/dependency_target_selection"
 require "dev/deps/environment"
 require "dev/deps/installer"
@@ -12,7 +13,9 @@ require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/deps/selection"
+require "dev/deps/shadowenv_exec"
 require "dev/host_environment"
+require "dev/project_shadowenv"
 require "dev/lifecycle/platform"
 require "dev/shadowenv_trust"
 require "dev/ui"
@@ -46,27 +49,42 @@ module Dev
         ).returns(Dev::Deps::Installer)
       end
 
+      # Builds the activation check for a project root: the probe runs
+      # under that root's shadowenv and reads its `.shadowenv.d`.
+      ActivationCheckFactory = T.type_alias { T.proc.params(project_root: Pathname).returns(Dev::Deps::ActivationCheck) }
+
       # @param installer_factory [InstallerFactory]
       # @param shadowenv_trust [Dev::ShadowenvTrust] trusts the project's
       #   shadowenv for the running user before the integrations spawn under it
       # @param host_environment [Dev::HostEnvironment] what this machine was
       #   provisioned from — the image whose environment this install is,
       #   when there is one
+      # @param activation_check [ActivationCheckFactory] the check that the
+      #   activated PATH resolves each installed interpreter pin to its
+      #   version, run after the install
       sig do
         params(
           installer_factory: InstallerFactory,
           shadowenv_trust: Dev::ShadowenvTrust,
           host_environment: Dev::HostEnvironment,
+          activation_check: ActivationCheckFactory,
         ).void
       end
       def initialize(
         installer_factory: ->(lockfile, integrations, ui) { Dev::Deps::Installer.new(lockfile:, integrations:, ui:) },
         shadowenv_trust: Dev::ShadowenvTrust.new,
-        host_environment: Dev::HostEnvironment.new
+        host_environment: Dev::HostEnvironment.new,
+        activation_check: lambda { |project_root|
+          Dev::Deps::ActivationCheck.new(
+            exec: Dev::Deps::ShadowenvExec.new(project_root:),
+            shadowenv_dir: Dev::ProjectShadowenv.new(project_root).dir,
+          )
+        }
       )
         @installer_factory = installer_factory
         @shadowenv_trust = shadowenv_trust
         @host_environment = host_environment
+        @activation_check = activation_check
       end
 
       # Install what the project's lock pins for this machine, inside the
@@ -76,10 +94,18 @@ module Dev
       # and within a pin locking several targets, to the ones this machine
       # executes and the ask's targets build for.
       #
+      # Once everything installed, the interpreter pins the install covered
+      # are probed through the activation it wrote (Dev::Deps::ActivationCheck):
+      # an install whose PATH runs another Ruby than the pin's is not a
+      # success, whatever put it there.
+      #
       # @param project [ProjectContext] the project whose lock installs
       # @param selection [Dev::Deps::Selection] the subset of the lock asked for
       # @param ui [Dev::Ui] what the install says its work through
       # @return [void]
+      # @raise [Dev::Deps::Installer::InstallFailedError] an integration reported failures
+      # @raise [Dev::Deps::ActivationCheck::InterpreterMismatchError] the
+      #   activated PATH resolves an installed interpreter pin to another version
       sig { params(project: ProjectContext, selection: Dev::Deps::Selection, ui: Dev::Ui).void }
       def install(project:, selection:, ui:)
         lockfile = Dev::Deps::LockfileStore.new(dir: project.root).read
@@ -100,7 +126,9 @@ module Dev
         # The environment this install runs in: the image this machine was
         # provisioned from (its marker), else the host of this OS.
         environment = Dev::Deps::Environment.current(image: @host_environment.name, host_os: host)
-        installer.install(env: Dev::Deps.detect_env, environment:, selection:)
+        env = Dev::Deps.detect_env
+        installer.install(env:, environment:, selection:)
+        @activation_check.call(project.root).check!(lockfile.installable(env:, environment:, selection:))
       end
 
       private
