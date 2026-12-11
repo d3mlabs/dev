@@ -4,6 +4,7 @@
 require "test_helper"
 require "support/recording_ui"
 require "dev/cli/builtins/runner_status_command"
+require "dev/cli/recorded_role_loader"
 require "dev/deps/dependency"
 require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
@@ -132,13 +133,32 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Given "a command with its default wiring"
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
-    command = Dev::Cli::Builtins::RunnerStatusCommand.new
+    recorded = Dev::Cli::RecordedRoleLoader.new
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(recorded_role_loader: recorded)
 
     When "running status outside a checkout"
     command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: ui))
 
-    Then "the construction boundary: no lock, no repo, the aliases alone as roles"
-    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, ui: ui) >> status
+    Then "the construction boundary: no lock, no repo, the aliases alone as roles at hand, the recorded checkouts' reader beside them"
+    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, recorded_roles: recorded, ui: ui) >> status
+    1 * status.report
+  end
+
+  test "the default recorded-roles reader is RecordedRoleLoader over the command's referenced-role loader (dev#959)" do
+    Given
+    status = typed_mock(Dev::RunnerStatus)
+    ui = typed_mock(Dev::Ui)
+    referenced = Dev::Cli::ReferencedRoleLoader.new
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(referenced_role_loader: referenced)
+
+    When
+    command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: ui))
+
+    Then
+    1 * Dev::RunnerStatus.new(
+      container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL,
+      recorded_roles: Dev::Cli::RecordedRoleLoader.new(referenced_role_loader: referenced), ui: ui,
+    ) >> status
     1 * status.report
   end
 
@@ -148,7 +168,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
-    command = Dev::Cli::Builtins::RunnerStatusCommand.new
+    recorded = Dev::Cli::RecordedRoleLoader.new
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(recorded_role_loader: recorded)
 
     When
     command.call(args: no_args, context: build_context(root: root.to_s, ui: ui, runner_roles: { "ue-farm" => GROUPED_FARM }))
@@ -157,7 +178,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/dev"
     1 * Dev::RunnerStatus.new(
       container_required: false, pins: [], repo: "d3mlabs/dev",
-      roles: Dev::RunnerRoleAliases::ALL.merge("ue-farm" => GROUPED_FARM.bind(repo: "d3mlabs/dev", version: "2.1.0")), ui: ui,
+      roles: Dev::RunnerRoleAliases::ALL.merge("ue-farm" => GROUPED_FARM.bind(repo: "d3mlabs/dev", version: "2.1.0")), recorded_roles: recorded, ui: ui,
     ) >> status
     1 * status.report
   end
@@ -168,14 +189,15 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
-    command = Dev::Cli::Builtins::RunnerStatusCommand.new
+    recorded = Dev::Cli::RecordedRoleLoader.new
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(recorded_role_loader: recorded)
 
     When
     command.call(args: no_args, context: build_context(root: root.to_s, ui: ui, runner_roles: { "ue-farm" => GROUPED_FARM }))
 
     Then "gh is offline; an unresolvable checkout is no repo"
     1 * Dev::RunnerSetup.current_repo >> raises(Dev::RunnerSetup::Error, "could not resolve the repo via gh: offline")
-    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, ui: ui) >> status
+    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, recorded_roles: recorded, ui: ui) >> status
     1 * status.report
   end
 
@@ -234,7 +256,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Then "the lane is reported under the referenced role; the loader saw the reference and the lock"
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/cellbound-3d"
     1 * Dev::RunnerStatus.new(
-      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: Dev::RunnerRoleAliases::ALL.merge("agent" => REFERENCED_AGENT), ui: ui,
+      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: Dev::RunnerRoleAliases::ALL.merge("agent" => REFERENCED_AGENT),
+      recorded_roles: Dev::Cli::RecordedRoleLoader.new(referenced_role_loader: loader), ui: ui,
     ) >> status
     1 * status.report
     pins.length == 1

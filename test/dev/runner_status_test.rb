@@ -11,6 +11,7 @@ require "dev/deps/dependency"
 require "dev/host_reach"
 require "dev/runner_role_aliases"
 require "dev/runner_status"
+require "dev/slot_registration"
 require "dev/runner_user"
 require "dev/ui"
 require "dev/version"
@@ -162,7 +163,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     # The drift line status prints for a brew rule in the agent's own rules.
     def brew_edge_drift(rule)
-      "✗ brew edge present — ai-agent may run brew as another user (#{rule}): #{NO_BREW_EDGE_REASON} (run `dev runner register` to retire it)"
+      "✗ brew edge present — ai-agent may run brew as another user (#{rule}): #{NO_BREW_EDGE_REASON} (re-run `dev runner register` to retire it)"
     end
   end
 
@@ -481,7 +482,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{v}} box-ue-farm — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
     ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
-    ui.rows.include?([:note, "{{x}} runner → ue-builder sudoers edge missing (#{ME} → ue-builder, NOPASSWD:SETENV) — ue-builder's rules cannot be read without it (run `dev runner register`)", 1])
+    ui.rows.include?([:note, "{{x}} runner → ue-builder sudoers edge missing (#{ME} → ue-builder, NOPASSWD:SETENV) — ue-builder's rules cannot be read without it (re-run `dev runner register`)", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("job identity ai-agent") }
   end
 
@@ -812,6 +813,136 @@ class Dev::RunnerStatusTest < Minitest::Test
     ]
   end
 
+  # --- the registration record (dev#959) --------------------------------------
+
+  # The register run that enrolled a slot, as `dev runner register` writes it
+  # beside the slot's `.runner` (SlotRegistration::FILE).
+  def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
+                         job_identity: "ai-agent", dev_version: Dev::Version.current)
+    registration = Dev::SlotRegistration.new(
+      checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, job_identity: job_identity, dev_version: dev_version,
+    )
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
+    registration
+  end
+
+  test "a slot that keeps its registration record names the exact register run on every remedy: the command as typed, and the checkout to run it from" do
+    Given "a family GitHub has lost, registered `--org --role agent` from the plans checkout"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir)
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new, executor: executor)
+
+    When
+    status.report
+
+    Then "the reach line and the slot line both say where and what to re-run"
+    rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
+      [:frame, "agent · 1 slot · d3mlabs", 0],
+      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --org --role agent` from /Users/me/src/plans)", 1],
+      [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (re-run `dev runner register --org --role agent` from /Users/me/src/plans to repair, " \
+              "or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
+    ]
+  end
+
+  test "a record another dev wrote says so on each red line, so a posture change in a release reads apart from a host that drifted on its own" do
+    Given "a lost family whose record was written by dev 0.9.0"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir, dev_version: "0.9.0")
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new, executor: executor)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --org --role agent` from /Users/me/src/plans; " \
+                             "registered under dev 0.9.0 (this is #{Dev::Version.current}))", 1])
+  end
+
+  test "a red host fact names the recorded register run too: the host is converged by the same command" do
+    Given "the runner user missing, and a slot that remembers being registered `--repo d3mlabs/cellbound-3d` from outside any checkout"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
+    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, job_identity: nil)
+    runner_user = host_identity("svc-runner")
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "svc-runner"] => false })
+    status = build_status(ui: ui, home: home, executor: executor, host_identity: runner_user, operator: ME)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "{{x}} runner user svc-runner missing (re-run `dev runner register --repo d3mlabs/cellbound-3d` from any directory)", 1])
+  end
+
+  test "--check reads a repo-scoped family's job identity from its record, no declaration at hand: the identity's facts land in the job's log" do
+    Given "a repo-scoped agent slot whose record names ai-agent, the roles at hand empty, the edge missing"
+    out = StringIO.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-agent")
+    write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", job_identity: "ai-agent")
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false })
+    registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
+    status = build_status(out: out, home: home, registry: registry, executor: executor, roles: {})
+
+    When
+    error = assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
+
+    Then
+    out.string.include?("✓ job identity ai-agent exists")
+    out.string.include?("✗ runner → ai-agent sudoers edge missing")
+    error.message.start_with?("host posture: ")
+  end
+
+  # The roles a recorded checkout declares, as the status command reads them
+  # (RunnerStatus::RecordedRoles): records what it was asked for.
+  class RecordedRolesFake
+    include Dev::RunnerStatus::RecordedRoles
+    attr_reader :asked
+
+    def initialize(roles)
+      @roles = roles
+      @asked = []
+    end
+
+    def roles_of(registration, references:)
+      @asked << [registration, references]
+      @roles
+    end
+  end
+
+  test "the roles a slot is held against come from its recorded checkout, wherever status runs — references read under report, not under --check" do
+    Given "a slot in group ai-flow registered from the plans checkout; status run with no role at hand, the recorded checkout declaring agent"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registration = write_registration(dir)
+    agent = Dev::RunnerRole::Declaration.new(
+      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    ).bind(repo: "d3mlabs/plans", version: "1.0.0")
+    recorded = RecordedRolesFake.new("agent" => agent)
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
+    end
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When "reporting, then checking (ai-agent's facts drift on this bare host; the check's verdict is not the point)"
+    status.report
+    assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
+
+    Then "the family is agent's, not the pool's; the recorded checkout was asked once per run, references only under report"
+    ui.rows.include?([:frame, "agent · 1 slot · d3mlabs", 0])
+    !ui.rows.include?([:frame, "ai-flow · 1 slot · d3mlabs", 0])
+    recorded.asked == [[registration, true], [registration, false]]
+  end
+
   test "with GitHub unreachable every GitHub-side fact is unknown — neither glyph — and the host's own facts still land" do
     Given "a registry that cannot be queried (offline)"
     ui = RecordingUi.new
@@ -959,7 +1090,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     "a token with no expiry"    | true   | true      | nil        | "{{v}} gh login: d3mlabs-buildhost (token does not expire)"
     "a token about to expire"   | true   | true      | 10         | "{{x}} gh login: d3mlabs-buildhost (token expires #{(Date.today + 10).iso8601} — within 30 days; renew it, then `sudo -iu runner gh auth login --with-token`)"
     "no gh login"               | true   | false     | nil        | "{{x}} no gh login — `sudo -iu runner gh auth login --with-token`"
-    "no such user"              | false  | false     | nil        | "{{x}} runner user runner missing (run `dev runner register`)"
+    "no such user"              | false  | false     | nil        | "{{x}} runner user runner missing (re-run `dev runner register`)"
   end
 
   # dev#348: a sudo the operator cannot pass without a prompt used to read
@@ -1268,9 +1399,9 @@ class Dev::RunnerStatusTest < Minitest::Test
     _ * wsl.task >> Dev::WslKeepaliveTask.new(distro: "Ubuntu")
     _ * wsl.status >> wsl_status(keepalive: keepalive)
     out.string.include?("✓ logon keepalive task 'Start-WSL-Ubuntu-Runner' registered")
-    out.string.include?("✗ keepalive action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true) — WSL stops Ubuntu ~20 s after it exits (run `dev runner register`)")
-    out.string.include?("✗ keepalive task not running — Ubuntu stops when the last shell closes (run `dev runner register`, or `Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'`)")
-    out.string.include?("✗ Ubuntu does not autostart and stay up: action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true); execution time limit PT72H (the held session would be killed); multiple instances Parallel, not IgnoreNew (run `dev runner register`)")
+    out.string.include?("✗ keepalive action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true) — WSL stops Ubuntu ~20 s after it exits (re-run `dev runner register`)")
+    out.string.include?("✗ keepalive task not running — Ubuntu stops when the last shell closes (re-run `dev runner register`, or `Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'`)")
+    out.string.include?("✗ Ubuntu does not autostart and stay up: action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true); execution time limit PT72H (the held session would be killed); multiple instances Parallel, not IgnoreNew (re-run `dev runner register`)")
   end
 
   test "no keepalive task: one finding, the distro does not start at logon" do
@@ -1285,7 +1416,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     _ * wsl.task >> Dev::WslKeepaliveTask.new(distro: "Ubuntu")
     _ * wsl.status >> wsl_status(keepalive: Dev::WslKeepaliveTask::Observed::ABSENT)
-    out.string.include?("✗ logon keepalive task 'Start-WSL-Ubuntu-Runner' missing — Ubuntu does not start at logon (run `dev runner register`)")
+    out.string.include?("✗ logon keepalive task 'Start-WSL-Ubuntu-Runner' missing — Ubuntu does not start at logon (re-run `dev runner register`)")
     !out.string.include?("holds a session")
   end
 
@@ -1307,7 +1438,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     configured | active | line
     true       | true   | "✓ systemd running (the runner service is a systemd unit)"
     true       | false  | "✗ systemd enabled in /etc/wsl.conf but not running — `wsl --shutdown` from Windows, then start the distro"
-    false      | false  | "✗ systemd not enabled in /etc/wsl.conf — the runner service cannot be installed (run `dev runner register`)"
+    false      | false  | "✗ systemd not enabled in /etc/wsl.conf — the runner service cannot be installed (re-run `dev runner register`)"
   end
 
   test "without interop (a service, an ssh login) the keepalive is unknown — neither glyph — and the line says where to ask from" do
@@ -1493,7 +1624,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    out.string.include?("✗ runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (run `dev runner register`)")
+    out.string.include?("✗ runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (re-run `dev runner register`)")
     !out.string.include?("brew edge (")
     !out.string.include?("brew edge present")
   end
@@ -1876,7 +2007,8 @@ class Dev::RunnerStatusTest < Minitest::Test
                    identity_factory: ->(user) { identity || darwin_identity(user, executor, shared_root: shared_root, brew: brew, runner_user: runner_user) },
                    roles: Dev::RunnerRoleAliases::ALL, brewfile_path: nil,
                    container_required: false, host_identity: nil, pins: [], repo: nil, reach: nil, reach_factory: ->(_identity) { reach },
-                   wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new)
+                   wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new,
+                   recorded_roles: Dev::RunnerStatus::NO_RECORDED_ROLES)
     # :default leaves RunnerStatus's own factory in place.
     reach_wiring = reach_factory == :default ? {} : { reach_factory: reach_factory }
     identity_wiring = identity_factory == :default ? {} : { identity_factory: identity_factory }
@@ -1897,6 +2029,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       host_os: host_os,
       host_identity: host_identity,
       roles: roles,
+      recorded_roles: recorded_roles,
       brewfile_path: brewfile_path,
       container_required: container_required,
     )

@@ -1,0 +1,174 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "json"
+require "dev/runner_setup"
+require "dev/value_equality"
+require "dev/version"
+
+module Dev
+  # The `dev runner register` run that enrolled a slot: the checkout it
+  # ran from, the repo it resolved, the flags that select the family
+  # (`--org`, `--role`, `--repo`), the role's job identity, and the dev
+  # it ran under. Written by register into each slot dir it enrolls or
+  # amends (FILE, beside config.sh's `.runner`), read by `dev runner
+  # status` (dev#959).
+  #
+  # Enrollment state stays inspected, never recorded (RunnerDiscovery):
+  # a slot's scope, name and pool are config.sh's record, its role is
+  # read from that pool and GitHub's labels. The registration is the one
+  # thing nothing on the host or at GitHub can re-derive — which checkout
+  # declared the role, under which flags — and it is exactly what a
+  # remedy needs to name: `re-run \`dev runner register --org --role
+  # agent\` from /home/jp/src/ai-flow`. The job identity rides along so a
+  # job's `--check`, which holds no declaration, still knows whose host
+  # facts to read; the dev version so a red fact after a dev release says
+  # which register made the host.
+  class SlotRegistration < T::Struct
+    extend T::Sig
+    include Dev::ValueEquality::Derived
+
+    # The record's name in a slot dir.
+    FILE = ".dev-registration"
+
+    # Absolute path of the checkout register ran in; nil when it ran in none.
+    const :checkout, T.nilable(String)
+
+    # "owner/repo" register resolved: the checkout's, or `--repo`'s.
+    const :repo, String
+
+    # Whether the family is enrolled at the repo's org (`--org`).
+    const :org, T::Boolean
+
+    # The role's name (`--role`); nil for a build host.
+    const :role, T.nilable(String)
+
+    # Whether `--repo` named the repo (the remedy must repeat it).
+    const :repo_given, T::Boolean
+
+    # The OS user the role's jobs run as; nil when they run as the runner user.
+    const :job_identity, T.nilable(String)
+
+    # The dev that made the registration.
+    const :dev_version, String
+
+    class << self
+      extend T::Sig
+
+      # The registration a slot dir records; nil when the dir has none, or
+      # what is there is not one (a slot enrolled before the record, or a
+      # file something else wrote).
+      #
+      # @param runner_dir [String]
+      # @return [SlotRegistration, nil]
+      sig { params(runner_dir: String).returns(T.nilable(SlotRegistration)) }
+      def read(runner_dir)
+        record = JSON.parse(File.read(File.join(runner_dir, FILE)))
+        return nil unless record.is_a?(Hash) && record["repo"].is_a?(String) && record["dev_version"].is_a?(String)
+
+        new(
+          checkout: record["checkout"]&.to_s,
+          repo: record.fetch("repo"),
+          org: record["org"] == true,
+          role: record["role"]&.to_s,
+          repo_given: record["repo_given"] == true,
+          job_identity: record["job_identity"]&.to_s,
+          dev_version: record.fetch("dev_version"),
+        )
+      rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES
+        nil
+      end
+    end
+
+    # The register run, as typed: the flags that select the family and
+    # nothing that defaults from what is enrolled (`--slots`, names, dirs).
+    #
+    # @return [String]
+    sig { returns(String) }
+    def command
+      flags = []
+      flags << "--org" if org
+      flags << "--role #{role}" if role
+      flags << "--repo #{repo}" if repo_given
+      (["dev runner register"] + flags).join(" ")
+    end
+
+    # The remedy a drifted fact names: the command and where to run it.
+    #
+    # @return [String]
+    sig { returns(String) }
+    def remedy
+      "re-run `#{command}` from #{checkout || "any directory"}"
+    end
+
+    # Which dev made the host, when it is not the one reading it — the
+    # sentence that tells a posture change in a dev release from a host
+    # that drifted on its own; nil when the two agree.
+    #
+    # @return [String, nil]
+    sig { returns(T.nilable(String)) }
+    def registered_under
+      return nil if dev_version == Dev::Version.current
+
+      "registered under dev #{dev_version} (this is #{Dev::Version.current})"
+    end
+
+    # The record as written.
+    #
+    # @return [String]
+    sig { returns(String) }
+    def to_json
+      JSON.pretty_generate(
+        "checkout" => checkout, "repo" => repo, "org" => org, "role" => role, "repo_given" => repo_given,
+        "job_identity" => job_identity, "dev_version" => dev_version,
+      ) + "\n"
+    end
+
+    # @return [Array] the members that constitute identity
+    sig { override.returns(T::Array[T.anything]) }
+    def equality_members
+      [checkout, repo, org, role, repo_given, job_identity, dev_version]
+    end
+
+    # Writes a registration into a slot dir: with the operator's own
+    # hands for its own enrollment, as the owner (through sudo) for
+    # another user's — the runner user's on the Linux rule — the way every
+    # runner-dir write goes (RunnerSetup.as_user_argv). World-readable:
+    # the operator's status and a job's `--check` both read it.
+    class Writer
+      extend T::Sig
+
+      # The file could not be written as the slot's owner.
+      class WriteError < RuntimeError; end
+
+      MODE = "0644"
+
+      # @param executor [#capture, #system] the command boundary for the owner's writes
+      # @param as_user [String, nil] the enrollment's owner when not the operator
+      sig { params(executor: T.untyped, as_user: T.nilable(String)).void }
+      def initialize(executor: RunnerSetup::Executor.new, as_user: nil)
+        @exec = executor
+        @as_user = as_user
+      end
+
+      # @param registration [SlotRegistration]
+      # @param runner_dir [String]
+      # @return [void]
+      # @raise [WriteError]
+      sig { params(registration: SlotRegistration, runner_dir: String).void }
+      def write!(registration, runner_dir:)
+        path = File.join(runner_dir, FILE)
+        content = registration.to_json
+        as_user = @as_user
+        if as_user
+          _out, err, ok = @exec.capture(*RunnerSetup.as_user_argv(as_user, ["tee", path]), stdin: content)
+          raise WriteError, "could not write #{path} as #{as_user}: #{err.strip}" unless ok
+          raise WriteError, "could not chmod #{path} as #{as_user}" unless @exec.system(*RunnerSetup.as_user_argv(as_user, ["chmod", MODE, path]))
+        else
+          File.write(path, content)
+          File.chmod(Integer(MODE, 8), path)
+        end
+      end
+    end
+  end
+end

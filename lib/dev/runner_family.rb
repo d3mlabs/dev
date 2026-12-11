@@ -5,6 +5,7 @@ require "dev/runner_discovery"
 require "dev/runner_registry"
 require "dev/runner_role"
 require "dev/runner_slots"
+require "dev/slot_registration"
 
 module Dev
   # This host's slots of one role at one scope — the family one `register`
@@ -23,7 +24,9 @@ module Dev
     # One slot: the local enrollment and GitHub's record of it — nil when
     # GitHub has lost it, or when GitHub could not be asked (`query_error`
     # says why) — and, for a listed org slot, the group GitHub has it in
-    # (`group`; nil when no group lists it, or GitHub was not asked).
+    # (`group`; nil when no group lists it, or GitHub was not asked); and
+    # the register run that enrolled it (`registration`; nil for a slot
+    # registered before dev kept the record).
     class Slot < T::Struct
       extend T::Sig
 
@@ -31,6 +34,7 @@ module Dev
       const :runner, T.nilable(RunnerRegistry::Runner)
       const :query_error, T.nilable(String)
       const :group, T.nilable(RunnerRegistry::Group), default: nil
+      const :registration, T.nilable(SlotRegistration), default: nil
 
       # Whether GitHub lists the slot.
       sig { returns(T::Boolean) }
@@ -50,13 +54,17 @@ module Dev
       # The pool is the group GitHub has the slot in when that was read;
       # else the `.runner` record's — the group config.sh registered into,
       # which a slot since moved between groups (RunnerGroups#place!)
-      # still names.
+      # still names. A role no declaration names carries the job identity
+      # the registration record kept, so its facts are inspected anyway.
       #
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
       # @return [Dev::RunnerRole]
       sig { params(declared: T::Hash[String, RunnerRole]).returns(RunnerRole) }
       def role(declared)
-        RunnerRole.for_slot(pool: group&.name || enrollment.pool, labels: runner&.custom_labels, declared: declared, registered: enrollment.pool)
+        RunnerRole.for_slot(
+          pool: group&.name || enrollment.pool, labels: runner&.custom_labels, declared: declared, registered: enrollment.pool,
+          job_identity: registration&.job_identity,
+        )
       end
 
       # The slot's number among its family's names: 1 for `<base>`, n for
@@ -147,6 +155,15 @@ module Dev
     sig { returns(T.nilable(String)) }
     def query_error
       @slots.filter_map(&:query_error).first
+    end
+
+    # The register run that enrolled the family: the first record among
+    # its slots (one run enrolls them all), nil when no slot keeps one.
+    #
+    # @return [Dev::SlotRegistration, nil]
+    sig { returns(T.nilable(SlotRegistration)) }
+    def registration
+      @slots.filter_map(&:registration).first
     end
   end
 end

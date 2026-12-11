@@ -26,6 +26,7 @@ require "dev/runner_slots"
 require "dev/job_gh_token"
 require "dev/runner_user"
 require "dev/settings"
+require "dev/slot_registration"
 require "dev/ui"
 require "dev/version"
 require "dev/wsl_conf"
@@ -114,6 +115,37 @@ module Dev
     # Slot suffixes `-2 … -N` collapse from this many consecutive ones.
     SUFFIX_RUN_COLLAPSE = 3
 
+    # The roles a slot's recorded checkout declares (SlotRegistration
+    # #checkout): what a slot is held against wherever status runs, so the
+    # directory it runs from stops mattering. The CLI reads them, since a
+    # dev.yml and a lock are its to parse.
+    module RecordedRoles
+      extend T::Sig
+      extend T::Helpers
+      interface!
+
+      # @param registration [Dev::SlotRegistration] the slot's record
+      # @param references [Boolean] whether to resolve the roles the checkout
+      #   references from other projects — a read of GitHub, which `--check` skips
+      # @return [Hash{String => Dev::RunnerRole}] the checkout's roles bound to the
+      #   record's repo, by name; empty when the checkout is gone or unreadable
+      sig { abstract.params(registration: SlotRegistration, references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def roles_of(registration, references:); end
+    end
+
+    # No recorded checkout is read: the roles at hand are all there is.
+    class NoRecordedRoles
+      extend T::Sig
+      include RecordedRoles
+
+      sig { override.params(registration: SlotRegistration, references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def roles_of(registration, references:)
+        {}
+      end
+    end
+
+    NO_RECORDED_ROLES = T.let(NoRecordedRoles.new.freeze, RecordedRoles)
+
     # @param discovery [Dev::RunnerDiscovery] this host's enrollments
     # @param registry [#find, #runner_groups, #group_repositories, #repository] the GitHub-side reader (never mutates here)
     # @param ui [Dev::Ui] where the report is rendered: a frame per subject, a note per fact
@@ -125,6 +157,8 @@ module Dev
     # @param host_identity [Dev::RunnerUser, nil] the Linux host rule's user; nil elsewhere
     # @param roles [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name:
     #   the enclosing checkout's dev.yml roles bound to it, and the aliases
+    # @param recorded_roles [RecordedRoles] reads the roles a slot's recorded
+    #   checkout declares; they stand beneath `roles`
     # @param identity_factory [Proc] builds the job identity for a user, whose
     #   inspection methods answer that identity's host facts; injected for tests
     # @param brewfile_path [String, nil] the org Brewfile (nil when none ships)
@@ -148,6 +182,7 @@ module Dev
         host_os: String,
         host_identity: T.nilable(Dev::RunnerUser),
         roles: T::Hash[String, RunnerRole],
+        recorded_roles: RecordedRoles,
         identity_factory: T.proc.params(user: String).returns(JobIdentity),
         brewfile_path: T.nilable(String),
         container_required: T::Boolean,
@@ -165,6 +200,7 @@ module Dev
                    host_os: Platform.os,
                    host_identity: Dev::RunnerUser.for_host(ui:),
                    roles: {},
+                   recorded_roles: NO_RECORDED_ROLES,
                    identity_factory: ->(user) { JobIdentity.for_host(user: user, ui:, runner_user: host_identity&.name, executor: executor) },
                    brewfile_path: self.class.default_brewfile_path,
                    container_required: false,
@@ -188,6 +224,10 @@ module Dev
       @executor = executor
       @operator = operator
       @roles = roles
+      @recorded_roles = recorded_roles
+      # The register run the host's own red facts name: the first record
+      # among this host's slots (any register run converges the host).
+      @registration = T.let(nil, T.nilable(SlotRegistration))
       @identity_factory = identity_factory
       @identities = T.let({}, T::Hash[String, JobIdentity])
       @brewfile_path = brewfile_path
@@ -221,7 +261,9 @@ module Dev
     sig { void }
     def report
       open_sudo_session
-      families = RunnerFamily.of(@discovery.enrollments.map { |enrollment| slot_of(enrollment) }, declared: @roles)
+      slots = @discovery.enrollments.map { |enrollment| slot_of(enrollment) }
+      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, references: true))
+      @registration = families.filter_map(&:registration).first
       report_host(families)
       families.each { |family| report_family(family) }
       @ui.note("No runners enrolled on this host (run `dev runner register`).") if families.empty?
@@ -245,9 +287,10 @@ module Dev
     sig { void }
     def check
       slots = @discovery.enrollments.map do |enrollment|
-        RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: NOT_ASKED)
+        RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: NOT_ASKED, registration: SlotRegistration.read(enrollment.dir))
       end
-      families = RunnerFamily.of(slots, declared: @roles)
+      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, references: false))
+      @registration = families.filter_map(&:registration).first
       report_host(families)
       report_posture(families)
       return if @drifted.zero?
@@ -371,11 +414,40 @@ module Dev
     # @return [Dev::RunnerFamily::Slot]
     sig { params(enrollment: RunnerDiscovery::Enrollment).returns(RunnerFamily::Slot) }
     def slot_of(enrollment)
+      registration = SlotRegistration.read(enrollment.dir)
       runner = @registry.find(scope: enrollment.scope, name: enrollment.name)
       group = runner && !enrollment.scope.include?("/") ? group_of(enrollment.scope, runner.id) : nil
-      RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: nil, group: group)
+      RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: nil, group: group, registration: registration)
     rescue RunnerRegistry::QueryError => e
-      RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: e.message)
+      RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: e.message, registration: registration)
+    end
+
+    # The roles the slots are held against: what each slot's recorded
+    # checkout declares (read once per checkout), under the roles at hand
+    # — a declaration in the directory status runs from speaks for its
+    # own repo first.
+    #
+    # @param slots [Array<Dev::RunnerFamily::Slot>]
+    # @param references [Boolean] whether the recorded checkouts' references are resolved (a read of GitHub)
+    # @return [Hash{String => Dev::RunnerRole}]
+    sig { params(slots: T::Array[RunnerFamily::Slot], references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+    def roles_at_hand(slots, references:)
+      recorded = slots.filter_map(&:registration).uniq(&:checkout).map { |registration| @recorded_roles.roles_of(registration, references:) }
+      recorded.reduce({}) { |all, roles| all.merge(roles) }.merge(@roles)
+    end
+
+    # The register run a red fact names: the recorded one, as typed and
+    # from where, when the host keeps a record — with which dev wrote it
+    # when that is not this one — else the bare verb.
+    #
+    # @param registration [Dev::SlotRegistration, nil] the slot's or family's record; the host's when nil
+    # @return [String]
+    sig { params(registration: T.nilable(SlotRegistration)).returns(String) }
+    def register_remedy(registration = @registration)
+      return "re-run `dev runner register`" unless registration
+
+      under = registration.registered_under
+      under ? "#{registration.remedy}; #{under}" : registration.remedy
     end
 
     # The group GitHub has a runner in at the org, from the org's groups
@@ -439,7 +511,7 @@ module Dev
         if error
           unknown("reach: cannot tell — #{error}")
         else
-          line(false, "reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register`)")
+          line(false, "reach: none — GitHub lists no slot of this family (stale enrollments; #{register_remedy(family.registration)})")
         end
         return
       end
@@ -607,10 +679,12 @@ module Dev
       labels.empty? ? "no label" : labels.to_a.join(" | ")
     end
 
-    # The register run that converges the family's reach: `--org` from a
-    # checkout at the org for a pinned role's org family, the repo's
-    # checkout for everything else — a build host found at the org
-    # included, since the role's reach is the repo registration's. A
+    # The register run that converges the family's reach. A family that
+    # keeps its registration record names that run, as typed and from
+    # where (SlotRegistration#remedy). Without one, the run is inferred:
+    # `--org` from a checkout at the org for a pinned role's org family,
+    # the repo's checkout for everything else — a build host found at the
+    # org included, since the role's reach is the repo registration's. A
     # family known by its pool alone is the declaring checkout's to
     # converge, whichever that is.
     #
@@ -618,6 +692,9 @@ module Dev
     # @return [String]
     sig { params(family: RunnerFamily).returns(String) }
     def remedy(family)
+      registration = family.registration
+      return register_remedy(registration) if registration
+
       role = family.role
       if role.pooled?
         return "re-run `dev runner register --org --role <role>` from the checkout whose dev.yml declares the role in group `#{role.name}`"
@@ -666,16 +743,17 @@ module Dev
       @ui.note("#{FACT_INDENT}every slot red — `dev runner unregister #{family.scope}` retires the family")
     end
 
-    # A red slot line's remedy: register repairs, unregister with the
-    # slot's dir — the exact argument — retires. Several slots folded
-    # into one line each get their own unregister.
+    # A red slot line's remedy: register repairs — the recorded run when
+    # a slot keeps one — unregister with the slot's dir — the exact
+    # argument — retires. Several slots folded into one line each get
+    # their own unregister.
     #
     # @param slots [Array<Dev::RunnerFamily::Slot>] the red slots of one line
     # @return [String]
     sig { params(slots: T::Array[RunnerFamily::Slot]).returns(String) }
     def slot_remedy(slots)
       retire = slots.map { |slot| "`dev runner unregister #{slot.enrollment.display_dir}`" }.join(", ")
-      "re-run `dev runner register` to repair, or #{retire} to retire #{slots.length == 1 ? "it" : "them"}"
+      "#{register_remedy(slots.filter_map(&:registration).first)} to repair, or #{retire} to retire #{slots.length == 1 ? "it" : "them"}"
     end
 
     # One slot's facts as a verdict: `[true, …]` when every fact holds,
@@ -855,7 +933,7 @@ module Dev
       return false unless identity
 
       unless @executor.quiet?("id", "-u", identity.name)
-        line(false, "runner user #{identity.name} missing (run `dev runner register`)")
+        line(false, "runner user #{identity.name} missing (#{register_remedy})")
         return false
       end
       line(true, "runner user #{identity.name} exists")
@@ -899,7 +977,7 @@ module Dev
       if identity.owns_toolchain?
         line(true, "toolchain: #{prefix} owned by #{identity.name}")
       else
-        line(false, "toolchain: #{prefix} owned by #{owner}, not #{identity.name} — jobs cannot upgrade dev (re-run `dev runner register`)")
+        line(false, "toolchain: #{prefix} owned by #{owner}, not #{identity.name} — jobs cannot upgrade dev (#{register_remedy})")
       end
     end
 
@@ -960,7 +1038,7 @@ module Dev
       task = wsl.task
       unless observed.present
         line(false, "logon keepalive task '#{task.name}' missing — #{task.distro} does not start at logon " \
-                    "(run `dev runner register`)")
+                    "(#{register_remedy})")
         return
       end
 
@@ -969,19 +1047,19 @@ module Dev
         line(true, "keepalive action holds a session (#{task.command})")
       else
         line(false, "keepalive action does not hold a session (#{observed.execute} #{observed.arguments}) — WSL stops " \
-                    "#{task.distro} ~20 s after it exits (run `dev runner register`)")
+                    "#{task.distro} ~20 s after it exits (#{register_remedy})")
       end
       if observed.running
         line(true, "keepalive task running (a held session keeps #{task.distro} up)")
       else
         line(false, "keepalive task not running — #{task.distro} stops when the last shell closes " \
-                    "(run `dev runner register`, or `Start-ScheduledTask -TaskName '#{task.name}'`)")
+                    "(#{register_remedy}, or `Start-ScheduledTask -TaskName '#{task.name}'`)")
       end
       shortfalls = task.shortfalls(observed)
       if shortfalls.empty?
         line(true, "#{task.distro} autostarts at logon and stays up")
       else
-        line(false, "#{task.distro} does not autostart and stay up: #{shortfalls.join("; ")} (run `dev runner register`)")
+        line(false, "#{task.distro} does not autostart and stay up: #{shortfalls.join("; ")} (#{register_remedy})")
       end
     end
 
@@ -1009,7 +1087,7 @@ module Dev
       elsif status.systemd_configured
         line(false, "systemd enabled in #{WslConf::PATH} but not running — `wsl --shutdown` from Windows, then start the distro")
       else
-        line(false, "systemd not enabled in #{WslConf::PATH} — the runner service cannot be installed (run `dev runner register`)")
+        line(false, "systemd not enabled in #{WslConf::PATH} — the runner service cannot be installed (#{register_remedy})")
       end
     end
 
@@ -1106,7 +1184,7 @@ module Dev
       end
       unless @executor.quiet?(*as_runner_user("sudo", "-n", "-u", user, "true"))
         line(false, "runner → #{user} sudoers edge missing (#{edge}) — #{user}'s rules cannot be read without it " \
-                    "(run `dev runner register`)")
+                    "(#{register_remedy})")
         return
       end
 
@@ -1128,7 +1206,7 @@ module Dev
         line(true, "no brew edge (#{reason})")
       else
         line(false, "brew edge present — #{identity.user} may run brew as another user (#{granted.join("; ")}): " \
-                    "#{reason} (run `dev runner register` to retire it)")
+                    "#{reason} (#{register_remedy} to retire it)")
       end
     end
 

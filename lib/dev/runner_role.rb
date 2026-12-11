@@ -321,14 +321,18 @@ module Dev
       extend T::Sig
 
       # A build host: the repo's own runner (its label), or a custom
-      # capability set, optionally in a human's group (`--group`).
+      # capability set, optionally in a human's group (`--group`). A job
+      # identity only where a slot's registration record lends one: a
+      # declared role at its repo, read where its declaration is not at
+      # hand, is a build host whose identity still has facts to inspect.
       #
       # @param labels [Array<String>]
       # @param group [Dev::RunnerGroupContract, nil] a human's group; never a pinned one
+      # @param job_identity [String, nil] the recorded identity's user, when a record names one
       # @return [Dev::RunnerRole]
-      sig { params(labels: T::Array[String], group: T.nilable(RunnerGroupContract)).returns(RunnerRole) }
-      def build_host(labels:, group: nil)
-        new(name: BUILD_HOST_NAME, labels: labels, group: group, job_identity: nil, kind: Kind::BuildHost)
+      sig { params(labels: T::Array[String], group: T.nilable(RunnerGroupContract), job_identity: T.nilable(String)).returns(RunnerRole) }
+      def build_host(labels:, group: nil, job_identity: nil)
+        new(name: BUILD_HOST_NAME, labels: labels, group: group, job_identity: job_identity, kind: Kind::BuildHost)
       end
 
       # A role a project declares (Declaration#bind, or a shipped alias).
@@ -362,10 +366,11 @@ module Dev
       #
       # @param pool [String] the group the slots' `.runner` records name
       # @param labels [Array<String>] GitHub's labels for the slot; empty when lost
+      # @param job_identity [String, nil] the recorded identity's user, when a record names one
       # @return [Dev::RunnerRole]
-      sig { params(pool: String, labels: T::Array[String]).returns(RunnerRole) }
-      def pooled(pool:, labels:)
-        new(name: pool, labels: labels, group: RunnerGroupContract.new(name: pool), job_identity: nil, kind: Kind::Pooled)
+      sig { params(pool: String, labels: T::Array[String], job_identity: T.nilable(String)).returns(RunnerRole) }
+      def pooled(pool:, labels:, job_identity: nil)
+        new(name: pool, labels: labels, group: RunnerGroupContract.new(name: pool), job_identity: job_identity, kind: Kind::Pooled)
       end
 
       # The role a slot plays, from its pool and GitHub's labels, among
@@ -392,20 +397,24 @@ module Dev
       # @param labels [Array<String>, nil] GitHub's labels; nil when GitHub has lost the slot
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
       # @param registered [String] the record's `poolName` (defaults to `pool`)
+      # @param job_identity [String, nil] the job identity the slot's registration
+      #   record names (SlotRegistration); carried by a role no declaration names
       # @return [Dev::RunnerRole]
       sig do
-        params(pool: String, labels: T.nilable(T::Array[String]), declared: T::Hash[String, RunnerRole], registered: String)
-          .returns(RunnerRole)
+        params(
+          pool: String, labels: T.nilable(T::Array[String]), declared: T::Hash[String, RunnerRole], registered: String,
+          job_identity: T.nilable(String),
+        ).returns(RunnerRole)
       end
-      def for_slot(pool:, labels:, declared: {}, registered: pool)
+      def for_slot(pool:, labels:, declared: {}, registered: pool, job_identity: nil)
         by_pool = pool == DEFAULT_POOL ? nil : declared.values.find { |role| role.pool_name == pool }
         return by_pool if by_pool
 
         by_labels = labels && declared.values.find { |role| role.claims?(labels) }
         return by_labels if by_labels
-        return build_host(labels: labels || []) if registered == DEFAULT_POOL
+        return build_host(labels: labels || [], job_identity: job_identity) if registered == DEFAULT_POOL
 
-        pooled(pool: pool, labels: labels || [])
+        pooled(pool: pool, labels: labels || [], job_identity: job_identity)
       end
     end
 

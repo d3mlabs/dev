@@ -1579,8 +1579,54 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     fresh = File.join(home, "actions-runner-ue-farm-2")
     harness.token_ensured == [existing, fresh]
     harness.hook_removals == [existing, fresh]
-    harness.slot_order == [[:hook, existing], [:token, existing], [:hook, fresh], [:token, fresh]]
+    harness.slot_order.reject { |step, _dir| step == :registration } == [[:hook, existing], [:token, existing], [:hook, fresh], [:token, fresh]]
     harness.token_uis == [harness.ui]
+  end
+
+  # dev#959: the register run is the one thing nothing on the host can
+  # re-derive — which checkout, under which flags — and the one thing a
+  # remedy needs to name. Every slot the run touches records it, after it
+  # is enrolled or amended.
+  test "register records its registration on every slot's dir, amended and fresh alike: the checkout, the repo, the flags, the role's identity, this dev" do
+    Given "one slot already enrolled online, --role ue-farm --slots 2 at the repo, from a declaring checkout"
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
+    home = Dir.mktmpdir
+    existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
+    registry = FakeRegistry.new(
+      runners: { ["d3mlabs/cellbound-3d", "mac1-ue-farm"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: %w[ue gpu], status: "online") },
+    )
+    harness = build_harness(home: home, registry: registry, scope: "d3mlabs/cellbound-3d", hostname: "mac1")
+    root = declaring_checkout(version: "2.3.0")
+    context = harness.build_context(name: "Cellbound3D", root: root, runner_roles: { "ue-farm" => farm })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm", "--slots", "2"]), context: context)
+
+    Then "one writer served the family, built for the enrollments' owner; each dir got the same record, after its hook and token"
+    fresh = File.join(home, "actions-runner-ue-farm-2")
+    expected = Dev::SlotRegistration.new(
+      checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
+      job_identity: "ue-builder", dev_version: Dev::Version.current,
+    )
+    harness.registrations == [[existing, expected], [fresh, expected]]
+    harness.registration_users == [nil]
+    harness.slot_order == [[:hook, existing], [:token, existing], [:registration, existing], [:hook, fresh], [:token, fresh], [:registration, fresh]]
+  end
+
+  test "a build host registered --repo from outside its checkout records the flag, so the remedy repeats it" do
+    Given "a Linux host, register --repo with no checkout"
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    harness = build_harness(runner_user: runner_user, scope: "d3mlabs/cellbound-3d", repo_resolver: ->(override) { override || raise("no checkout") })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--repo", "d3mlabs/cellbound-3d", "--labels", "cellbound-3d"]), context: harness.projectless_context)
+
+    Then "the record names no checkout and the --repo; the writer writes as the runner user"
+    harness.registrations == [["/tmp/runner-dir", Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true,
+      job_identity: nil, dev_version: Dev::Version.current,
+    )]]
+    harness.registration_users == ["ci"]
   end
 
   test "on the Linux rule no job token is built: the runner user's login is the credential" do
@@ -2052,7 +2098,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # No runner user: the jobs' credential is JobGhToken's, stubbed at its seam here (its own default is tested below).
 
     When "a command with default wiring runs register with --as, the host rule's one input"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine", "--as", "ci"]), context: context)
 
     Then "the expectations on the construction boundary hold"
@@ -2085,7 +2131,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     setup = typed_mock(Dev::RunnerSetup)
 
     When "registering in that checkout with default wiring"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil)
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
     Then "the lock was read from the checkout and checked as the runner user"
@@ -2114,7 +2160,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = build_context(name: "Cellbound3D")
 
     When "running bare register inside a checkout whose dev.yml name differs"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_name, _ui) { nil }, data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_name, _ui) { nil }, data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: no_args, context: context)
 
     Then "the label came from gh's repo name, lowercased"
@@ -2139,6 +2185,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     identity = typed_mock(Dev::JobIdentity)
     # The jobs' credential, the default wiring's other Mac-side construction (JobGhToken).
     token = typed_mock(Dev::JobGhToken)
+    # The registration record's writer (SlotRegistration::Writer), built for the enrollments' owner — the operator here.
+    writer = typed_mock(Dev::SlotRegistration::Writer)
     registry = typed_mock(Dev::RunnerRegistry)
     setup = typed_mock(Dev::RunnerSetup)
     role = FARM.bind(repo: "owner/repo", version: nil)
@@ -2159,6 +2207,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * identity.converge!
     1 * identity.after_enroll!(runner_dir: "/tmp/runner-dir", slot: 1)
     1 * token.ensure!(runner_dir: "/tmp/runner-dir")
+    1 * Dev::SlotRegistration::Writer.new(as_user: nil) >> writer
+    1 * writer.write!(Dev::SlotRegistration.new(checkout: "/tmp/runner-test", repo: "owner/repo", org: false, role: "ue-farm", repo_given: false, job_identity: "ue-builder", dev_version: Dev::Version.current), runner_dir: "/tmp/runner-dir")
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     1 * registry.find(scope: "owner/repo", name: "box-ue-farm") >> nil
@@ -2174,7 +2224,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   private
 
   Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :as_names, :factory_uis, :reach_roots, :identities,
-    :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, keyword_init: true) do
+    :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, :registrations, :registration_users,
+    keyword_init: true) do
     # A project context carrying this harness's Ui — the terminal the
     # command asks at — and the runner roles its dev.yml declares.
     def build_context(name:, engine: nil, root: "/tmp/runner-test", runner_roles: {})
@@ -2222,7 +2273,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     hook_users = []
     token_ensured = []
     token_uis = []
-    # The per-slot steps in the order they ran, hook and token interleaved.
+    registrations = []
+    registration_users = []
+    # The per-slot steps in the order they ran, hook, token and registration interleaved.
     slot_order = []
     out = StringIO.new
     # A setup per dir: the default one for a config naming none, one
@@ -2285,11 +2338,17 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       # What a referenced role (dev#701) resolves to; the default answers
       # nothing, so a test about a reference says what it reads.
       referenced_role_loader: referenced_role_loader,
+      # The registration record (dev#959): built once per run for the
+      # enrollments' owner; which slot dirs it was written to, with what.
+      registration_writer_factory: ->(writer_user) {
+        registration_users << writer_user&.name
+        RecordingRegistrationWriter.new(registrations: registrations, slot_order: slot_order)
+      },
     )
     Harness.new(command: command, wirings: wirings, events: events, out: out,
       torn_down: torn_down, ui: ui, as_names: as_names, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
       hook_removals: hook_removals, hook_users: hook_users, token_ensured: token_ensured, token_uis: token_uis, slot_order: slot_order,
-      references: referenced_role_loader)
+      references: referenced_role_loader, registrations: registrations, registration_users: registration_users)
   end
 
   # The referenced-role loader's seam: answers each reference with the
@@ -2378,6 +2437,20 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     end
   end
 
+  # The registration's writer, recording each slot dir it was asked to
+  # write and the record, and where that fell among the per-slot steps.
+  class RecordingRegistrationWriter < Dev::SlotRegistration::Writer
+    def initialize(registrations: [], slot_order: [])
+      @registrations = registrations
+      @slot_order = slot_order
+    end
+
+    def write!(registration, runner_dir:)
+      @registrations << [runner_dir, registration]
+      @slot_order << [:registration, runner_dir]
+    end
+  end
+
   # The runner user as register sees it — a real one, with a name, a home
   # and a path — whose converge and login steps do nothing: a test about
   # either scripts it on the instance.
@@ -2457,6 +2530,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # on a host with no runner user, where the real one would ask.
   def no_op_job_token
     RecordingJobGhToken.new
+  end
+
+  def no_op_registration_writer
+    RecordingRegistrationWriter.new
   end
 
   def fake_runner_user(name:, home:)
