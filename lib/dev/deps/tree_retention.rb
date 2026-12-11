@@ -94,14 +94,18 @@ module Dev
         Verdict.new(kind: @ttl.expired?(tree.last_used_at, now: @now) ? :stale : :used, detail: age)
       end
 
-      # @param seconds [Numeric]
-      # @return [String] "3d", "5h", "12m"
-      sig { params(seconds: Numeric).returns(String) }
-      def self.age(seconds)
-        case seconds
-        when 0...3600 then "#{(seconds / 60).to_i}m"
-        when 3600...86_400 then "#{(seconds / 3600).to_i}h"
-        else "#{(seconds / 86_400).to_i}d"
+      class << self
+        extend T::Sig
+
+        # @param seconds [Numeric]
+        # @return [String] "3d", "5h", "12m"
+        sig { params(seconds: Numeric).returns(String) }
+        def age(seconds)
+          case seconds
+          when 0...3600 then "#{(seconds / 60).to_i}m"
+          when 3600...86_400 then "#{(seconds / 3600).to_i}h"
+          else "#{(seconds / 86_400).to_i}d"
+          end
         end
       end
 
