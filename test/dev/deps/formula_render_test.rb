@@ -167,16 +167,16 @@ class Dev::Deps::FormulaRenderTest < Minitest::Test
     with_gem == [
       "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
       '(libexec/"dev-core").install Dir["*"]',
-      '(libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"',
+      '(libexec/"dev-core/ruby").make_symlink formula_opt_bin("d3mlabs/d3mlabs/ruby@4.0.6")/"ruby"',
       'ENV["GEM_HOME"] = libexec',
       'ENV["GEM_PATH"] = libexec',
-      "resources.each { |r| system Formula[\"d3mlabs/d3mlabs/ruby@4.0.6\"].opt_bin/\"gem\", \"install\", r.cached_download, \"--no-document\", \"--ignore-dependencies\", \"--install-dir\", libexec }",
+      "resources.each { |r| system formula_opt_bin(\"d3mlabs/d3mlabs/ruby@4.0.6\")/\"gem\", \"install\", r.cached_download, \"--no-document\", \"--ignore-dependencies\", \"--install-dir\", libexec }",
       'bin.install_symlink libexec/"dev-core/bin/dev"',
     ]
     without == [
       "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
       '(libexec/"dev-core").install Dir["*"]',
-      '(libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"',
+      '(libexec/"dev-core/ruby").make_symlink formula_opt_bin("d3mlabs/d3mlabs/ruby@4.0.6")/"ruby"',
       'bin.install_symlink libexec/"dev-core/bin/dev"',
     ]
 
