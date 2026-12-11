@@ -13,19 +13,28 @@ require "support/fake_container_engine"
 require "set"
 require "tmpdir"
 
+# The running containers as a fixture: the paths they mount, each under a
+# container named for it.
+class FixtureRunningMounts < Dev::Deps::RunningMounts
+  def initialize(mounted)
+    @sources = mounted.to_h { |path| [path, "container-of-#{File.basename(path)}"] }
+  end
+
+  def sources
+    @sources
+  end
+
+  def image_refs
+    Set.new
+  end
+end unless defined?(FixtureRunningMounts)
+
 # CacheGc with the docker boundary replaced by a fixed mounted set, so the
 # tree retention logic runs for real against the filesystem with no docker
 # dependency.
 class FixtureCacheGc < Dev::Deps::CacheGc
   def initialize(mounted: [], job: nil, **kwargs)
-    super(engine: FakeContainerEngine.new, job: job, **kwargs)
-    @mounted_fixture = Set.new(mounted)
-  end
-
-  private
-
-  def running_mount_sources
-    @mounted_fixture
+    super(engine: FakeContainerEngine.new, job: job, mounts: FixtureRunningMounts.new(mounted), **kwargs)
   end
 end unless defined?(FixtureCacheGc)
 
@@ -294,29 +303,6 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       [:frame, "Staging: 1 stale", 0],
       [:note, "{{v}} removed stale staging #{dead}", 1],
     ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "running_mount_sources collects every running container's mount sources" do
-    Given "an engine whose docker reports two containers with mounts"
-    dir = Dir.mktmpdir("dev-cache-gc-test-")
-    engine = FakeContainerEngine.new(capture_result: lambda { |args|
-      case args
-      when ["ps", "-q"] then "abc\ndef\n"
-      when ["inspect", "--format", "{{range .Mounts}}{{.Source}}\n{{end}}", "abc", "def"]
-        "/mnt/engine\n\n/mnt/cache\n"
-      else ""
-      end
-    })
-    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, job: nil)
-
-    When "collecting mount sources"
-    sources = gc.send(:running_mount_sources)
-
-    Then "both sources are present, blank lines dropped"
-    sources == Set.new(["/mnt/engine", "/mnt/cache"])
 
     Cleanup
     FileUtils.rm_rf(dir)

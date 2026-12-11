@@ -6,7 +6,8 @@ require "pathname"
 require "dev/ui"
 require_relative "local_store"
 require_relative "lockfile"
-require_relative "tree_integrations"
+require_relative "running_mounts"
+require_relative "tree_retention"
 require_relative "../actions_job_context"
 require_relative "../cache_ttl"
 require_relative "../container_engine"
@@ -23,7 +24,8 @@ module Dev
     # into the layout itself — nor does this class: trees are enumerated and
     # removed through the store.
     #
-    # A tree is kept for one of three reasons, and removed otherwise:
+    # A tree is kept for one of three reasons, and removed otherwise —
+    # TreeRetention's rule, which `dev cache status` reports by:
     #
     # - it is a ROOT: a lock names it — this checkout's, or the one at the
     #   tip of the repo's default branch on the remote, which is what the
@@ -72,6 +74,8 @@ module Dev
       #   be read (offline), in which case this checkout's lock is the one root
       # @param job [Dev::ActionsJob, nil] the job this gc ends, whose leases
       #   it releases; nil outside a job
+      # @param mounts [RunningMounts] what the engine's running containers
+      #   mount and run
       sig do
         params(
           lockfile: Lockfile,
@@ -80,10 +84,11 @@ module Dev
           prefix_volumes: Dev::PrefixVolumes,
           main_lockfile: T.nilable(Lockfile),
           job: T.nilable(Dev::ActionsJob),
+          mounts: RunningMounts,
         ).void
       end
       def initialize(lockfile:, engine:, ui:, store: LocalStore.new, prefix_volumes: Dev::PrefixVolumes.new(engine:),
-        main_lockfile: nil, job: Dev::ActionsJobContext.job)
+        main_lockfile: nil, job: Dev::ActionsJobContext.job, mounts: RunningMounts.new(engine:))
         @lockfile = lockfile
         @engine = engine
         @store = store
@@ -91,6 +96,7 @@ module Dev
         @prefix_volumes = prefix_volumes
         @main_lockfile = main_lockfile
         @job = job
+        @mounts = mounts
       end
 
       # Reclaim the trees nothing keeps, the staging a dead publisher left,
@@ -108,7 +114,7 @@ module Dev
         now = Time.now
         release_own_leases
         gc_staging(now:)
-        gc_trees(ttl:, mounted: running_mount_sources, now:)
+        gc_trees(ttl:, now:)
         gc_docker(images: images)
         gc_prefix_volumes
         gc_tool_caches if tool_caches
@@ -183,100 +189,21 @@ module Dev
       # the TTL. One frame per base with something to reclaim, oldest first.
       #
       # @param ttl [Dev::CacheTtl]
-      # @param mounted [Set<String>] absolute host paths mounted by live containers
       # @param now [Time]
       # @return [void]
-      sig { params(ttl: Dev::CacheTtl, mounted: T::Set[String], now: Time).void }
-      def gc_trees(ttl:, mounted:, now:)
-        roots = rooted_paths
+      sig { params(ttl: Dev::CacheTtl, now: Time).void }
+      def gc_trees(ttl:, now:)
+        retention = TreeRetention.new(lockfile: @lockfile, main_lockfile: @main_lockfile, store: @store, ttl:, mounts: @mounts.sources, now:)
         @store.trees.group_by { |tree| tree.path.dirname }.sort.each do |_base_dir, trees|
-          stale = trees.reject { |tree| kept?(tree, roots:, mounted:, ttl:, now:) }.sort_by(&:last_used_at)
+          stale = trees.reject { |tree| retention.verdict(tree).kept? }.sort_by(&:last_used_at)
           next if stale.empty?
 
           @ui.frame("Trees under #{T.must(stale.first).key.base}: #{stale.size} stale") do
             stale.each do |tree|
-              @ui.spin("Removing #{tree.path} (last used #{age(now - tree.last_used_at)} ago)") { @store.remove_tree(tree.key) }
+              @ui.spin("Removing #{tree.path} (last used #{TreeRetention.age(now - tree.last_used_at)} ago)") { @store.remove_tree(tree.key) }
             end
           end
         end
-      end
-
-      # Whether a tree stays: a root, in use, or used within the TTL.
-      #
-      # @param tree [PublishedTree]
-      # @param roots [Set<String>] paths the locks name
-      # @param mounted [Set<String>]
-      # @param ttl [Dev::CacheTtl]
-      # @param now [Time]
-      # @return [Boolean]
-      sig { params(tree: PublishedTree, roots: T::Set[String], mounted: T::Set[String], ttl: Dev::CacheTtl, now: Time).returns(T::Boolean) }
-      def kept?(tree, roots:, mounted:, ttl:, now:)
-        path = tree.path.to_s
-        roots.include?(path) || mounted?(path, mounted) || held?(tree, now:) || !ttl.expired?(tree.last_used_at, now:)
-      end
-
-      # Whether a job still running holds the tree: a lease within its age.
-      #
-      # @param tree [PublishedTree]
-      # @param now [Time]
-      # @return [Boolean]
-      sig { params(tree: PublishedTree, now: Time).returns(T::Boolean) }
-      def held?(tree, now:)
-        tree.leases.any? { |lease| !lease.expired?(now:) }
-      end
-
-      # The paths of every tree the locks name: this checkout's and, when
-      # read, the default branch's. One path per identity and version,
-      # however many names a lock gives it — and, for a platform-keyed
-      # tree, the version under this host's platform; another platform's
-      # tree of the same version is a tree of its own. The version is the
-      # key's, not the pin's: a url source is keyed by its digest while its
-      # pin version is a display label, or nothing.
-      #
-      # @return [Set<String>]
-      sig { returns(T::Set[String]) }
-      def rooted_paths
-        [@lockfile, @main_lockfile].compact.flat_map(&:pins).each_with_object(Set.new) do |dep, roots|
-          integration = TREE_INTEGRATIONS[dep.integration]
-          next unless integration
-
-          roots << @store.tree_path(integration.tree_key(dep)).to_s
-        end
-      end
-
-      # @param seconds [Float, Integer]
-      # @return [String] "3d", "5h", "12m"
-      sig { params(seconds: Numeric).returns(String) }
-      def age(seconds)
-        case seconds
-        when 0...3600 then "#{(seconds / 60).to_i}m"
-        when 3600...86_400 then "#{(seconds / 3600).to_i}h"
-        else "#{(seconds / 86_400).to_i}d"
-        end
-      end
-
-      # Whether path is mounted by a live container (exact dir or an ancestor).
-      #
-      # @param path    [String]
-      # @param mounted [Set<String>]
-      # @return [Boolean]
-      sig { params(path: String, mounted: T::Set[String]).returns(T::Boolean) }
-      def mounted?(path, mounted)
-        mounted.any? { |source| source == path || source.start_with?("#{path}/") || path.start_with?("#{source}/") }
-      end
-
-      # Host paths mounted by every running container, through the injected
-      # engine (whose capture is best-effort: a docker failure yields an empty
-      # set rather than blocking GC — the locked-version guard still holds).
-      #
-      # @return [Set<String>]
-      sig { returns(T::Set[String]) }
-      def running_mount_sources
-        ids = @engine.capture(["ps", "-q"]).split("\n").map(&:strip).reject(&:empty?)
-        return Set.new if ids.empty?
-
-        sources = @engine.capture(["inspect", "--format", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids])
-        Set.new(sources.split("\n").map(&:strip).reject(&:empty?))
       end
 
       # Remove every tag of each pinned image's repository that is not the
@@ -290,7 +217,7 @@ module Dev
       def gc_docker(images:)
         return if images.empty?
 
-        in_use_images = running_image_refs
+        in_use_images = @mounts.image_refs
         images.each do |image|
           tags = @engine.capture(["images", image.repository, "--format", "{{.Repository}}:{{.Tag}}"])
             .split("\n").map(&:strip).reject(&:empty?)
@@ -304,12 +231,6 @@ module Dev
             end
           end
         end
-      end
-
-      # @return [Set<String>] image refs of running containers
-      sig { returns(T::Set[String]) }
-      def running_image_refs
-        Set.new(@engine.capture(["ps", "--format", "{{.Image}}"]).split("\n").map(&:strip).reject(&:empty?))
       end
     end
   end
