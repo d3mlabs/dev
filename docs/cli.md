@@ -196,7 +196,7 @@ Each builtin runs in one of three scopes:
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |
-| `dev cache gc [--keep <n>] [--tool-caches]` | Reclaim caches. |
+| `dev cache gc [--ttl <span>] [--tool-caches]` | Reclaim what no lock roots, no job holds and nothing used within the TTL. |
 | `dev version` | Print the version. `--ruby` prints the Ruby this dev runs on instead — `ruby 4.0.6 /opt/homebrew/Cellar/ruby@4.0.6/4.0.6/bin/ruby` — the probe the formula's `test do` runs against an installed tree. |
 | `dev help [<command>…]` | Usage for any node. |
 

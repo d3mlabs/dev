@@ -125,14 +125,36 @@ not verify is deleted and fetched again.
 ## dev cache gc
 
 ```bash
-dev cache gc [--keep N] [--tool-caches]
+dev cache gc [--ttl <span>] [--tool-caches]
 ```
 
-Reclaims what no current lock names and what the checkout is past:
+Reclaims, across the whole data root, what the next job on this host
+will not need: a tree stays for one of three reasons, and goes
+otherwise.
 
-- **Store trees** — versions not in the lock and not mounted by a running
-  container, keeping the newest `N`. Orphaned staging directories from a
-  killed install are always removed.
+- **A lock roots it.** Two locks: this checkout's `deps.lock`, and the
+  project's `deps.lock` at the default branch's tip on the remote, read
+  through `gh api` when gc runs. The second is what a job landing on this
+  host most likely needs, whether or not the host built main lately. When
+  it cannot be read (no gh, no auth, no network) gc says so and roots this
+  checkout's lock alone.
+- **A job holds it.** A running container mounts it, or a CI job on
+  another slot of this host leased it. `dev up` and every install leave a
+  lease file (`.dev-lease-<repository>-<run>-<attempt>-<job>`) in each
+  tree they bind under GitHub Actions; the job's own `dev cache gc` at its
+  end releases its leases, and a lease older than a day holds nothing,
+  which covers a job that died without reaching gc.
+- **It was used within the TTL.** Every bind of a tree touches its marker
+  file; a tree whose marker is older than the TTL is unused. The default
+  is seven days; `--ttl 2d`, `--ttl 12h` and `--ttl 30m` set another, and
+  `--ttl 0` keeps only what a lock roots or a job holds.
+
+The same pass visits every base in the store — a tree of a project this
+host no longer builds goes once it is past the TTL — and the rest of
+the cache beside the trees:
+
+- **Staging** — a `.staging-*` directory older than an hour is a killed
+  install's and is removed; a younger one is an extract in progress.
 - **Artifacts** — a build directory whose `build-id.json` is not of a
   clean tree at the checkout's commit (another commit, or a dirty tree),
   removed whole, stage and archive: the next `package` empties it anyway.
@@ -142,9 +164,9 @@ Reclaims what no current lock names and what the checkout is past:
   — and so is a stage no `build-id.json` vouches for either way (`dev
   build` done, `package --no-build` still to come). Outside a checkout
   nothing is known to be stale and every artifact is kept.
-- **Release downloads** — `.releases/<tag>/`, keeping the newest `N` by
-  when they were last written. Each is the GitHub release's assets, which
-  `deploy --release` downloads and verifies again when needed.
+- **Release downloads** — `.releases/<tag>/` written longer ago than the
+  TTL. Each is the GitHub release's assets, which `deploy --release`
+  downloads and verifies again when needed.
 - **Image tags** — every tag of a pinned image's repository other than the
   lock's, unless a running container uses it.
 - **Stale prefix volumes** — Linuxbrew volumes whose name carries no host
@@ -157,9 +179,9 @@ Reclaims what no current lock names and what the checkout is past:
   be reached is reported and skipped.
 
 Nothing gc reclaims is warmth: a toolchain's incremental state is in the
-checkout (`Intermediate/`, the persisted container) or in a locked tree,
-both of which gc leaves alone. Venvs, gem homes and a channel's scratch
-(`.<channel>/`) are not lock-named and are left alone; a project whose
+checkout (`Intermediate/`, the persisted container) or in a tree a lock
+roots, both of which gc leaves alone. Gem homes and a channel's scratch
+(`.<channel>/`) carry no marker and are left alone; a project whose
 dev.yml declares no `targets:` has no store, and its artifacts half does
 not run.
 
@@ -167,7 +189,9 @@ A workflow or cron only schedules `dev cache gc`. The lifecycle workflow
 dev ships (the body every adopter's `dev-lifecycle.yml` stub calls) ends every job with it,
 `if: always()`, since the run is the moment the host's store grew — a box
 that runs only lifecycle dispatches is trimmed by nothing else. A
-hand-written CI job on a self-hosted runner does the same with `--keep N`.
+hand-written CI job on a self-hosted runner does the same. When disk is
+short on a box, `dev cache gc --ttl 0` from any checkout there frees
+everything but the two locks' trees and what jobs hold.
 
 ### WSL2 gives the space back on shutdown
 
