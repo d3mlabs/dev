@@ -10,11 +10,21 @@ require "tmpdir"
 # A cloner stand-in recording its calls, so accessor flows are tested without
 # gh or the network. Subclasses the real cloner so the accessor's typed
 # constructor accepts it.
+#
+# `canonical:` scripts what GitHub answers for a typed name; a name not in
+# the script is already canonical.
 class FakeGhCloner < Dev::Clone::GhCloner
-  attr_reader :calls
+  attr_reader :calls, :lookups
 
-  def initialize
+  def initialize(canonical: {})
+    @canonical = canonical
     @calls = []
+    @lookups = []
+  end
+
+  def canonical_full_name(full_name)
+    @lookups << full_name
+    @canonical.fetch(full_name, full_name)
   end
 
   def clone(full_name, destination)
@@ -213,6 +223,70 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
     Then "the error points at dev cd and no clone ran"
     assert_includes error.message, "dev cd dev"
+    cloner.calls == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "an existing checkout at another casing of the org and repo is the destination, found before any lookup" do
+    Given "the repo checked out under the owner's casing"
+    root = Dir.mktmpdir("clone-accessor-")
+    existing = File.join(root, "github.com", "JPDuchesne", "Unreal-Engine-CSS")
+    FileUtils.mkdir_p(existing)
+    cloner = FakeGhCloner.new
+    accessor = build_accessor(root, cloner: cloner)
+
+    When "we clone it spelled in lowercase"
+    error = assert_raises(Dev::Clone::Accessor::DestinationExistsError) do
+      accessor.run("jpduchesne/unreal-engine-css", plumbing: true, out: StringIO.new, err: StringIO.new)
+    end
+
+    Then "the error names the checkout that exists, in its own casing, and neither gh call ran"
+    assert_includes error.message, existing
+    assert_includes error.message, "dev cd Unreal-Engine-CSS"
+    cloner.lookups == []
+    cloner.calls == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "the checkout lands at the repo's canonical name, not the typed one" do
+    Given "an empty checkout root and GitHub spelling the owner JPDuchesne"
+    root = Dir.mktmpdir("clone-accessor-")
+    cloner = FakeGhCloner.new(canonical: { "jpduchesne/unreal-engine-css" => "JPDuchesne/unreal-engine-css" })
+    accessor = build_accessor(root, cloner: cloner)
+    out = StringIO.new
+
+    When "we clone it spelled in lowercase"
+    accessor.run("jpduchesne/unreal-engine-css", plumbing: true, out: out, err: StringIO.new)
+
+    Then "the clone and the printed path carry the canonical name"
+    expected = File.join(File.expand_path(root), "github.com", "JPDuchesne", "unreal-engine-css")
+    cloner.calls == [["JPDuchesne/unreal-engine-css", expected]]
+    out.string == "#{expected}\n"
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a canonical name that differs beyond casing is checked for an existing checkout too" do
+    Given "the repo renamed on GitHub and already checked out under its new name"
+    root = Dir.mktmpdir("clone-accessor-")
+    existing = File.join(root, "github.com", "acme", "widget")
+    FileUtils.mkdir_p(existing)
+    cloner = FakeGhCloner.new(canonical: { "acme/gadget" => "acme/widget" })
+    accessor = build_accessor(root, cloner: cloner)
+
+    When "we clone it by its old name"
+    error = assert_raises(Dev::Clone::Accessor::DestinationExistsError) do
+      accessor.run("acme/gadget", plumbing: true, out: StringIO.new, err: StringIO.new)
+    end
+
+    Then "the error names the checkout under the new name and no clone ran"
+    assert_includes error.message, existing
+    assert_includes error.message, "dev cd widget"
     cloner.calls == []
 
     Cleanup
