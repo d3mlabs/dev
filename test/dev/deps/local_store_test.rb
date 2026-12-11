@@ -12,7 +12,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tree_path re-roots a ~/.dev base onto the data root and keys by version" do
     Given "a store over a throwaway data root"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
 
     Expect "the would-be path, whether or not anything is published there"
     store.tree_path(key(base: "~/.dev/engines/ue", version: "5.6.1")) == Pathname(root) / "engines/ue/5.6.1"
@@ -26,7 +26,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree stages on the base's filesystem, stamps the marker and publishes atomically" do
     Given "a store and a key nothing is published for"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
     staging_seen = nil
 
@@ -53,7 +53,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree publishes the subdirectory the block hands back" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
 
     When "the block builds in a scratch area and returns the finished subtree"
@@ -77,7 +77,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree leaves nothing behind when the block raises" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
 
     When "the build fails mid-way"
@@ -98,7 +98,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree refuses a directory outside staging and leaves it alone" do
     Given "a store and a directory that is not staging"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     elsewhere = Pathname(root) / "elsewhere"
     elsewhere.mkpath
     (elsewhere / "payload").write("x")
@@ -118,7 +118,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree is first-writer-wins: an already-published version is never replaced" do
     Given "a published version"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
     store.publish_tree(tree_key) do |staging|
       (staging / "payload").write("first")
@@ -142,7 +142,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree replaces a destination that is not a publication: a tree without its marker" do
     Given "a version dir left by an earlier publisher that never stamped its marker"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
     stale = store.tree_path(tree_key)
     (stale / "lib").mkpath
@@ -167,7 +167,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "publish_tree replaces a destination whose marker names another version" do
     Given "a version dir whose marker disagrees with its path (dev#958)"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/gh/d3mlabs/ai-flow", version: "1.1.2", marker: ".dev-gh-release")
     stale = store.tree_path(tree_key)
     (stale / "exe").mkpath
@@ -221,7 +221,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tree honours the key's marker name, so legacy integration markers stay valid" do
     Given "a version dir published by an older dev under the gh marker name"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     legacy = Pathname(root) / "engines/ue/5.6.1"
     legacy.mkpath
     (legacy / ".dev-gh-release").write("5.6.1\n")
@@ -238,7 +238,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "a platform-keyed tree lives under a platform segment, apart from other platforms' builds" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
 
     Expect "the platform between base and version"
     store.tree_path(key(base: "~/.dev/ruby", version: "4.0.6", platform: "linux-x86_64")) ==
@@ -253,7 +253,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tree_versions lists published versions only; remove_stale_staging sweeps staging older than the cutoff, anywhere in the store" do
     Given "two published versions, a staging dir from a dead publisher, one from a live one, and a stray file"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     base = Pathname(root) / "engines/ue"
     %w[5.6.1 5.6.2].each do |version|
       store.publish_tree(key(base: "~/.dev/engines/ue", version:)) { |staging| staging }
@@ -283,7 +283,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "trees enumerates every published tree under the data root, each addressable by its key, and nothing else" do
     Given "trees of several integrations at several depths, a platform-keyed one, plus the things that are not trees"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     engine = key(base: "~/.dev/gh/d3mlabs/unreal-engine", version: "5.8.0", marker: ".dev-gh-release")
     tool = key(base: "~/.dev/gh/SteamRE/DepotDownloader", version: "3.4.0", marker: ".dev-gh-release", platform: "linux-x86_64")
     venv = key(base: "~/.dev/venv/snappy", version: "python@3.13", marker: ".dev-venv", platform: "host")
@@ -316,7 +316,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "a tree's last use is its marker's mtime: set at publish, refreshed when the tree is found by key" do
     Given "a tree published an hour ago"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
     published = store.publish_tree(tree_key) { |staging| staging }
     hour_ago = Time.now - 3600
@@ -340,7 +340,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     root = Dir.mktmpdir("local-store-")
     job = Dev::ActionsJob.new(run_id: "123", attempt: "1", name: "build", repository: "acme/widget")
     in_job = Dev::Deps::LocalStore.new(data_root: root, job: job)
-    plain = Dev::Deps::LocalStore.new(data_root: root)
+    plain = Dev::Deps::LocalStore.new(data_root: root, job: nil) # explicit: under CI the default is the running job
     published_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
     bound_key = key(base: "~/.dev/engines/ue", version: "5.6.0")
     plain.publish_tree(bound_key) { |staging| staging }
@@ -388,7 +388,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "remove_tree deletes one version and leaves its siblings" do
     Given "two published versions"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     %w[5.6.1 5.6.2].each do |version|
       store.publish_tree(key(base: "~/.dev/engines/ue", version:)) { |staging| staging }
     end
@@ -406,7 +406,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "build_tree yields the final path for a build that bakes its destination, and the marker lands last" do
     Given "a store and a platform-keyed ruby key"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/ruby", version: "4.0.6", platform: "linux-x86_64", marker: ".dev-ruby")
     seen_during_build = nil
 
@@ -431,7 +431,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "build_tree starts clean: a half-built, markerless tree from an earlier failure is removed first" do
     Given "a markerless leftover at the tree's path"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/ruby", version: "4.0.6", platform: "linux-x86_64")
     leftover = store.tree_path(tree_key)
     leftover.mkpath
@@ -452,7 +452,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "build_tree leaves no marker when the block raises, so the tree reads as unpublished" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/ruby", version: "4.0.6", platform: "linux-x86_64")
 
     When "the build fails"
@@ -475,7 +475,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "build_tree is a no-op when the version is already published" do
     Given "a published tree"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/ruby", version: "4.0.6", platform: "linux-x86_64")
     store.build_tree(tree_key) { |dir| (dir / "first").write("1") }
     built_again = false
@@ -494,7 +494,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "workdir is a platform-keyed directory the caller mutates in place: created on first use, kept after" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     tree_key = key(base: "~/.dev/gems", version: "4.0.6", platform: "linux-x86_64")
 
     When "asking for the workdir twice, writing in between"
@@ -515,7 +515,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "blobs: put_blob takes ownership of the file, blob finds it under the data root's cache" do
     Given "a store and a downloaded file"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     download = Pathname(root) / "download.zip"
     download.write("zip bytes")
     blob_key = "ficsit/SML-3.12.0-LinuxServer-abc.zip"
@@ -537,7 +537,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tool caches: a directory dev hands to a tool — created on first use, kept after, named by tool" do
     Given "a store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
 
     When "asking for a tool's cache twice, the tool writing in between"
     first = store.tool_cache("bundler")
@@ -559,7 +559,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tool caches: remove_tool_cache drops the whole directory; an absent one is a no-op" do
     Given "a store with two tool caches"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
     (store.tool_cache("brew") / "bottle.tar.gz").write("bottle")
     store.tool_cache("pip")
 
@@ -578,7 +578,7 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
   test "tool caches: none yet lists empty rather than failing on the missing directory" do
     Given "a fresh store"
     root = Dir.mktmpdir("local-store-")
-    store = Dev::Deps::LocalStore.new(data_root: root)
+    store = Dev::Deps::LocalStore.new(data_root: root, job: nil)
 
     Expect
     store.tool_caches == []
