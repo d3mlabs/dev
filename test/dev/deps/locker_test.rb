@@ -14,4 +14,9 @@ class Dev::Deps::LockerTest < Minitest::Test
     Then
     raises NotImplementedError
   end
+
+  test "a locker whose files are the lock's alone has nothing of its own to go stale: the base answer is no file (dev#941)" do
+    Expect
+    Dev::Deps::Locker.new.stale([]) == []
+  end
 end

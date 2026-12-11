@@ -4,6 +4,7 @@
 require "test_helper"
 require "support/recording_ui"
 require "dev/cli/dependency_service"
+require "dev/cli/lifecycle_fault"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/dependency"
@@ -76,13 +77,35 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     )
   end
 
-  def service(env: "dev", lockfile_service: self.lockfile_service)
+  def service(env: "dev", lockfile_service: self.lockfile_service, lifecycle_fault: nil)
     Dev::Cli::DependencyService.new(
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
       lockfile_service:,
       install_stamp:,
       env:,
+      lifecycle_fault:,
     )
+  end
+
+  test "a lock under a targets: this dev cannot read is refused naming the fault — the Gemfile and the gemspecs are written from the targets, and a render without them would turn a gem repository into an app's (dev#941): #{how}" do
+    Given "a manifest, and the loader's fault over dev.yml's targets:"
+    declare
+    fault = Dev::Cli::LifecycleFault.new(refusal: ArgumentError.new(%(target "ast_transform": a target name is lower-case alphanumeric segments joined by single dashes)), verbs: ["build"])
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+
+    When "locking"
+    ask.call(service(lockfile_service: lock_service, lifecycle_fault: fault))
+
+    Then "the refusal names the fault and the way out, and nothing is locked"
+    error = raises(Dev::Cli::DependencyService::UnreadableTargetsError)
+    0 * lock_service.lock(anything, within: anything)
+    0 * lock_service.lock_all(anything)
+    error.message == %(dev deps update writes the Gemfile and the gemspecs from dev.yml's targets:, which this dev cannot read — target "ast_transform": a target name is lower-case alphanumeric segments joined by single dashes — fix the declaration, or upgrade dev to the one it was written for)
+
+    Where
+    how        | ask
+    "every"    | ->(service) { service.lock_all }
+    "by name"  | ->(service) { service.lock(["cmake"]) }
   end
 
   def outcome
@@ -174,6 +197,40 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
 
     Expect
     service.messages == ["deps.lock no longer answers dependencies.rb (not locked: ninja; no longer declared: jq) — run dev deps update"]
+  end
+
+  # A locker whose tool-owned files are out of step.
+  class StaleLocker < Dev::Deps::Locker
+    def initialize(stale)
+      super()
+      @stale = stale
+    end
+
+    def stale(_declarations)
+      @stale
+    end
+  end
+
+  test "a gem target's gemspec out of step with what dev deps update would write is named, alone or beside the lock's own drift (dev#941): #{what}" do
+    Given
+    declare
+    lock(*locked)
+    install_stamp.record!
+    with_stale = Dev::Deps::LockfileService.new(
+      ui: RecordingUi.new, store: lockfile_store,
+      pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
+      resolver: typed_mock(Dev::Deps::Resolver),
+      lockers: { bundler: StaleLocker.new(["rspock.gemspec", "gems/b/b.gemspec"]) },
+      integrations: {},
+    )
+
+    Expect
+    service(lockfile_service: with_stale).messages == [message]
+
+    Where
+    what                  | locked | message
+    "the gemspec alone"   | ["cmake"] | "rspock.gemspec, gems/b/b.gemspec: the dev regions are out of step with dependencies.rb and dev.yml — run dev deps update"
+    "beside the lock's"   | ["jq"]    | "deps.lock no longer answers dependencies.rb (not locked: cmake; no longer declared: jq; out of step: rspock.gemspec, gems/b/b.gemspec) — run dev deps update"
   end
 
   test "a lock written before the root group was `project` no longer answers its manifest: every root pin reads `app` against a declaration saying `project`, and the fix named is dev deps update" do

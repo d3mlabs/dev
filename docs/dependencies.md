@@ -821,7 +821,82 @@ project environment. `pip` declarations install into it.
 
 Writes `Gemfile` and `Gemfile.lock` from the declarations and runs `bundle
 install` — on the host against the host Ruby, and again inside the build
-container against the container's.
+container against the container's. `Gemfile.lock` carries bundler's
+`CHECKSUMS` section (`bundle lock --add-checksums`); a bundler older than
+2.5 is refused by name. A project with a gem target writes its Gemfile in
+[gem mode](#gem-mode).
+
+## Gem mode
+
+A project that ships a gem has a target with `packager: rubygem`
+([dev-yml.md — rubygem](dev-yml.md#rubygem)). Nothing in
+`dependencies.rb` says so: the target is the trigger, and the project's
+one `Gemfile` reads as a gem's. `dev deps update` then writes three
+files, each from the two manifests:
+
+**The gemspec** is `<root>/<name>.gemspec` — `rspock.gemspec` at the
+project root for a one-gem repository, `gems/b/b.gemspec` for a
+rails-style second gem. Two regions in it are dev's and are rewritten on
+every update:
+
+- `# dev:dependencies` … `# dev:end` — one `add_dependency` per `gem` row
+  in the target's groups (its `deps:` and, along `depends_on:`, what the
+  dependencies export), with the requirement as `dependencies.rb` states
+  it. The gemspec states the range; the lock states the point.
+- `# dev:files` … `# dev:end` — the target's `files:` selection, restated
+  as fnmatch rules and evaluated over the gem's root when the gemspec
+  loads. A file added under `lib/` ships without a relock; `gem build`
+  over a release's stage (the checkout's tracked files) packs what the
+  stage holds and nothing the working tree merely has.
+
+Everything outside the regions is the author's. A gemspec that does not
+exist is written whole: the regions, `version` read from the project's
+one `VERSION` (`../VERSION` per level of nesting — `dev release` bumps
+`VERSION` and the lock's `PATH` entries together, nested ones included),
+`require_paths`, `bindir`/`executables` over `exe/`, and the identity
+lines seeded from the repository — `authors`/`email` from git config,
+`homepage` and `source_code_uri` from `origin`, `license` from a
+`LICENSE` file whose head names MIT or Apache-2.0, `required_ruby_version`
+at the Ruby pin's major.minor as a floor. Those are written once and
+never touched again; widen or correct them freely. A gemspec on disk
+without both marker pairs is refused naming the file and the markers to
+add (see the recipe below).
+
+**The Gemfile** holds, per gem target, `gem "<name>", path: "<root>"`
+inside `group :<target> do … end`, so the gem and its runtime
+dependencies select as the target's group (`BUNDLE_WITHOUT=rspock` leaves
+both out). The rows the gemspec declares are not repeated; the other
+groups follow as in any project. No `ruby` directive is written:
+`required_ruby_version` is the gemspec's contract. Two gems at the root
+share one `PATH remote: .` block in the lock; a nested gem gets its own
+`remote: gems/b`.
+
+**The lock.** `bundle lock --add-checksums` runs after the gemspecs are
+written, since the Gemfile's gem line reads them. Updating a gem the
+Gemfile leaves to a gemspec (`dev deps update zeitwerk`) moves bundler's
+whole set, because bundler unlocks by Gemfile name.
+
+A gemspec whose regions no longer match what an update would write is
+drift, reported at every command start like a lock behind its manifest
+(`rspock.gemspec: the dev regions are out of step with dependencies.rb
+and dev.yml — run dev deps update`). Edits outside the regions are not.
+
+### Adopting an existing gem repository
+
+For a repository that already has a hand-written gemspec and Gemfile:
+
+1. On the gem's target in `dev.yml`: `packager: { rubygem: { files:
+   [lib, exe, LICENSE, README.md], name: <gem name if not the target's> }
+   }`; `root:` for a gem not at the project root.
+2. In the gemspec, put `# dev:dependencies` / `# dev:end` around the
+   `add_dependency` lines and `# dev:files` / `# dev:end` around `files =`.
+   Keep `version`, `authors` and the rest as they are.
+3. Move the dev and test gems from the hand Gemfile into
+   `dependencies.rb` groups the check targets consume (`group :test do
+   gem "minitest" end`, `deps: [test]` on the target that runs them); the
+   runtime gems into the group the gem target's `deps:` names.
+4. Delete the hand Gemfile. `dev deps update`.
+5. Commit `Gemfile`, `Gemfile.lock`, `deps.lock` and the gemspec.
 
 ### brew
 
@@ -973,8 +1048,9 @@ re-resolves it every time, and `dev deps check` says so.
 
 ## What the checkout carries
 
-Committed: `dependencies.rb`, `deps.lock`, `.ruby-version`, and the
-generated `Gemfile` / `Gemfile.lock` when gems are declared. Gitignored:
+Committed: `dependencies.rb`, `deps.lock`, `.ruby-version`, the
+generated `Gemfile` / `Gemfile.lock` when gems are declared, and a gem
+target's gemspec ([Gem mode](#gem-mode)). Gitignored:
 the activation state `dev up` writes for this machine. The full list, with
 the command that writes the ignore lines:
 [What dev writes into a checkout](gitignore.md).

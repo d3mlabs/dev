@@ -93,6 +93,9 @@ module Dev
       NONE_NAME = "none"
       RUBYGEM_NAME = "rubygem"
       RUBYGEM_GEMSPEC_KEY = "gemspec"
+      RUBYGEM_NAME_KEY = "name"
+      RUBYGEM_ROOT_KEY = "root"
+      RUBYGEM_OPTION_KEYS = T.let(["files", RUBYGEM_NAME_KEY, RUBYGEM_ROOT_KEY].freeze, T::Array[String])
       ARCHIVE_FORMAT_KEY = "format"
       ARCHIVE_SPLIT_KEY = "split"
       ARCHIVE_VENDOR_KEY = "vendor"
@@ -437,7 +440,7 @@ module Dev
           )
         when AS_IS_NAME then Lifecycle::PackagerSpec::AsIs.new(kind: as_is_kind(name, options))
         when NONE_NAME then optionless(name, NONE_NAME, options, Lifecycle::PackagerSpec::None.new)
-        when RUBYGEM_NAME then Lifecycle::PackagerSpec::Rubygem.new(gemspec: rubygem_gemspec(name, options))
+        when RUBYGEM_NAME then rubygem(name, options)
         else
           raise InvalidPackagerError,
             "target '#{name}': unknown packager #{packager_name.inspect} (built-ins: #{Lifecycle::PackagerSpec::BUILTIN_NAMES.join(", ")})"
@@ -504,21 +507,63 @@ module Dev
               "(#{Lifecycle::ArtifactKind.values.map(&:serialize).join(", ")})")
       end
 
-      # The `gemspec:` option of `rubygem`: a path in the stage. Absent,
-      # the packager finds the one `*.gemspec` at the stage's root.
+      # `rubygem`'s options (dev#941): `name:` the gem's name, the target's
+      # when omitted; `root:` the gem's directory inside the project, `.`
+      # when omitted; `files:` its selection in the archive's grammar, the
+      # whole root when omitted. The retired `gemspec:` is refused naming
+      # what replaced it: the gemspec is `<root>/<name>.gemspec`.
       #
-      # @param name [String] the target, for messages
+      # @param name [String] the target
       # @param options [Hash] the `rubygem:` options
-      # @return [String, nil]
+      # @return [Lifecycle::PackagerSpec::Rubygem]
       # @raise [InvalidPackagerError]
-      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(T.nilable(String)) }
-      def rubygem_gemspec(name, options)
-        only_options(name, RUBYGEM_NAME, options, [RUBYGEM_GEMSPEC_KEY])
-        gemspec = options[RUBYGEM_GEMSPEC_KEY]
-        return nil if gemspec.nil?
-        return gemspec if gemspec.is_a?(String) && !gemspec.empty?
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(Lifecycle::PackagerSpec::Rubygem) }
+      def rubygem(name, options)
+        if options.key?(RUBYGEM_GEMSPEC_KEY)
+          raise InvalidPackagerError,
+            "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_GEMSPEC_KEY}:` is retired: the gemspec is `<root>/<name>.gemspec`; " \
+              "declare `#{RUBYGEM_NAME_KEY}:` and `#{RUBYGEM_ROOT_KEY}:` (`{ #{RUBYGEM_NAME}: { #{RUBYGEM_NAME_KEY}: ast_transform, #{RUBYGEM_ROOT_KEY}: gems/x } }`)"
+        end
 
-        raise InvalidPackagerError, "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_GEMSPEC_KEY}:` is a path, got #{gemspec.inspect}"
+        only_options(name, RUBYGEM_NAME, options, RUBYGEM_OPTION_KEYS)
+        Lifecycle::PackagerSpec::Rubygem.new(
+          name: rubygem_name(name, options),
+          root: rubygem_root(name, options),
+          files: packager_files(name, RUBYGEM_NAME, options),
+        )
+      end
+
+      # @param name [String] the target
+      # @param options [Hash] the `rubygem:` options
+      # @return [String] the gem's name
+      # @raise [InvalidPackagerError]
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(String) }
+      def rubygem_name(name, options)
+        return name unless options.key?(RUBYGEM_NAME_KEY)
+
+        gem_name = options[RUBYGEM_NAME_KEY]
+        return gem_name if gem_name.is_a?(String) && gem_name.match?(/\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/)
+
+        raise InvalidPackagerError,
+          "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_NAME_KEY}:` is a gem name (letters, digits, `_`, `-`, `.`), got #{gem_name.inspect}"
+      end
+
+      # @param name [String] the target
+      # @param options [Hash] the `rubygem:` options
+      # @return [String] the gem's directory, relative to the project root
+      # @raise [InvalidPackagerError]
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(String) }
+      def rubygem_root(name, options)
+        return Lifecycle::PackagerSpec::Rubygem::ROOT unless options.key?(RUBYGEM_ROOT_KEY)
+
+        root = options[RUBYGEM_ROOT_KEY]
+        inside = root.is_a?(String) && !root.empty? && !root.start_with?("/") &&
+          root.split("/").none? { |segment| segment.empty? || segment == ".." }
+        return root if inside
+
+        raise InvalidPackagerError,
+          "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_ROOT_KEY}:` is a directory inside the project, relative to its root " \
+            "(`gems/x`), got #{root.inspect}"
       end
 
       # @param name [String] the target, for messages
@@ -558,18 +603,31 @@ module Dev
       # @raise [InvalidPackagerError]
       sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(Lifecycle::FileSelection) }
       def archive_files(name, options)
+        packager_files(name, ARCHIVE_NAME, options)
+      end
+
+      # The `files:` option of a built-in that selects what ships: the
+      # archive's and the rubygem's, one grammar (Lifecycle::FileSelection).
+      #
+      # @param name [String] the target, for messages
+      # @param packager_name [String] the built-in, for messages
+      # @param options [Hash] the built-in's options
+      # @return [Lifecycle::FileSelection] the identity when absent
+      # @raise [InvalidPackagerError]
+      sig { params(name: String, packager_name: String, options: T::Hash[T.untyped, T.untyped]).returns(Lifecycle::FileSelection) }
+      def packager_files(name, packager_name, options)
         return Lifecycle::FileSelection.all unless options.key?(ARCHIVE_FILES_KEY)
 
         files = options[ARCHIVE_FILES_KEY]
         unless files.is_a?(Array) && !files.empty? && files.all?(String)
           raise InvalidPackagerError,
-            "target '#{name}': #{ARCHIVE_NAME}: `#{ARCHIVE_FILES_KEY}:` is a list of patterns " \
+            "target '#{name}': #{packager_name}: `#{ARCHIVE_FILES_KEY}:` is a list of patterns " \
               "(`[bin, lib, VERSION]`), got #{files.inspect}"
         end
 
         Lifecycle::FileSelection.parse(files)
       rescue Lifecycle::FilePattern::InvalidFilePatternError => e
-        raise InvalidPackagerError, "target '#{name}': #{ARCHIVE_NAME}: `#{ARCHIVE_FILES_KEY}:` #{e.message}"
+        raise InvalidPackagerError, "target '#{name}': #{packager_name}: `#{ARCHIVE_FILES_KEY}:` #{e.message}"
       end
 
       # @param name [String] the target, for messages

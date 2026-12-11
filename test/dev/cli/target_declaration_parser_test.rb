@@ -175,7 +175,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     error.message.include?("`run: ./bin/editor.sh`")
   end
 
-  test "packager: rubygem is the gem packager, with the gemspec optional; as-is takes the kind it adopts (dev#434, dev#552): #{raw.inspect}" do
+  test "packager: rubygem is the gem packager: `name:` the gem's name (default the target's), `root:` its directory (default `.`), `files:` its selection (default the whole root); as-is takes the kind it adopts (dev#434, dev#552, dev#941): #{raw.inspect}" do
     When
     declaration = Dev::Cli::TargetDeclarationParser.new.parse("rspock", { "packager" => YAML.safe_load(raw) })
 
@@ -183,12 +183,35 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     declaration.packager == spec
 
     Where
-    raw                                      | spec
-    "rubygem"                                | Dev::Lifecycle::PackagerSpec::Rubygem.new
-    "{ rubygem: {} }"                        | Dev::Lifecycle::PackagerSpec::Rubygem.new
-    "{ rubygem: { gemspec: lib/x.gemspec } }" | Dev::Lifecycle::PackagerSpec::Rubygem.new(gemspec: "lib/x.gemspec")
-    "{ as-is: { kind: gem } }"               | Dev::Lifecycle::PackagerSpec::AsIs.new(kind: Dev::Lifecycle::ArtifactKind::Gem)
-    "{ as-is: {} }"                          | Dev::Lifecycle::PackagerSpec::AsIs.new
+    raw                                                              | spec
+    "rubygem"                                                        | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock")
+    "{ rubygem: {} }"                                                | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock")
+    "{ rubygem: { name: ast_transform } }"                           | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "ast_transform")
+    "{ rubygem: { root: gems/rspock } }"                             | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock", root: "gems/rspock")
+    "{ rubygem: { files: [lib, LICENSE, '!lib/scratch'] } }"         | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock", files: Dev::Lifecycle::FileSelection.parse(["lib", "LICENSE", "!lib/scratch"]))
+    "{ as-is: { kind: gem } }"                                       | Dev::Lifecycle::PackagerSpec::AsIs.new(kind: Dev::Lifecycle::ArtifactKind::Gem)
+    "{ as-is: {} }"                                                  | Dev::Lifecycle::PackagerSpec::AsIs.new
+  end
+
+  test "rubygem's retired `gemspec:` and a malformed option are refused naming the vocabulary (dev#941): #{raw.inspect}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("rspock", { "packager" => YAML.safe_load(raw) })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidPackagerError)
+    error.message.start_with?("target 'rspock': rubygem")
+    error.message.include?(fragment)
+
+    Where
+    raw                                            | fragment
+    "{ rubygem: { gemspec: lib/x.gemspec } }"      | "`gemspec:` is retired: the gemspec is `<root>/<name>.gemspec`; declare `name:` and `root:`"
+    "{ rubygem: { name: '' } }"                    | "`name:` is a gem name"
+    "{ rubygem: { name: [x] } }"                   | "`name:` is a gem name"
+    "{ rubygem: { root: /abs } }"                  | "`root:` is a directory inside the project"
+    "{ rubygem: { root: ../up } }"                 | "`root:` is a directory inside the project"
+    "{ rubygem: { files: lib } }"                  | "`files:` is a list of patterns"
+    "{ rubygem: { files: [''] } }"                 | "`files:`"
+    "{ rubygem: { vendor: true } }"                | "takes files, name, root, not vendor"
   end
 
   test "a packager: string that is not a built-in's name is a script: #{raw.inspect}" do
@@ -336,8 +359,8 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     raw                                        | message
     "{ nuget: {} }"                            | "unknown packager \"nuget\" (built-ins: archive, as-is, none, rubygem)"
     "{ as-is: { kind: tarball } }"             | "as-is: unknown artifact kind \"tarball\" (archive, gem, image)"
-    "{ rubygem: { gemspec: 3 } }"              | "rubygem: `gemspec:` is a path, got 3"
-    "{ rubygem: { sign: true } }"              | "rubygem takes gemspec, not sign"
+    "{ rubygem: { name: 3 } }"                 | "rubygem: `name:` is a gem name (letters, digits, `_`, `-`, `.`), got 3"
+    "{ rubygem: { sign: true } }"              | "rubygem takes files, name, root, not sign"
     "{ archive: {}, as-is: {} }"               | "one built-in's name to its options"
     "{ archive: tar }"                         | "one built-in's name to its options"
     "{ as-is: { strip: true } }"               | "as-is takes kind, not strip"

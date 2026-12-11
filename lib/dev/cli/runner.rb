@@ -22,6 +22,7 @@ require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
 require "dev/cli/deps_placement_check"
 require "dev/deps/dependency_manifest_store"
+require "dev/deps/gem_target"
 require "dev/deps/install_stamp"
 require "dev/deps/installer"
 require "dev/deps/integration_needs"
@@ -304,10 +305,12 @@ module Dev
         return build_projectless_command_service if manifest.nil?
 
         project_root = context.project!.root
+        bindings = bind_placements(manifest, context.project!)
         dependency_service = DependencyService.new(
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
-          lockfile_service: build_lockfile_service(context.project!, ui: context.ui),
+          lockfile_service: build_lockfile_service(context.project!, ui: context.ui, gem_targets: gem_targets(manifest, bindings.closure)),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),
+          lifecycle_fault: manifest.lifecycle_fault,
         )
         # Help and completion walk the tree the service serves, and that tree
         # contains them — a self-reference by construction. The provider
@@ -320,7 +323,6 @@ module Dev
         root_provider = -> { T.must(service).root }
         help = Builtins::HelpCommand.new(usage_printer:, out: @out, root_provider:)
         complete = Builtins::CompleteCommand.new(out: @out, root_provider:)
-        bindings = bind_placements(manifest, context.project!)
         # The project's container as a build host, one instance for the
         # command runner and the lifecycle verbs alike, with the sync step
         # that carries the tree to it.
@@ -347,9 +349,10 @@ module Dev
       #
       # @param project [ProjectContext]
       # @param ui [Ui] what the lock says its work through
+      # @param gem_targets [Array<Dev::Deps::GemTarget>] the targets the project ships as gems
       # @return [Dev::Deps::LockfileService]
-      sig { params(project: ProjectContext, ui: Ui).returns(Dev::Deps::LockfileService) }
-      def build_lockfile_service(project, ui:)
+      sig { params(project: ProjectContext, ui: Ui, gem_targets: T::Array[Dev::Deps::GemTarget]).returns(Dev::Deps::LockfileService) }
+      def build_lockfile_service(project, ui:, gem_targets: [])
         registry = Dev::Deps::Registry
         project_root = project.root
         repositories = registry.repositories(project_root:, ui:)
@@ -361,10 +364,28 @@ module Dev
             schemes: registry.schemes,
             needs: Dev::Deps::IntegrationNeeds.new.table(registry.integration_classes),
           ),
-          lockers: registry.lockers(project_root:),
+          lockers: registry.lockers(project_root:, gem_targets:),
           integrations: registry.integrations(project_root:, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:),
           ui:,
         )
+      end
+
+      # The targets the project ships as gems (`packager: rubygem`, dev#941),
+      # each with the groups whose bundler rows are its runtime
+      # dependencies: its `deps` closure when the lock is in step with
+      # dev.yml, its own `deps` when it is not — the moment `dev deps
+      # update` is about to mend, and the gemspec it writes then is what
+      # the next load binds over.
+      #
+      # @param manifest [ProjectManifest]
+      # @param closure [Lifecycle::Closure, nil] nil when the lock is out of step
+      # @return [Array<Dev::Deps::GemTarget>] in declaration order
+      sig { params(manifest: ProjectManifest, closure: T.nilable(Lifecycle::Closure)).returns(T::Array[Dev::Deps::GemTarget]) }
+      def gem_targets(manifest, closure)
+        manifest.targets.values.filter_map do |declaration|
+          groups = declaration.targets.flat_map { |target| closure ? closure.groups(target) : declaration.edges_for(target.platform).deps }.uniq
+          Dev::Deps::GemTarget.of(declaration, groups:)
+        end
       end
 
       # Bind every lock-referencing name in dev.yml before the tree is

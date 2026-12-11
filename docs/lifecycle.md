@@ -253,8 +253,8 @@ dev package [TARGET] [--no-build] [--runner L | --container] [--fetch]
    rebuilds every time.
 3. The packager writes `<target>.<ext>` beside the stage: `archive`
    zips the stage (or writes `.tar.zst`, split into parts with a
-   `MANIFEST` when asked); `rubygem` runs `gem build` in the stage over
-   its one gemspec and writes the `.gem`; `as-is` adopts the one file
+   `MANIFEST` when asked); `rubygem` runs `gem build` in the gem's root
+   of the stage over `<name>.gemspec` and writes the `.gem`; `as-is` adopts the one file
    the stage holds; a `packager:` script writes whatever it writes at
    `$DEV_ARTIFACT.<ext>`. See [Packagers](dev-yml.md#packagers).
 4. Before `archive` writes, every channel whose `targets:` names the

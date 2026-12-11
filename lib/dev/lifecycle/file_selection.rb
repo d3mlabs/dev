@@ -68,6 +68,15 @@ module Dev
         @included_by_default = T.let(patterns.all?(&:negated?), T::Boolean)
       end
 
+      # Whether a file no pattern matches is selected: true for a list
+      # with no positive pattern (an exclude-only list, or the identity).
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def included_by_default?
+        @included_by_default
+      end
+
       # Whether this is the identity, the whole stage.
       #
       # @return [Boolean]

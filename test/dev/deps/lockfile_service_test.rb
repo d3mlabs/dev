@@ -352,6 +352,22 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     !drift.none?
   end
 
+  test "drift carries what each locker's tool-owned files say is out of step, asked over that integration's declarations — none here, a gem target needing no gem row (dev#941)" do
+    Given "a lock answering its manifest, and a bundler locker whose gemspec is behind"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
+    locker = typed_mock(Dev::Deps::Locker)
+
+    When
+    drift = service(lockers: { bundler: locker }).drift([declared("cmake")])
+
+    Then
+    1 * locker.stale([]) >> ["rspock.gemspec"]
+    drift.stale == ["rspock.gemspec"]
+    drift.unanswered == []
+    drift.orphans == []
+    !drift.none?
+  end
+
   test "drift is none when every declaration is answered and every pin asked for, and every declaration when nothing was ever locked" do
     Given "a lock answering its manifest, and a directory never locked"
     @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))

@@ -37,6 +37,21 @@ module Dev
       def lock(declarations, floating:, lockfile:)
         raise NotImplementedError, "#{self.class}#lock must be implemented"
       end
+
+      # The files this locker writes that an author also edits, named
+      # relative to the project root, which #lock would write differently
+      # today: the drift of the tool's own files, beside the lock's. Most
+      # tools' files are the lock's alone; a gem's gemspec is not
+      # (BundlerLocker, dev#941).
+      #
+      # @param declarations [Array<ScopedDeclaration>] every declaration
+      #   of this integration type
+      # @return [Array<String>] empty when nothing is out of step
+      sig { overridable.params(declarations: T::Array[ScopedDeclaration]).returns(T::Array[String]) }
+      def stale(declarations)
+        _ = declarations
+        []
+      end
     end
   end
 end
