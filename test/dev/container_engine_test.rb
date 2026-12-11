@@ -279,6 +279,21 @@ class Dev::ContainerEngineTest < Minitest::Test
     127    | nil
   end
 
+  test "exec_into replaces the process with the invocation: the engine's env and the per-call env in it, its status the process's" do
+    Given "a shell engine with a marker in its env"
+    engine = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"], env: { "DEV_ENGINE_MARKER" => "on" })
+
+    When "a forked child hands itself over to a command that checks both envs, then exits 3"
+    pid = fork do
+      engine.exec_into(['test "$DEV_ENGINE_MARKER" = on && test "$DEV_CALL_MARKER" = yes && exit 3'], env: { "DEV_CALL_MARKER" => "yes" })
+      exit 99
+    end
+    Process.wait(pid)
+
+    Then "the child's status is the command's own: nothing of Ruby ran after the handover"
+    $?.exitstatus == 3
+  end
+
   test "status reads a signal-killed child as 128 + the signal, and a child that never spawned as 127 (the shell's conventions)" do
     Given "a shell engine and one whose binary does not exist"
     shell = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"])

@@ -669,6 +669,7 @@ module Dev
             "down" => down,
             "reset" => Builtins::ContainerResetCommand.new(out: @out, ui: @ui),
             "status" => Builtins::ContainerStatusCommand.new(out: @out, ui: @ui),
+            "exec" => Builtins::ContainerExecCommand.new(out: @out, ui: @ui, host_rule: @host_rule),
           },
         )
       end

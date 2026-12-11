@@ -9,11 +9,11 @@ require "dev/container_engine"
 module Dev
   module Cli
     module Builtins
-      # What the five `dev container` verbs share: they exist only in a project
+      # What the `dev container` verbs share: they exist only in a project
       # with an environment image (the group is gated on
       # ProjectImages#containerized?), and they act through one BuildContainer
       # over the invoking user's engine, resolved lazily so a verb that never
-      # reaches docker (`tag`) never reads the engine record.
+      # reaches docker never reads the engine record.
       class ContainerCommand < BuiltinCommand
         extend T::Sig
         extend T::Helpers
