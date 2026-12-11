@@ -151,6 +151,39 @@ class Dev::BinDevTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # The formula's install region writes `ruby` beside the installed tree
+  # (libexec/<target>/ruby → the pinned keg's ruby, dev#938). The shim
+  # execs it when it is there — reached through brew's bin symlink, so the
+  # shim walks its own symlinks first — and keeps PATH's Ruby otherwise,
+  # which is what a source checkout runs on.
+  test "installed with a Ruby pointer beside its tree, the shim runs on that Ruby, through brew's bin symlink; without one it runs on PATH's as before" do
+    Given "a libexec with the pointer as a script that announces itself and execs this Ruby, and brew's bin/dev symlink onto the tree's shim"
+    dir = Dir.mktmpdir("dev-bin-test-")
+    libexec = build_libexec(dir)
+    pointer = File.join(libexec, "dev", "ruby")
+    File.write(pointer, "#!/bin/sh\necho \"pointer: $0\" >&2\nexec #{RbConfig.ruby} \"$@\"\n")
+    File.chmod(0o755, pointer)
+    FileUtils.mkdir_p(File.join(dir, "bin"))
+    File.symlink(File.join(libexec, "dev", "bin", "dev"), File.join(dir, "bin", "dev"))
+    plain = Dir.mktmpdir("dev-bin-test-")
+    plain_libexec = build_libexec(plain)
+
+    When "running brew's symlink and the tree's shim, then a tree without a pointer"
+    out, err, status = Open3.capture3("sh", File.join(dir, "bin", "dev"), "--version", chdir: dir)
+    _out2, err2, status2 = Open3.capture3("sh", File.join(libexec, "dev", "bin", "dev"), "--version", chdir: dir)
+    _out3, err3, status3 = Open3.capture3("sh", File.join(plain_libexec, "dev", "bin", "dev"), "--version", chdir: plain)
+
+    Then "the pointer ran dev both ways; the plain tree never looked for one"
+    status.success? && status2.success? && status3.success?
+    out.strip == File.read(File.join(DEV_ROOT, "VERSION")).strip
+    err.lines.first&.strip == "pointer: #{pointer}"
+    err2.lines.first&.strip == "pointer: #{pointer}"
+    err3.empty?
+
+    Cleanup
+    FileUtils.rm_rf([dir, plain])
+  end
+
   test "from a source checkout, with nothing vendored beside it, the shell's gem env governs as before" do
     Given "the repo's own shim, and a gem env pointing at nothing"
     dir = Dir.mktmpdir("dev-bin-test-")

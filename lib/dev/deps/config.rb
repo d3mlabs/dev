@@ -69,6 +69,7 @@ module Dev
         def define(&block)
           dsl = DSL.new
           dsl.instance_eval(&block) if block
+          dsl.refuse_interpreter_redeclarations!
 
           taps = dsl.taps.map do |_name, raw|
             Tap.new(name: raw["name"], url: raw["url"])

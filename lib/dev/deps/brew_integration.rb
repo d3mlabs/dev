@@ -199,8 +199,11 @@ module Dev
         T::Array[String],
       )
       TOOL = "brew"
-      # After the project Ruby (510) so brew tools never shadow its bin;
-      # before llvm and xcode (520), which keep the last word on what they set.
+      # Written after the project Ruby's (510) and before llvm's and xcode's
+      # (520). A later file's prepend lands first on PATH, so brew tools
+      # sit ahead of the Ruby's bin — which is why a brew row may not name
+      # an interpreter the manifest pins (DSL::InterpreterRedeclaredAsBrewError,
+      # dev#938) — and llvm and xcode keep the last word on what they set.
       LISP_FILENAME = "515_brew.lisp"
 
       # The interpreters that are brew pins (Registry's :ruby and :python

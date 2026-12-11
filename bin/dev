@@ -53,6 +53,26 @@ if [ -n "$dir" ] && grep -Eq '^name:[[:space:]]*dev[[:space:]]*$' "$dir/dev.yml"
   exec shadowenv exec --dir "$dir" -- "$dir/bin/dev" "$@"
 fi
 
+# An installed dev runs on the Ruby its formula pinned: the install region
+# writes `ruby` beside the installed tree (libexec/<target>/ruby, a symlink
+# to the pinned keg's ruby — dev#938), and this shim execs it when it is
+# there. Brew reaches this file through its bin symlink, so the shim's own
+# symlinks are walked first to find the tree; nothing is exported, and a
+# child dev spawns sees the caller's env as before. A source checkout has
+# no pointer and runs on PATH's Ruby, below — its project shadowenv's.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+pointer=$(cd "$(dirname "$self")/.." 2>/dev/null && pwd)/ruby
+if [ -x "$pointer" ]; then
+  exec "$pointer" -x "$self" "$@"
+fi
+
 # Use PATH ruby (rbenv) if >= 3.1, fall back to Homebrew Ruby for bootstrapping.
 # dev uses Ruby 3.1+ syntax (e.g. hash literal value omission).
 if command -v ruby >/dev/null 2>&1; then

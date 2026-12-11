@@ -106,28 +106,6 @@ brew:
       x86_64_linux:
         hash: SHA256=35689124b38ec283646c1ff25836b119c1c73a72aa797614cd9699d472ba7637
         link: https://ghcr.io/v2/homebrew/core/git/blobs/sha256:35689124b38ec283646c1ff25836b119c1c73a72aa797614cd9699d472ba7637
-  ruby:
-    group: runtime
-    version: 4.0.10
-    source: homebrew/core@8fac0c3db36fad448a546a0d8240fd4431b4f7f6
-    tap_commit: 8fac0c3db36fad448a546a0d8240fd4431b4f7f6
-    format: bottle
-    platforms:
-      arm64_golden_gate:
-        hash: SHA256=3fce03a6413b497c4c53bdd72138b83e5d142dbe32f4b59a10f5e1cdc739f5f3
-        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:3fce03a6413b497c4c53bdd72138b83e5d142dbe32f4b59a10f5e1cdc739f5f3
-      arm64_linux:
-        hash: SHA256=2d35222cc842e18006a3fd04a081b792e87d61f1bb16f06cb466e420e3480e85
-        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:2d35222cc842e18006a3fd04a081b792e87d61f1bb16f06cb466e420e3480e85
-      arm64_sequoia:
-        hash: SHA256=af69ccdbf9562f12659f8a950fb23ed643ccd3aadacafa92fee965ec0280f740
-        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:af69ccdbf9562f12659f8a950fb23ed643ccd3aadacafa92fee965ec0280f740
-      arm64_tahoe:
-        hash: SHA256=e916067f925e9a3d4c84761f7adc51630d425b8679486923d59adcc5537b57b2
-        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:e916067f925e9a3d4c84761f7adc51630d425b8679486923d59adcc5537b57b2
-      x86_64_linux:
-        hash: SHA256=d679b71d100ca6ce8ee9cb37c34bc181e034a4ce6b1863d907e3727813244324
-        link: https://ghcr.io/v2/homebrew/core/ruby/blobs/sha256:d679b71d100ca6ce8ee9cb37c34bc181e034a4ce6b1863d907e3727813244324
   shadowenv:
     group: runtime
     version: 3.6.0

@@ -7,8 +7,10 @@ targets:
   dev-core:
     desc: The org-blank tool (bin, lib, share, VERSION)
     # What the installed tool runs on is the `runtime` group of
-    # dependencies.rb (`deps:`), which the brew publisher renders as the
-    # formula's `depends_on` edges from the release entry (dev#917); the
+    # dependencies.rb plus the project Ruby pin (`deps: [runtime, project]`),
+    # which the brew publisher renders as the formula's `depends_on` edges
+    # from the release entry (dev#917) — the Ruby as the tap's
+    # `ruby@X.Y.Z`, with a pointer to its keg the shim execs (dev#938); the
     # tree is framework-dependent by design. The tooling dev's integrations
     # shell to rides along as
     # `carries:` (dev#916): the pins of the integration targets' groups, as
@@ -20,7 +22,7 @@ targets:
     # the dev scripts beside it (tapioca, tc.rb, console, …) are the
     # checkout's. Anchored (gitignore syntax): a bare `lib` would also take
     # test/lib.
-    deps: [runtime]
+    deps: [runtime, project]
     carries: [xcode-integration, wwise-integration]
     packager:
       archive:

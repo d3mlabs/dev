@@ -1159,6 +1159,44 @@ class Dev::Deps::DSLTest < Minitest::Test
     :image | ["x"]         | { from: "ghcr.io/o/b:1" }         | :image | ["y"]      | { from: "ghcr.io/o/b:1" }
   end
 
+  test "a brew row redeclaring an interpreter the manifest pins is refused at load naming both rows and the remedy — #{why} (dev#938)" do
+    When
+    Dev::Deps.define do
+      instance_eval(pin_line)
+      instance_eval(brew_line)
+    end
+
+    Then
+    error = raises(Dev::Deps::DSL::InterpreterRedeclaredAsBrewError)
+    error.message.include?(pin_text)
+    error.message.include?(brew_text)
+    error.message.include?("drop the brew row")
+
+    Where
+    why                                              | pin_line                                      | brew_line                                                             | pin_text        | brew_text
+    "core's rolling ruby beside the project pin"     | 'ruby "4.0.6", tap: "acme/tools"'             | 'group(:runtime) { brew "ruby" }'                                     | 'ruby "4.0.6"'  | 'brew "ruby"'
+    "a versioned ruby formula is the same family"    | 'ruby "4.0.6", tap: "acme/tools"'             | 'brew "ruby@4.0"'                                                     | 'ruby "4.0.6"'  | 'brew "ruby@4.0"'
+    "python by its minor formula"                    | 'python "3.12"'                               | 'group(:build) { brew "python@3.12" }'                                | 'python "3.12"' | 'brew "python@3.12"'
+    "python by the bare formula"                     | 'python "3.12"'                               | 'brew "python"'                                                       | 'python "3.12"' | 'brew "python"'
+    "the brew row inside a host block"               | 'ruby "4.0.6", tap: "acme/tools"'             | 'host(:linux) { brew "ruby" }'                                        | 'ruby "4.0.6"'  | 'brew "ruby"'
+    "the brew row inside an image block"             | 'ruby "4.0.6", tap: "acme/tools"'             | 'image("app", from: "ghcr.io/o/base:1") { group(:build) { brew "ruby" } }' | 'ruby "4.0.6"' | 'brew "ruby"'
+    "the pin inside a group, the brew row ungrouped" | 'group(:tools) { ruby "4.0.6", tap: "acme/tools" }' | 'brew "ruby"' | 'ruby "4.0.6"' | 'brew "ruby"'
+  end
+
+  test "a brew row that is not the pinned interpreter's formula is no redeclaration: another family, a python beside a ruby pin, a tool whose name merely starts the same" do
+    When
+    config = Dev::Deps.define do
+      ruby "4.0.6", tap: "acme/tools"
+      brew "python@3.12"
+      brew "ruby-build"
+      brew "rubyfmt"
+      brew "shadowenv"
+    end
+
+    Then
+    config.declarations.map(&:name) == ["ruby", "python", "ruby-build", "rubyfmt", "shadowenv"]
+  end
+
   test "#{error} is a Deps::ManifestError: what dependencies.rb says wrong reaches the CLI boundary as a `dev:` line, never a backtrace (dev#886)" do
     Expect "ManifestError is a RuntimeError, the class Runner#exit_for prints and exits 1 on"
     error.ancestors.include?(Dev::Deps::ManifestError)
@@ -1169,6 +1207,7 @@ class Dev::Deps::DSLTest < Minitest::Test
     Dev::Deps::ManifestNotFoundError
     Dev::Deps::UndefinedManifestError
     Dev::Deps::DSL::ReservedImageNameError
+    Dev::Deps::DSL::InterpreterRedeclaredAsBrewError
     Dev::Deps::EnvironmentRows::NestedEnvironmentError
     Dev::Deps::Environment::UnknownHostError
     Dev::Deps::ImageDSL::InvalidPackageNameError
