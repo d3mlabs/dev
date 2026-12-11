@@ -797,6 +797,18 @@ prefix owner's, so a user who does not own the prefix installs gems without
 writing the keg. A project that declares no `ruby` runs its commands under
 whatever Ruby the shell has.
 
+Once everything installed, the install probes each interpreter it covered
+through the project activation (`shadowenv exec`): where `ruby` (or
+`python3`) resolves and the version it reports. An interpreter resolving
+to another version than the lock's — or to nothing — fails the install
+after the files are written, naming the pin, the version and path found,
+and the `.shadowenv.d` file whose prepend put that directory ahead of the
+pin's (or that no file did and the shell's own PATH supplied it). The
+manifest refuses the one known cause at load ([Declaring](#declaring):
+a `brew` row for a pinned interpreter); this catches the symptom whatever
+the cause, so a green `dev up` means the pinned interpreter is the one
+that runs.
+
 ### python
 
 Installs the locked Python through brew, builds the project venv on that
