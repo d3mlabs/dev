@@ -9,6 +9,7 @@ require "dev/enrolled_runner"
 require "dev/host_reach"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
+require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
 require "dev/lifecycle/project_version"
 require "dev/linux_data_root_provisioner"
@@ -141,13 +142,15 @@ module Dev
 
         # Builds the job identity a role declares, for this host: the user
         # its jobs run as, spawned from the host rule's runner user (nil on
-        # a Mac, where the operator is), speaking on the Ui; injected for
-        # tests.
+        # a Mac, where the operator is), speaking on the Ui, for a checkout
+        # that pins an image or not (on Linux the latter picks the
+        # in-container adapter); injected for tests.
         IdentityFactory = T.type_alias do
           T.proc.params(
             user: String,
             runner_user: T.nilable(String),
             ui: Ui,
+            container: T::Boolean,
           ).returns(Dev::JobIdentity)
         end
 
@@ -198,8 +201,8 @@ module Dev
           runner_setup_factory: ->(config, repo, org, runner_user, ui) {
             Dev::RunnerSetup.new(config:, repo:, org:, as_user: runner_user&.name, home: runner_user&.home, path: runner_user&.path, ui:)
           },
-          identity_factory: ->(user, runner_user, ui) {
-            Dev::JobIdentity.for_host(user: user, runner_user: runner_user, ui: ui)
+          identity_factory: ->(user, runner_user, ui, container) {
+            Dev::JobIdentity.for_host(user: user, runner_user: runner_user, ui: ui, containerized: container)
           },
           repo_resolver: ->(override) { override || Dev::RunnerSetup.current_repo },
           discovery: Dev::RunnerDiscovery.new,
@@ -432,14 +435,21 @@ module Dev
             #{JobIdentity::RUNNER_SLOT_ENV}) under a 002 umask — a LaunchAgent plist on a Mac, a systemd unit
             drop-in on Linux. A Mac provisions the shared root (#{DataRoot::SHARED_ROOT}) and
             gives the identity its own colima when the checkout pins an image; a Linux host
-            joins the identity to the root `dev up` made and has no engine for it — an
-            image-built repo's agent runs inside the project's container, so such a role
-            for such a repo is refused there. A Mac whose shared root is not what `dev
-            runner status` inspects (group `#{DataRoot::GROUP}`, setgid, group-writable throughout
-            — a root from before the one group name, or re-grouped without setgid) is
-            re-granted, tree and all, on its next register. What the identity needs on
-            the host beyond this (an agent CLI, say) is the declaring project's to
-            converge.
+            joins the identity to the root `dev up` made and has no engine for it. On a
+            Linux host whose checkout pins an image the project's container is the
+            identity: the only engine there is the runner user's docker, root-equivalent
+            across the user line, so register converges no OS user and no sudoers edge
+            for such a slot — the runner user in the group and the root's shape alone —
+            and its service env says #{JobIdentity::AGENT_SPAWN_ENV}=#{JobIdentity::CONTAINER_SPAWN} in place of the user: the
+            dispatcher execs the agent into the checkout's persistent container, where the
+            image's user carries the runner user's ids and sees no socket, no sudo and no
+            home but the data root, the checkout and the Linuxbrew volume. `dev runner
+            status` from that checkout prints the in-container fact on its engine line.
+            A Mac whose shared root is not what `dev runner status` inspects (group
+            `#{DataRoot::GROUP}`, setgid, group-writable throughout — a root from before the one group
+            name, or re-grouped without setgid) is re-granted, tree and all, on its next
+            register. What the identity needs on the host beyond this (an agent CLI,
+            say) is the declaring project's to converge.
 
             Examples:
               dev runner register                      # this repo's build host: repo scope, label = the repo name, named <hostname>
@@ -657,7 +667,10 @@ module Dev
         # The role's job identity, converged: the user, the group, the
         # sudoers edge, the data root, brew's locks, the tap — and its own
         # engine when the served repo pins an image, sized from the repo's
-        # hint. nil for a role whose jobs run as the runner user.
+        # hint. Which adapter that is depends on the container fact too:
+        # on Linux an image-built repo's identity is the project's
+        # container, with no user and no edge to converge (JobIdentity
+        # .for_host). nil for a role whose jobs run as the runner user.
         #
         # @param role [Dev::RunnerRole]
         # @param container [Boolean] whether the served repo's lock pins an image
@@ -678,7 +691,7 @@ module Dev
           user = role.job_identity
           return nil unless user
 
-          identity = @identity_factory.call(user, runner_user&.name, ui)
+          identity = @identity_factory.call(user, runner_user&.name, ui, container)
           ui.frame("Job identity (#{user})") do
             identity.converge!
             identity.ensure_engine!(cpus: engine&.cpus, memory_gib: engine&.memory_gib, disk_gib: engine&.disk_gib) if container

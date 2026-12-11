@@ -5,6 +5,7 @@ require "test_helper"
 require "support/recording_ui"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
+require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
 require "support/recorded_bootstrap_executor"
 require "etc"
@@ -55,9 +56,30 @@ class Dev::JobIdentityTest < Minitest::Test
     "linux"  | Dev::JobIdentity::Linux
   end
 
+  # plans#61: a checkout that pins an image gets, on Linux, the adapter
+  # under which the project's container is the identity — the only engine
+  # on a Linux box is the runner user's docker, root-equivalent across the
+  # user line. A Mac keeps its user and gives it colima.
+  test "for_host for a containerized checkout picks the in-container adapter on Linux, the Mac's own on darwin — #{host_os}" do
+    When
+    identity = Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", runner_user: "runner", executor: RecordedBootstrapExecutor.new, host_os: host_os, containerized: true)
+
+    Then
+    identity.instance_of?(adapter)
+    identity.user == "ci"
+    identity.runner_user == "runner"
+    identity.os_user? == os_user
+
+    Where
+    host_os  | adapter                          | os_user
+    "darwin" | Dev::JobIdentity::Darwin         | true
+    "linux"  | Dev::JobIdentity::InContainer    | false
+  end
+
   test "for_host without a runner user takes the platform's: the rule's default on Linux, the operator on a Mac" do
     Expect
     Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "linux").runner_user == Dev::RunnerUser::DEFAULT_NAME
+    Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "linux", containerized: true).runner_user == Dev::RunnerUser::DEFAULT_NAME
     Dev::JobIdentity.for_host(ui: RecordingUi.new, user: "ci", executor: RecordedBootstrapExecutor.new, host_os: "darwin").runner_user == Etc.getpwuid(Process.uid).name
   end
 
@@ -150,6 +172,29 @@ class Dev::JobIdentityTest < Minitest::Test
     platform | bootstrap
     "darwin" | darwin(user: "ci")
     "linux"  | linux(user: "ci")
+  end
+
+  # plans#61 D5: a slot's env carries the user or the spawn, never both —
+  # the dispatcher fails closed on both, so the two adapters' records are
+  # disjoint on the one key each owns.
+  test "the host-user and in-container service envs name the same group and slot, and exactly one of the user and the spawn" do
+    Given
+    host_user = Dev::JobIdentityTest.linux(user: "ci").service_env(2)
+    in_container = Dev::JobIdentity::InContainer.new(user: "ci", executor: RecordedBootstrapExecutor.new, ui: RecordingUi.new).service_env(2)
+
+    Expect
+    host_user.slice("AI_FLOW_AGENT_GROUP", "AI_FLOW_RUNNER_SLOT") == in_container.slice("AI_FLOW_AGENT_GROUP", "AI_FLOW_RUNNER_SLOT")
+    host_user.keys - in_container.keys == ["AI_FLOW_AGENT_USER"]
+    in_container.keys - host_user.keys == ["AI_FLOW_AGENT_SPAWN"]
+    in_container.fetch("AI_FLOW_AGENT_SPAWN") == "container"
+  end
+
+  test "an identity that is an OS user holds the group for the runner user and itself" do
+    Expect
+    Dev::JobIdentityTest.darwin(user: "ci").os_user?
+    Dev::JobIdentityTest.linux(user: "ci").os_user?
+    Dev::JobIdentityTest.darwin(user: "ci").group_members == %w[human ci]
+    Dev::JobIdentityTest.linux(user: "ci", runner_user: "svc").group_members == %w[svc ci]
   end
 
   test "a cooperative dir is in the data root's group and setgid, read with the platform's stat — #{platform}" do

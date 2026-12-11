@@ -324,7 +324,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     config.labels == AGENT_LABELS.join(",")
     !config.labels.include?("ai-orchestrator")
     org == true
-    harness.identities == [["ai-agent", nil, harness.ui]]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
 
@@ -422,7 +422,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
     Then "the ceremony runs end to end with the enrolled dir, the identity the declaration names"
-    harness.identities == [["ue-builder", nil, harness.ui]]
+    harness.identities == [["ue-builder", nil, harness.ui, false]]
     harness.events == [
       [:converge],
       [:run],
@@ -1248,7 +1248,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     org == false
     config.role == FARM.bind(repo: "d3mlabs/cellbound-3d", version: nil)
     registry.group_writes == []
-    harness.identities == [["ue-builder", nil, harness.ui]]
+    harness.identities == [["ue-builder", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
   end
 
@@ -1273,7 +1273,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     config.role.group.nil?
     registry.group_writes == []
     harness.hook_removals == ["/tmp/runner-dir"]
-    harness.identities == [["ai-agent", nil, harness.ui]]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
   end
 
@@ -1489,7 +1489,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     registry.group_writes.fetch(0) == [:create, "d3mlabs", "ue-farm", "selected", false, ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v2"]]
     harness.out.string.include?("Creating runner group 'ue-farm' at d3mlabs")
     harness.out.string.include?("Admitting d3mlabs/cellbound-3d to group 'ue-farm'")
-    harness.identities == [["ue-builder", nil, harness.ui]]
+    harness.identities == [["ue-builder", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
@@ -1515,7 +1515,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     config.role.labels == %w[ai-ask ai-build]
     config.role.job_identity == "ai-agent"
     registry.group_writes == []
-    harness.identities == [["ai-agent", nil, harness.ui]]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
   end
 
   # dev#700: hosts follow no stream. The job-started hook dev 0.9.x wrote
@@ -1820,7 +1820,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM }))
 
     Then "the declaration's user, no runner user, the Ui for the identity to speak on"
-    harness.identities == [["ue-builder", nil, harness.ui]]
+    harness.identities == [["ue-builder", nil, harness.ui, false]]
   end
 
   # plans#59: on Linux the sudoers edge is runner → job identity, so the
@@ -1834,7 +1834,32 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
 
     Then
-    harness.identities == [["ai-agent", "runner", harness.ui]]
+    harness.identities == [["ai-agent", "runner", harness.ui, false]]
+  end
+
+  # plans#61: the container fact reaches the identity factory, so on Linux
+  # an image-built repo's identity is the in-container adapter — no user,
+  # no edge — and its engine step runs after the converge as on any host.
+  test "where the served repo pins an image, the identity factory is told so — #{what}" do
+    Given "a container repo (its lock pins an image) referencing the agent role, on #{what}"
+    runner_user = host_rule.call
+    # The runner user's reach over the lock (the Linux rule's check) is another test's.
+    reach = typed_mock(Dev::HostReach)
+    harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], referenced_role_loader: FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT))
+    context = harness.build_context(name: "snappy", root: image_checkout, runner_roles: { "agent" => AGENT_REFERENCE })
+
+    When "registering the lane"
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
+
+    Then "the identity is asked for with the container fact; the engine, the converge, then the identity's engine step"
+    _ * reach.check!([AI_FLOW_PIN])
+    harness.identities == [["ai-agent", runner_user&.name, harness.ui, true]]
+    harness.events.first(3) == [[:engine, nil, nil], [:converge], [:engine_up, nil, nil, nil]]
+
+    Where
+    what               | host_rule
+    "the Linux rule"   | -> { FakeRunnerUser.new(name: "runner", home: Dir.mktmpdir) }
+    "a Mac"            | -> {}
   end
 
   # --- the host rule: a runner user on Linux (dev#310) -----------------
@@ -2215,7 +2240,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerUser.for_host(name: nil, ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui) >> identity
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2336,8 +2361,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       repo_resolver: repo_resolver || ->(override) { override || repo },
       # The role's job identity, asked for only by a role declaring one:
       # who it is, the runner user it is spawned from, the Ui it speaks on.
-      identity_factory: ->(user, runner_user_name, ui) {
-        identities << [user, runner_user_name, ui]
+      identity_factory: ->(user, runner_user_name, ui, container) {
+        identities << [user, runner_user_name, ui, container]
         recorded_identity(events)
       },
       discovery: discovery,

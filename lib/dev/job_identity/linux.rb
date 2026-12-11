@@ -32,14 +32,15 @@ module Dev
     # repo, and the only engine on a Linux box is the runner user's rootful
     # docker, whose socket is root-equivalent — handing it across the UID
     # line would make the job identity decorative. A served repo that pins
-    # an image is refused here: its agent belongs inside the project's
-    # container, not on this host.
+    # an image gets the in-container adapter instead (InContainer, chosen
+    # by JobIdentity.for_host): the project's container is the identity
+    # there. Asked for an engine anyway, this adapter refuses.
     class Linux < JobIdentity
       extend T::Sig
 
-      # A served repo pins an image, and this host has no engine to offer a
-      # job identity: the agent for an image-built repo runs inside the
-      # project's container, not on the host.
+      # A host-user identity on Linux was asked for an engine: this host
+      # has none to offer one, and an image-built repo's identity is the
+      # project's container (InContainer), never a user on the host.
       class NoEngineError < RuntimeError; end
 
       # The data root is not the cooperative space the identity reads
@@ -56,10 +57,10 @@ module Dev
       DROP_IN_NAME = "ai-flow-agent.conf"
 
       # The one explanation, for the engine refusal and the status line.
-      NO_ENGINE_MESSAGE = "an image-built repo's agent has no engine of its own on a Linux host — the only engine " \
-        "here is the runner user's docker, whose socket is root-equivalent across the user line. Its " \
-        "agent belongs inside the project's container, so this host cannot serve " \
-        "a role with a job identity for a repo that pins an image."
+      NO_ENGINE_MESSAGE = "a job identity's user has no engine of its own on a Linux host — the only engine " \
+        "here is the runner user's docker, whose socket is root-equivalent across the user line. An " \
+        "image-built repo's identity is the project's container (JobIdentity::InContainer, chosen by " \
+        "JobIdentity.for_host for a checkout that pins an image), never a user on this host."
 
       # Every command run as the identity starts from `/`: sudo keeps the
       # caller's cwd, which is the operator's checkout under a home the

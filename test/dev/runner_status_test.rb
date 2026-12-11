@@ -1340,8 +1340,27 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the identity's facts are the one for_host built"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: "svc-runner", executor: executor) >> built
+    Then "the identity's facts are the one for_host built, for a checkout that pins no image"
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: "svc-runner", executor: executor, containerized: false) >> built
+    ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
+  end
+
+  # plans#61: the enclosing checkout's container fact reaches for_host,
+  # which on Linux picks the in-container adapter — status reads the same
+  # object register converged.
+  test "the default identity factory hands for_host the checkout's container fact" do
+    Given "a status in a checkout that pins an image, a declared job identity, JobIdentity intercepted at its platform seam"
+    ui = RecordingUi.new
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ue-builder"] => true })
+    role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder").bind(repo: "d3mlabs/cellbound-3d", version: nil)
+    built = darwin_identity("ue-builder", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME)
+    status = build_status(ui: ui, executor: executor, roles: { "ue-farm" => role }, identity_factory: :default, container_required: true)
+
+    When
+    status.report
+
+    Then
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: nil, executor: executor, containerized: true) >> built
     ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
   end
 
@@ -1588,9 +1607,50 @@ class Dev::RunnerStatusTest < Minitest::Test
     out.string.include?("✓ data root #{data_root} shared with group dev (setgid)")
     out.string.include?("✓ brew lock dir /home/linuxbrew/.linuxbrew/var/homebrew/locks shared with group dev (setgid, locks inherit the group's write)")
     out.string.include?("✗ engine: ")
-    out.string.include?("inside the project's container")
+    out.string.include?("JobIdentity::InContainer")
     !out.string.include?("_work tree not cooperative")
     out.string.scan("✗ engine:").length == 1
+  end
+
+  # plans#61: on a Linux host whose checkout pins an image the project's
+  # container is the identity. Status reads the facts that identity has —
+  # the runner user in the group, the data root, the in-container engine
+  # fact — and none it has not: no user to exist, no sudoers edge to it,
+  # no brew lock dir of its own. The family's record names the identity
+  # (no user is on the host to stand in for it), as it does under --check.
+  test "inspects a Linux in-container host: the runner user's membership, the data root and the in-container fact; no user, no edge, no brew locks" do
+    Given "a repo-scoped agent slot recorded with its job identity, on a Linux host with no ai-agent user, for a repo that pins an image"
+    out = StringIO.new
+    home = Dir.mktmpdir
+    runner_dir = write_runner(home, "actions-runner-agent", scope: "JPDuchesne/snappy", name: "box-agent")
+    write_registration(runner_dir, checkout: "/home/jp/src/snappy", repo: "JPDuchesne/snappy", org: false, role: "agent", job_identity: "ai-agent")
+    data_root = Dir.mktmpdir
+    executor = CannedStatusExecutor.new(
+      probe_results: { ["id", "-u", "ai-agent"] => false },
+      capture_results: {
+        ["id", "-nG", "runner"] => "runner docker dev\n",
+        ["stat", "-c", "%G %A", File.join(runner_dir, "_work")] => "dev drwxrwsr-x\n",
+        ["stat", "-c", "%G %A", data_root] => "dev drwxrwsr-x\n",
+      },
+    )
+    identity = Dev::JobIdentity::InContainer.new(ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root)
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
+    status = build_status(out: out, home: home, registry: CannedRegistry.new(&responder), executor: executor, identity: identity, container_required: true, host_os: "linux")
+
+    When
+    status.report
+
+    Then "the host frame carries the identity's three facts and nothing of a user"
+    out.string.include?("✓ runner in the dev group")
+    out.string.include?("✓ data root #{data_root} shared with group dev (setgid)")
+    out.string.include?("✓ #{Dev::JobIdentity::InContainer::IN_CONTAINER_FACT}")
+    !out.string.include?("job identity ai-agent exists")
+    !out.string.include?("ai-agent in the dev group")
+    !out.string.include?("→ ai-agent sudoers edge")
+    !out.string.include?("brew edge")
+    !out.string.include?("brew lock dir")
+    !out.string.include?("_work tree not cooperative")
+    !out.string.include?("✗ ")
   end
 
   # dev#365 / dev#569: the drop-in is root-owned 0440, so the agent's rules

@@ -268,7 +268,10 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     bootstrap(RecordedBootstrapExecutor.new, brew_executable: LINUXBREW, owner_of: ->(_path) { "ai-agent" }).brew_locks_dir.nil?
   end
 
-  test "ensure_engine! refuses — the agent for an image-built repo runs inside the container (plans#61)" do
+  # plans#61: a containerized checkout's identity is the in-container
+  # adapter (JobIdentity.for_host). The host-user adapter asked for an
+  # engine anyway refuses, naming the adapter that is the answer.
+  test "ensure_engine! refuses — a host-user identity has no engine on Linux; an image-built repo's is the container" do
     Given
     bs = bootstrap(RecordedBootstrapExecutor.new)
 
@@ -277,7 +280,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then
     error = raises Dev::JobIdentity::Linux::NoEngineError
-    error.message.include?("inside the project's container")
+    error.message.include?("JobIdentity::InContainer")
     error.message.include?("root-equivalent")
   end
 
@@ -288,7 +291,13 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     Expect
     !bs.engine_converged?
     bs.engine_fact.start_with?("engine: ")
-    bs.engine_fact.include?("inside the project's container")
+    bs.engine_fact.include?("JobIdentity::InContainer")
+  end
+
+  test "the host-user identity is an OS user whose group holds the runner user and itself" do
+    Expect
+    bootstrap(RecordedBootstrapExecutor.new).os_user?
+    bootstrap(RecordedBootstrapExecutor.new).group_members == %w[runner ai-agent]
   end
 
   test "the drop-in carries the service umask and the service env, one Environment= each" do
