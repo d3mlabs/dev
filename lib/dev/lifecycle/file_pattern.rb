@@ -58,6 +58,27 @@ module Dev
         @negated
       end
 
+      # Whether the pattern matches directories only (a trailing `/`), so
+      # a file is selected through a directory above it, never by itself.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def directory_only?
+        @directory_only
+      end
+
+      # The pattern as fnmatch(3) reads it under FLAGS: the body as
+      # written when anchored, `**/body` otherwise — what #matches? tests a
+      # path and each directory above it against. Exposed so a renderer
+      # can restate the selection in fnmatch's own terms (a gemspec's
+      # `files`).
+      #
+      # @return [String]
+      sig { returns(String) }
+      def glob
+        @glob
+      end
+
       # Whether the pattern matches +path+, a file's path relative to the
       # stage: the path itself, or any directory above it.
       #
