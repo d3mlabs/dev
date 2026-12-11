@@ -12,7 +12,13 @@ require "dev/deps"
 Dev::Deps.define do
   # The project Ruby: a brew pin from the d3mlabs tap's ruby@X.Y.Z family,
   # installed by `dev deps install` and activated in the project shadowenv.
-  # No gem declarations — the hand-written Gemfile stays bundler-managed.
+  # The gem rows below are the Gemfile's source: `dev deps update` renders
+  # Gemfile from them (the `ruby` directive from this pin) and locks
+  # Gemfile.lock with its CHECKSUMS section. dev is not a gem target —
+  # dev-core is an archive the formula installs from a zip, and dev is not
+  # published to rubygems — so there is no gemspec: the two gems the
+  # installed tool runs on are rows of `runtime`, the group dev-core
+  # consumes, and the release entry carries them with sha256s.
   ruby "4.0.6", tap: "d3mlabs/d3mlabs"
 
   # The ai-flow dispatcher the reusable workflows run on this repo's jobs:
@@ -36,6 +42,45 @@ Dev::Deps.define do
     brew "gh"
     brew "git"
     brew "shadowenv"
+    gem "cli-ui"
+    gem "sorbet-runtime"
+  end
+
+  # This repo's own tests: RSpock (3.0 also ships the rspock agent skill the
+  # learnings index points at) over minitest, and SimpleCov with the
+  # cobertura report CI uploads — Codecov cannot process SimpleCov's JSON
+  # once skipped lines appear (codecov/engineering-team#3592).
+  # simplecov-sorbet skips the type-level constructs (sig blocks,
+  # T.type_alias, T.absurd) Sorbet already checks statically, so they never
+  # read as coverage misses.
+  group :test do
+    gem "minitest"
+    gem "minitest-reporters"
+    gem "rake"
+    gem "rspock", "^3.0"
+    gem "simplecov", "^1.0"
+    gem "simplecov-cobertura", "^4.0"
+    gem "simplecov-sorbet", "^0.2", require: false
+  end
+
+  # Style: the org tier (inherits rubocop-shopify, brings rubocop-sorbet).
+  group :style do
+    gem "rubocop-d3mlabs", "^1.0", require: false
+  end
+
+  # Sorbet static checking and the gem RBIs it reads. RBS 4.0.0.dev.5 is the
+  # first that supports Ruby 4.0; its line stays open to the releases after
+  # it.
+  group :typecheck do
+    gem "rbs", ">=4.0.0.dev.5 <5"
+    gem "sorbet"
+    gem "tapioca", require: false
+  end
+
+  # bin/console.
+  group :console do
+    gem "pry", ">=0.14 <1.0"
+    gem "pry-byebug", "^3.11"
   end
 
   # The macOS container engine dev owns: colima is the VM, and the docker
