@@ -1424,7 +1424,7 @@ class RunnerTest < Minitest::Test
     out.string.include?("  cd           #{Dev::Cli::Builtins::CdCommand::DESC}")
     out.string.include?("  clone        #{Dev::Cli::Builtins::CloneCommand::DESC}")
     out.string.include?("  config …     Manage dev settings")
-    out.string.include?("  cred …       Resolve stored credentials")
+    out.string.include?("  cred …       Resolve and store credentials")
     out.string.include?("  learnings …  The learnings read path: org knowledge cache, skill links, invariants")
     out.string.include?("  plan …       Sync Cursor plans with GitHub issues")
     out.string.include?("  skills …     Skill materialization: every channel dev links into an agent's discovery roots")

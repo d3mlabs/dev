@@ -75,10 +75,18 @@ complete literally there.
 
 ```bash
 dev cred get <namespace> <key>
+dev cred set <namespace> <key> < value-file
 ```
 
-Resolves a credential through the provider chain — environment, keychain,
-file, prompt — and prints it. A non-interactive miss errors with `gh secret
-set` guidance. Scripts call this instead of embedding lookup logic;
-integrations read their credentials the same way (`wwise/email`,
+`get` resolves a credential through the provider chain — environment,
+keychain, file, prompt — and prints it. A non-interactive miss errors with
+`gh secret set` guidance. Scripts call this instead of embedding lookup
+logic; integrations read their credentials the same way (`wwise/email`,
 `rubygems/api_key`, `steam/username`).
+
+`set` stores a credential in the same backend (the macOS keychain, or the
+0600 credentials file under `~/.config/dev` elsewhere). The value comes
+from stdin — a pipe is read whole, less one trailing newline — or, when
+stdin is a terminal, from a hidden prompt; it is never a command-line
+argument, which `ps` and shell history would keep. A tool that minted a
+credential stores it this way for its later runs and for `get`.

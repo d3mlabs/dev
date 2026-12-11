@@ -8,6 +8,7 @@ require "dev/cli/builtins/config_get_command"
 require "dev/cli/builtins/config_list_command"
 require "dev/cli/builtins/config_set_command"
 require "dev/cli/builtins/cred_get_command"
+require "dev/cli/builtins/cred_set_command"
 require "dev/cli/builtins/engine_down_command"
 require "dev/cli/builtins/engine_status_command"
 require "dev/cli/builtins/engine_up_command"
@@ -103,9 +104,12 @@ module Dev
           ),
           "cred" => CommandGroup.new(
             path: ["cred"],
-            desc: "Resolve stored credentials",
+            desc: "Resolve and store credentials",
             category: Command::Category::Workflow,
-            children: { "get" => Builtins::CredGetCommand.new(accessor: @cred_accessor, out: @out) },
+            children: {
+              "get" => Builtins::CredGetCommand.new(accessor: @cred_accessor, out: @out),
+              "set" => Builtins::CredSetCommand.new(accessor: @cred_accessor),
+            },
           ),
           # The engine is machine state (one per user, shared by every
           # project), so its lifecycle is global; inside a project `up` sizes
