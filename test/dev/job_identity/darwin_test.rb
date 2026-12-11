@@ -334,36 +334,41 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
     When "converging"
     bootstrap(executor, ui: ui, brew_executable: brew, tap: org_tap).converge!
 
-    Then "mkdir, regroup, group-writable throughout, setgid — then the trust; a step each"
+    Then "mkdir, regroup, group-writable throughout, setgid, the inheriting grant — then the trust; a step each"
     locks = File.join(prefix, "var", "homebrew", "locks")
     executor.runs == [
       ["sudo", "mkdir", "-p", locks],
       ["sudo", "chgrp", "-R", "dev", locks],
       ["sudo", "chmod", "-R", "g+rwX", locks],
       ["sudo", "chmod", "g+s", locks],
+      ["sudo", "chmod", "+a", "group:dev allow read,write,append,file_inherit", locks],
       ["sudo", "-H", "-u", "ai-agent", "--", "env", "HOMEBREW_NO_AUTO_UPDATE=1", brew, "trust", "--tap", "d3mlabs/d3mlabs"],
     ]
     ui.rows.map { |row| row.first(2) } == [
-      [:step, "Granting the dev group cooperative access to brew's lock dir #{locks}"],
+      [:step, "Granting the dev group cooperative access to brew's lock dir #{locks} (locks inherit it)"],
       [:step, "Trusting the tap d3mlabs/d3mlabs for ai-agent (brew loads nothing from a tap its user has not trusted)"],
     ]
   end
 
-  test "a cooperative lock dir still holding a lock the owner left 0644 is re-granted: the agent opens every lock read-write" do
-    Given "a converged host whose lock dir is in the group and setgid, with one lock file not group-writable"
+  # dev#967: a lock is created with its creator's umask — the owner's
+  # interactive brew left 0644 locks and the grant had to be repeated at
+  # every register. The inheriting ACE makes every later lock the group's
+  # at creation, so a cooperative dir without it is re-granted once.
+  test "a cooperative lock dir whose locks do not inherit the grant is re-granted: the inheriting ACE lands" do
+    Given "a converged host whose lock dir is in the group and setgid, carrying no inheriting entry"
     prefix = Dir.mktmpdir
     brew = brew_in(prefix)
     locks = File.join(prefix, "var", "homebrew", "locks")
     executor = converged_identity_executor(
       brew_executable: brew,
-      capture_results: cooperative_locks(brew).merge(["find", locks, "!", "-perm", "-g+w"] => "#{locks}/packages.arm64_tahoe.jws.json.download.lock\n"),
+      capture_results: cooperative_locks(brew).merge(["ls", "-led", locks] => "drwxrwsr-x  2 human  dev  64 Dec 11 10:00 #{locks}\n"),
     )
 
     When "converging"
     bootstrap(executor, brew_executable: brew, tap: nil).converge!
 
     Then
-    executor.runs.include?(["sudo", "chmod", "-R", "g+rwX", locks])
+    executor.runs.include?(["sudo", "chmod", "+a", "group:dev allow read,write,append,file_inherit", locks])
   end
 
   test "no lock dir step when the agent owns the prefix — it takes its own locks" do
@@ -379,26 +384,28 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
     bootstrap(executor, brew_executable: brew, owner_of: ->(_prefix) { "ai-agent" }).brew_locks_dir.nil?
   end
 
-  test "brew_locks_cooperative? reads the dir's group and setgid and that no lock in it is closed to the group — #{what}" do
+  test "brew_locks_cooperative? reads the dir's group and setgid and that locks inherit the group's write — #{what}" do
     Given
     prefix = Dir.mktmpdir
     brew = brew_in(prefix)
     locks = File.join(prefix, "var", "homebrew", "locks")
     executor = RecordedBootstrapExecutor.new(capture_results: {
       ["stat", "-f", "%Sg %Sp", locks] => stat,
-      ["find", locks, "!", "-perm", "-g+w"] => closed,
+      ["ls", "-led", locks] => "drwxrwsr-x+ 2 human  dev  64 Dec 11 10:00 #{locks}\n#{ace}",
     })
 
     Expect
     bootstrap(executor, brew_executable: brew).brew_locks_cooperative? == cooperative
 
     Where
-    what                              | stat                 | closed                 | cooperative
-    "in the group, setgid, all open"  | "dev drwxrwsr-x\n"   | ""                     | true
-    "a lock closed to the group"      | "dev drwxrwsr-x\n"   | "ruby.formula.lock\n"  | false
-    "not setgid"                      | "dev drwxrwxr-x\n"   | ""                     | false
-    "the owner's group"               | "admin drwxr-xr-x\n" | ""                     | false
-    "missing (stat says nothing)"     | ""                   | ""                     | false
+    what                                    | stat                 | ace                                                        | cooperative
+    "in the group, setgid, locks inherit"   | "dev drwxrwsr-x\n"   | " 0: group:dev allow read,write,append,file_inherit\n"     | true
+    "an entry that does not inherit"        | "dev drwxrwsr-x\n"   | " 0: group:dev allow read,write,append\n"                  | false
+    "an entry for another group"            | "dev drwxrwsr-x\n"   | " 0: group:staff allow read,write,append,file_inherit\n"   | false
+    "no entry"                              | "dev drwxrwsr-x\n"   | ""                                                         | false
+    "not setgid"                            | "dev drwxrwxr-x\n"   | " 0: group:dev allow read,write,append,file_inherit\n"     | false
+    "the owner's group"                     | "admin drwxr-xr-x\n" | " 0: group:dev allow read,write,append,file_inherit\n"     | false
+    "missing (stat says nothing)"           | ""                   | ""                                                         | false
   end
 
   test "converge! issues no trust step without brew on the host" do
@@ -443,7 +450,10 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # group, setgid, every lock open to the group.
   def cooperative_locks(brew)
     locks = File.join(File.dirname(File.dirname(brew)), "var", "homebrew", "locks")
-    { ["stat", "-f", "%Sg %Sp", locks] => "dev drwxrwsr-x\n", ["find", locks, "!", "-perm", "-g+w"] => "" }
+    {
+      ["stat", "-f", "%Sg %Sp", locks] => "dev drwxrwsr-x\n",
+      ["ls", "-led", locks] => "drwxrwsr-x+ 2 human  dev  64 Dec 11 10:00 #{locks}\n 0: group:dev allow read,write,append,file_inherit\n",
+    }
   end
 
   # A brew binary at <prefix>/bin/brew, as RunnerUser.brew_path finds one.

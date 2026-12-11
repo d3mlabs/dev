@@ -1249,6 +1249,7 @@ class Dev::RunnerStatusTest < Minitest::Test
         ["stat", "-f", "%Sg %Sp", File.join(runner_dir, "_work")] => "dev drwxrwsr-x\n",
         ["stat", "-f", "%Sg %Sp", shared_root] => "dev drwxrwsr-x\n",
         ["stat", "-f", "%Sg %Sp", "/opt/homebrew/var/homebrew/locks"] => "dev drwxrwsr-x\n",
+        ["ls", "-led", "/opt/homebrew/var/homebrew/locks"] => " 0: group:dev allow read,write,append,file_inherit\n",
         AGENT_SUDO_LIST => AGENT_RULES_HEADER,
       },
     )
@@ -1271,7 +1272,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{v}} runner → ai-agent sudoers edge (human → ai-agent, NOPASSWD:SETENV)", 1],
       [:note, "{{v}} no brew edge (#{NO_BREW_EDGE_REASON})", 1],
       [:note, "{{v}} data root #{shared_root} shared with group dev (setgid)", 1],
-      [:note, "{{v}} brew lock dir /opt/homebrew/var/homebrew/locks shared with group dev (setgid, locks group-writable)", 1],
+      [:note, "{{v}} brew lock dir /opt/homebrew/var/homebrew/locks shared with group dev (setgid, locks inherit the group's write)", 1],
       [:note, "{{v}} colima installed (container engine)", 1],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
     ]
@@ -1301,6 +1302,7 @@ class Dev::RunnerStatusTest < Minitest::Test
         ["stat", "-c", "%G %A", File.join(runner_dir, "_work")] => "dev drwxrwsr-x\n",
         ["stat", "-c", "%G %A", data_root] => "dev drwxrwsr-x\n",
         ["stat", "-c", "%G %A", "/home/linuxbrew/.linuxbrew/var/homebrew/locks"] => "dev drwxrwsr-x\n",
+        ["getfacl", "-d", "-c", "-p", "/home/linuxbrew/.linuxbrew/var/homebrew/locks"] => "user::rwx\ngroup::rwx\nother::r-x\n",
         AGENT_SUDO_LIST => AGENT_RULES_HEADER,
       },
     )
@@ -1322,7 +1324,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     out.string.include?("✓ runner → ai-agent sudoers edge (runner → ai-agent, NOPASSWD:SETENV)")
     out.string.include?("✓ no brew edge (#{NO_BREW_EDGE_REASON})")
     out.string.include?("✓ data root #{data_root} shared with group dev (setgid)")
-    out.string.include?("✓ brew lock dir /home/linuxbrew/.linuxbrew/var/homebrew/locks shared with group dev (setgid, locks group-writable)")
+    out.string.include?("✓ brew lock dir /home/linuxbrew/.linuxbrew/var/homebrew/locks shared with group dev (setgid, locks inherit the group's write)")
     out.string.include?("✗ engine: ")
     out.string.include?("inside the project's container")
     !out.string.include?("_work tree not cooperative")

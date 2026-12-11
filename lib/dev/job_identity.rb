@@ -400,10 +400,13 @@ module Dev
     end
 
     # Inspection: whether the identity can take brew's locks — the dir a
-    # cooperative space and every lock in it open to the group (brew opens
-    # an existing lock read-write and never deletes one, so a lock the
-    # owner left 0644 is as closed as the dir was). true where no lock dir
-    # is the identity's concern.
+    # cooperative space whose locks inherit the group's write at creation
+    # (#locks_inherit_group_write?). brew opens an existing lock
+    # read-write and never deletes one, and creates a lock under its
+    # creator's umask — 022 for every brew sudo runs as the prefix owner —
+    # so without inheritance a lock the owner left 0644 closed the dir
+    # again after each register (dev#967). true where no lock dir is the
+    # identity's concern.
     #
     # @return [Boolean]
     sig { returns(T::Boolean) }
@@ -411,7 +414,7 @@ module Dev
       dir = brew_locks_dir
       return true if dir.nil?
 
-      cooperative_dir?(dir) && @executor.capture("find", dir, "!", "-perm", "-g+w").strip.empty?
+      cooperative_dir?(dir) && locks_inherit_group_write?(dir)
     end
 
     # Inspection: whether a user is in the cooperative group — the probe
@@ -512,19 +515,25 @@ module Dev
     # `packages.x86_64_linux.jws.json.download.lock`. The dir holds no code
     # and no trust state (trust is per user, under the identity's home): a
     # lock file is the one thing in the prefix the identity writes, and it
-    # changes nothing brew installs or runs. Re-granted whenever a lock in
-    # it is closed to the group — the owner's interactive brew leaves 0644
-    # locks behind.
+    # changes nothing brew installs or runs. The dir and the locks in it
+    # are opened to the group once; the inheriting grant
+    # (#grant_inherited_group_write!) is what keeps every later lock open,
+    # whatever umask its creator had — a dir already the group's but
+    # without it gets the locks re-opened and the grant.
     sig { void }
     def ensure_brew_locks!
       dir = brew_locks_dir
       return if dir.nil? || brew_locks_cooperative?
 
-      @ui.step("Granting the #{DataRoot::GROUP} group cooperative access to brew's lock dir #{dir}") do
-        step!("sudo", "mkdir", "-p", dir)
-        step!("sudo", "chgrp", "-R", DataRoot::GROUP, dir)
+      already_the_groups = cooperative_dir?(dir)
+      @ui.step("Granting the #{DataRoot::GROUP} group cooperative access to brew's lock dir #{dir} (locks inherit it)") do
+        unless already_the_groups
+          step!("sudo", "mkdir", "-p", dir)
+          step!("sudo", "chgrp", "-R", DataRoot::GROUP, dir)
+        end
         step!("sudo", "chmod", "-R", "g+rwX", dir)
-        step!("sudo", "chmod", "g+s", dir)
+        step!("sudo", "chmod", "g+s", dir) unless already_the_groups
+        grant_inherited_group_write!(dir)
       end
     end
 
@@ -629,5 +638,21 @@ module Dev
     # @return [Array<String>]
     sig { abstract.params(path: String).returns(T::Array[String]) }
     def stat_argv(path); end
+
+    # Inspection: whether a file created in the dir is the group's to
+    # write at creation, whatever its creator's umask — the platform's
+    # inheritable grant (#grant_inherited_group_write!) is on the dir.
+    #
+    # @param dir [String]
+    # @return [Boolean]
+    sig { abstract.params(dir: String).returns(T::Boolean) }
+    def locks_inherit_group_write?(dir); end
+
+    # Step 5b's lasting half: the inheritable grant on the dir, in the
+    # platform's ACL dialect.
+    #
+    # @param dir [String]
+    sig { abstract.params(dir: String).void }
+    def grant_inherited_group_write!(dir); end
   end
 end

@@ -1017,7 +1017,7 @@ module Dev
       locks = identity.brew_locks_dir
       if locks
         line(identity.brew_locks_cooperative?,
-          "brew lock dir #{locks} shared with group #{group} (setgid, locks group-writable)")
+          "brew lock dir #{locks} shared with group #{group} (setgid, locks inherit the group's write)")
       end
       return unless @container_required
 

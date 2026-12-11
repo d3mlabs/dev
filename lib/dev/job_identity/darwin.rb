@@ -38,6 +38,12 @@ module Dev
       # the shared root itself).
       DDC_DIR = "ddc"
 
+      # The inheriting ACE on brew's lock dir (dev#967): the cooperative
+      # group, read and write (append is write at the end of a file, which
+      # a lock is opened for), inherited by every file created there.
+      ACE_GROUP = T.let("group:#{DataRoot::GROUP}".freeze, String)
+      ACE_RIGHTS = "read,write,append,file_inherit"
+
       # @param user [String] the OS user to provision
       # @param runner_user [String] the enrolling user (the sudoers grantor);
       #   defaults to whoever is running register
@@ -304,6 +310,32 @@ module Dev
       sig { override.params(path: String).returns(T::Array[String]) }
       def stat_argv(path)
         ["stat", "-f", "%Sg %Sp", path]
+      end
+
+      # The dir carries the inheriting ACE: `ls -led` prints the dir's
+      # line then each entry as ` N: <who> allow <rights>`; the group's
+      # must grant write and `file_inherit`, which is what makes a new
+      # lock carry it whatever umask created it.
+      #
+      # @param dir [String]
+      # @return [Boolean]
+      sig { override.params(dir: String).returns(T::Boolean) }
+      def locks_inherit_group_write?(dir)
+        @executor.capture("ls", "-led", dir).lines.any? do |line|
+          _index, entry = line.strip.split(": ", 2)
+          next false unless entry&.start_with?("#{ACE_GROUP} allow ")
+
+          rights = entry.split(" ", 3).fetch(2, "").split(",")
+          rights.include?("write") && rights.include?("file_inherit")
+        end
+      end
+
+      # `chmod +a` with the inheriting ACE.
+      #
+      # @param dir [String]
+      sig { override.params(dir: String).void }
+      def grant_inherited_group_write!(dir)
+        step!("sudo", "chmod", "+a", "#{ACE_GROUP} allow #{ACE_RIGHTS}", dir)
       end
     end
   end
