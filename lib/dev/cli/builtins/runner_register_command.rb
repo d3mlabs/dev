@@ -27,10 +27,12 @@ require "dev/runner_role"
 require "dev/runner_role_aliases"
 require "dev/runner_setup"
 require "dev/runner_setup_config"
+require "dev/slot_registration"
 require "dev/runner_teardown"
 require "dev/runner_user"
 require "dev/wsl_conf"
 require "dev/wsl_keepalive_task"
+require "dev/version"
 require "dev/wsl_runner_host"
 
 module Dev
@@ -168,6 +170,11 @@ module Dev
         # and speaking on the Ui; injected for tests.
         JobTokenFactory = T.type_alias { T.proc.params(ui: Ui).returns(Dev::JobGhToken) }
 
+        # Builds the writer of the registration record each slot keeps
+        # (SlotRegistration, dev#959), writing as the host rule's runner
+        # user (nil on a Mac); injected for tests.
+        RegistrationWriterFactory = T.type_alias { T.proc.params(runner_user: T.nilable(Dev::RunnerUser)).returns(Dev::SlotRegistration::Writer) }
+
         sig do
           params(
             runner_setup_factory: RunnerSetupFactory,
@@ -187,6 +194,7 @@ module Dev
             retired_hook_factory: RetiredHookFactory,
             job_token_factory: JobTokenFactory,
             referenced_role_loader: ReferencedRoleLoader,
+            registration_writer_factory: RegistrationWriterFactory,
           ).void
         end
         def initialize(
@@ -220,7 +228,8 @@ module Dev
           job_token_factory: ->(ui) { Dev::JobGhToken.new(ui: ui) },
           # Reads a referenced role's declaration from the declaring repo at
           # the version this checkout's lock pins.
-          referenced_role_loader: ReferencedRoleLoader.new
+          referenced_role_loader: ReferencedRoleLoader.new,
+          registration_writer_factory: ->(runner_user) { Dev::SlotRegistration::Writer.new(as_user: runner_user&.name) }
         )
           super()
           @groups = T.let(groups || Dev::RunnerGroups.new(registry: registry), Dev::RunnerGroups)
@@ -244,6 +253,7 @@ module Dev
           @retired_hook_factory = retired_hook_factory
           @job_token_factory = job_token_factory
           @referenced_role_loader = referenced_role_loader
+          @registration_writer_factory = registration_writer_factory
         end
 
         # The summary line, then what the operator needs at the prompt: who
@@ -603,6 +613,13 @@ module Dev
           # The jobs' credential where the operator owns the enrollments:
           # on the Linux rule the runner user's own login is it.
           job_token = runner_user ? nil : @job_token_factory.call(context.ui)
+          # What this run is, for every slot it touches: the remedy `dev
+          # runner status` names when one drifts (SlotRegistration).
+          registration = Dev::SlotRegistration.new(
+            checkout: context.project&.root&.to_s, repo: repo, org: org, role: role.build_host? ? nil : role.name,
+            repo_given: !args.value(REPO_FLAG).nil?, job_identity: role.job_identity, dev_version: Dev::Version.current,
+          )
+          registration_writer = @registration_writer_factory.call(runner_user)
           (1..count).each do |slot|
             enrollment = by_slot[slot]&.first
             runner = enrollment && runners[enrollment.name]
@@ -612,6 +629,7 @@ module Dev
               identity&.after_enroll!(runner_dir: enrollment.dir, slot: slot)
               retired_hook.remove!(runner_dir: enrollment.dir)
               job_token&.ensure!(runner_dir: enrollment.dir)
+              registration_writer.write!(registration, runner_dir: enrollment.dir)
               next
             end
 
@@ -636,6 +654,7 @@ module Dev
             identity&.after_enroll!(runner_dir: slot_setup.resolve_dir, slot: slot)
             retired_hook.remove!(runner_dir: slot_setup.resolve_dir)
             job_token&.ensure!(runner_dir: slot_setup.resolve_dir)
+            registration_writer.write!(registration, runner_dir: slot_setup.resolve_dir)
           end
 
           converge_access!(scope, group, repo, ui: context.ui) if org

@@ -7,6 +7,7 @@ require "dev/runner_family"
 require "dev/runner_group_contract"
 require "dev/runner_registry"
 require "dev/runner_role"
+require "dev/slot_registration"
 
 transform!(RSpock::AST::Transformation)
 class Dev::RunnerFamilyTest < Minitest::Test
@@ -62,6 +63,31 @@ class Dev::RunnerFamilyTest < Minitest::Test
     pooled.pooled?
     pooled.name == "ai-flow"
     pooled.labels == AGENT_LABELS
+  end
+
+  test "a slot that keeps its registration record lends the record's job identity to a role known by its pool alone (dev#959)" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, job_identity: "ai-agent", dev_version: "1.0.0",
+    )
+    pooled = slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow", registration: registration).role({})
+
+    Expect
+    pooled.pooled?
+    pooled.job_identity == "ai-agent"
+  end
+
+  test "a family's registration is the first its slots keep; nil when none does" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, job_identity: "ai-agent", dev_version: "1.0.0",
+    )
+    recorded = [slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow"), slot(name: "box-agent-2", labels: AGENT_LABELS, pool: "ai-flow", registration: registration)]
+    bare = [slot(name: "box", labels: ["x"])]
+
+    Expect
+    Dev::RunnerFamily.of(recorded).fetch(0).registration == registration
+    Dev::RunnerFamily.of(bare).fetch(0).registration.nil?
   end
 
   test "a slot GitHub could not be asked about is neither listed nor lost" do
@@ -172,12 +198,12 @@ class Dev::RunnerFamilyTest < Minitest::Test
 
   # A slot: an enrollment record and GitHub's answer — a runner carrying
   # `labels`, or nil (lost, or `query_error` when GitHub could not be asked).
-  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil)
+  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil, registration: nil)
     enrollment = Dev::RunnerDiscovery::Enrollment.new(
       dir: "/home/runner/actions-runner-#{name}", scope: scope, name: name, agent_id: 1,
       service_installed: true, display_dir: "~/actions-runner-#{name}", owner: "runner", pool: pool,
     )
     runner = labels && Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online")
-    Dev::RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: query_error)
+    Dev::RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: query_error, registration: registration)
   end
 end

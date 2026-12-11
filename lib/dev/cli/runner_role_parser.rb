@@ -4,6 +4,7 @@
 require "dev/enrolled_runner"
 require "dev/runner_group_contract"
 require "dev/runner_role"
+require "dev/value_equality"
 
 module Dev
   module Cli
@@ -36,6 +37,7 @@ module Dev
     # Stateless: reusable across manifests, inputs arrive as method arguments.
     class RunnerRoleParser
       extend T::Sig
+      include Dev::ValueEquality::Derived
 
       # `runner_roles:` declares a role that cannot be (RunnerRole.declared's
       # rules), or not in a declaration's or a reference's shape.
@@ -56,6 +58,12 @@ module Dev
 
           [name.to_s, body.key?(FROM_KEY) ? parse_reference(name, body) : parse_declaration(name, body)]
         end
+      end
+
+      # The grammar keeps no state: any two parsers are the same parser.
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        []
       end
 
       private

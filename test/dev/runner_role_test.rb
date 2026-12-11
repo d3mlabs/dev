@@ -271,6 +271,25 @@ class Dev::RunnerRoleTest < Minitest::Test
     "a slot dev registered into an undeclared group is pooled" | "ue-hosted" | "ue-hosted" | ["ue-engine"] | { "agent" => AGENT } | Dev::RunnerRole.pooled(pool: "ue-hosted", labels: ["ue-engine"])
   end
 
+  # dev#959: a slot's record keeps the job identity its role was registered
+  # with; a role known by its pool alone, or a build host, carries it so the
+  # identity's facts are inspected where the declaration is not at hand.
+  test "for a slot whose record names a job identity, a role no declaration names carries it — #{description}" do
+    Expect
+    Dev::RunnerRole.for_slot(pool: pool, labels: labels, declared: declared, job_identity: "ai-agent") == expected
+    expected.job_identity == "ai-agent"
+
+    Where
+    description                                   | pool      | labels       | declared             | expected
+    "a pooled role"                               | "ai-flow" | AGENT_LABELS | {}                   | Dev::RunnerRole.pooled(pool: "ai-flow", labels: AGENT_LABELS, job_identity: "ai-agent")
+    "a build host (a declared role at its repo)"  | "Default" | AGENT_LABELS | {}                   | Dev::RunnerRole.build_host(labels: AGENT_LABELS, job_identity: "ai-agent")
+  end
+
+  test "a declaration at hand outranks the record's job identity: the declared role is the slot's, identity and all" do
+    Expect
+    Dev::RunnerRole.for_slot(pool: "ai-flow", labels: AGENT_LABELS, declared: { "agent" => AGENT }, job_identity: "someone-else") == AGENT
+  end
+
   test "a pooled role is named for its pool, sits in an unpinned group, and judges nothing" do
     Given
     role = Dev::RunnerRole.pooled(pool: "ai-orchestrator", labels: ["ai-orchestrator"])
