@@ -208,8 +208,6 @@ module Dev
         return nil if ruby_version.nil?
 
         Gem::Version.new(ruby_version).segments.first(2).join(".")
-      rescue ArgumentError
-        nil
       end
 
       # Generate a Gemfile from the declarations, mapping each dev group to a

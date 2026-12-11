@@ -82,4 +82,20 @@ class Dev::Deps::GemspecSeedsTest < Minitest::Test
     Then
     seeds == Dev::Deps::GemspecSeeds.new
   end
+
+  test "a machine without git seeds nothing from it: the LICENSE still reads" do
+    Given "a LICENSE, and a PATH holding no git"
+    (@root / "LICENSE").write("MIT License\n\nCopyright (c) 2026\n")
+    path = ENV.fetch("PATH")
+    ENV["PATH"] = Dir.mktmpdir("dev-no-git-")
+
+    When
+    seeds = Dev::Deps::GemspecSeeds::Reader.new(project_root: @root).read
+
+    Then
+    seeds == Dev::Deps::GemspecSeeds.new(license: "MIT")
+
+    Cleanup
+    ENV["PATH"] = path
+  end
 end
