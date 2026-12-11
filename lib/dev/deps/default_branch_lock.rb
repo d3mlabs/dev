@@ -26,7 +26,7 @@ module Dev
       # The lock could not be read; the message says why.
       class UnavailableError < StandardError; end
 
-      API_PATH = "repos/{owner}/{repo}/contents/#{LockfileStore::DEPS_LOCK_FILE}"
+      API_PATH = T.let("repos/{owner}/{repo}/contents/#{LockfileStore::DEPS_LOCK_FILE}".freeze, String)
       RAW_MEDIA_TYPE = "Accept: application/vnd.github.raw+json"
 
       # The subprocess boundary: runs gh in the checkout and captures what

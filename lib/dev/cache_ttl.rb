@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require_relative "value_equality"
 
 module Dev
   # How long an unused cache entry stays before `dev cache gc` reclaims it:
@@ -10,6 +11,7 @@ module Dev
   # alone — only what a lock roots or a job holds survives.
   class CacheTtl
     extend T::Sig
+    include ValueEquality::Derived
 
     # A spelling that is not a count and a unit.
     class InvalidError < StandardError; end
@@ -32,19 +34,23 @@ module Dev
     DEFAULT = T.let(new(7 * 24 * 60 * 60), CacheTtl)
     ZERO = T.let(new(0), CacheTtl)
 
-    # @param text [String] `7d`, `12h`, `30m`, `90s`, or `0`
-    # @return [CacheTtl]
-    # @raise [InvalidError]
-    sig { params(text: String).returns(CacheTtl) }
-    def self.parse(text)
-      match = SPELLING.match(text.strip)
-      raise InvalidError, "#{text.inspect} is not a TTL — spell one as a count and a unit (7d, 12h, 30m, 90s), or 0" unless match
+    class << self
+      extend T::Sig
 
-      count = Integer(T.must(match[1]))
-      unit = T.must(match[2])
-      raise InvalidError, "#{text.inspect} is not a TTL — a count needs a unit (7d, 12h, 30m, 90s) unless it is 0" if unit.empty? && count != 0
+      # @param text [String] `7d`, `12h`, `30m`, `90s`, or `0`
+      # @return [CacheTtl]
+      # @raise [InvalidError]
+      sig { params(text: String).returns(CacheTtl) }
+      def parse(text)
+        match = SPELLING.match(text.strip)
+        raise InvalidError, "#{text.inspect} is not a TTL — spell one as a count and a unit (7d, 12h, 30m, 90s), or 0" unless match
 
-      new(count * SECONDS_PER_UNIT.fetch(unit.empty? ? "s" : unit))
+        count = Integer(T.must(match[1]))
+        unit = T.must(match[2])
+        raise InvalidError, "#{text.inspect} is not a TTL — a count needs a unit (7d, 12h, 30m, 90s) unless it is 0" if unit.empty? && count != 0
+
+        new(count * SECONDS_PER_UNIT.fetch(unit.empty? ? "s" : unit))
+      end
     end
 
     # Whether something last used at the given time is past the TTL.
@@ -68,15 +74,9 @@ module Dev
       "#{@seconds / per}#{unit}"
     end
 
-    sig { params(other: T.anything).returns(T::Boolean) }
-    def ==(other)
-      other.is_a?(CacheTtl) && other.seconds == @seconds
-    end
-    alias eql? ==
-
-    sig { returns(Integer) }
-    def hash
-      [self.class, @seconds].hash
+    sig { override.returns(T::Array[T.anything]) }
+    def equality_members
+      [@seconds]
     end
   end
 end
