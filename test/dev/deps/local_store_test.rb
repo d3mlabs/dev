@@ -139,6 +139,56 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "publish_tree replaces a destination that is not a publication: a tree without its marker" do
+    Given "a version dir left by an earlier publisher that never stamped its marker"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
+    stale = store.tree_path(tree_key)
+    (stale / "lib").mkpath
+    (stale / "lib/old").write("stale")
+
+    When "a publisher finishes"
+    published = store.publish_tree(tree_key) do |staging|
+      (staging / "payload").write("fresh")
+      staging
+    end
+
+    Then "the fresh tree stands at the path, the stale one is gone, and the version reads as published"
+    store.tree(tree_key) == published
+    (published / "payload").read == "fresh"
+    !(published / "lib").exist?
+    Dir.children(Pathname(root) / "engines/ue") == ["5.6.1"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "publish_tree replaces a destination whose marker names another version" do
+    Given "a version dir whose marker disagrees with its path (dev#958)"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    tree_key = key(base: "~/.dev/gh/d3mlabs/ai-flow", version: "1.1.2", marker: ".dev-gh-release")
+    stale = store.tree_path(tree_key)
+    (stale / "exe").mkpath
+    (stale / ".dev-gh-release").write("1.1.1\n")
+
+    When "a publisher finishes"
+    published = store.publish_tree(tree_key) do |staging|
+      (staging / "exe").mkpath
+      (staging / "exe/ai-flow").write("fresh")
+      staging
+    end
+
+    Then "the fresh tree is published under a marker that matches"
+    store.tree(tree_key) == published
+    (published / "exe/ai-flow").read == "fresh"
+    (published / ".dev-gh-release").read == "1.1.2"
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   test "tree honours the key's marker name, so legacy integration markers stay valid" do
     Given "a version dir published by an older dev under the gh marker name"
     root = Dir.mktmpdir("local-store-")

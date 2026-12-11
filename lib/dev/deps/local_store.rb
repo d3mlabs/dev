@@ -64,7 +64,7 @@ module Dev
           end
 
           (built / key.marker).write(key.version)
-          rename_into_place(built, destination)
+          rename_into_place(key, built, destination)
           destination
         ensure
           FileUtils.rm_rf(staging)
@@ -192,19 +192,27 @@ module Dev
         path == staging || path.to_s.start_with?("#{staging}/")
       end
 
-      # First writer wins: renaming onto an existing version dir raises, which
-      # means another publisher already finished — its tree stands, ours is
-      # dropped by the caller's staging cleanup.
+      # Renaming onto an existing version dir raises. When what is there is
+      # a publication (its marker reads the version), another publisher
+      # finished first and its tree stands — ours is dropped by the caller's
+      # staging cleanup. Anything else at the path is not a tree the store
+      # ever hands out (#tree refuses it), so it is swept aside and ours
+      # takes the path; left in place it would shadow every later publish
+      # while reading as unpublished (dev#958).
       #
+      # @param key [TreeKey]
       # @param built [Pathname]
       # @param destination [Pathname]
       # @return [void]
-      sig { params(built: Pathname, destination: Pathname).void }
-      def rename_into_place(built, destination)
+      sig { params(key: TreeKey, built: Pathname, destination: Pathname).void }
+      def rename_into_place(key, built, destination)
         destination.dirname.mkpath
         File.rename(built.to_s, destination.to_s)
       rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOTDIR, Errno::EISDIR
-        nil
+        return if tree(key)
+
+        FileUtils.rm_rf(destination)
+        File.rename(built.to_s, destination.to_s)
       end
     end
   end
