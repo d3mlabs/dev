@@ -16,6 +16,7 @@ require "dev/job_identity/linux"
 require "dev/platform"
 require "dev/reach"
 require "dev/reach_fact"
+require "dev/privileged_steps"
 require "dev/retired_job_hook"
 require "dev/runner_discovery"
 require "dev/runner_family"
@@ -134,6 +135,8 @@ module Dev
     # @param reach_factory [Proc] builds the host reach check for an identity; injected for tests
     # @param wsl_runner_host [Dev::WslRunnerHost, nil] the WSL runner host's
     #   facts; nil off WSL
+    # @param steps [#session!] the sudo session the report opens once, at a
+    #   terminal, before probing as the runner user (PrivilegedSteps)
     sig do
       params(
         ui: Dev::Ui,
@@ -152,6 +155,7 @@ module Dev
         repo: T.nilable(String),
         reach_factory: T.proc.params(identity: Dev::RunnerUser).returns(T.nilable(HostReach)),
         wsl_runner_host: T.nilable(WslRunnerHost),
+        steps: T.untyped,
       ).void
     end
     def initialize(ui:, discovery: Dev::RunnerDiscovery.new, registry: Dev::RunnerRegistry.new,
@@ -167,7 +171,10 @@ module Dev
                    pins: [],
                    repo: nil,
                    reach_factory: ->(identity) { HostReach.new(identity: identity) },
-                   wsl_runner_host: WslRunnerHost.for_host)
+                   wsl_runner_host: WslRunnerHost.for_host,
+                   steps: PrivilegedSteps.new(purpose: "read the runner user's facts"))
+      @steps = steps
+      @runner_reachable = T.let(nil, T.nilable(T::Boolean))
       @wsl_runner_host = wsl_runner_host
       @host_identity = host_identity
       @host = host
@@ -213,6 +220,7 @@ module Dev
     # @return [void]
     sig { void }
     def report
+      open_sudo_session
       families = RunnerFamily.of(@discovery.enrollments.map { |enrollment| slot_of(enrollment) }, declared: @roles)
       report_host(families)
       families.each { |family| report_family(family) }
@@ -250,6 +258,56 @@ module Dev
     end
 
     private
+
+    # The runner user's facts — its login, the edge it holds to each job
+    # identity, that identity's rules — are read *as* the runner user,
+    # which on the Linux rule is not the operator: one sudo session up
+    # front (a password once, at a terminal), and the `-n` probes ride
+    # it. Nothing to open when the operator is the runner user (a job),
+    # or there is no rule (a Mac). A session that cannot open — declined,
+    # or no terminal — is not an error here: the probes then read `{{?}}`
+    # with the command that can tell. `--check` never opens one.
+    sig { void }
+    def open_sudo_session
+      return unless probing_through_runner_user?
+
+      @steps.session!
+    rescue PrivilegedSteps::StepFailedError, PrivilegedSteps::SudoRequiredError
+      nil
+    end
+
+    # Whether the runner user's facts are reached through sudo: there is
+    # a host rule and its user is not who is running status.
+    sig { returns(T::Boolean) }
+    def probing_through_runner_user?
+      identity = @host_identity
+      !identity.nil? && identity.name != @operator
+    end
+
+    # A probe made as the runner user, the way a job exercises the host:
+    # through `sudo -n` when the operator is someone else, bare when the
+    # operator is the runner user (a job on its own identity) or there is
+    # no runner user (a Mac, whose enrollments are the operator's own).
+    #
+    # @param cmd [Array<String>]
+    # @return [Array<String>]
+    sig { params(cmd: String).returns(T::Array[String]) }
+    def as_runner_user(*cmd)
+      identity = @host_identity
+      probing_through_runner_user? && identity ? T.unsafe(identity).probe_argv(*cmd) : cmd
+    end
+
+    # Whether probes as the runner user can be made at all: trivially
+    # when none goes through sudo, else whether `sudo -n` lets the
+    # operator act as the runner user (the session opened, or a
+    # credential cached). One probe, kept.
+    sig { returns(T::Boolean) }
+    def runner_user_reachable?
+      reachable = @runner_reachable
+      return reachable unless reachable.nil?
+
+      @runner_reachable = !probing_through_runner_user? || @executor.quiet?(*as_runner_user("true"))
+    end
 
     # The sum of the run: how many slots this host holds, how many facts
     # were inspected, how many drifted.
@@ -802,7 +860,7 @@ module Dev
       end
       line(true, "runner user #{identity.name} exists")
       report_toolchain(identity)
-      unless @executor.quiet?(*identity.probe_argv("true"))
+      unless runner_user_reachable?
         unknown("gh login: cannot tell as #{@operator} (sudo as #{identity.name} needs a password here) — " \
                 "check with `#{identity.status_command}`")
         return false
@@ -1028,16 +1086,25 @@ module Dev
     # exercises them rather than stat'd: the drop-in is root-owned 0440,
     # but the runner → identity edge is itself the privilege that lists
     # the identity's rules without a prompt (`-n`, list-only — sudo's
-    # listpw is satisfied by any NOPASSWD rule). A refusal of the first
-    # probe is the finding, never a prompt, and without that edge the
-    # identity's rules cannot be read.
+    # listpw is satisfied by any NOPASSWD rule). The edge is the runner
+    # user's, so it is probed as the runner user (#as_runner_user): the
+    # operator's own `sudo -u <identity>` is a different rule, one no
+    # drop-in grants, which passes only on a cached root credential
+    # (dev#966). A refusal of the edge probe is the finding, never a
+    # prompt, and without that edge the identity's rules cannot be read;
+    # an operator sudo will not let act as the runner user cannot tell.
     #
     # @param identity [Dev::JobIdentity]
     sig { params(identity: JobIdentity).void }
     def report_sudoers_edges(identity)
       user = identity.user
       edge = "#{identity.runner_user} → #{user}, #{JobIdentity::EDGE_TAGS.join(":")}"
-      unless @executor.quiet?("sudo", "-n", "-u", user, "true")
+      unless runner_user_reachable?
+        unknown("runner → #{user} sudoers edge: cannot tell as #{@operator} (sudo as #{identity.runner_user} needs a password here) — " \
+                "check with `sudo -iu #{identity.runner_user} sudo -n -u #{user} true`")
+        return
+      end
+      unless @executor.quiet?(*as_runner_user("sudo", "-n", "-u", user, "true"))
         line(false, "runner → #{user} sudoers edge missing (#{edge}) — #{user}'s rules cannot be read without it " \
                     "(run `dev runner register`)")
         return
@@ -1074,7 +1141,7 @@ module Dev
     # @return [Array<String>]
     sig { params(user: String).returns(T::Array[String]) }
     def brew_rules(user)
-      rules = @executor.capture("sudo", "-n", "-u", user, "sudo", "-n", "-l")
+      rules = @executor.capture(*as_runner_user("sudo", "-n", "-u", user, "sudo", "-n", "-l"))
       rules.lines.map(&:strip).select { |rule| File.basename(rule.split.last.to_s) == "brew" }
     end
 
