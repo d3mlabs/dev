@@ -37,10 +37,10 @@ module Dev
   # `dev runner status` — register's inspect-only counterpart. Nothing
   # here mutates and nothing is recorded: every fact is re-derived from
   # the host or GitHub each time. Status is the machine's view; the
-  # enclosing checkout's dev.yml lends only its role declarations (and
-  # the one-release aliases, RunnerRoleAliases), so a slot of a role
-  # declared there is held against that role. A slot of a role no
-  # declaration at hand names is known by its pool (RunnerRole.pooled):
+  # enclosing checkout's dev.yml lends its role declarations, and each
+  # slot's recorded checkout lends its own (RecordedRoles), so a slot of
+  # a role declared in either is held against that role. A slot of a role
+  # no declaration at hand names is known by its pool (RunnerRole.pooled):
   # its reach is read and shown, not verified.
   #
   # The report is framed by **subject**: the host first, then one frame
@@ -156,7 +156,7 @@ module Dev
     # @param host_os [String] "darwin" / "linux" / "windows"
     # @param host_identity [Dev::RunnerUser, nil] the Linux host rule's user; nil elsewhere
     # @param roles [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name:
-    #   the enclosing checkout's dev.yml roles bound to it, and the aliases
+    #   the enclosing checkout's dev.yml roles bound to it
     # @param recorded_roles [RecordedRoles] reads the roles a slot's recorded
     #   checkout declares; they stand beneath `roles`
     # @param identity_factory [Proc] builds the job identity for a user, whose

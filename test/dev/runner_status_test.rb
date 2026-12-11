@@ -6,10 +6,10 @@ require "dev/job_identity"
 require "dev/job_identity/darwin"
 require "dev/job_identity/linux"
 require "dev/runner_discovery"
+require "dev/runner_group_contract"
 require "dev/runner_registry"
 require "dev/deps/dependency"
 require "dev/host_reach"
-require "dev/runner_role_aliases"
 require "dev/runner_status"
 require "dev/slot_registration"
 require "dev/runner_user"
@@ -66,7 +66,12 @@ end unless defined?(RecordingSteps)
 class CannedRegistry
   attr_reader :group_asks
 
-  PINS = Dev::RunnerRoleAliases::WORKFLOWS_AT_MAIN
+  # The pins ai-flow's roles carry in these tests: its workflows at @main
+  # (the declaring checkout at hand, AI_FLOW_ROLES, pins them so).
+  PINS = %w[
+    d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main
+    d3mlabs/ai-flow/.github/workflows/origin-firing.yml@refs/heads/main
+  ].freeze
 
   class << self
     def group(id:, name:, visibility: "selected", pinned: false)
@@ -125,7 +130,18 @@ class Dev::RunnerStatusTest < Minitest::Test
   # writes, so it plays the runner user every slot is expected to run as.
   ME = Etc.getpwuid(Process.uid).name
 
-  AGENT_LABELS = Dev::RunnerRoleAliases::AGENT.labels
+  # ai-flow's roles as its checkout declares them, bound and at hand — what
+  # most tests hold the host's slots against (build_status's default roles).
+  AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
+  AGENT = Dev::RunnerRole.declared(
+    name: "agent", labels: AGENT_LABELS,
+    group: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: CannedRegistry::PINS), job_identity: "ai-agent",
+  )
+  ORCHESTRATOR = Dev::RunnerRole.declared(
+    name: "orchestrator", labels: ["ai-orchestrator"],
+    group: Dev::RunnerGroupContract.new(name: "ai-orchestrator", workflows: CannedRegistry::PINS, visibility: Dev::RunnerGroupContract::ALL),
+  )
+  AI_FLOW_ROLES = { "agent" => AGENT, "orchestrator" => ORCHESTRATOR }.freeze
 
   ALL_GREEN_PROBES = {
     ["id", "-u", "ai-agent"] => true,
@@ -2005,7 +2021,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   def build_status(out: StringIO.new, ui: Dev::NoUi.new(out: out), home: Dir.mktmpdir, registry: CannedRegistry.new,
                    executor: CannedStatusExecutor.new, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME, identity: nil,
                    identity_factory: ->(user) { identity || darwin_identity(user, executor, shared_root: shared_root, brew: brew, runner_user: runner_user) },
-                   roles: Dev::RunnerRoleAliases::ALL, brewfile_path: nil,
+                   roles: AI_FLOW_ROLES, brewfile_path: nil,
                    container_required: false, host_identity: nil, pins: [], repo: nil, reach: nil, reach_factory: ->(_identity) { reach },
                    wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new,
                    recorded_roles: Dev::RunnerStatus::NO_RECORDED_ROLES)
