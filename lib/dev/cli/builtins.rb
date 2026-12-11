@@ -18,6 +18,7 @@ end
 
 require_relative "builtins/build_command"
 require_relative "builtins/cache_gc_command"
+require_relative "builtins/cache_status_command"
 require_relative "builtins/cd_command"
 require_relative "builtins/check_command"
 require_relative "builtins/check_verb_command"

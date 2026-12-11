@@ -608,13 +608,17 @@ module Dev
               "path" => Builtins::DepsPathCommand.new,
             },
           ),
-          # `gc` collects the project's artifact store too, when the
-          # project has one: the store exists iff `targets:` does.
+          # `gc` collects, and `status` reports, the project's artifact
+          # store too, when the project has one: the store exists iff
+          # `targets:` does.
           "cache" => CommandGroup.new(
             path: ["cache"],
             desc: "Manage host caches",
             category: Command::Category::Workflow,
-            children: { "gc" => Builtins::CacheGcCommand.new(store:) },
+            children: {
+              "gc" => Builtins::CacheGcCommand.new(store:),
+              "status" => Builtins::CacheStatusCommand.new(store:, out: @out),
+            },
           ),
           # Hidden plumbing for a target's `packager:` script: dev's own
           # archive forms over any directory.
