@@ -41,6 +41,11 @@ ENV[Dev::ProvisioningGuard::ENV_VAR] = "1"
 # the box, or the reverse. Armed, it fails on every host naming the seam to
 # inject.
 ENV[Dev::HostProbeGuard::ENV_VAR] = "1"
+# And the data root: a store built without one resolves to the developer's
+# real data root, and a gc test that forgets to inject a fixture would reap
+# it. Every default lands in a scratch root for the process instead.
+require "tmpdir"
+ENV[Dev::ColdRoot::ENV_VAR] = Dir.mktmpdir("dev-test-data-root-")
 Minitest::Test.include(ProvisioningGuardHelper)
 Minitest::Test.include(HostProbeGuardHelper)
 Minitest::Test.include(ParsedArgsHelper)
