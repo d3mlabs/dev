@@ -374,6 +374,8 @@ module Dev
       # publisher finished first — first writer wins, ours is dropped by
       # the caller's staging cleanup — or the stale one at the path was not
       # ours to sweep. The readback in {#publish_tree} tells the two apart.
+      # Linux reports the occupied path as ENOTEMPTY; macOS reports a
+      # write-protected one as EACCES.
       #
       # @param built [Pathname]
       # @param destination [Pathname]
@@ -382,7 +384,7 @@ module Dev
       def rename_into_place(built, destination)
         destination.dirname.mkpath
         File.rename(built.to_s, destination.to_s)
-      rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOTDIR, Errno::EISDIR
+      rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOTDIR, Errno::EISDIR, Errno::EACCES, Errno::EPERM
         nil
       end
 
