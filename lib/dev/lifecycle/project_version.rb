@@ -142,7 +142,7 @@ module Dev
           return if current.nil? || !files(root, current:).include?(GEMFILE_LOCK)
 
           lock = root / GEMFILE_LOCK
-          lock.write(GemfileLock.new(lock.read).with_own_version(version))
+          lock.write(GemfileLock.new(lock.read).with_own_version(version, from: current))
         end
       end
     end

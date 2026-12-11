@@ -184,6 +184,46 @@ class Dev::Lifecycle::ProjectVersionTest < Minitest::Test
   # The same lock as an older bundler writes it: no CHECKSUMS section.
   GEMFILE_LOCK_WITHOUT_CHECKSUMS = GEMFILE_LOCK.sub(/\n\nCHECKSUMS\n.*\z/m, "\n")
 
+  # Gem mode's lock (dev#941): a gem at the root and one nested under
+  # `gems/b`, both reading the project's one VERSION.
+  NESTED_GEMFILE_LOCK = <<~LOCK
+    PATH
+      remote: .
+      specs:
+        rspock (1.1.0)
+
+    PATH
+      remote: gems/b
+      specs:
+        b (1.1.0)
+
+    GEM
+      remote: https://rubygems.org/
+      specs:
+
+    CHECKSUMS
+      b (1.1.0)
+      rspock (1.1.0)
+  LOCK
+
+  test "a nested gem's PATH entry moves with the root's: the project's one VERSION, mirrored twice (dev#941)" do
+    Given
+    root = Pathname(Dir.mktmpdir("project-version-"))
+    (root / "VERSION").write("1.1.0\n")
+    (root / "Gemfile.lock").write(NESTED_GEMFILE_LOCK)
+
+    When
+    files = Dev::Lifecycle::ProjectVersion.files(root, current: "1.1.0")
+    Dev::Lifecycle::ProjectVersion.write(root, "1.2.0")
+
+    Then
+    files == ["VERSION", "Gemfile.lock"]
+    (root / "Gemfile.lock").read == NESTED_GEMFILE_LOCK.gsub("(1.1.0)", "(1.2.0)")
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
   test "a gem's Gemfile.lock mirrors VERSION: the bump rewrites the gem's PATH spec and its CHECKSUMS entry, and nothing else" do
     Given
     root = Pathname(Dir.mktmpdir("project-version-"))
