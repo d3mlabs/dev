@@ -335,6 +335,37 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "a directory the store cannot read is skipped by the walk, and a tree whose dir refuses the lease still binds" do
+    Given "a published tree beside a base the process may not read, and a job store over a tree whose dir is read-only"
+    root = Dir.mktmpdir("local-store-")
+    skip "chmod is advisory for root" if Process.uid.zero?
+    plain = Dev::Deps::LocalStore.new(data_root: root, job: nil)
+    readable = key(base: "~/.dev/engines/ue", version: "5.6.1")
+    plain.publish_tree(readable) { |staging| staging }
+    sealed = key(base: "~/.dev/engines/sealed", version: "1.0")
+    sealed_path = plain.publish_tree(sealed) { |staging| staging }
+    job = Dev::ActionsJob.new(run_id: "123", attempt: "1", name: "build", repository: "acme/widget")
+    in_job = Dev::Deps::LocalStore.new(data_root: root, job: job)
+    File.chmod(0o555, sealed_path)
+    unreadable = File.join(root, "engines", "dark")
+    FileUtils.mkdir_p(File.join(unreadable, "2.0"))
+    File.chmod(0o000, unreadable)
+
+    When "walking the store and binding the read-only tree from the job"
+    listed = plain.trees.map(&:version)
+    bound = in_job.tree(sealed)
+
+    Then "the unreadable base contributes nothing and raises nothing; the bind answers the path with no lease written"
+    listed.sort == ["1.0", "5.6.1"]
+    bound == sealed_path
+    plain.trees.find { |tree| tree.version == "1.0" }.leases == []
+
+    Cleanup
+    File.chmod(0o755, unreadable)
+    File.chmod(0o755, sealed_path)
+    FileUtils.rm_rf(root)
+  end
+
   test "a store serving a job leases the trees it binds and publishes to that job; one without a job leases nothing" do
     Given "two stores over one data root, one in a job"
     root = Dir.mktmpdir("local-store-")

@@ -103,18 +103,24 @@ class Dev::Deps::CacheGcTest < Minitest::Test
   end
 
   test "ttl 0 keeps roots and in-use trees only" do
-    Given "a locked version, one used today, one mounted, one leased"
+    Given "a locked version, one used minutes ago, one five hours ago, one mounted, one leased"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
-    seed_versions(base, { "locked" => 30, "today" => 0, "mounted" => 0, "leased" => 0 })
+    seed_versions(base, { "locked" => 30, "today" => 0, "earlier" => 5.0 / 24, "mounted" => 0, "leased" => 0 })
     lease(base, "leased", holder: "acme-widget-2-1-build")
-    gc = build_gc(dir, lock_engine(version: "locked"), mounted: [File.join(base, "mounted")])
+    ui = RecordingUi.new
+    gc = build_gc(dir, lock_engine(version: "locked"), ui: ui, mounted: [File.join(base, "mounted")])
 
     When "collecting with ttl: 0"
     gc.gc(ttl: Dev::CacheTtl::ZERO)
 
-    Then "the one used today, being neither a root nor in use, is the one reclaimed"
+    Then "the two merely used, being neither roots nor in use, are reclaimed, their ages in minutes and hours"
     Dir.children(base).sort == %w[leased locked mounted]
+    ui.rows == [
+      [:frame, "Trees under ~/.dev/gh/d3mlabs/unreal-engine: 2 stale", 0],
+      [:spin, "Removing #{base}/earlier (last used 5h ago)", 1],
+      [:spin, "Removing #{base}/today (last used 0m ago)", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)

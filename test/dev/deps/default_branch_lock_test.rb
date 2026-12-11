@@ -3,6 +3,9 @@
 
 require "test_helper"
 require "dev/deps/default_branch_lock"
+require "fileutils"
+require "pathname"
+require "tmpdir"
 
 # The gh boundary scripted: one answer, every call recorded.
 class ScriptedLockExecutor < Dev::Deps::DefaultBranchLock::Executor
@@ -66,5 +69,25 @@ class Dev::Deps::DefaultBranchLockTest < Minitest::Test
     "To get started with GitHub CLI, please run:  gh auth login\nmore"     | "gh is not authenticated (gh auth login)"
     "error connecting to api.github.com\ncheck your internet connection"   | "error connecting to api.github.com"
     "none of the git remotes configured for this repository point to a known GitHub host" | "none of the git remotes configured for this repository point to a known GitHub host"
+  end
+
+  test "the executor runs a real process in the directory given and reports a missing binary as a failure" do
+    Given "a directory"
+    dir = Pathname(Dir.mktmpdir("dev-default-branch-lock-"))
+    executor = Dev::Deps::DefaultBranchLock::Executor.new
+
+    When
+    out, err, ok = executor.capture("sh", "-c", "pwd; echo err >&2", chdir: dir)
+    _out, missing_err, missing_ok = executor.capture("dev-test-missing-binary-xyz", chdir: dir)
+
+    Then
+    Pathname(out.strip).realpath == dir.realpath
+    err == "err\n"
+    ok == true
+    missing_ok == false
+    missing_err.include?("dev-test-missing-binary-xyz")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end
