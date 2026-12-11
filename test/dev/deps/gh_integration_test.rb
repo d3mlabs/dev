@@ -440,6 +440,35 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a version dir that is not a publication is said so on the Ui, then replaced by the fresh install (dev#963)" do
+    Given "a version dir without its marker — a tree an earlier install never finished — over a recording Ui"
+    dir = Dir.mktmpdir("dev-gh-int-test-")
+    parts = build_split_archive(dir, "engine.tar.zst", part_size: 64)
+    version_dir = File.join(dir, "gh", "satisfactorymodding", "UnrealEngine", "5.6.1-css-83")
+    FileUtils.mkdir_p(File.join(version_dir, "Engine"))
+    File.write(File.join(version_dir, "Engine", "half.txt"), "half-written")
+    ui = RecordingUi.new
+    integration = build_integration(parts, dir, ui: ui)
+
+    When "installing"
+    integration.install_all([build_dependency(parts)])
+
+    Then "the stale dir is named before the download, and the published tree is the fresh one"
+    ui.rows.first == [
+      :note,
+      "{{!}} UnrealEngine@5.6.1-css-83: #{version_dir} is not a publication of 5.6.1-css-83 (no .dev-gh-release recording it) — replacing it",
+      0,
+    ]
+    ui.rows.last == [:note, "{{v}} UnrealEngine@5.6.1-css-83 installed at #{version_dir}", 0]
+    integration.download_count == 1
+    File.read(File.join(version_dir, "Engine", "engine.txt")) == "engine payload"
+    !File.exist?(File.join(version_dir, "Engine", "half.txt"))
+    File.read(File.join(version_dir, ".dev-gh-release")) == "5.6.1-css-83"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "tree_key places a gh tree by identity: ~/.dev/gh/<owner>/<repo>/<tag>" do
     Given "a locked gh dep"
     dep = build_dependency([], tag: "5.8.0-wine-8")
@@ -1121,6 +1150,35 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
     Then
     _ * Kernel.system >> true
     gh_lisp(project) == %((provide "gh" "UnrealEngine@5.6.1-css-83")\n)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "install_all refuses to activate a dep whose tree the store does not hand out, naming the tree (dev#963)" do
+    Given "a project, and a dep whose install reports nothing wrong while its version dir is not a publication"
+    dir = Dir.mktmpdir("dev-gh-int-test-")
+    project = File.join(dir, "project")
+    FileUtils.mkdir_p(project)
+    version_dir = File.join(dir, "gh", "d3mlabs", "ai-flow", "v1.1.5")
+    FileUtils.mkdir_p(File.join(version_dir, "bin"))
+    ui = RecordingUi.new
+    integration = ExplodingGhIntegration.new(
+      ui:, fail_names: [],
+      repository: Dev::Deps::GhRepository.new, store: Dev::Deps::LocalStore.new(data_root: dir), project_root: project,
+    )
+    dep = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :app,
+      version: "v1.1.5", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
+
+    When "installing"
+    integration.install_all([dep])
+
+    Then "the refusal names the dep and its tree; no activation file was written and nothing read as activated"
+    error = raises Dev::Deps::GhIntegration::InstalledTreeUnreadableError
+    error.message.include?("ai-flow@v1.1.5")
+    error.message.include?(version_dir)
+    gh_lisp(project) == ""
+    ui.rows.none? { |row| row[1].include?("activated") }
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -61,6 +61,12 @@ module Dev
       # is not inside the staging dir it was given.
       class PublishOutsideStagingError < StandardError; end
 
+      # Raised by {#publish_tree} when, the publish done, the key's path
+      # does not read back as its tree: what is there is not a publication
+      # of the version and could not be replaced — another identity's
+      # directory, a stale one this process cannot remove (dev#963).
+      class TreeNotPublishedError < StandardError; end
+
       # The published tree for a key, or nil when none (or only a partial
       # one) exists.
       #
@@ -81,13 +87,19 @@ module Dev
       # builds there and returns the directory to publish (the staging dir
       # itself or a subdirectory of it). The store stamps the marker and
       # publishes atomically. If another publisher won meanwhile, the existing
-      # tree stands and is returned. Staging never survives the call.
+      # tree stands and is returned. Whatever else sits at the key's path —
+      # a half-written tree, one whose marker names another version — is
+      # not a publication: it is removed and the fresh tree takes the path.
+      # The call ends with the path reading back as the key's tree ({#tree})
+      # or raises. Staging never survives the call.
       #
       # @param key [TreeKey]
       # @yieldparam staging [Pathname] an empty directory on the destination's filesystem
       # @yieldreturn [Pathname] the finished directory to publish
       # @return [Pathname] the published tree
       # @raise [PublishOutsideStagingError] when the block returns a path outside staging
+      # @raise [TreeNotPublishedError] when the path does not read back as
+      #   the key's tree once the publish is done
       sig do
         abstract
           .params(key: TreeKey, blk: T.proc.params(staging: Pathname).returns(Pathname))

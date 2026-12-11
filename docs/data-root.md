@@ -61,8 +61,15 @@ Design notes:
 Trees are keyed by version and immutable: two projects locking the same
 release share one tree, and switching branches never reinstalls. A tree is
 published atomically (staged, then renamed), so two installers of the same
-version never collide and a running job never sees a half-written tree.
-`dev deps path <target>` answers where a tree is.
+version never collide and a running job never sees a half-written tree. A
+tree is published when its version dir carries the integration's marker
+recording the version; a version dir without one — a tree an earlier
+install never finished, a marker from another version — is stale: the next
+install says so, replaces it, and refuses, naming the path, when what is
+there is not its to replace (another identity's directory). An install
+that reports a tree in place and then finds none to activate refuses the
+same way rather than activating nothing. `dev deps path <target>` answers
+where a tree is.
 
 Tool caches are the tool's: dev names the location (`BUNDLE_USER_CACHE`,
 `HOMEBREW_CACHE`, `PIP_CACHE_DIR`) and never reads or writes inside it. A

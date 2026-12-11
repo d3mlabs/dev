@@ -80,6 +80,10 @@ module Dev
       class ExtractionError < StandardError; end
       class UnsupportedArchiveError < StandardError; end
       class NoMatchingAssetsError < StandardError; end
+      # The install said a dep's tree is in place, yet the store hands out
+      # no tree for it at activation: there is nothing to put on PATH, and
+      # an activation of nothing would read as success (dev#963).
+      class InstalledTreeUnreadableError < StandardError; end
 
       MARKER_FILE = ".dev-gh-release"
       # Same rank as brew's: tools, after the project Ruby, before llvm/xcode.
@@ -190,10 +194,13 @@ module Dev
 
       # Put each published tree's `bin` on the project PATH through
       # shadowenv. A tree without one contributes nothing; the provide record
-      # still names every tree so the file reads as the lock does.
+      # still names every tree so the file reads as the lock does. A dep
+      # whose tree the store does not hand out is refused, not activated as
+      # nothing: the install just said it was in place.
       #
       # @param installed [Array<Dependency>] the deps that installed
       # @return [void]
+      # @raise [InstalledTreeUnreadableError] if an installed dep's tree does not read as published
       sig { params(installed: T::Array[Dependency]).void }
       def activate!(installed)
         root = project_root
@@ -207,11 +214,43 @@ module Dev
 
       # @param dep [Dependency] an installed dep
       # @return [String, nil] the published tree's `bin`, when it has one
+      # @raise [InstalledTreeUnreadableError] if the store hands out no tree for the dep
       sig { params(dep: Dependency).returns(T.nilable(String)) }
       def tree_bin(dep)
-        tree = store!.tree(tree_key(dep))
-        bin = tree && tree / "bin"
-        bin&.directory? ? bin.to_s : nil
+        bin = installed_tree(dep) / "bin"
+        bin.directory? ? bin.to_s : nil
+      end
+
+      # The tree the store hands out for a dep the install reported in
+      # place.
+      #
+      # @param dep [Dependency] an installed dep
+      # @return [Pathname] the published tree
+      # @raise [InstalledTreeUnreadableError] if the store hands out none
+      sig { params(dep: Dependency).returns(Pathname) }
+      def installed_tree(dep)
+        key = tree_key(dep)
+        store!.tree(key) || raise(
+          InstalledTreeUnreadableError,
+          "#{dep.name}@#{dep.version} installed, but #{store!.tree_path(key)} does not read as its tree " \
+          "(no #{MARKER_FILE} recording #{dep.version}) — nothing to put on the project PATH",
+        )
+      end
+
+      # Say so when the version dir exists without being a publication of
+      # the version — a half-written tree, another dev's marker — before
+      # the store replaces it: the reinstall it costs should not pass as a
+      # first install.
+      #
+      # @param label [String] "name@version", for the Ui
+      # @param key [TreeKey] the dep's tree, which {ArtifactStore#tree} did not hand out
+      # @return [void]
+      sig { params(label: String, key: TreeKey).void }
+      def note_stale_tree(label, key)
+        path = store!.tree_path(key)
+        return unless path.exist?
+
+        @ui.note("{{!}} #{label}: #{path} is not a publication of #{key.version} (no #{MARKER_FILE} recording it) — replacing it")
       end
 
       # Dispatch on the declared materialization: an asset pattern means the
@@ -226,11 +265,13 @@ module Dev
         pattern ? install_prebuilt(dep, pattern) : install_from_source(dep)
       end
 
-      # An installed tree is a fact. A missing one: two steps — `gh release
-      # download` and the extraction pipeline each run with the terminal —
-      # with the digest check, in-process, under a spin between them; then
-      # the fact of where it landed. The pattern is expanded once, for this
-      # host, and the same glob drives the download and the verification.
+      # An installed tree is a fact. A missing one: a warning first when
+      # its path holds something that is not it; then two steps — `gh
+      # release download` and the extraction pipeline each run with the
+      # terminal — with the digest check, in-process, under a spin between
+      # them; then the fact of where it landed. The pattern is expanded
+      # once, for this host, and the same glob drives the download and the
+      # verification.
       #
       # @param dep [Dependency]
       # @param pattern [AssetPattern] the pin's asset pattern
@@ -243,6 +284,7 @@ module Dev
           return
         end
 
+        note_stale_tree(label, key)
         glob = pattern.expand(platform: @platform)
         published = store!.publish_tree(key) do |staging|
           archives_dir = staging / "archives"
@@ -259,7 +301,8 @@ module Dev
         @ui.note("{{v}} #{label} installed at #{published}")
       end
 
-      # An installed tree is a fact. A missing one: a step for the fetch
+      # An installed tree is a fact. A missing one: a warning first when
+      # its path holds something that is not it; a step for the fetch
       # (`gh api` and tar run with the terminal), then the source tree
       # published as-is, then the fact of where it landed.
       #
@@ -273,6 +316,7 @@ module Dev
           return
         end
 
+        note_stale_tree(label, key)
         published = store!.publish_tree(key) do |staging|
           source_dir = staging / "source"
           archive_path = staging / "source.tar.gz"
