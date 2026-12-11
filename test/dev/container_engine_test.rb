@@ -279,6 +279,23 @@ class Dev::ContainerEngineTest < Minitest::Test
     127    | nil
   end
 
+  # The exec seam is stubbed, as in the command runner's tests: a real
+  # exec-replace runs only in a child that replaces itself, so nothing
+  # the test (or coverage) could observe survives it.
+  test "exec_into hands the process to the invocation: the per-call env over the engine's, then the prefix and the args" do
+    Given "a shell engine with a marker in its env"
+    engine = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"], env: { "DEV_ENGINE_MARKER" => "on", "DOCKER_HOST" => "engine" })
+
+    When "it execs a command with a per-call env that overrides one engine key"
+    engine.exec_into(["echo hi"], env: { "DOCKER_HOST" => "call", "DEV_CALL_MARKER" => "yes" })
+
+    Then "one exec: the merged env first, the engine's prefix, the args"
+    1 * Kernel.exec(
+      { "DEV_ENGINE_MARKER" => "on", "DOCKER_HOST" => "call", "DEV_CALL_MARKER" => "yes" },
+      "sh", "-c", "echo hi"
+    )
+  end
+
   test "status reads a signal-killed child as 128 + the signal, and a child that never spawned as 127 (the shell's conventions)" do
     Given "a shell engine and one whose binary does not exist"
     shell = Dev::ContainerEngine.new(kind: :test, argv_prefix: ["sh", "-c"])

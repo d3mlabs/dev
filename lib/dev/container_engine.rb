@@ -179,6 +179,20 @@ module Dev
       child.signaled? ? SIGNAL_STATUS_BASE + T.must(child.termsig) : T.must(child.exitstatus)
     end
 
+    # Hand the process over to a docker invocation: exec-replace, so the
+    # caller's stdin, stdout and exit status are the docker client's own
+    # with no dev process between — the shape for a command whose
+    # stdio another program drives (`dev container exec`). Never returns
+    # in production; a fake records the handover instead.
+    #
+    # @param args [Array<String>] docker args after the prefix
+    # @param env [Hash{String => String}] per-call env merged over the engine's
+    # @return [void]
+    sig { params(args: T::Array[String], env: T::Hash[String, String]).void }
+    def exec_into(args, env: {})
+      T.unsafe(Kernel).exec(@env.merge(env), *@argv_prefix, *args)
+    end
+
     # Capture a docker invocation's stdout through this engine, discarding
     # stderr (probes double as existence checks; their misses are expected
     # noise, not errors worth surfacing). Best-effort by contract: a nonzero

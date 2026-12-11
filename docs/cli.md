@@ -74,6 +74,7 @@ happens without a verb.
 | `link` | Attach a local file to a remote thing, creating the remote thing when none is named. |
 | `new` / `init` | Create a remote thing, or scaffold local files. |
 | `path`, `get`, `list` | Print a value and nothing else. |
+| `exec` | Hand this process to a command run where the noun says (`dev container exec -- <command>`): the command's stdio and exit status become the caller's; dev is gone. |
 
 A noun does not carry two verbs that answer the same question. `dev deps
 check` is the verdict on the dependency state; there is no `dev deps status`
@@ -192,6 +193,7 @@ Each builtin runs in one of three scopes:
 | `dev cred set <namespace> <key>` | Store a credential; the value is read from stdin, or asked hidden at a terminal. |
 | `dev engine up\|down [--force]\|status` | The per-user container engine. |
 | `dev container up\|down\|reset\|status` | This checkout's images and containers. |
+| `dev container exec [--preserve-env=<name>,…] [--image <name>] -- <command> [<arg>…]` | Replace this process with the command inside the checkout's running persistent container, the named variables passed valueless (`-e NAME`); refused when no image persists one, this host is the image, or the container is not up. |
 | `dev runner register\|status\|unregister [<scope>\|<dir>] [--yes]` | Self-hosted runner enrollment. |
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |

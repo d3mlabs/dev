@@ -694,6 +694,9 @@ module Dev
     # @param argv         [Array<String>] the command to run inside the container
     # @param env          [Hash{String => String}] env vars to inject (named
     #   on argv, valued in the invocation's env)
+    # @param interactive  [Boolean] `-i`: keep the client's stdin open to
+    #   the command, for one whose stdin another program drives; a build
+    #   command reads nothing and leaves it closed
     # @return [Invocation] the docker exec args and the env they need
     sig do
       params(
@@ -701,11 +704,25 @@ module Dev
         project_root: Pathname,
         argv: T::Array[String],
         env: T::Hash[String, String],
+        interactive: T::Boolean,
       ).returns(Invocation)
     end
-    def docker_exec_command(container, project_root:, argv:, env: {})
-      exec_argv = ["exec", *env_flags(env), *workdir_flags(project_root), container, *argv]
+    def docker_exec_command(container, project_root:, argv:, env: {}, interactive: false)
+      exec_argv = [
+        "exec", *(interactive ? ["-i"] : []), *env_flags(env), *workdir_flags(project_root), container, *argv,
+      ]
       Invocation.new(argv: exec_argv, env: env)
+    end
+
+    # Hand this process over to an invocation: exec-replace through the
+    # engine (ContainerEngine#exec_into), so the container process's stdio
+    # and exit status are the caller's own. Never returns in production.
+    #
+    # @param invocation [Invocation]
+    # @return [void]
+    sig { params(invocation: Invocation).void }
+    def exec_into(invocation)
+      @engine.exec_into(invocation.argv, env: invocation.env)
     end
 
     # Remove every container for this checkout — the current tag's and any

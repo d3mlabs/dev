@@ -168,6 +168,32 @@ pins an image.
 | `dev container down` | Stop this checkout's containers (`stop -t 0`) and keep them. The engine stays up. |
 | `dev container reset` | Remove this checkout's containers. The next command creates a fresh one. |
 | `dev container status` | Per image: the image locally and in the registry, its floor, its container and state, stale siblings. |
+| `dev container exec [--preserve-env=<name>,…] [--image <name>] -- <command> [<arg>…]` | Hand this process to a command inside the persisted image's running container (below). |
+
+### `dev container exec`
+
+`dev container exec -- <command> [<arg>…]` replaces the dev process with
+`docker exec -i -w <checkout> <container> <command> [<arg>…]`: the command
+runs in the mounted checkout, with the caller's stdin and stdout and its
+exit status as the caller's own — the shape a program needs when it
+drives the command over its pipes (ai-flow spawns the agent inside the
+project's container this way, with the ACP protocol on stdio). The
+container is the one `dev up` keeps for this checkout; `--image <name>`
+picks it when several images persist one.
+
+`--preserve-env=<name>,<name>…` (repeatable) passes variables from this
+process into the command: each is named valueless on argv (`-e NAME`) and
+docker reads its value from the client's environment, so no value appears
+on the command line; a name unset in this process is not named, so the
+image's own value, or none, stands inside. Nothing else rides in: not the
+image's `run_env`, not the host's gh token — the command is the caller's,
+not a dev verb, so the host rule does not place it and nothing is brought
+up for it.
+
+The verb refuses, naming the reason, when there is nothing to enter: no
+image of the project persists a container (or the one named does not); this
+host was provisioned from the image and runs its commands natively; the
+container is not running (`dev up` brings it up).
 
 What survives what:
 

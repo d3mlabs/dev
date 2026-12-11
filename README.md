@@ -113,7 +113,7 @@ The builtins:
 | `dev config list\|get\|set` | Read and write dev's settings | [Configuration](docs/configuration.md) |
 | `dev cred get\|set <ns> <key>` | Resolve or store a credential | [Shell](docs/shell.md#dev-cred) |
 | `dev engine up\|down\|status` | The per-user container engine | [Containers](docs/containers.md) |
-| `dev container up\|down\|reset\|status` | This checkout's build containers | [Containers](docs/containers.md) |
+| `dev container up\|down\|reset\|status\|exec` | This checkout's build containers; `exec` runs a command inside one | [Containers](docs/containers.md) |
 | `dev runner register\|status\|unregister` | Enroll this machine as a self-hosted runner | [Runners](docs/runners.md) |
 | `dev plan new\|link\|pull\|push\|status\|init` | Sync Cursor plans with GitHub issues | [Agents](docs/agents.md) |
 | `dev learnings sync\|status\|invariants\|init` | Sync org learnings into the machine | [Agents](docs/agents.md) |

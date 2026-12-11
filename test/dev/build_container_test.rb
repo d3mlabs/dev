@@ -481,6 +481,32 @@ class BuildContainerTest < Minitest::Test
     cmd == ["exec", "-w", @checkout.to_s, "dev-snappy-linux-content-abc", "sh", "-c", "./bin/build.sh"]
   end
 
+  test "docker_exec_command keeps stdin open only when asked: -i before the container for an interactive exec, absent otherwise" do
+    When "building the two shapes"
+    interactive = build_container.docker_exec_command(
+      "dev-snappy-linux-content-abc", project_root: @checkout, argv: ["cursor-agent", "acp"], env: { "GH_TOKEN" => "t" }, interactive: true,
+    ).argv
+    plain = build_container.docker_exec_command("dev-snappy-linux-content-abc", project_root: @checkout, argv: ["./bin/build.sh"]).argv
+
+    Then
+    interactive == ["exec", "-i", "-e", "GH_TOKEN", "-w", @checkout.to_s, "dev-snappy-linux-content-abc", "cursor-agent", "acp"]
+    !plain.include?("-i")
+  end
+
+  test "exec_into hands the invocation to the engine's process replacement: its argv, its env" do
+    Given "a recording engine"
+    engine = FakeContainerEngine.new
+    invocation = Dev::BuildContainer::Invocation.new(argv: ["exec", "-i", "c", "sh"], env: { "GH_TOKEN" => "t" })
+
+    When
+    build_container(engine: engine).exec_into(invocation)
+
+    Then
+    engine.execs == [["exec", "-i", "c", "sh"]]
+    engine.exec_envs == [{ "GH_TOKEN" => "t" }]
+    engine.runs.empty?
+  end
+
   test "docker_exec_command names env vars with bare -e flags before the container; the values ride the invocation's env, never argv (dev#317)" do
     When "building a docker exec command with env"
     invocation = build_container.docker_exec_command(

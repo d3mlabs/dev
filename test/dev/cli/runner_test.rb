@@ -320,9 +320,9 @@ class RunnerTest < Minitest::Test
     out.rewind
     runner.run(["container"])
 
-    Then "the noun is listed at the top and its five verbs inside"
+    Then "the noun is listed at the top and its verbs inside"
     top.include?("container")
-    %w[up down reset status].all? { |verb| out.string.lines.any? { |l| l.strip.start_with?(verb) } }
+    %w[up down reset status exec].all? { |verb| out.string.lines.any? { |l| l.strip.start_with?(verb) } }
   end
 
   test "the container group is registered when the lock pins an image, with no build block at all (dev#307)" do

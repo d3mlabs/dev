@@ -11,8 +11,9 @@ require "dev/container_engine"
 #   engine.runs      # => every run's docker args (after the prefix)
 #   engine.run_stdins # => what each run read off its `in:` (nil when none)
 #   engine.captures  # => every capture's docker args
+#   engine.execs     # => every exec_into's docker args (the process stays)
 class FakeContainerEngine < Dev::ContainerEngine
-  attr_reader :runs, :run_envs, :run_stdins, :captures
+  attr_reader :runs, :run_envs, :run_stdins, :captures, :execs, :exec_envs
 
   # @param local_mounts [Boolean] what #local_mounts? answers
   # @param capture_result [String, Proc] stdout for capture calls (a proc
@@ -30,6 +31,8 @@ class FakeContainerEngine < Dev::ContainerEngine
     @run_envs = []
     @run_stdins = []
     @captures = []
+    @execs = []
+    @exec_envs = []
   end
 
   # Consumes `in:` as a child process would, so a caller that pipes a
@@ -53,6 +56,12 @@ class FakeContainerEngine < Dev::ContainerEngine
   def capture(args, env: {})
     @captures << args
     @capture_result.respond_to?(:call) ? @capture_result.call(args) : @capture_result
+  end
+
+  # Records the handover and returns: the real engine replaces the process.
+  def exec_into(args, env: {})
+    @execs << args
+    @exec_envs << env
   end
 
   def local_mounts?

@@ -5,6 +5,7 @@ require "test_helper"
 require "support/recording_ui"
 require "dev/cli/builtins/container_up_command"
 require "dev/cli/builtins/container_down_command"
+require "dev/cli/builtins/container_exec_command"
 require "dev/cli/builtins/container_reset_command"
 require "dev/cli/builtins/container_status_command"
 require "dev/container_dev_provisioner"
@@ -33,6 +34,11 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
   TAG = "ghcr.io/d3mlabs/myapp-linux:deadbeef"
   CURRENT = "dev-myapp-linux-abc-deadbeef"
 
+  # Lock shapes for the exec refusals: which images persist a container.
+  NONE_PERSISTED = { "myapp-linux" => {} }.freeze
+  ONE_PERSISTED = { "snappy-linux" => { "persist" => true }, "snappy-server" => {} }.freeze
+  BOTH_PERSISTED = { "snappy-linux" => { "persist" => true }, "snappy-server" => { "persist" => true } }.freeze
+
   def setup
     @roots = []
   end
@@ -60,6 +66,7 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     Dev::Cli::Builtins::ContainerDownCommand   | true
     Dev::Cli::Builtins::ContainerResetCommand  | true
     Dev::Cli::Builtins::ContainerStatusCommand | true
+    Dev::Cli::Builtins::ContainerExecCommand   | true
   end
 
   test "#{klass} is the #{port} port dev up / dev down compose; its CLI verb is the adapter over it" do
@@ -728,10 +735,168 @@ class Dev::Cli::Builtins::ContainerCommandsTest < Minitest::Test
     "a run going"    | [["dev-myapp-x", true]]   | ["container: not persisted (persist is off); in flight: dev-myapp-x\n"]
   end
 
+  # --- exec -------------------------------------------------------------------
+
+  test "container exec hands the process to docker exec -i in the mounted checkout: the preserved names valueless on argv, valued in the env, an unset one left out" do
+    Given "a persisted pin whose container is running, and a process env holding two of the three names asked for"
+    context = pinned_project(persist: true)
+    root = context.project!.root
+    name = service_name(root)
+    engine = engine_running(name)
+    command = exec_command(engine, env: { "GH_TOKEN" => "ghs_secret", "PATH" => "/opt/bin", "HOME" => "/home/runner" })
+
+    When "exec'ing with the allowlist in both spellings"
+    command.call(args: parsed_args(command, ["--preserve-env=GH_TOKEN,CURSOR_API_KEY", "--preserve-env", "PATH", "--", "cursor-agent", "acp"]), context:)
+
+    Then "one handover: -i, the two names present here, the checkout as workdir, the container, the command word for word; the values ride the env alone"
+    engine.execs == [[
+      "exec", "-i", "-e", "GH_TOKEN", "-e", "PATH", "-w", Dev::BuildContainer.workspace_path(root), name, "cursor-agent", "acp",
+    ]]
+    engine.exec_envs == [{ "GH_TOKEN" => "ghs_secret", "PATH" => "/opt/bin" }]
+    engine.runs.empty?
+  end
+
+  test "container exec with no --preserve-env names nothing: the container's own environment stands" do
+    Given "a persisted pin whose container is running"
+    context = pinned_project(persist: true)
+    root = context.project!.root
+    name = service_name(root)
+    engine = engine_running(name)
+    command = exec_command(engine, env: { "GH_TOKEN" => "ghs_secret" })
+
+    When
+    command.call(args: parsed_args(command, ["--", "sh", "-c", "id -u"]), context:)
+
+    Then
+    engine.execs == [["exec", "-i", "-w", Dev::BuildContainer.workspace_path(root), name, "sh", "-c", "id -u"]]
+    engine.exec_envs == [{}]
+  end
+
+  test "container exec --image enters the named image's container when several persist one" do
+    Given "two persisted pins, both containers running"
+    root = project_root_pinning("linux/amd64", images: { "snappy-linux" => { "persist" => true }, "snappy-server" => { "persist" => true } })
+    @roots << root
+    server = pinned(root).find { |image| image.name == "snappy-server" }
+    name = Dev::BuildContainer.service_container_name(server.ref, root)
+    engine = engine_running(name)
+    command = exec_command(engine)
+
+    When
+    command.call(args: parsed_args(command, ["--image", "snappy-server", "--", "true"]), context: project(root: root))
+
+    Then "the server image's container is the one entered"
+    engine.execs.size == 1
+    engine.execs.first.include?(name)
+  end
+
+  test "container exec refuses a command line with #{description}, before docker is touched" do
+    Given "a persisted pin and the words #{words.inspect}"
+    context = pinned_project(persist: true)
+    engine = FakeContainerEngine.new
+    command = exec_command(engine)
+
+    When
+    command.call(args: parsed_args(command, words), context:)
+
+    Then
+    e = raises error
+    e.message.include?(fragment)
+    engine.captures.empty?
+    engine.execs.empty?
+
+    Where
+    description                       | words                                        | error                                                             | fragment
+    "no terminator"                   | []                                           | Dev::Cli::Builtins::ContainerExecCommand::NoCommandError          | "name one after `--`"
+    "nothing after the terminator"    | ["--preserve-env=GH_TOKEN", "--"]            | Dev::Cli::Builtins::ContainerExecCommand::NoCommandError          | "no command to run"
+    "a word before the terminator"    | ["sh", "--", "ls"]                           | Dev::Cli::Builtins::ContainerExecCommand::UnexpectedArgumentError | "unexpected argument 'sh'"
+    "an env entry that is not a name" | ["--preserve-env=GH_TOKEN,A=b", "--", "sh"]  | Dev::Cli::Builtins::ContainerExecCommand::MalformedEnvNameError   | "\"A=b\" is not a variable name"
+    "an empty env entry"              | ["--preserve-env=,GH_TOKEN", "--", "sh"]     | Dev::Cli::Builtins::ContainerExecCommand::MalformedEnvNameError   | "\"\" is not a variable name"
+  end
+
+  test "container exec refuses when there is no container to enter: #{description}" do
+    Given "a lock pinning #{images.keys.join(" and ")}, and the words #{words.inspect}"
+    root = project_root_pinning("linux/amd64", images: images)
+    @roots << root
+    engine = FakeContainerEngine.new
+    command = exec_command(engine)
+
+    When
+    command.call(args: parsed_args(command, words), context: project(root: root))
+
+    Then
+    e = raises error
+    e.message.include?(fragment)
+    engine.execs.empty?
+
+    Where
+    description                               | images         | words                                    | error                                                           | fragment
+    "no image persists one"                   | NONE_PERSISTED | ["--", "sh"]                             | Dev::Cli::Builtins::ContainerExecCommand::NoPersistedImageError | "no image of this project persists a container (`persist` is off for: myapp-linux)"
+    "two persist one and --image names none"  | BOTH_PERSISTED | ["--", "sh"]                             | Dev::Cli::Builtins::ContainerExecCommand::AmbiguousImageError   | "2 images persist a container: snappy-linux, snappy-server — name one with --image"
+    "--image names one that does not persist" | ONE_PERSISTED  | ["--image", "snappy-server", "--", "sh"] | Dev::Cli::Builtins::ContainerExecCommand::NoPersistedImageError | "snappy-server does not persist a container"
+    "--image names one the lock does not pin" | ONE_PERSISTED  | ["--image", "bogus", "--", "sh"]         | Dev::Cli::ProjectImages::UnknownImageError                      | "no image named `bogus`"
+  end
+
+  test "container exec on a host provisioned from the image refuses: the image's commands run here, there is no container" do
+    Given "a persisted pin on a host whose marker is the image"
+    context = pinned_project(persist: true)
+    root = context.project!.root
+    image = pinned(root).first
+    engine = FakeContainerEngine.new
+    command = exec_command(engine, host_rule: rule(marker: marker_for(root, image)))
+
+    When
+    command.call(args: parsed_args(command, ["--", "sh"]), context:)
+
+    Then "refused by the host rule's reason, with no probe of the engine"
+    e = raises Dev::Cli::Builtins::ContainerExecCommand::NativeHostError
+    e.message.include?("this host was provisioned from myapp-linux@#{image.short_digest} — myapp-linux's commands run here")
+    engine.captures.empty?
+    engine.execs.empty?
+  end
+
+  test "container exec refuses a container that is not up (#{state}) and names dev up as the remedy" do
+    Given "a persisted pin whose container inspect answers #{answer.inspect}"
+    context = pinned_project(persist: true)
+    root = context.project!.root
+    name = service_name(root)
+    engine = FakeContainerEngine.new(capture_result: answer)
+    command = exec_command(engine)
+
+    When
+    command.call(args: parsed_args(command, ["--", "sh"]), context:)
+
+    Then
+    e = raises Dev::Cli::Builtins::ContainerExecCommand::ContainerNotUpError
+    e.message == "myapp-linux's container is not up (#{name}) — `dev up` brings it up"
+    engine.captures == [["container", "inspect", "-f", "{{.State.Running}}", name]]
+    engine.execs.empty?
+
+    Where
+    state     | answer
+    "absent"  | ""
+    "stopped" | "false\n"
+  end
+
   private
 
   def client
     Dev::BuildContainer.new(ui: RecordingUi.new, engine: FakeContainerEngine.new)
+  end
+
+  # The exec verb over a client on +engine+, reading +env+ as the process's.
+  def exec_command(engine, env: {}, host_rule: rule)
+    client = Dev::BuildContainer.new(ui: RecordingUi.new, engine: engine, host_os: "linux")
+    Dev::Cli::Builtins::ContainerExecCommand.new(ui: RecordingUi.new, container_client: client, out: StringIO.new, host_rule:, env:)
+  end
+
+  # An engine whose `container inspect` reports +name+ running and nothing else.
+  def engine_running(name)
+    FakeContainerEngine.new(capture_result: ->(args) { args.last == name && args.include?("{{.State.Running}}") ? "true\n" : "" })
+  end
+
+  # The name `dev up` gives the checkout's one persisted image's container.
+  def service_name(root)
+    Dev::BuildContainer.service_container_name(pinned(root).first.ref, root)
   end
 
   # A project context over +root+ (a checkout, or a path nothing reads).
