@@ -1035,7 +1035,7 @@ A formula without a region's markers keeps that part as written.
 |---|---|---|---|
 | deps | `# dev:deps` … `# dev:end`, in the class body | the release entry's `deps` — what the build installs at a destination, the lock's pins in the groups its target consumes (`deps:`), placement kept | `depends_on "<tap>/<name>@<suffix>"` for each brew, ruby or python pin: the tap dropped for homebrew/core, the suffix the lock's `version_suffix`; a pin held everywhere or on both hosts is an unconditional edge, one held on one host is inside `on_macos do` / `on_linux do`, one held in images alone is no edge — a formula installs on a host |
 | resources | `# dev:resources` … `# dev:end`, in the class body | the same `deps` | one `resource "<gem>" do url "https://rubygems.org/downloads/<gem>-<version>.gem" sha256 "<hex>" end` per bundler pin, the checksum the lock's; a gem the lock holds without one is refused naming `dev deps update` |
-| install | `# dev:install` … `# dev:end`, inside `def install` | the archive, unpacked in the scratch | the tree whole into `libexec/<target>` (the archive is already the target's `files:` selection); the carried pins' sidecar `carried-exports.json` at the tree's root when the shipment carries any ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)); `GEM_HOME`/`GEM_PATH` into libexec and a `gem install` of each resource's cached download when the build installs gems; one `bin.install_symlink` per executable in the archive's `bin/`, the executables contract |
+| install | `# dev:install` … `# dev:end`, inside `def install` | the archive, unpacked in the scratch | the tree whole into `libexec/<target>` (the archive is already the target's `files:` selection); when the build pins a Ruby, `libexec/<target>/ruby` — a symlink to that keg's `ruby`, which the tree's `bin/dev` shim execs so the installed tool runs on the Ruby its lock pinned and nothing else on the host's PATH; the carried pins' sidecar `carried-exports.json` at the tree's root when the shipment carries any ([Carrying pins for a tool](dev-yml.md#carrying-pins-for-a-tool)); `GEM_HOME`/`GEM_PATH` into libexec and a `gem install` of each resource's cached download when the build installs gems — the pinned keg's `gem`, so an extension links the Ruby the pointer runs; one `bin.install_symlink` per executable in the archive's `bin/`, the executables contract |
 
 The deps and resources regions read the **release entry**, not the
 deploying host's lock: the formula says what the release said, and a
@@ -1050,9 +1050,9 @@ class DevCore < Formula
 
   # dev:deps
   # rendered by `dev deploy brew` from the dev-core release entry — hand edits are overwritten
+  depends_on "d3mlabs/d3mlabs/ruby@4.0.6"
   depends_on "gh"
   depends_on "git"
-  depends_on "ruby"
   depends_on "shadowenv"
 
   on_macos do
@@ -1077,6 +1077,7 @@ class DevCore < Formula
     # dev:install
     # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
     (libexec/"dev-core").install Dir["*"]
+    (libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"
     (libexec/"dev-core/carried-exports.json").write <<~'JSON'
       {
         "xcode": [ … ]

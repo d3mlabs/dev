@@ -150,6 +150,40 @@ class Dev::Deps::FormulaRenderTest < Minitest::Test
     FileUtils.rm_rf(tree)
   end
 
+  test "a build pinning its Ruby runs on it at the destination: the install region writes `ruby` beside the tree — a symlink to the keg's — and vendors the gems with that keg's `gem`, never PATH's (dev#938)" do
+    Given "a tree, a Ruby pin from the tap, and a gem"
+    tree = Pathname(Dir.mktmpdir("formula-render-"))
+    (tree / "bin").mkpath
+    (tree / "bin" / "dev").write("#!/bin/sh")
+    ruby = pin(:ruby, "ruby", version: "4.0.6", tap: "d3mlabs/d3mlabs", metadata: { "version_suffix" => "4.0.6" })
+    gem = pin(:bundler, "cli-ui", version: "2.7.0", digest: "SHA256=ab")
+    none = Dev::Lifecycle::Manifest::Release::CarriedExports.none
+
+    When
+    with_gem = render.install("dev-core", tree, carries: none, deps: [ruby, gem])
+    without = render.install("dev-core", tree, carries: none, deps: [ruby])
+
+    Then "the pointer follows the tree; the keg's gem vendors; the pointer stands without gems"
+    with_gem == [
+      "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
+      '(libexec/"dev-core").install Dir["*"]',
+      '(libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"',
+      'ENV["GEM_HOME"] = libexec',
+      'ENV["GEM_PATH"] = libexec',
+      "resources.each { |r| system Formula[\"d3mlabs/d3mlabs/ruby@4.0.6\"].opt_bin/\"gem\", \"install\", r.cached_download, \"--no-document\", \"--ignore-dependencies\", \"--install-dir\", libexec }",
+      'bin.install_symlink libexec/"dev-core/bin/dev"',
+    ]
+    without == [
+      "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
+      '(libexec/"dev-core").install Dir["*"]',
+      '(libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"',
+      'bin.install_symlink libexec/"dev-core/bin/dev"',
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(tree)
+  end
+
   test "a whole formula, for a target the tap has none for: the class named as brew names it, desc, homepage, the stable spec, and the three regions with their markers" do
     Given
     spec = Dev::Deps::FormulaFile::StableSpec.new(

@@ -45,6 +45,9 @@ module Dev
       DIGEST_PREFIX = /\Asha256=/i
       # The sidecar heredoc's terminator.
       SIDECAR_HEREDOC = "JSON"
+      # The pointer the install region writes beside the tree, to the pinned
+      # Ruby's executable; bin/dev's sh half execs it when it is there.
+      RUBY_POINTER = "ruby"
 
       class << self
         extend T::Sig
@@ -118,9 +121,12 @@ module Dev
       end
 
       # The install region, read from the archive's tree: the tree whole
-      # into `libexec/<target>`; the carried pins' sidecar at its root when
-      # the shipment carries any; the gems vendored into libexec when the
-      # build installs any; then the executables of `bin/`, sorted,
+      # into `libexec/<target>`; when the build pins its Ruby, `ruby` beside
+      # the tree — a symlink to the pinned keg's, which the tree's shim
+      # execs (dev#938); the carried pins' sidecar at its root when the
+      # shipment carries any; the gems vendored into libexec when the build
+      # installs any — with the pinned keg's `gem`, so an extension links
+      # the Ruby the pointer runs; then the executables of `bin/`, sorted,
       # symlinked onto brew's bin — none when there are none.
       #
       # @param name [String] the target, the installed tree's directory under libexec
@@ -138,12 +144,14 @@ module Dev
       end
       def install(name, tree, carries:, deps:)
         executables = (tree / "bin").glob("*").select(&:file?).map { |path| path.basename.to_s }.sort
+        ruby = ruby_of(deps)
         lines = [
           "# rendered by `dev deploy brew` from the #{name} archive — hand edits are overwritten",
           "(libexec/\"#{name}\").install Dir[\"*\"]",
         ]
+        lines << "(libexec/\"#{name}/#{RUBY_POINTER}\").make_symlink #{keg_bin(ruby)}/\"ruby\"" if ruby
         lines.concat(sidecar(name, carries)) unless carries.empty?
-        lines.concat(vendoring) unless gems(deps).empty?
+        lines.concat(vendoring(ruby)) unless gems(deps).empty?
         lines << "bin.install_symlink #{executables.map { |executable| "libexec/\"#{name}/bin/#{executable}\"" }.join(", ")}" unless executables.empty?
         lines
       end
@@ -255,16 +263,36 @@ module Dev
 
       # Vendoring the resources into libexec, where the installed tool's
       # trampoline finds them beside itself: brew fetched them before the
-      # sandbox, so the cached download is what `gem install` reads.
+      # sandbox, so the cached download is what `gem install` reads — the
+      # pinned keg's `gem` when the build pins a Ruby, PATH's otherwise.
       #
+      # @param ruby [Lifecycle::Manifest::Release::Export, nil] the Ruby pin
       # @return [Array<String>] unindented
-      sig { returns(T::Array[String]) }
-      def vendoring
+      sig { params(ruby: T.nilable(Lifecycle::Manifest::Release::Export)).returns(T::Array[String]) }
+      def vendoring(ruby)
+        gem = ruby ? "#{keg_bin(ruby)}/\"gem\"" : '"gem"'
         [
           'ENV["GEM_HOME"] = libexec',
           'ENV["GEM_PATH"] = libexec',
-          'resources.each { |r| system "gem", "install", r.cached_download, "--no-document", "--ignore-dependencies", "--install-dir", libexec }',
+          "resources.each { |r| system #{gem}, \"install\", r.cached_download, \"--no-document\", \"--ignore-dependencies\", \"--install-dir\", libexec }",
         ]
+      end
+
+      # @param deps [Array<Lifecycle::Manifest::Release::Export>]
+      # @return [Lifecycle::Manifest::Release::Export, nil] the Ruby the build pins, if one
+      sig { params(deps: T::Array[Lifecycle::Manifest::Release::Export]).returns(T.nilable(Lifecycle::Manifest::Release::Export)) }
+      def ruby_of(deps)
+        deps.find { |export| export.address.integration == :ruby }
+      end
+
+      # The pinned formula's bin, as the install region reaches another keg:
+      # through `opt`, which survives that formula's rebuilds.
+      #
+      # @param pin [Lifecycle::Manifest::Release::Export] a formula pin
+      # @return [String] a Ruby expression in the formula's `install`
+      sig { params(pin: Lifecycle::Manifest::Release::Export).returns(String) }
+      def keg_bin(pin)
+        "Formula[\"#{formula_name(pin)}\"].opt_bin"
       end
 
       # The release's repository page: the asset url up to its `releases` path.
