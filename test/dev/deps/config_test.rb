@@ -10,7 +10,7 @@ class Dev::Deps::ConfigTest < Minitest::Test
 
   test "define records the ruby directive as a :ruby declaration" do
     When
-    config = Dev::Deps.define { ruby "4.0.5" }
+    config = Dev::Deps.define { ruby "4.0.5", tap: "acme/tools" }
 
     Then
     config.declarations.map { |d| [d.name, d.integration, d.requirement] } == [["ruby", :ruby, Requirement.parse("= 4.0.5")]]

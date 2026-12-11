@@ -829,7 +829,7 @@ class Dev::Deps::GhIntegrationTest < Minitest::Test
   # @return [Hash{String => String}] path → content, for build_source_tarball
   def tool_files(lock: TOOL_LOCK, gemfile: true, vendored: false)
     files = {
-      "dependencies.rb" => "Dev::Deps.define { ruby \"4.0.6\" }\n",
+      "dependencies.rb" => "Dev::Deps.define { ruby \"4.0.6\", tap: \"acme/tools\" }\n",
       "deps.lock" => lock,
       "exe/ai-flow" => "#!/usr/bin/env ruby\nputs 'dispatching'\n",
     }

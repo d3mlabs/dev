@@ -26,7 +26,7 @@ class Dev::Deps::EvaluateTest < Minitest::Test
 
   test "evaluate leaves last_config as it was — a library read never replaces the project's config" do
     Given "a project config already defined, and a manifest to read as a library"
-    project_config = Dev::Deps.define { ruby "4.0.1" }
+    project_config = Dev::Deps.define { ruby "4.0.1", tap: "acme/tools" }
     dir = Pathname(Dir.mktmpdir("dev-evaluate-test-"))
     (dir / "dependencies.rb").write("Dev::Deps.define { brew \"jq\" }\n")
 
@@ -57,7 +57,7 @@ class Dev::Deps::EvaluateTest < Minitest::Test
 
   test "evaluate raises UndefinedManifestError when the file never calls define, and does not leak a stale config" do
     Given "a stale config, and a manifest that defines nothing"
-    Dev::Deps.define { ruby "9.9.9" }
+    Dev::Deps.define { ruby "9.9.9", tap: "acme/tools" }
     dir = Pathname(Dir.mktmpdir("dev-evaluate-test-"))
     (dir / "dependencies.rb").write("EVALUATE_TEST_CONSTANT = 1 unless defined?(EVALUATE_TEST_CONSTANT)\n")
 

@@ -30,7 +30,7 @@ module ToolTreeFixtures
   # @return [Pathname] the tree
   def tool_tree(tree, lock: RUBY_LOCK, exes: ["ai-flow"], gemfile: true)
     (tree / "exe").mkpath
-    (tree / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\" }\n")
+    (tree / "dependencies.rb").write("Dev::Deps.define { ruby \"4.0.6\", tap: \"d3mlabs/d3mlabs\" }\n")
     (tree / "deps.lock").write(lock)
     (tree / "Gemfile").write(%(source "https://rubygems.org"\n)) if gemfile
     exes.each do |name|

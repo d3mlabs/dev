@@ -961,7 +961,7 @@ class Dev::Deps::DSLTest < Minitest::Test
   test "the toolchain directives never export — a library does not pick the project's ruby" do
     When "a manifest sets ruby, python and declares a formula"
     config = Dev::Deps.define do
-      ruby "4.0.1"
+      ruby "4.0.1", tap: "acme/tools"
       python "3.12"
       brew "jq"
     end
@@ -993,19 +993,23 @@ class Dev::Deps::DSLTest < Minitest::Test
     "a symbol reads as its string"      | :"4.0.6"  | "4.0.6"
   end
 
-  test "a bare ruby line resolves against the default tap until the next release reads `tap:` (dev#920): #{description}" do
+  test "a ruby line without `tap:` is refused at load naming the spelling: dev guesses no tap (dev#932)" do
     When
-    config = Dev::Deps.define { ruby "4.0.6", tap: }
-    declaration = config.declarations.fetch(0)
+    Dev::Deps.define { ruby "4.0.6" }
 
     Then
-    declaration.coordinate == Dev::Deps::TapName.new(name: expected)
-    config.taps.map(&:name) == [expected]
+    error = raises(Dev::Deps::GroupDSL::NoRubyTapError)
+    error.message.include?("`ruby \"4.0.6\"` names no tap")
+    error.message.include?('ruby "4.0.6", tap: "owner/repo"')
+  end
 
-    Where
-    description             | tap                | expected
-    "none given"            | nil                | Dev::Deps::GroupDSL::DEFAULT_RUBY_TAP
-    "a symbol reads as its string" | :"acme/tools" | "acme/tools"
+  test "a symbol tap reads as its string" do
+    When
+    config = Dev::Deps.define { ruby "4.0.6", tap: :"acme/tools" }
+
+    Then
+    config.declarations.fetch(0).coordinate == Dev::Deps::TapName.new(name: "acme/tools")
+    config.taps.map(&:name) == ["acme/tools"]
   end
 
   test "ruby leaves a tap the manifest declares itself alone" do

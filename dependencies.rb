@@ -10,10 +10,10 @@
 require "dev/deps"
 
 Dev::Deps.define do
-  # The project Ruby: a brew pin from the d3mlabs tap (ruby@4.0.6), installed
-  # by `dev deps install` and activated in the project shadowenv.
+  # The project Ruby: a brew pin from the d3mlabs tap's ruby@X.Y.Z family,
+  # installed by `dev deps install` and activated in the project shadowenv.
   # No gem declarations — the hand-written Gemfile stays bundler-managed.
-  ruby "4.0.6"
+  ruby "4.0.6", tap: "d3mlabs/d3mlabs"
 
   # The ai-flow dispatcher the reusable workflows run on this repo's jobs:
   # a 1.x release, resolved through the series head `v1` — the same ref the
