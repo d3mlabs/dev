@@ -39,6 +39,7 @@ require_relative "brew_cask_repository"
 require_relative "brew_scheme"
 require_relative "cask_scheme"
 require_relative "gem_scheme"
+require_relative "gem_target"
 require_relative "git_scheme"
 require_relative "locker"
 require_relative "pep440_scheme"
@@ -267,7 +268,7 @@ module Dev
             repository_needs: %i[project_root],
             scheme: GemScheme,
             locker: BundlerLocker,
-            locker_needs: %i[project_root],
+            locker_needs: %i[project_root gem_targets],
             integration: BundlerIntegration,
             integration_needs: %i[project_root],
             publisher: RubygemsPublisher,
@@ -481,10 +482,12 @@ module Dev
         # Resolver so each tool lockfile is materialized when find reads it.
         #
         # @param project_root [Pathname] project root (threaded to lockers that need it)
+        # @param gem_targets [Array<GemTarget>] the project's gem targets (threaded to the locker
+        #   whose Gemfile and gemspecs they shape, dev#941)
         # @return [Hash{Symbol => Locker}]
-        sig { params(project_root: Pathname).returns(T::Hash[Symbol, Locker]) }
-        def lockers(project_root:)
-          context = { project_root: }
+        sig { params(project_root: Pathname, gem_targets: T::Array[GemTarget]).returns(T::Hash[Symbol, Locker]) }
+        def lockers(project_root:, gem_targets: [])
+          context = { project_root:, gem_targets: }
           INTEGRATIONS.each_with_object({}) do |entry, lockers|
             locker = entry.locker
             next unless locker

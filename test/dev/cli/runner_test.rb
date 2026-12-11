@@ -966,6 +966,40 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "a rubygem target reaches the bundler locker as a gem target, its groups the closure's when the lock is in step and its own deps: when not (dev#941): #{what}" do
+    Given "a lock, and a gem target consuming the runtime group through a tooling target it depends on"
+    root = Pathname.new(Dir.mktmpdir("runner-test-"))
+    (@tmp_roots ||= []).push(root)
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins.map do |name, integration, group|
+      Dev::Deps::Dependency.new(name:, integration:, group:, version: "1.0.0", hash: nil, metadata: {})
+    end))
+    runner = build_runner(root:, targets: {
+      "rspock" => { "desc" => "The gem", "packager" => { "rubygem" => { "files" => ["lib"] } }, "deps" => ["runtime"], "depends_on" => ["tooling"] },
+      "tooling" => { "desc" => "Tooling", "packager" => "none", "deps" => ["project"], "exports" => ["tools"] },
+    })
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When
+    runner.run(["help"])
+
+    Then
+    1 * Dev::Deps::Registry.lockers(project_root: root, gem_targets: [
+      Dev::Deps::GemTarget.new(
+        spec: Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock", files: Dev::Lifecycle::FileSelection.parse(["lib"])),
+        target: "rspock", summary: "The gem", groups:,
+      ),
+    ]) >> {}
+
+    Cleanup
+    $stderr = old_stderr
+
+    Where
+    what                | pins | groups
+    "the lock in step"  | [["ruby", :ruby, :project], ["zeitwerk", :bundler, :runtime], ["rake", :bundler, :tools]] | [:runtime, :project, :tools]
+    "the lock behind"   | [["ruby", :ruby, :project]] | [:runtime]
+  end
+
   test "a target's deps: naming a group the lock does not declare is reported at load and left unbound, so dev deps update stays reachable (dev#795, dev#824)" do
     Given "a lock pinning in project and shell, a target naming style — the group dependencies.rb just grew"
     out = StringIO.new
