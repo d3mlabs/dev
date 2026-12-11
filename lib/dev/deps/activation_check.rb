@@ -8,13 +8,13 @@ require_relative "toolchain_exec"
 
 module Dev
   module Deps
-    # The last step of an install: the interpreter that resolves on the
-    # project's activated PATH is the one the lock pins. Each interpreter
-    # pin that installed is probed through the project shadowenv — where it
-    # resolves and what version it reports — and a disagreement is refused
-    # naming the pin, what was found and where, and the activation file
-    # whose prepend put it there. The files are already on disk when this
-    # runs, so the message points at what to read.
+    # The proof an install's activation holds: the interpreter that
+    # resolves on the project's activated PATH is the one the lock pins.
+    # Each interpreter pin handed in is probed through the project
+    # shadowenv — where it resolves and what version it reports — and a
+    # disagreement is refused naming the pin, what was found and where, and
+    # the activation file whose prepend put it there. The files are already
+    # on disk when this runs, so the message points at what to read.
     #
     # The manifest refuses the one known cause at load (a `brew` row for a
     # pinned interpreter, DSL::InterpreterRedeclaredAsBrewError); this

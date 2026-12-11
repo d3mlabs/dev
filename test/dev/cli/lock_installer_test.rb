@@ -28,7 +28,6 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
 
   GEM_DEP = Dev::Deps::Dependency.new(name: "rake", integration: :bundler, group: :project, version: "13.0.0", hash: nil, metadata: {})
   BREW_BUILD_DEP = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.3", hash: nil, metadata: {})
-  RUBY_DEP = Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {})
 
   test "install trusts the project's shadowenv for this user before any integration runs — trust is the user's, not the files'" do
     Given "a trust collaborator and an installer both expecting, in order"
@@ -84,7 +83,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     installer = typed_mock(Dev::Deps::Installer)
     trust = typed_mock(Dev::ShadowenvTrust)
     lock_installer = Dev::Cli::LockInstaller.new(
-      installer_factory: ->(_lockfile, _integrations, _ui) { installer },
+      installer_factory: ->(_lockfile, _integrations, _ui, _activation_check) { installer },
       shadowenv_trust: trust,
       host_environment: Dev::HostEnvironment.new(path: marker.to_s),
     )
@@ -113,7 +112,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     factory_inputs = []
     trust = typed_mock(Dev::ShadowenvTrust)
     lock_installer = Dev::Cli::LockInstaller.new(
-      installer_factory: ->(lockfile, integrations, ui) {
+      installer_factory: ->(lockfile, integrations, ui, _activation_check) {
         factory_inputs << [lockfile, integrations, ui]
         installer
       },
@@ -148,7 +147,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     factory_inputs = []
     trust = typed_mock(Dev::ShadowenvTrust)
     lock_installer = Dev::Cli::LockInstaller.new(
-      installer_factory: ->(lockfile, integrations, ui) {
+      installer_factory: ->(lockfile, integrations, ui, _activation_check) {
         factory_inputs << [lockfile, integrations, ui]
         installer
       },
@@ -175,7 +174,7 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     factory_inputs = []
     trust = typed_mock(Dev::ShadowenvTrust)
     lock_installer = Dev::Cli::LockInstaller.new(
-      installer_factory: ->(lockfile, integrations, ui) {
+      installer_factory: ->(lockfile, integrations, ui, _activation_check) {
         factory_inputs << [lockfile, integrations, ui]
         installer
       },
@@ -198,53 +197,30 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "after the install, the pins it covered — the selection's — go to the activation check, which probes the interpreters among them (dev#948)" do
-    Given
-    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
-    lock(root, gem_dep, brew_build_dep, ruby_dep)
+  test "the installer is built over the activation check for the project's root: the probe runs under that root's shadowenv (dev#948, dev#980)" do
+    Given "a check factory recording the root it was asked for, and an installer factory recording the check it was handed"
+    root = Pathname.new(Dir.mktmpdir("lock-installer-check-"))
+    lock(root, gem_dep)
     installer = typed_mock(Dev::Deps::Installer)
     trust = typed_mock(Dev::ShadowenvTrust)
     check = typed_mock(Dev::Deps::ActivationCheck)
     roots = []
-    factory = ->(project_root) { roots << project_root && check }
-    lock_installer = build_lock_installer(installer:, trust:, activation_check: factory)
-
-    When
-    lock_installer.install(project: project(root), selection:, ui: RecordingUi.new)
-
-    Then
-    _ * trust.ensure! >> true
-    1 * installer.install(env: Dev::Deps.detect_env, environment: Dev::Deps::Environment::Host.new(os: Dev::Deps.detect_host.to_sym), selection:)
-    1 * check.check!(probed)
-    roots == [root]
-
-    Cleanup
-    FileUtils.rm_rf(root)
-
-    Where
-    selection                                                | probed
-    Dev::Deps::Selection::ALL                                | [GEM_DEP, BREW_BUILD_DEP, RUBY_DEP]
-    Dev::Deps::Selection.new(groups: [:build])               | [BREW_BUILD_DEP]
-    Dev::Deps::Selection.new(integration_types: [:bundler])  | [GEM_DEP]
-  end
-
-  test "an install that fails is reported as the install's failure; the activation is not probed over a tree that did not install" do
-    Given
-    root = Pathname.new(Dir.mktmpdir("lock-installer-"))
-    lock(root, ruby_dep)
-    installer = typed_mock(Dev::Deps::Installer)
-    trust = typed_mock(Dev::ShadowenvTrust)
-    check = typed_mock(Dev::Deps::ActivationCheck)
-    trust.stubs(:ensure!)
-    installer.stubs(:install).raises(Dev::Deps::Installer::InstallFailedError, ["ruby: boom"])
-    lock_installer = build_lock_installer(installer:, trust:, activation_check: ->(_root) { check })
+    checks = []
+    lock_installer = Dev::Cli::LockInstaller.new(
+      installer_factory: ->(_lockfile, _integrations, _ui, activation_check) { checks << activation_check && installer },
+      shadowenv_trust: trust,
+      host_environment: Dev::HostEnvironment.new(path: "/nonexistent/dev/environment"),
+      activation_check: ->(project_root) { roots << project_root && check },
+    )
 
     When
     lock_installer.install(project: project(root), selection: Dev::Deps::Selection::ALL, ui: RecordingUi.new)
 
-    Then
-    0 * check.check!
-    raises(Dev::Deps::Installer::InstallFailedError)
+    Then "one check, for the project root, is the installer's"
+    _ * trust.ensure! >> true
+    _ * installer.install
+    roots == [root]
+    checks.map { |handed| handed.equal?(check) } == [true]
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -253,14 +229,15 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
   private
 
   # A bare host: no /etc/dev/environment marker, whatever this machine has.
-  # The activation check is a stub unless a test is about it: these tests
-  # install into a tmpdir no interpreter was activated in.
-  def build_lock_installer(installer:, trust:, activation_check: ->(_root) { typed_mock(Dev::Deps::ActivationCheck).tap { |check| check.stubs(:check!) } })
+  # The activation check is the installer's to run, and the installer is a
+  # mock here: these tests install into a tmpdir no interpreter was
+  # activated in.
+  def build_lock_installer(installer:, trust:)
     Dev::Cli::LockInstaller.new(
-      installer_factory: ->(_lockfile, _integrations, _ui) { installer },
+      installer_factory: ->(_lockfile, _integrations, _ui, _activation_check) { installer },
       shadowenv_trust: trust,
       host_environment: Dev::HostEnvironment.new(path: "/nonexistent/dev/environment"),
-      activation_check:,
+      activation_check: ->(_root) { typed_mock(Dev::Deps::ActivationCheck) },
     )
   end
 
@@ -276,10 +253,6 @@ class Dev::Cli::LockInstallerTest < Minitest::Test
 
   def brew_build_dep
     BREW_BUILD_DEP
-  end
-
-  def ruby_dep
-    RUBY_DEP
   end
 
   def project(root)
