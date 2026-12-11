@@ -90,6 +90,51 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     assert_empty unwired, "publisher classes missing from Registry::INTEGRATIONS: #{unwired.join(", ")}"
   end
 
+  test "every runtime class is wired into the registry" do
+    Given "the runtime files on disk and the registry's referenced runtimes"
+    referenced = Dev::Deps::Registry::INTEGRATIONS.filter_map(&:runtime).uniq.map { |k| source_file(k) }
+
+    When "checking each *_runtime.rb file"
+    unwired = deps_files("_runtime").reject do |basename|
+      referenced.include?(File.realpath(File.join(DEPS_DIR, basename)))
+    end
+
+    Then "none are left unwired — a runtime nothing contributes is a game root `run` never places into"
+    assert_empty unwired, "runtime classes missing from Registry::INTEGRATIONS: #{unwired.join(", ")}"
+  end
+
+  test "every peer layout class is wired into the registry" do
+    Given "the layout files on disk and the registry's referenced layouts"
+    referenced = Dev::Deps::Registry::INTEGRATIONS.filter_map(&:peer_layout).uniq.map { |k| source_file(k) }
+
+    When "checking each *_peer_layout.rb file"
+    unwired = deps_files("_peer_layout").reject do |basename|
+      referenced.include?(File.realpath(File.join(DEPS_DIR, basename)))
+    end
+
+    Then "none are left unwired — a layout nothing contributes is a peer no destination places"
+    assert_empty unwired, "peer layout classes missing from Registry::INTEGRATIONS: #{unwired.join(", ")}"
+  end
+
+  test "the runtimes and peer layouts build by integration from the table: the depot is the runtime, the mod the peer (dev#851)" do
+    Given "a scratch data root"
+    dir = Dir.mktmpdir("registry-peers-test-")
+    store = Dev::Deps::LocalStore.new(data_root: dir)
+
+    When
+    runtimes = Dev::Deps::Registry.runtimes(store:)
+    layouts = Dev::Deps::Registry.peer_layouts(project_root: Pathname(dir), store:)
+
+    Then
+    runtimes.keys == [:steam]
+    runtimes.fetch(:steam).is_a?(Dev::Deps::SteamRuntime)
+    layouts.keys == [:ficsit]
+    layouts.fetch(:ficsit).is_a?(Dev::Deps::FicsitPeerLayout)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "every contributed publisher declares its channel's head strategy: the head rule is dev's, the mechanism each destination's" do
     Given "the publisher classes the registry wires"
     publishers = Dev::Deps::Registry::INTEGRATIONS.filter_map(&:publisher).uniq

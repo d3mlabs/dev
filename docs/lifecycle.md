@@ -191,6 +191,27 @@ and a stage built from a tree that no longer builds still runs. Under
 `dev build` that makes one. The build and the run happen in one
 placement, so a run that leaves the machine crosses once with both.
 
+Between the build and the launch, the target's **peers** are placed into
+the runtime it runs in. The peers are the pins the target's archive
+exports ([What ships](#what-ships)) whose integration knows where they
+live in a game root — today the ficsit mods a plugin was compiled
+against, which the game loads from `<game root>/FactoryGame/Mods/<Mod>/`.
+The runtime is a pin of the target's closure that materialises a game
+root — the `steam` depot pin's install (`~/.dev/steam/<app>/<build>/install`)
+— and executes the platform this host does; a closure pinning none has
+nothing to place into (the `run:` is its own runtime), and one pinning
+two is refused naming them. Each peer is the pin's target for the
+runtime's platform (`SML-server-linux64` into the Linux dedicated
+server), extracted from the zip `dev up` cached — a zip not cached is
+refused naming the `dev up --target` that fetches it. The placement is
+idempotent on the pin's hash: a marker in the mod's directory records
+what is there, and a run loop places a peer once per lock; a directory
+holding anything else (another version, a hand-placed tree) is replaced
+whole. The verb notes each peer it placed (`✓ peer SML-server-linux64
+3.11.1 → …/FactoryGame/Mods/SML`, `(current)` when left as it was).
+Peers are placed under `--no-build` too: they are the lock's, not the
+stage's.
+
 `dev test` and `dev style` are this verb when dev.yml names a target
 under them ([Checks that run a target](dev-yml.md#checks-that-run-a-target)):
 `dev test -- <arg>…` is `dev run <target> -- <arg>…`, flags included,
@@ -365,6 +386,18 @@ runs at the repo root once per archive with
 a nonzero exit ends the deploy at that archive, named with the code, and
 the archives before it shipped. A lock-contributed publisher ships its
 own way ([Built-in publishers](#built-in-publishers)).
+
+A script's destination is bare — nothing there resolves what the archive
+was built against — so before each run dev places the archive's peers
+([`dev run`](#dev-run)) in a stage of the archive's own under the scratch
+(`<scratch>/peers/<build>/`), emptied first, laid out as the runtime the
+script ships to: a ficsit plugin's exported mods under
+`FactoryGame/Mods/<Mod>/`, each the target the archive itself was cooked
+for (an Alpakit `LinuxServer` zip gets `SML-server-linux64`). The script
+finds the stage as `DEV_PEERS`, set exactly when a peer was placed, and
+ships it beside the archive or not as its destination wants. A peer not
+in this host's cache, or exported at a version this checkout's lock does
+not pin, is refused before the run.
 
 The publisher has the terminal: a script's lines and prompts (`gem
 push`'s OTP) land as written. The report:
@@ -920,6 +953,11 @@ password `steam/password` (`STEAM_PASSWORD`), or steamcmd's cached login
 for that account when absent (a CI runner logs in once interactively,
 Steam Guard included).
 
+A `steam` **depot pin** (the read side — a dedicated server a project
+runs its mod in) is also a runtime: `dev run` places a target's peers
+into its install, for the platform the pin's one target names
+([`dev run`](#dev-run)).
+
 #### egs
 
 Epic's only publishing tool is BuildPatchTool, so pinning it
@@ -989,7 +1027,16 @@ engine plugin) and every other key are left as written. Pins of other
 integrations (the SML source tree a `gh` row pins for the build) are no
 peer: the mod manager resolves a `Plugins` reference against SMR and
 installs only ficsit mods. A build exporting no ficsit pin leaves
-the descriptor as the archive had it. The archives themselves are never
+the descriptor as the archive had it.
+
+That is the **declared** form of a peer, for a destination with an
+installer: SMR stores the mod and its references, the mod manager
+installs what they name. The **placed** form is for a bare destination —
+the dedicated server `dev run` launches, the stage a `run:` channel's
+script ships from — where dev itself puts each exported mod's zip, the
+target the destination takes, under `FactoryGame/Mods/<ModReference>/`
+([`dev run`](#dev-run), [The protocol](#the-protocol)). The two read the
+same exports; nothing in `dev.yml` names a peer in either. The archives themselves are never
 touched — the edit is to the laid-out copies, the same under every
 target, so SMR still reads one descriptor. Two shipments exporting one
 mod at two versions are refused before anything is merged: they were not

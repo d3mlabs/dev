@@ -53,7 +53,7 @@ module Dev
 
       # What a depot is provisioned for when its pin names no platform: the
       # dedicated server is Linux-only in our pipeline.
-      DEFAULT_PLATFORM_TYPE = "linux"
+      DEFAULT_PLATFORM = Lifecycle::Platform::Linux64
 
       class << self
         extend T::Sig
@@ -66,6 +66,27 @@ module Dev
         sig { override.params(dep: Dependency).returns(TreeKey) }
         def tree_key(dep)
           TreeKey.new(base: "#{Integration::TREES_ROOT}/steam/#{dep.metadata.fetch("app")}", version: dep.version, marker: MARKER_FILE)
+        end
+
+        # The platform the pin's depot is built for: the platform segment
+        # of its one target (`targets:` keyed by a DependencyTarget,
+        # `SatisfactoryServer-linux64`), {DEFAULT_PLATFORM} when the target
+        # names none. A pin locking no target was resolved before targets
+        # were projected and is refused: the relock writes the target. What
+        # the install forces SteamCMD to ({PLATFORM_TYPES}) and what the
+        # depot executes as a runtime (SteamRuntime).
+        #
+        # @param dep [Dependency] a locked steam depot
+        # @return [Lifecycle::Platform]
+        # @raise [MissingTargetsError] if the pin locks no target
+        # @raise [SeveralTargetsError] if the pin's `targets:` block names more than one
+        sig { params(dep: Dependency).returns(Lifecycle::Platform) }
+        def platform_of(dep)
+          targets = dep.metadata[Dependency::TARGETS]
+          raise MissingTargetsError, "#{dep.name}@#{dep.version} has no locked target — run dev deps update" if targets.nil?
+          raise SeveralTargetsError, "#{dep.name}: a steam pin is one depot, and its lock names #{targets.keys.join(", ")}" unless targets.one?
+
+          DependencyTarget.parse(targets.keys.fetch(0), dependency: dep.name).platform || DEFAULT_PLATFORM
         end
       end
 
@@ -127,10 +148,8 @@ module Dev
       end
 
       # The SteamCMD ForcePlatformType value the pin's depot is provisioned
-      # for: the platform segment of its one target (`targets:` keyed by a
-      # DependencyTarget, `SatisfactoryServer-linux64`), through
-      # {PLATFORM_TYPES}; a target without a platform segment means the
-      # default.
+      # for: the pin's platform ({.platform_of}) in Steam's spelling
+      # ({PLATFORM_TYPES}).
       #
       # @param dep [Dependency] a locked steam depot
       # @return [String] steam platform type ("linux" / "windows" / "macos")
@@ -138,12 +157,7 @@ module Dev
       # @raise [SeveralTargetsError] if the pin's `targets:` block names more than one
       sig { params(dep: Dependency).returns(String) }
       def platform_type(dep)
-        targets = dep.metadata[Dependency::TARGETS]
-        raise MissingTargetsError, "#{dep.name}@#{dep.version} has no locked target — run dev deps update" if targets.nil?
-        raise SeveralTargetsError, "#{dep.name}: a steam pin is one depot, and its lock names #{targets.keys.join(", ")}" unless targets.one?
-
-        platform = DependencyTarget.parse(targets.keys.fetch(0), dependency: dep.name).platform
-        platform ? PLATFORM_TYPES.fetch(platform) : DEFAULT_PLATFORM_TYPE
+        PLATFORM_TYPES.fetch(self.class.platform_of(dep))
       end
 
       # Confirm the installed depot matches the locked buildid. A mismatch means

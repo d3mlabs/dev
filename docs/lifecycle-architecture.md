@@ -60,13 +60,20 @@ it (`dev run`). The **packager** turns the stage into the archive. The
 **publisher** ships the archives `deploy` selected. The builder never
 knows the archive format; the launcher never builds; the packager never
 knows the toolchain; the publisher never selects and never rewrites an
-archive.
+archive. Two more separate dev from a runtime's layout, and are an
+integration's to contribute: the **runtime** says where a pin
+materialised a game root and what it executes; the **peer layout** says
+where a pin of its integration lives in one and which of its targets a
+destination takes. dev owns the protocol over them (`PeerPlacement`) and
+never a path under the root.
 
 | Port | Interface | Implementations | Declared as |
 | --- | --- | --- | --- |
 | Builder | `Lifecycle::Builder#build(build, stage)` (final: empties and recreates the stage — `StageNotEmptiedError`, naming the blocking directory's owner and mode, when it cannot — then `#fill(build, stage)`, then opens what this user wrote to the store's group, dirs `g+rwxs` and files `g+rw`), `#name`, `#version` | `ScriptBuilder` (`name` = `script`, no version); `CheckoutBuilder` (`name` = `checkout`, no version: the checkout's tracked files, the identity) | `builder: <command>`; no `builder:` |
 | Launcher | `Lifecycle::Launcher#launch(build, stage, args)` — runs the command at the project root under the project's activation (`shadowenv exec --dir` over `ProjectShadowenv#search_root`, the same seam `CommandRunner` uses) with `ScriptEnv.for_run`'s env and the operator's words appended; a nonzero exit is `LaunchFailedError`, carrying the status the CLI boundary exits with | `ScriptLauncher`; no identity — `Target#runnable?` is false without `run:` and `RunCommand` refuses by name before `Ports#launcher_for` is asked (`NoLauncherDeclaredError` is a wiring bug) | `run: <command>` |
 | Packager | `Lifecycle::Packager#package(build, stage, archive_stem, acceptance:) → PackedArchive` (`acceptance` unconditional by default; `Archive` shows it the selected tree before writing, the others have no tree to show) | `Archive` (zip or tar.zst, optionally split; over the whole stage or the files its `Lifecycle::FileSelection` — `files:`, gitignore-syntax `Lifecycle::FilePattern`s — selects), `AsIsPackager`, `ScriptPackager`, `NonePackager`; `VendoredPackager` wraps an `Archive` for `vendor: true` | `packager: <name> \| { <name>: { options } } \| <command>` |
+| Runtime | `Lifecycle::Runtime#root_of(pin) → Pathname`, `#platform_of(pin) → Platform` | `Deps::SteamRuntime` (the depot's `<tree>/install`; `NotInstalledError` when the tree is not in this host's store; the platform is `SteamIntegration.platform_of`, the pin's one target's) | a registry entry's `runtime:` |
+| Peer layout | `Lifecycle::PeerLayout#peer_of(export, destination) → Peer` (the export's target for a `PeerDestination` — a `Runtime`'s platform, or what a `Stage`'s own archive was built for — its path under the root and the lock's hash of it), `#materialize(peer, into:)` | `Deps::FicsitPeerLayout` (`FactoryGame/Mods/<ModReference>`, the content-cached zip extracted; refuses an export the lock does not pin or pins at another version, a pin locking no or two targets for the platform, an Alpakit archive cooked for a target the pin does not lock, a zip not cached) | a registry entry's `peer_layout:` |
 | Publisher | `Lifecycle::Publisher#publish(shipments, channel:, track:, scratch:) → Receipt`, `#head_strategy → HeadStrategy`, `#preview(shipments, channel:, track:) → Array<String>` (default: none), `#owns_release_designation? → Boolean` (default: false; `release` cuts with `--latest=false` when any contributed publisher answers true), `#accept!(tree, channel:)` (default: accepts; `Deps::GhPublisher` raises `IncompleteTreeError` over `Deps::SelfContainedTree#gaps`) | `ScriptPublisher`; the lock's integration publishers; `Deps::GhPublisher`, reached by declaration | a channel's `run: <command>`; a registry entry's `publisher:` |
 
 `Lifecycle::Ports` maps a target's specs and a channel's to port
@@ -87,6 +94,22 @@ when each is set are in
 `Lifecycle::Unpacker` extracts an archive into a scratch in every form
 `package` writes (zip, `.tar.zst`, a split set through its `MANIFEST`),
 for publishers whose destination takes a directory.
+
+`Lifecycle::PeerPlacement` places a build's exported pins
+(`Manifest::Release::Export`s, the shipment's) into a bare
+`PeerDestination` through the layouts by integration: a `Peer` whose
+directory's `.dev-peer` marker records its hash is left as it is, any
+other is removed and materialised anew; an export of an integration
+with no layout is not placed. `Lifecycle::RuntimePeers` is `run`'s use
+of it: the one pin of the target's closure (`Closure#groups`) whose
+integration has a runtime and whose platform is this host's is the
+destination (`SeveralRuntimesError` for two, nothing for none), the
+target's `ExportedPins` the peers. `ScriptPublisher` is `deploy`'s: a
+`PeerDestination::Stage` beside each shipment's archive under
+`<scratch>/peers/<build>`, emptied first, named to the script as
+`DEV_PEERS` when a peer was placed. The registry composes both
+(`Registry.runtimes`, `Registry.peer_layouts`); the composition root
+hands `Ports` the placement and `RunCommand` the runtime peers.
 
 ## Binding a channel
 

@@ -969,6 +969,7 @@ declares none has no `deploy gh`.
 | `DEV_BUILD`, `DEV_BUILD_ID`, `DEV_ARCHIVE_SHA256`, `DEV_SHA` | from the artifact's manifest; `DEV_SHA` is `unknown` outside git |
 | `DEV_DIRTY`, `DEV_PACKAGED_AT` | store artifacts only |
 | `DEV_RELEASE_VERSION` | release archives only |
+| `DEV_PEERS` | the stage holding the archive's placed peers (`<scratch>/peers/<build>/`, laid out as the runtime: `FactoryGame/Mods/<Mod>/`), only when a peer was placed ([The protocol](lifecycle.md#the-protocol)) |
 
 The archive is read-only to the script; unpack or stage into `DEV_SCRATCH`.
 A nonzero exit ends the deploy at that archive; earlier ones shipped.

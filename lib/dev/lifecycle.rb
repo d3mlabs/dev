@@ -63,6 +63,12 @@ require_relative "lifecycle/github_heads"
 require_relative "lifecycle/git"
 require_relative "lifecycle/release_cut"
 require_relative "lifecycle/exported_pins"
+require_relative "lifecycle/peer_destination"
+require_relative "lifecycle/peer"
+require_relative "lifecycle/peer_layout"
+require_relative "lifecycle/peer_placement"
+require_relative "lifecycle/runtime"
+require_relative "lifecycle/runtime_peers"
 require_relative "lifecycle/release_assets"
 require_relative "lifecycle/release_facts"
 require_relative "lifecycle/release_upload"
@@ -92,7 +98,11 @@ module Dev
   # destination: a Builder makes a build's stage, a Launcher executes it
   # (`run`), a Packager makes its archive, a Publisher ships the archives
   # a deploy selected. Ports resolves a target's and a channel's
-  # declarations into them.
+  # declarations into them. Two more are an integration's to contribute
+  # (Deps::Registry): a Runtime says where a pin materialised a game root,
+  # a PeerLayout where a pin of its integration lives in one; `run` and a
+  # script publisher place a build's exported peers through them
+  # (PeerPlacement, RuntimePeers).
   #
   # Deploys are recorded as GitHub Deployments (GithubDeployments); a
   # release lives on the forge (GithubReleases) and is read back for
