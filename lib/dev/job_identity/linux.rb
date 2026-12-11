@@ -250,7 +250,9 @@ module Dev
       sig { override.params(dir: String).returns(T::Boolean) }
       def locks_inherit_group_write?(dir)
         entry = @executor.capture("getfacl", "-d", "-c", "-p", dir).lines.find { |line| line.start_with?("group::") }
-        !entry.nil? && entry.split("::", 2).fetch(1, "").include?("w")
+        return false if entry.nil?
+
+        entry.split("::", 2).fetch(1, "").include?("w")
       end
 
       # `setfacl -d` on the dir, after the `acl` package where the host
