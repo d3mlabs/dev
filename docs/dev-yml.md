@@ -784,7 +784,7 @@ one version, or `dev deps update` refuses naming the pin and both asks.
 | `archive` (default) | `<target>.zip` of the stage's contents, symlinks kept; or, with options, a `.tar.zst`, split or whole, over a selection of the stage. See [archive](#archive). |
 | `as-is` | The stage already is the archive (Alpakit's zip, a build script's `.gem`): its one file is adopted as `<target>.<ext>`. `{ as-is: { kind: gem } }` says what that file is — `archive`, `gem` or `image` — so a channel over the target is checked when the project loads; without `kind:`, the publisher checks the file when it ships. |
 | `none` | Built, never shipped. Invisible to `package`, `release` and `deploy`. |
-| `rubygem` | `gem build` in the stage over its one `*.gemspec`, written as `<target>.gem`; `{ rubygem: { gemspec: <path> } }` names the gemspec when the stage holds several or it is not at the root. A gem target needs no `builder:`: the stage is the checkout's tracked files, so the gemspec's `git ls-files` sees what a release ships. See [rubygem](#rubygem). |
+| `rubygem` | The target is a gem: `gem build` in `<root>/` of the stage over `<name>.gemspec`, the file `dev deps update` writes and maintains, written as `<target>.gem`. `{ rubygem: { name: …, root: …, files: … } }` names the gem, its directory and the files it ships. A gem target needs no `builder:`: the stage is the checkout's tracked files, so the gemspec's selection sees what a release ships. See [rubygem](#rubygem). |
 | any other string | A script, run from the repo root, that writes the archive at `$DEV_ARTIFACT` plus the extension it chooses. |
 
 For a packager script with a twist on the default, the hidden `dev pack
@@ -854,12 +854,20 @@ commands:
         targets: [rspock]
 ```
 
-`packager: rubygem` takes no options; `packager: { rubygem: { … } }`
-takes one:
+`packager: rubygem` declares the target a gem. Its gemspec is
+`<root>/<name>.gemspec`, written by `dev deps update` and maintained by
+it afterwards ([Gem mode](dependencies.md#gem-mode)); `gem build` runs in
+`<root>/` of the stage, so a stage without that file is refused by name.
+`packager: { rubygem: { … } }` takes three options:
 
 | key | type | required | default | meaning |
 |---|---|---|---|---|
-| `gemspec` | path, relative to the stage | no | the one `*.gemspec` at the stage's root | Which gemspec `gem build` reads. Refused at package time when absent and the root holds none or several, naming the files it found. |
+| `name` | gem name | no | the target's name | The gem's name, when the gem is not called what the target is (`ast_transform` under target `ast-transform`). |
+| `root` | directory, relative to the project root | no | `.` | The gem's directory: `.` for a single-gem repository, `gems/x` for one of several. The Gemfile stays at the project root; the gemspec lives in the gem's root. |
+| `files` | list of patterns | no | the whole root | Which files of the root the gem ships, in the [`archive` packager's grammar](#archive): a bare path includes, `!` excludes, last match wins. Rendered into the gemspec as its `files`. |
+
+The retired `gemspec:` option is refused naming these: the gemspec is no
+longer found, it is derived.
 
 The `.gem` is written fresh on each packaging — a release's hard link
 keeps the bytes it attached — and the `rubygems` channel pushes it as it

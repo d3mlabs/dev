@@ -29,8 +29,9 @@ class Dev::Lifecycle::PackagerSpecTest < Minitest::Test
     SPEC::AsIs.new                                                                 | SPEC::AsIs.new                                                                 | "as-is"
     SPEC::AsIs.new(kind: KIND::Gem)                                                | SPEC::AsIs.new(kind: KIND::Gem)                                                | "as-is (gem)"
     SPEC::None.new                                                                 | SPEC::None.new                                                                 | "none"
-    SPEC::Rubygem.new                                                              | SPEC::Rubygem.new                                                              | "rubygem"
-    SPEC::Rubygem.new(gemspec: "rspock.gemspec")                                   | SPEC::Rubygem.new(gemspec: "rspock.gemspec")                                   | "rubygem (rspock.gemspec)"
+    SPEC::Rubygem.new(name: "rspock")                                              | SPEC::Rubygem.new(name: "rspock")                                              | "rubygem (rspock)"
+    SPEC::Rubygem.new(name: "rspock", root: "gems/rspock")                         | SPEC::Rubygem.new(name: "rspock", root: "gems/rspock")                         | "rubygem (rspock at gems/rspock)"
+    SPEC::Rubygem.new(name: "rspock", files: FILES.parse(["lib", "LICENSE"]))      | SPEC::Rubygem.new(name: "rspock", files: FILES.parse(["lib", "LICENSE"]))      | "rubygem (rspock), files: lib LICENSE"
     SPEC::Script.new(command: "./bin/package")                                     | SPEC::Script.new(command: "./bin/package")                                     | "./bin/package"
   end
 
@@ -42,7 +43,7 @@ class Dev::Lifecycle::PackagerSpecTest < Minitest::Test
     spec                                   | kind
     SPEC::Archive.new                      | KIND::Archive
     SPEC::Archive.new(form: FORM::Tar.new) | KIND::Archive
-    SPEC::Rubygem.new                      | KIND::Gem
+    SPEC::Rubygem.new(name: "rspock") | KIND::Gem
     SPEC::AsIs.new(kind: KIND::Gem)        | KIND::Gem
     SPEC::AsIs.new(kind: KIND::Image)      | KIND::Image
     SPEC::AsIs.new                         | nil

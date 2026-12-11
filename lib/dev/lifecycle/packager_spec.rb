@@ -3,6 +3,7 @@
 
 require_relative "archive"
 require_relative "artifact_kind"
+require_relative "file_selection"
 require_relative "../value_equality"
 
 module Dev
@@ -11,8 +12,8 @@ module Dev
     # script's command line, or one of the built-ins by name: `archive`
     # (the default; `{ archive: { format: tar, split: 2GiB } }` for its tar
     # form), `as-is` (`{ as-is: { kind: gem } }` to say what the file is),
-    # `none`, `rubygem` (`{ rubygem: { gemspec: <path> } }` when the stage
-    # holds more than one).
+    # `none`, `rubygem` (`{ rubygem: { name: ast_transform, root: gems/x,
+    # files: [lib, LICENSE] } }` for the gem's name, directory and files).
     #
     # A declaration, not the port: Ports turns it into a Packager for this
     # checkout. Sealed, so the composition matches exhaustively.
@@ -132,18 +133,38 @@ module Dev
         end
       end
 
-      # `packager: rubygem` — `gem build` over the stage's gemspec, the one
-      # `*.gemspec` at its root unless `gemspec:` names another.
+      # `packager: rubygem` — the target is a gem (dev#941): `gem build` in
+      # `<root>/` over `<name>.gemspec`, the file `dev deps update` writes
+      # and maintains. `name:` is the gem's name (default: the target's,
+      # which a gem may not spell — `ast_transform`), `root:` the gem's
+      # directory in the project (`.` for a single-gem repository, `gems/x`
+      # for a nested one), `files:` which files of the root the gem ships
+      # (Lifecycle::FileSelection, the archive packager's grammar; omitted,
+      # the whole root).
       class Rubygem < T::Struct
         extend T::Sig
         include PackagerSpec
         include Dev::ValueEquality::Derived
 
-        const :gemspec, T.nilable(String), default: nil
+        # The gem's directory when `root:` is omitted: the project root.
+        ROOT = "."
+
+        const :name, String
+        const :root, String, default: ROOT
+        const :files, Lifecycle::FileSelection, factory: -> { Lifecycle::FileSelection.all }
 
         sig { override.returns(String) }
         def to_s
-          gemspec ? "rubygem (#{gemspec})" : "rubygem"
+          at = root == ROOT ? "" : " at #{root}"
+          "rubygem (#{name}#{at})#{files}"
+        end
+
+        # The gemspec's path, relative to the project root (and to the stage).
+        #
+        # @return [String]
+        sig { returns(String) }
+        def gemspec
+          root == ROOT ? "#{name}.gemspec" : "#{root}/#{name}.gemspec"
         end
 
         # @return [ArtifactKind] a gem
@@ -155,7 +176,7 @@ module Dev
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [gemspec]
+          [name, root, files]
         end
       end
 

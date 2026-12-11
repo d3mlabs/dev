@@ -119,7 +119,7 @@ class Dev::Cli::ChannelBinderTest < Minitest::Test
     Where
     what                             | packager                                        | fault | produced
     "archive to a gem channel"       | Dev::Lifecycle::PackagerSpec::Archive.new       | true  | "an archive"
-    "rubygem to a gem channel"       | Dev::Lifecycle::PackagerSpec::Rubygem.new       | false | nil
+    "rubygem to a gem channel"       | Dev::Lifecycle::PackagerSpec::Rubygem.new(name: "rspock") | false | nil
     "as-is declaring gem"            | Dev::Lifecycle::PackagerSpec::AsIs.new(kind: KIND::Gem) | false | nil
     "as-is declaring image"          | Dev::Lifecycle::PackagerSpec::AsIs.new(kind: KIND::Image) | true | "an image"
     "a bare as-is: unknown at load"  | Dev::Lifecycle::PackagerSpec::AsIs.new | false | nil
