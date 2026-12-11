@@ -28,7 +28,7 @@ module Dev
         # Target the org plans repo instead of the enclosing project's. Shared
         # by every verb that resolves a repo, as the one flag they all list.
         ORG_FLAG = "--org"
-        ORG = T.let(Cli::Flag.new(ORG_FLAG, desc: "target the org plans repo instead of this project's").freeze, Cli::Flag)
+        ORG = Cli::Flag.new(ORG_FLAG, desc: "target the org plans repo instead of this project's").freeze
 
         # The production factory; a constant so its wiring is testable apart
         # from any verb.

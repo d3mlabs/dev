@@ -91,10 +91,7 @@ module Dev
     # so the edge was a path across the one line the identity exists to
     # draw (plans#26 scenario G: the agent runs zero setup commands;
     # anything missing is a `WANTED:`).
-    NO_BREW_EDGE = T.let(
-      NoBrewEdge.new(reason: "the agent writes no prefix: pins are the dispatcher's, gems are the agent's own home — plans#26 G"),
-      NoBrewEdge,
-    )
+    NO_BREW_EDGE = NoBrewEdge.new(reason: "the agent writes no prefix: pins are the dispatcher's, gems are the agent's own home — plans#26 G")
 
     # Runs the admin CLIs. `run` streams (sudo password prompts must reach
     # the terminal), `quiet?` probes success silently, `capture` returns
@@ -436,7 +433,7 @@ module Dev
       group, perms = @executor.capture(*stat_argv(path)).strip.split(" ", 2)
       # perms renders "drwxrwsr-x": type + owner triplet + group triplet —
       # setgid shows as "s" in the group execute slot, index 6.
-      group == DataRoot::GROUP && perms.to_s[6] == "s"
+      group == DataRoot::GROUP && perms.to_s[6] == "s" ? true : false
     end
 
     # Inspection: whether an enrollment's `_work` tree is the cooperative

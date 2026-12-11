@@ -17,7 +17,7 @@ module Dev
   class DevYamlNotFoundError < StandardError; end
 
   # Dev's root directory
-  DEV_ROOT = T.let(Pathname.new(File.expand_path("..", __dir__)), Pathname)
+  DEV_ROOT = Pathname.new(File.expand_path("..", __dir__))
 
   # Dev's lib directory
   DEV_LIB_DIR = T.let(DEV_ROOT / "lib", Pathname)

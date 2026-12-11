@@ -67,7 +67,7 @@ module Dev
     end
 
     # The layer converged, or had nothing to converge.
-    TOOLING_CONVERGED = T.let(ToolingOutcome.new(skipped: false, prefix_owner: nil), ToolingOutcome)
+    TOOLING_CONVERGED = ToolingOutcome.new(skipped: false, prefix_owner: nil)
 
     class << self
       extend T::Sig

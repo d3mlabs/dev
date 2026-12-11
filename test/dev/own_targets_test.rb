@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/cli/target_declaration_parser"
 require "dev/deps/brew_repository"
+require "dev/deps/bundler_repository"
 require "dev/deps/formula_render"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
@@ -93,24 +94,32 @@ class Dev::OwnTargetsTest < Minitest::Test
     pins.exports(core).map { |export| export.address.name }.intersection(["xcodes", "wwise-cli"]) == []
   end
 
-  test "dev-core installs its runtime at a destination — the lock's runtime group and the project Ruby pin, whole — which the brew publisher renders as the formula's depends_on: the core three and the tap's ruby@X.Y.Z everywhere, never core's rolling ruby (dev#938), the container engine on macOS, the archivers on Linux (dev#917)" do
+  test "dev-core installs its runtime at a destination — the lock's runtime group and the project Ruby pin, whole — which the brew publisher renders as the formula's depends_on: the core three and the tap's ruby@X.Y.Z everywhere, never core's rolling ruby (dev#938), the container engine on macOS, the archivers on Linux (dev#917), and the two gems the tool runs on as resources with their sha256s (dev#942)" do
     Given "the graph over dev's own dev.yml and lock"
     lock_store = Dev::Deps::LockfileStore.new(dir: DEV_ROOT)
     closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group)
     pins = Dev::Lifecycle::ExportedPins.new(
       closure:, lock_store:,
-      repositories: { brew: Dev::Deps::BrewRepository.new, ruby: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new },
+      repositories: {
+        brew: Dev::Deps::BrewRepository.new, ruby: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new,
+        bundler: Dev::Deps::BundlerRepository.new(project_root: DEV_ROOT),
+      },
     )
     core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
 
     When
     deps = pins.deps(core)
     rendered = Dev::Deps::FormulaRender.new.deps("dev-core", deps)
+    resources = Dev::Deps::FormulaRender.new.resources("dev-core", deps)
 
     Then
-    deps.map { |export| export.address.name }.sort == ["colima", "docker", "docker-buildx", "gh", "git", "ruby", "shadowenv", "unzip", "zip"]
-    deps.map { |export| export.address.integration }.tally == { brew: 8, ruby: 1 }
+    deps.map { |export| export.address.name }.sort ==
+      ["cli-ui", "colima", "docker", "docker-buildx", "gh", "git", "ruby", "shadowenv", "sorbet-runtime", "unzip", "zip"]
+    deps.map { |export| export.address.integration }.tally == { brew: 8, ruby: 1, bundler: 2 }
     deps.find { |export| export.address.integration == :ruby }.version == RUBY_VERSION
+    deps.select { |export| export.address.integration == :bundler }.all? { |export| export.digest.to_s.start_with?("SHA256=") }
+    resources.grep(/\Aresource "/) == ['resource "cli-ui" do', 'resource "sorbet-runtime" do']
+    resources.grep(/\A  sha256 "\h{64}"\z/).length == 2
     rendered.drop(1) == [
       "depends_on \"d3mlabs/d3mlabs/ruby@#{RUBY_VERSION}\"",
       'depends_on "gh"',
@@ -128,7 +137,6 @@ class Dev::OwnTargetsTest < Minitest::Test
       '  depends_on "zip"',
       "end",
     ]
-    Dev::Deps::FormulaRender.new.resources("dev-core", deps).length == 1
   end
 
   test "dev-core ships the org-blank tool: bin/dev alone (the executables contract, dev#669), lib, share, VERSION, LICENSE, README — nothing of dev.yml, the Gemfile, the org payload, nor dev's manifest and lock, which the install's sidecar stands in for (dev#916)" do

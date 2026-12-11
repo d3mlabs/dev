@@ -51,7 +51,7 @@ module Dev
 
     # The realign script, shipped beside dev's bin so a formula install
     # carries it; its text travels to the container as the `sh -c` argument.
-    SCRIPT = T.let(Pathname.new(File.expand_path("../../share/container/align-user.sh", __dir__)), Pathname)
+    SCRIPT = Pathname.new(File.expand_path("../../share/container/align-user.sh", __dir__))
 
     # What the container's user reports about itself and the mounts, in one
     # exec: uid, gid, user name, group name, the data root mount's owner uid
