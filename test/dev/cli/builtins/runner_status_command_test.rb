@@ -11,7 +11,6 @@ require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
-require "dev/runner_role_aliases"
 require "pathname"
 require "tmpdir"
 
@@ -32,7 +31,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: "SHA256=#{"b" * 64}", source: "c0ffee", metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   REFERENCED_AGENT = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: Dev::RunnerRoleAliases::AGENT.labels, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
   ).as_referenced
   # roles_at_hand's resolver where no reference is at hand.
   NO_REFERENCES = ->(reference) { raise "no reference expected, got #{reference.name}" }
@@ -139,8 +138,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     When "running status outside a checkout"
     command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: ui))
 
-    Then "the construction boundary: no lock, no repo, the aliases alone as roles at hand, the recorded checkouts' reader beside them"
-    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, recorded_roles: recorded, ui: ui) >> status
+    Then "the construction boundary: no lock, no repo, no roles at hand, the recorded checkouts' reader beside them"
+    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: {}, recorded_roles: recorded, ui: ui) >> status
     1 * status.report
   end
 
@@ -156,7 +155,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
     Then
     1 * Dev::RunnerStatus.new(
-      container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL,
+      container_required: false, pins: [], repo: nil, roles: {},
       recorded_roles: Dev::Cli::RecordedRoleLoader.new(referenced_role_loader: referenced), ui: ui,
     ) >> status
     1 * status.report
@@ -174,16 +173,16 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     When
     command.call(args: no_args, context: build_context(root: root.to_s, ui: ui, runner_roles: { "ue-farm" => GROUPED_FARM }))
 
-    Then "gh names the repo; the declaration binds to it at the checkout's series beside the aliases"
+    Then "gh names the repo; the declaration binds to it at the checkout's series"
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/dev"
     1 * Dev::RunnerStatus.new(
       container_required: false, pins: [], repo: "d3mlabs/dev",
-      roles: Dev::RunnerRoleAliases::ALL.merge("ue-farm" => GROUPED_FARM.bind(repo: "d3mlabs/dev", version: "2.1.0")), recorded_roles: recorded, ui: ui,
+      roles: { "ue-farm" => GROUPED_FARM.bind(repo: "d3mlabs/dev", version: "2.1.0") }, recorded_roles: recorded, ui: ui,
     ) >> status
     1 * status.report
   end
 
-  test "in a checkout gh cannot name, the default factory hands the inspector no repo and the aliases alone" do
+  test "in a checkout gh cannot name, the default factory hands the inspector no repo and no roles" do
     Given "a checkout at 2.1.0 declaring a grouped ue-farm, with an empty lock"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
@@ -197,11 +196,11 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
     Then "gh is offline; an unresolvable checkout is no repo"
     1 * Dev::RunnerSetup.current_repo >> raises(Dev::RunnerSetup::Error, "could not resolve the repo via gh: offline")
-    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: Dev::RunnerRoleAliases::ALL, recorded_roles: recorded, ui: ui) >> status
+    1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: {}, recorded_roles: recorded, ui: ui) >> status
     1 * status.report
   end
 
-  test "roles_at_hand binds the checkout's declarations to its repo at v<major>, the aliases beside them" do
+  test "roles_at_hand binds the checkout's declarations to its repo at v<major>" do
     Given "a checkout at 3.4.1"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "3.4.1\n")
@@ -212,12 +211,12 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     )
 
     Then
-    roles.keys == ["agent", "orchestrator", "ue-farm"]
+    roles.keys == ["ue-farm"]
     roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
     roles.fetch("ue-farm").job_identity == "ue-builder"
   end
 
-  test "roles_at_hand resolves a referenced role as the caller says, in place of the alias of its name, the declarations bound beside it (dev#701)" do
+  test "roles_at_hand resolves a referenced role as the caller says, the declarations bound beside it (dev#701)" do
     Given "a checkout at 0.1.0 referencing ai-flow's agent and declaring its own farm"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
@@ -234,7 +233,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
     Then
     resolved == [AGENT_REFERENCE]
-    roles.keys == ["agent", "orchestrator", "ue-farm"]
+    roles.keys == ["agent", "ue-farm"]
     roles.fetch("agent") == REFERENCED_AGENT
     roles.fetch("ue-farm") == FARM.bind(repo: "d3mlabs/cellbound-3d", version: "0.1.0")
   end
@@ -256,7 +255,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Then "the lane is reported under the referenced role; the loader saw the reference and the lock"
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/cellbound-3d"
     1 * Dev::RunnerStatus.new(
-      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: Dev::RunnerRoleAliases::ALL.merge("agent" => REFERENCED_AGENT),
+      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: { "agent" => REFERENCED_AGENT },
       recorded_roles: Dev::Cli::RecordedRoleLoader.new(referenced_role_loader: loader), ui: ui,
     ) >> status
     1 * status.report
@@ -289,13 +288,12 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     loader.loads == []
   end
 
-  test "roles_at_hand outside a checkout, or in one gh cannot name, is the aliases alone: a declaration's pins are spelled with the repo" do
+  test "roles_at_hand outside a checkout, or in one gh cannot name, is empty: a declaration's pins are spelled with the repo (dev#965: no aliases stand in)" do
     Expect
-    Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand({ "ue-farm" => GROUPED_FARM }, project_root: nil, repo: nil, resolve: NO_REFERENCES) ==
-      Dev::RunnerRoleAliases::ALL
+    Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand({ "ue-farm" => GROUPED_FARM }, project_root: nil, repo: nil, resolve: NO_REFERENCES) == {}
     Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand(
       { "ue-farm" => GROUPED_FARM, "agent" => AGENT_REFERENCE }, project_root: Pathname.new(Dir.mktmpdir), repo: nil, resolve: NO_REFERENCES,
-    ) == Dev::RunnerRoleAliases::ALL
+    ) == {}
   end
 
   private

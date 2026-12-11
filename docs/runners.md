@@ -116,12 +116,6 @@ it removes the script and the two keys and bounces the service once, so
 the runner rereads `.env`; `dev runner status` names a leftover hook as a
 finding until then. Nothing else in a slot's directory is dev's.
 
-For one release, `--ai-flow` stands for `--role agent` and `--labels
-ai-orchestrator` for `--role orchestrator` as ai-flow's `dev.yml` declares
-them, pinned to ai-flow's workflows at `@main`. Each prints a warning naming
-its replacement — `dev runner register --org --role agent` from an ai-flow
-checkout — and both go away in the next release.
-
 ### Scope
 
 Scope is the checkout's. Without `--org`, the slots are the repo's:
@@ -285,9 +279,8 @@ unregister <dir>` lines are printed): more than one local enrollment for
 the scope, or GitHub listing the runner offline.
 
 Flags: `--role`, `--org`, `--repo`, `--slots`, `--group`, `--yes`,
-`--labels`, `--dir`, `--name`, `--as` (the Linux runner user's name), and
-for one release `--ai-flow`. `--org` with `--labels` needs no checkout;
-bare register and `--role` do.
+`--labels`, `--dir`, `--name`, `--as` (the Linux runner user's name).
+`--org` with `--labels` needs no checkout; bare register and `--role` do.
 
 ### Linux: the runner user
 

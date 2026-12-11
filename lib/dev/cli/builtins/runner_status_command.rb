@@ -7,7 +7,6 @@ require "dev/cli/referenced_role_loader"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
-require "dev/runner_role_aliases"
 require "dev/runner_setup"
 require "dev/runner_status"
 require "dev/ui"
@@ -82,12 +81,13 @@ module Dev
             nil
           end
 
-          # The roles status holds this host's slots against: the one-release
-          # aliases, the checkout's declarations bound to its repo and its
-          # series, and the roles its references name, resolved as the caller
-          # says (read from their declaring repos at the lock's versions);
-          # only when the checkout resolves to a repo, since a declared
-          # role's pins are spelled with it.
+          # The roles the enclosing checkout lends: its declarations bound to
+          # its repo and its series, and the roles its references name,
+          # resolved as the caller says (read from their declaring repos at
+          # the lock's versions); only when the checkout resolves to a repo,
+          # since a declared role's pins are spelled with it — none outside
+          # one. The slots' recorded checkouts lend theirs beneath these
+          # (RecordedRoleLoader).
           #
           # @param entries [Hash{String => Dev::RunnerRole::Entry}] the checkout's dev.yml roles, declared or referenced
           # @param project_root [Pathname, nil] the checkout; nil outside one
@@ -102,16 +102,15 @@ module Dev
             ).returns(T::Hash[String, Dev::RunnerRole])
           end
           def roles_at_hand(entries, project_root:, repo:, resolve:)
-            return Dev::RunnerRoleAliases::ALL if project_root.nil? || repo.nil?
+            return {} if project_root.nil? || repo.nil?
 
             version = Dev::Lifecycle::ProjectVersion.declared(project_root)
-            bound = entries.transform_values do |entry|
+            entries.transform_values do |entry|
               case entry
               when Dev::RunnerRole::Declaration then entry.bind(repo: repo, version: version)
               else resolve.call(entry)
               end
             end
-            Dev::RunnerRoleAliases::ALL.merge(bound)
           end
         end
 

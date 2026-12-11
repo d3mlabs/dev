@@ -24,7 +24,6 @@ require "dev/reach"
 require "dev/job_gh_token"
 require "dev/retired_job_hook"
 require "dev/runner_role"
-require "dev/runner_role_aliases"
 require "dev/runner_setup"
 require "dev/runner_setup_config"
 require "dev/slot_registration"
@@ -100,8 +99,6 @@ module Dev
         ORG_FLAG = "--org"
         ROLE_FLAG = "--role"
         LABELS_FLAG = "--labels"
-        # One release's alias of `--role agent` from an ai-flow checkout (RunnerRoleAliases).
-        AI_FLOW_FLAG = RunnerRoleAliases::AI_FLOW_FLAG
         SLOTS_FLAG = "--slots"
         GROUP_FLAG = "--group"
 
@@ -444,10 +441,6 @@ module Dev
             the host beyond this (an agent CLI, say) is the declaring project's to
             converge.
 
-            #{AI_FLOW_FLAG} and --labels #{RunnerRoleAliases::ORCHESTRATOR_LABEL} are one release's aliases for the `agent` and
-            `orchestrator` roles ai-flow's dev.yml declares, pinned at @main as the old
-            builtins were; each warns and names the register run that replaces it.
-
             Examples:
               dev runner register                      # this repo's build host: repo scope, label = the repo name, named <hostname>
               dev runner register --labels ue-engine   # a build host with custom capabilities
@@ -471,7 +464,6 @@ module Dev
             Cli::Flag.new(ORG_FLAG, desc: "enroll at the repo's org (needs admin:org): a declared role with a group joins it there; with --labels, an org pool instead of this repo's runner. Without it the slots are this repo's"),
             Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>); default: this repo's build host"),
             Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host; default: the repo's name"),
-            Cli::Flag.new(AI_FLOW_FLAG, desc: "one release's alias for --role #{RunnerRoleAliases::AGENT.name} from an ai-flow checkout (warns)"),
             Cli::Flag.new(SLOTS_FLAG, takes_value: true, desc: "how many jobs this host runs at once at this scope: N runners, <name>, <name>-2 .. <name>-N; default: what is enrolled, else 1"),
             Cli::Flag.new(GROUP_FLAG, takes_value: true, desc: "--org: the runner group a build host's slots join (made once in the org's settings); a declared role's group is its own; default: #{DEFAULT_GROUP}"),
             Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot"),
@@ -1125,11 +1117,8 @@ module Dev
         # The role this registration declares, by precedence: `--role` (one
         # the checkout's dev.yml declares under `runner_roles:`, bound to
         # the repo and its series; anything else is refused pointing at
-        # dev.yml), `--ai-flow` (one release's alias of the agent role,
-        # warning), `--labels` (the orchestrator's label is that role's
-        # alias for one release, warning; a bare set is a build host with
-        # those capabilities, in a human's `--group` at the org), else the
-        # repo's build host with the repo's GitHub name, lowercased, as
+        # dev.yml), `--labels` (a build host with those capabilities, in a
+        # human's `--group` at the org), else the repo's build host with the repo's GitHub name, lowercased, as
         # label (Dev::EnrolledRunner). Bare --org is a usage error: org
         # scope has nothing to derive a role from. So is bare register
         # outside a project. `--role x --labels y`, `--org` with a declared
@@ -1154,30 +1143,16 @@ module Dev
           org = args.flag?(ORG_FLAG)
           named_role = args.value(ROLE_FLAG)
           explicit = args.value(LABELS_FLAG)
-          ai_flow = args.flag?(AI_FLOW_FLAG)
           group = args.value(GROUP_FLAG)
           raise ArgumentError, "runner groups partition an org's runners — #{GROUP_FLAG} goes with #{ORG_FLAG}" if group && !org
 
           role = if named_role
-            if explicit || ai_flow
-              raise ArgumentError,
-                "#{ROLE_FLAG} #{named_role} declares the labels — drop #{explicit ? LABELS_FLAG : AI_FLOW_FLAG}"
-            end
+            raise ArgumentError, "#{ROLE_FLAG} #{named_role} declares the labels — drop #{LABELS_FLAG}" if explicit
+
             declared_role(named_role, context, org, declaring_repo)
-          elsif ai_flow
-            if explicit
-              raise ArgumentError,
-                "#{AI_FLOW_FLAG} is an alias for --role #{RunnerRoleAliases::AGENT.name}; pass --labels alone for a custom set"
-            end
-            alias_role(RunnerRoleAliases::AGENT, flag: AI_FLOW_FLAG, ui: context.ui)
           elsif explicit
             labels = explicit.split(",").map(&:strip)
-            aliased = RunnerRoleAliases.for_labels(labels)
-            if aliased
-              alias_role(aliased, flag: "#{LABELS_FLAG} #{explicit}", ui: context.ui)
-            else
-              RunnerRole.build_host(labels: labels, group: group && RunnerGroupContract.new(name: group))
-            end
+            RunnerRole.build_host(labels: labels, group: group && RunnerGroupContract.new(name: group))
           else
             if org
               raise ArgumentError,
@@ -1199,19 +1174,6 @@ module Dev
           # declared role's group is its org-scope reach, and a repo has no
           # runner groups for config.sh to name (RunnerRole#at_repo_scope).
           org ? role : role.at_repo_scope
-        end
-
-        # An alias resolved: the role it stands for, after the warning that
-        # names the register run replacing it.
-        #
-        # @param role [Dev::RunnerRole]
-        # @param flag [String] what the operator typed
-        # @param ui [Ui]
-        # @return [Dev::RunnerRole]
-        sig { params(role: RunnerRole, flag: String, ui: Ui).returns(RunnerRole) }
-        def alias_role(role, flag:, ui:)
-          ui.note("{{yellow:#{RunnerRoleAliases.warning(role, flag: flag)}}}")
-          role
         end
 
         # The role `--role` names, as the checkout's dev.yml states it. A
