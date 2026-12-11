@@ -161,6 +161,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  a manifest digest): the integration asks its forge where the bytes are
  at install, after the cache check, and conformance is computed.
  → .cursor/skills/learnings/pin-carries-owned-facts/
+- [architecture/load-time-refusal-holds-on-every-machine] A refusal on
+ the dev.yml load path is declaration against declaration, true on every
+ machine or none: this machine's OS, platform, marker or store never
+ decides one — a host-placed target lands on its platform's host (either
+ host when platform-less), and what depends on the machine is the verb's.
+ → .cursor/skills/learnings/load-time-refusal-holds-on-every-machine/
 
 ## toolchain
 
