@@ -57,7 +57,7 @@ Dev::Deps.define do
     brew "cmake"
     brew "llvm", "~22"
     env :ci do
-      brew "ruby"
+      brew "shellcheck"
     end
   end
 
@@ -114,7 +114,7 @@ takes none or that version.
 
 | Directive | Declares | Installed by |
 |---|---|---|
-| `ruby "X.Y.Z", tap: "owner/repo"` | The project Ruby: a brew row by another verb. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. `tap:` is required — homebrew/core publishes no `ruby@X.Y.Z` family — and names the tap publishing it, as on a brew row; it registers the tap, so no `tap` line is needed. A line without it is refused at load. Ungrouped or inside a group ([Groups](#groups)). | brew, from the tap's `ruby@X.Y.Z` formulae |
+| `ruby "X.Y.Z", tap: "owner/repo"` | The project Ruby: a brew row by another verb. `"4.0.6"` exact, `"~4.0"` highest 4.0.x at lock time, `"4.0"` any 4.0.x. `tap:` is required — homebrew/core publishes no `ruby@X.Y.Z` family — and names the tap publishing it, as on a brew row; it registers the tap, so no `tap` line is needed. A line without it is refused at load. Ungrouped or inside a group ([Groups](#groups)). With a `ruby` pin anywhere in the manifest, a `brew "ruby"` or `brew "ruby@N"` row anywhere in it — a `host` or `image` block included — is refused at load naming both rows: the brew activation file is written after the Ruby's and its prepend lands first, so the formula's Ruby would run against the pin's gems. The same holds for `python "3.12"` beside `brew "python"` or `brew "python@3.12"`. A target that runs on the pin reaches it through the `project` group. | brew, from the tap's `ruby@X.Y.Z` formulae |
 | `python "3.12"` | The project Python and a `.venv` built on it. Ungrouped or inside the group whose `pip` pins need it. | brew (`python@3.12`), then `venv` |
 | `gem "name" [, "req"]` | A gem. The requirement is written into the generated `Gemfile` as the comparators it means (`"^1.17"` → `">= 1.17.0", "< 2.0.0"`); dev generates `Gemfile.lock`. A group becomes a bundler group. Other keywords (`require:`, `git:`) are gem options. | `bundle install` |
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |

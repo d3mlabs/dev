@@ -250,6 +250,17 @@ module Dev
       # be named as an environment.
       class ReservedImageNameError < ManifestError; end
 
+      # A `brew` row whose formula is an interpreter the manifest pins
+      # (`ruby "4.0.6"` and `brew "ruby"`; `python "3.12"` and
+      # `brew "python@3.12"`): both would install and activate, and the
+      # later activation file's prepend lands first, so the project would
+      # run the formula's interpreter against the pin's gem tree (dev#938).
+      class InterpreterRedeclaredAsBrewError < ManifestError; end
+
+      # The interpreter verbs and the formula family each pins: a brew row
+      # named the family, or `<family>@<anything>`, redeclares it.
+      INTERPRETER_FAMILIES = T.let({ ruby: "ruby", python: "python" }.freeze, T::Hash[Symbol, String])
+
       # The GroupDSL verbs available ungrouped — EnvironmentRows' list, kept
       # under the name callers read it by.
       UNGROUPED_VERBS = EnvironmentRows::UNGROUPED_VERBS
@@ -290,6 +301,55 @@ module Dev
       sig { override.returns(T.nilable(Environment)) }
       def environment
         nil
+      end
+
+      # Refuse a brew row that redeclares a pinned interpreter, over the
+      # whole manifest — the universal rows and every `host`/`image`
+      # block's — naming both rows and the remedy. Run once the block has
+      # been evaluated (Config.define), when every row is in.
+      #
+      # @return [void]
+      # @raise [InterpreterRedeclaredAsBrewError]
+      sig { void }
+      def refuse_interpreter_redeclarations!
+        pins = declarations.select { |decl| INTERPRETER_FAMILIES.key?(decl.integration) }
+        return if pins.empty?
+
+        declarations.select { |decl| decl.integration == :brew }.each do |row|
+          family = row.name
+          pin = pins.find { |candidate| INTERPRETER_FAMILIES.fetch(candidate.integration) == family }
+          next unless pin
+
+          raise InterpreterRedeclaredAsBrewError,
+            "`#{spelled_brew(row)}` redeclares the #{family.capitalize} the manifest pins: `#{spelled(pin)}` is the " \
+              "interpreter dev installs and activates, and a `#{family}` formula beside it puts a second #{family.capitalize} " \
+              "on the project PATH, ahead of the pin — drop the brew row; a target that runs on the pin reaches it through " \
+              "the `project` group"
+        end
+      end
+
+      # The interpreter line as the author wrote it: the exact or ranged
+      # version for ruby, the minor for python.
+      #
+      # @param pin [ScopedDeclaration] an interpreter declaration
+      # @return [String]
+      sig { params(pin: ScopedDeclaration).returns(String) }
+      private def spelled(pin)
+        version = pin.requirement.to_s
+        version = pin.integration == :python ? version.delete_prefix("~") : version.delete_prefix("=")
+        "#{pin.integration} #{version.inspect}"
+      end
+
+      # The brew row as the author wrote it: BrewAsk keeps the family as the
+      # name and a `@<line>` suffix as a `~` requirement.
+      #
+      # @param row [ScopedDeclaration] a brew declaration
+      # @return [String]
+      sig { params(row: ScopedDeclaration).returns(String) }
+      private def spelled_brew(row)
+        requirement = row.requirement.to_s
+        formula = requirement.start_with?("~") ? "#{row.name}@#{requirement.delete_prefix("~")}" : row.name
+        "brew #{formula.inspect}"
       end
 
       # Declare the Lua version for LuaRocks integration.
