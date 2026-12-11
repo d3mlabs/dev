@@ -25,6 +25,47 @@ module Dev
       const :platform, T.nilable(String), default: nil
     end
 
+    # A job's hold on a published tree: the job bound or published the
+    # tree and has not ended. Held as a file in the tree beside its marker,
+    # named for the holder, so every user of the data root sees it.
+    class TreeLease < T::Struct
+      extend T::Sig
+
+      PREFIX = ".dev-lease-"
+
+      # Leases outlive their job when the job dies without its trailing gc;
+      # one older than this is nobody's.
+      MAX_AGE = T.let(24 * 60 * 60, Integer)
+
+      const :holder, String
+      const :path, Pathname
+      const :held_at, Time
+
+      # @param now [Time]
+      # @return [Boolean] whether the lease is past MAX_AGE
+      sig { params(now: Time).returns(T::Boolean) }
+      def expired?(now: Time.now)
+        now - held_at > MAX_AGE
+      end
+    end
+
+    # One tree as the store holds it: where it is, how it is addressed, when
+    # it was last bound, and which jobs hold it.
+    class PublishedTree < T::Struct
+      extend T::Sig
+
+      const :key, TreeKey
+      const :path, Pathname
+      const :last_used_at, Time
+      const :leases, T::Array[TreeLease]
+
+      # @return [String]
+      sig { returns(String) }
+      def version
+        key.version
+      end
+    end
+
     # Port: where dependency artifacts live, however they are backed.
     #
     # Two shapes of artifact share one store because they share one policy
@@ -68,12 +109,28 @@ module Dev
       class TreeNotPublishedError < StandardError; end
 
       # The published tree for a key, or nil when none (or only a partial
-      # one) exists.
+      # one) exists. Finding a tree is using it: the tree's last use moves
+      # to now, and a store serving a job leases the tree to the job.
       #
       # @param key [TreeKey]
       # @return [Pathname, nil]
       sig { abstract.params(key: TreeKey).returns(T.nilable(Pathname)) }
       def tree(key); end
+
+      # Every published tree in the store, whatever base or integration
+      # placed it, with its last use and the jobs holding it.
+      #
+      # @return [Array<PublishedTree>] unordered
+      sig { abstract.returns(T::Array[PublishedTree]) }
+      def trees; end
+
+      # Drop one holder's leases from every tree. A job's trailing gc
+      # releases what the job held.
+      #
+      # @param holder [String] as in {TreeLease#holder}
+      # @return [Integer] how many leases were released
+      sig { abstract.params(holder: String).returns(Integer) }
+      def release_leases(holder); end
 
       # Where the key's tree is — or would be — published. For mount sources
       # and build contexts, which name the path before anything is installed.
@@ -145,13 +202,14 @@ module Dev
       sig { abstract.params(key: TreeKey).void }
       def remove_tree(key); end
 
-      # Delete staging directories a crashed publisher left under a base.
+      # Delete the staging directories, anywhere in the store, last written
+      # before the cutoff: a publisher still extracting writes as it goes,
+      # one that died does not.
       #
-      # @param base [String]
-      # @param platform [String, nil]
+      # @param before [Time] the cutoff
       # @return [Array<Pathname>] what was removed
-      sig { abstract.params(base: String, platform: T.nilable(String)).returns(T::Array[Pathname]) }
-      def remove_orphan_staging(base, platform: nil); end
+      sig { abstract.params(before: Time).returns(T::Array[Pathname]) }
+      def remove_stale_staging(before:); end
 
       # The blob for a key, or nil when absent.
       #

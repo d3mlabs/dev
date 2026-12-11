@@ -250,26 +250,136 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
-  test "tree_versions lists published versions only; remove_orphan_staging sweeps abandoned staging" do
-    Given "a base with two published versions, an orphan staging dir and a stray file"
+  test "tree_versions lists published versions only; remove_stale_staging sweeps staging older than the cutoff, anywhere in the store" do
+    Given "two published versions, a staging dir from a dead publisher, one from a live one, and a stray file"
     root = Dir.mktmpdir("local-store-")
     store = Dev::Deps::LocalStore.new(data_root: root)
     base = Pathname(root) / "engines/ue"
     %w[5.6.1 5.6.2].each do |version|
       store.publish_tree(key(base: "~/.dev/engines/ue", version:)) { |staging| staging }
     end
-    (base / ".staging-123-abcd").mkpath
+    dead = base / ".staging-123-abcd"
+    dead.mkpath
+    File.utime(Time.now - 7200, Time.now - 7200, dead)
+    live = Pathname(root) / "gh/acme/widget/.staging-456-ef01"
+    live.mkpath
     (base / "notes.txt").write("x")
 
-    When "sweeping"
-    removed = store.remove_orphan_staging("~/.dev/engines/ue")
+    When "sweeping what is older than an hour"
+    removed = store.remove_stale_staging(before: Time.now - 3600)
 
-    Then "versions are the published dirs; the orphan is gone, the file untouched"
+    Then "versions are the published dirs; the dead staging is gone, the live one and the file untouched"
     store.tree_versions("~/.dev/engines/ue").sort == ["5.6.1", "5.6.2"]
-    removed == [base / ".staging-123-abcd"]
-    !(base / ".staging-123-abcd").exist?
+    removed == [dead]
+    !dead.exist?
+    live.exist?
     (base / "notes.txt").exist?
     store.tree_versions("~/.dev/engines/nope") == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "trees enumerates every published tree under the data root, each addressable by its key, and nothing else" do
+    Given "trees of several integrations at several depths, a platform-keyed one, plus the things that are not trees"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    engine = key(base: "~/.dev/gh/d3mlabs/unreal-engine", version: "5.8.0", marker: ".dev-gh-release")
+    tool = key(base: "~/.dev/gh/SteamRE/DepotDownloader", version: "3.4.0", marker: ".dev-gh-release", platform: "linux-x86_64")
+    venv = key(base: "~/.dev/venv/snappy", version: "python@3.13", marker: ".dev-venv", platform: "host")
+    [engine, tool, venv].each { |tree_key| store.publish_tree(tree_key) { |staging| staging } }
+    store.workdir(key(base: "~/.dev/gems/snappy", version: "ruby@4.0.6", platform: "host"))
+    (Pathname(root) / "gems/snappy/host/ruby@4.0.6/gems/rake-13.0/lib").mkpath
+    store.tool_cache("bundler")
+    (Pathname(root) / "cache/gh").mkpath
+    (Pathname(root) / "cache/gh/blob.zip").write("zip")
+    (Pathname(root) / "gh/acme/.staging-1-ab").mkpath
+    (Pathname(root) / "gh/acme/half-extracted/Engine").mkpath
+
+    When "enumerating"
+    trees = store.trees.sort_by { |tree| tree.path.to_s }
+
+    Then "the three publications, by key, path and version; workdirs, caches, staging and a markerless dir are not trees"
+    trees.map { |tree| tree.path } == [
+      Pathname(root) / "gh/SteamRE/DepotDownloader/linux-x86_64/3.4.0",
+      Pathname(root) / "gh/d3mlabs/unreal-engine/5.8.0",
+      Pathname(root) / "venv/snappy/host/python@3.13",
+    ]
+    trees.map(&:version) == ["3.4.0", "5.8.0", "python@3.13"]
+    trees.all? { |tree| store.tree_path(tree.key) == tree.path && store.tree(tree.key) == tree.path }
+    trees.map { |tree| tree.key.marker } == [".dev-gh-release", ".dev-gh-release", ".dev-venv"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a tree's last use is its marker's mtime: set at publish, refreshed when the tree is found by key" do
+    Given "a tree published an hour ago"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    tree_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
+    published = store.publish_tree(tree_key) { |staging| staging }
+    hour_ago = Time.now - 3600
+    File.utime(hour_ago, hour_ago, published / tree_key.marker)
+    before = store.trees.fetch(0).last_used_at
+
+    When "the tree is bound again"
+    store.tree(tree_key)
+
+    Then "its last use moved from the publish to now; the marker still names the version"
+    (before - hour_ago).abs < 2
+    store.trees.fetch(0).last_used_at > Time.now - 5
+    (published / tree_key.marker).read == "5.6.1"
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "a store serving a job leases the trees it binds and publishes to that job; one without a job leases nothing" do
+    Given "two stores over one data root, one in a job"
+    root = Dir.mktmpdir("local-store-")
+    job = Dev::ActionsJob.new(run_id: "123", attempt: "1", name: "build", repository: "acme/widget")
+    in_job = Dev::Deps::LocalStore.new(data_root: root, job: job)
+    plain = Dev::Deps::LocalStore.new(data_root: root)
+    published_key = key(base: "~/.dev/engines/ue", version: "5.6.1")
+    bound_key = key(base: "~/.dev/engines/ue", version: "5.6.0")
+    plain.publish_tree(bound_key) { |staging| staging }
+
+    When "the job publishes one tree and binds another; the plain store binds the first"
+    in_job.publish_tree(published_key) { |staging| staging }
+    in_job.tree(bound_key)
+    plain.tree(published_key)
+
+    Then "both trees carry one lease, the job's, held now; the plain store added none"
+    leases = plain.trees.sort_by { |tree| tree.version }.map(&:leases)
+    leases.map { |held| held.map(&:holder) } == [["acme-widget-123-1-build"], ["acme-widget-123-1-build"]]
+    leases.flatten.all? { |lease| lease.held_at > Time.now - 5 }
+    leases.flatten.map { |lease| lease.path.basename.to_s }.uniq == [".dev-lease-acme-widget-123-1-build"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
+  end
+
+  test "release_leases drops one holder's leases everywhere and leaves other holders' in place" do
+    Given "two jobs holding trees, one tree held by both"
+    root = Dir.mktmpdir("local-store-")
+    build = Dev::ActionsJob.new(run_id: "1", attempt: "1", name: "build", repository: "acme/widget")
+    test_job = Dev::ActionsJob.new(run_id: "2", attempt: "1", name: "test", repository: "acme/widget")
+    build_store = Dev::Deps::LocalStore.new(data_root: root, job: build)
+    test_store = Dev::Deps::LocalStore.new(data_root: root, job: test_job)
+    shared = key(base: "~/.dev/engines/ue", version: "5.6.1")
+    build_only = key(base: "~/.dev/engines/ue", version: "5.6.0")
+    build_store.publish_tree(shared) { |staging| staging }
+    build_store.publish_tree(build_only) { |staging| staging }
+    test_store.tree(shared)
+
+    When "the build job releases"
+    released = build_store.release_leases(build.lease_holder)
+
+    Then "its two leases are gone, the test job's remains, and the trees are untouched"
+    released == 2
+    build_store.trees.sort_by(&:version).map { |tree| tree.leases.map(&:holder) } == [[], ["acme-widget-2-1-test"]]
+    build_store.trees.size == 2
 
     Cleanup
     FileUtils.rm_rf(root)
