@@ -179,14 +179,58 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     When "converging"
     bootstrap(executor, data_root: data_root, brew_executable: LINUXBREW, tap: org_tap).converge!
 
-    Then
-    executor.runs.first(4) == [
+    Then "the dir is made the group's, then the default ACL so every later lock is too"
+    executor.runs.first(5) == [
       ["sudo", "mkdir", "-p", LINUXBREW_LOCKS],
       ["sudo", "chgrp", "-R", "dev", LINUXBREW_LOCKS],
       ["sudo", "chmod", "-R", "g+rwX", LINUXBREW_LOCKS],
       ["sudo", "chmod", "g+s", LINUXBREW_LOCKS],
+      ["sudo", "setfacl", "-d", "-m", "g::rwx", LINUXBREW_LOCKS],
     ]
-    executor.runs.fetch(4).include?("trust")
+    executor.runs.fetch(5).include?("trust")
+  end
+
+  # dev#967: sudo gives the runner user a 022 umask on every brew the
+  # operator causes (`dev up`'s escalation, register's own tap trust), so
+  # a lock created after the grant was 0644 and the fact re-drifted until
+  # the next register. A default ACL on the dir makes the group's write
+  # part of every lock at creation, whatever the creator's umask.
+  test "a cooperative lock dir without the default ACL is granted it; setfacl is installed first where the host lacks it — #{what}" do
+    Given "a converged host whose Linuxbrew lock dir is the group's but carries no default ACL, #{what}"
+    data_root = Dir.mktmpdir
+    executor = RecordedBootstrapExecutor.new(
+      probe_results: converged_probes.merge(["which", "setfacl"] => setfacl_present),
+      capture_results: converged_captures(data_root, brew_executable: LINUXBREW).merge(["getfacl", "-d", "-c", "-p", LINUXBREW_LOCKS] => ""),
+    )
+
+    When "converging"
+    bootstrap(executor, data_root: data_root, brew_executable: LINUXBREW, tap: nil).converge!
+
+    Then
+    executor.runs == expected_runs
+
+    Where
+    what                 | setfacl_present | expected_runs
+    "setfacl at hand"    | true            | [["sudo", "chmod", "-R", "g+rwX", LINUXBREW_LOCKS], ["sudo", "setfacl", "-d", "-m", "g::rwx", LINUXBREW_LOCKS]]
+    "no acl package yet" | false           | [["sudo", "chmod", "-R", "g+rwX", LINUXBREW_LOCKS], ["sudo", "apt-get", "install", "-y", "acl"], ["sudo", "setfacl", "-d", "-m", "g::rwx", LINUXBREW_LOCKS]]
+  end
+
+  test "brew_locks_cooperative? on Linux reads the dir's group and setgid and the default ACL's group write — #{what}" do
+    Given
+    executor = RecordedBootstrapExecutor.new(capture_results: {
+      ["stat", "-c", "%G %A", LINUXBREW_LOCKS] => stat,
+      ["getfacl", "-d", "-c", "-p", LINUXBREW_LOCKS] => acl,
+    })
+
+    Expect
+    bootstrap(executor, brew_executable: LINUXBREW).brew_locks_cooperative? == cooperative
+
+    Where
+    what                                  | stat                | acl                                       | cooperative
+    "in the group, setgid, default g::rw" | "dev drwxrwsr-x\n"  | "user::rwx\ngroup::rwx\nother::r-x\n"     | true
+    "a default entry without write"       | "dev drwxrwsr-x\n"  | "user::rwx\ngroup::r-x\nother::r-x\n"     | false
+    "no default ACL"                      | "dev drwxrwsr-x\n"  | ""                                        | false
+    "not setgid"                          | "dev drwxrwxr-x\n"  | "user::rwx\ngroup::rwx\nother::r-x\n"     | false
   end
 
   # dev#569: the box's first register wrote `ai-agent ALL=(runner)
@@ -361,7 +405,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
   # Probes that answer converged: the user exists, the group exists.
   def converged_probes
-    { ["id", "-u", "ai-agent"] => true, ["getent", "group", "dev"] => true }
+    { ["id", "-u", "ai-agent"] => true, ["getent", "group", "dev"] => true, ["which", "setfacl"] => true }
   end
 
   # Captures that answer converged: both identities in the group, the
@@ -373,6 +417,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
       SUDOERS_PROBE => bootstrap(RecordedBootstrapExecutor.new, **bootstrap_kwargs).sudoers_content,
       ["stat", "-c", "%G %A", data_root] => "dev drwxrwsr-x\n",
       ["stat", "-c", "%G %A", LINUXBREW_LOCKS] => "dev drwxrwsr-x\n",
+      ["getfacl", "-d", "-c", "-p", LINUXBREW_LOCKS] => "user::rwx\ngroup::rwx\nother::r-x\n",
     }
   end
 

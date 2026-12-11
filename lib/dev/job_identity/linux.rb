@@ -67,6 +67,11 @@ module Dev
       # cannot stat (the RunnerUser rule). GNU env is a given on Linux.
       AS_USER_PRELUDE = T.let(%w[env -C /].freeze, T::Array[String])
 
+      # POSIX ACLs: the tool that sets a dir's default entries, and the apt
+      # package that ships it.
+      SETFACL = "setfacl"
+      ACL_PACKAGE = "acl"
+
       # @param user [String] the OS user to provision
       # @param runner_user [String] the host rule's runner user (RunnerUser),
       #   whose service spawns the identity
@@ -231,6 +236,31 @@ module Dev
       sig { override.params(path: String).returns(T::Array[String]) }
       def stat_argv(path)
         ["stat", "-c", "%G %A", path]
+      end
+
+      # The dir's default ACL grants its owning group write: `getfacl -d`
+      # lists the default entries alone (`-c` without the header, `-p`
+      # the path unescaped), and the owning-group entry is `group::<perms>`
+      # — the dir is the group's already (setgid), so no named entry is
+      # needed. A default ACL overrides the creator's umask: the new
+      # file's group bits come from the entry, masked by the create mode.
+      #
+      # @param dir [String]
+      # @return [Boolean]
+      sig { override.params(dir: String).returns(T::Boolean) }
+      def locks_inherit_group_write?(dir)
+        entry = @executor.capture("getfacl", "-d", "-c", "-p", dir).lines.find { |line| line.start_with?("group::") }
+        !entry.nil? && entry.split("::", 2).fetch(1, "").include?("w")
+      end
+
+      # `setfacl -d` on the dir, after the `acl` package where the host
+      # lacks it (Ubuntu's minimal images ship without `setfacl`).
+      #
+      # @param dir [String]
+      sig { override.params(dir: String).void }
+      def grant_inherited_group_write!(dir)
+        step!("sudo", "apt-get", "install", "-y", ACL_PACKAGE) unless @executor.quiet?("which", SETFACL)
+        step!("sudo", SETFACL, "-d", "-m", "g::rwx", dir)
       end
     end
   end
