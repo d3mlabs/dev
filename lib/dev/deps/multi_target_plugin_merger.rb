@@ -55,7 +55,7 @@ module Dev
 
       # smr-api refuses an upload over 1 GB (`ExtractModInfo`: "mod archive
       # must be < 1GB", a decimal gigabyte).
-      SMR_SIZE_LIMIT = T.let(Lifecycle::ByteSize.new(bytes: 1_000_000_000), Lifecycle::ByteSize)
+      SMR_SIZE_LIMIT = Lifecycle::ByteSize.new(bytes: 1_000_000_000)
 
       # Under the scratch: where the archives are unpacked and the layout
       # is built. Wiped at the start of every merge.

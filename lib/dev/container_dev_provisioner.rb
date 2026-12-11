@@ -24,7 +24,7 @@ module Dev
 
     # The install script, shipped beside dev's bin so a formula install
     # carries it; its text travels to the container as the `sh -c` argument.
-    SCRIPT = T.let(Pathname.new(File.expand_path("../../share/container/provision-dev.sh", __dir__)), Pathname)
+    SCRIPT = Pathname.new(File.expand_path("../../share/container/provision-dev.sh", __dir__))
 
     # Raised when the in-container install exits nonzero.
     class ProvisionFailedError < StandardError

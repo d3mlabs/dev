@@ -54,7 +54,7 @@ module Dev
       UPDATE_FLAG = "--update"
       CHECKSUMS_FLAG = "--add-checksums"
       # The bundler that first wrote CHECKSUMS.
-      BUNDLER_FLOOR = T.let(Gem::Version.new("2.5"), Gem::Version)
+      BUNDLER_FLOOR = Gem::Version.new("2.5")
       # `bundle --version` answers `Bundler version 2.5.3` or, since 4.0, `4.0.23`.
       BUNDLER_VERSION_LINE = /\A(?:Bundler version )?(\d+(?:\.\w+)*)/
       # The lock section whose pin is the Gemfile's `ruby` directive.

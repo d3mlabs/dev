@@ -59,8 +59,9 @@ module Dev
         sig { params(value: T.untyped).returns(T::Boolean) }
         def blank_value?(value)
           return true if value.nil? || value == false
+          return false unless value.respond_to?(:empty?)
 
-          value.respond_to?(:empty?) && value.empty?
+          value.empty? == true
         end
 
         # @param line [String]
