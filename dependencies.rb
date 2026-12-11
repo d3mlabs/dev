@@ -24,17 +24,17 @@ Dev::Deps.define do
   end
 
   # What an installed dev-core runs on: the group its target consumes
-  # (`deps: [runtime]` in dev.yml), which `dev deploy brew` renders as the
-  # formula's `depends_on` edges, from the release entry (dev#917). The
-  # tool's own needs, not org choices: git and gh back clone, plan sync and
-  # the dependency fetchers; ruby runs the CLI itself (the bin/dev
-  # trampoline falls back to brew's); shadowenv applies each project's
-  # environment. A project's own Ruby is a `ruby@X.Y.Z` pin dev installs as
-  # a dependency (ADR-0012), so no rbenv/ruby-build here.
+  # (`deps: [runtime, project]` in dev.yml), which `dev deploy brew` renders
+  # as the formula's `depends_on` edges, from the release entry (dev#917).
+  # The tool's own needs, not org choices: git and gh back clone, plan sync
+  # and the dependency fetchers; shadowenv applies each project's
+  # environment. The Ruby the installed dev runs on is the project pin
+  # above, reached through `project` — never a `brew "ruby"` row here: that
+  # formula is homebrew/core's rolling Ruby, and a manifest pinning an
+  # interpreter refuses a brew row redeclaring it (dev#938).
   group :runtime do
     brew "gh"
     brew "git"
-    brew "ruby"
     brew "shadowenv"
   end
 
