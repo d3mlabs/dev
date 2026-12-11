@@ -45,4 +45,27 @@ class Dev::DiskUsageTest < Minitest::Test
     Cleanup
     FileUtils.rm_rf(dir)
   end
+
+  test "a df that does not speak in blocks, and a host without du or df at all, leave both unknown" do
+    Given "a PATH whose df prints prose and whose du is nowhere"
+    dir = Pathname(Dir.mktmpdir("dev-disk-usage-test-"))
+    bin = dir / "bin"
+    bin.mkpath
+    (bin / "df").write("#!/bin/sh\necho 'Filesystem Size Used Avail'\necho 'disk lots some plenty'\n")
+    (bin / "df").chmod(0o755)
+    original_path = ENV.fetch("PATH")
+    ENV["PATH"] = bin.to_s
+
+    When
+    filesystem = Dev::DiskUsage.new.filesystem(dir)
+    size = Dev::DiskUsage.new.size(dir)
+
+    Then
+    filesystem.nil?
+    size.nil?
+
+    Cleanup
+    ENV["PATH"] = original_path
+    FileUtils.rm_rf(dir)
+  end
 end

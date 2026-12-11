@@ -10,6 +10,17 @@ require "pathname"
 require "stringio"
 require "tmpdir"
 
+# du without du: a fixed answer per path, nothing for the rest.
+class FixtureDiskUsage < Dev::DiskUsage
+  def initialize(sizes)
+    @sizes = sizes
+  end
+
+  def size(path)
+    @sizes[path.to_s]
+  end
+end unless defined?(FixtureDiskUsage)
+
 # StoreStatus over a real store in a tmpdir: what it says of each artifact
 # and release download, by StoreGc's rule.
 transform!(RSpock::AST::Transformation)
@@ -100,5 +111,25 @@ class Dev::Lifecycle::StoreStatusTest < Minitest::Test
         none
     REPORT
     empty_out.string.lines.values_at(1, 3) == ["  none\n", "  none\n"]
+  end
+
+  test "with a disk usage each entry carries its size; one du cannot measure reads as ?" do
+    Given "an artifact du measures, a release it cannot"
+    artifact = packaged("cellbound-3d-win64-release")
+    release = downloaded_release("1.3.0", written_days_ago: 1)
+    sized = Dev::Lifecycle::StoreStatus.new(
+      store: @store, out: @out, usage: FixtureDiskUsage.new(artifact.dir.to_s => 2 * (1024**3)),
+    )
+
+    When
+    sized.report(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
+
+    Then
+    @out.string == <<~REPORT
+      Artifacts under #{@store.root}
+        cellbound-3d-win64-release  2.0 GiB  current at #{HEAD} (#{artifact.manifest.build_id})
+      Releases under #{@store.releases_dir}
+        #{release.basename}  ?  written 1d ago
+    REPORT
   end
 end

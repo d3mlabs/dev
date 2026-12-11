@@ -187,6 +187,23 @@ class Dev::Cli::Builtins::CacheStatusCommandTest < Minitest::Test
     @out.string.include?("Artifacts under #{store.root}\n  none\nReleases under #{store.releases_dir}\n  v1.2.0  written 0m ago\n")
   end
 
+  test "built with no factories, the command resolves the container engine and reads the default branch's lock through gh" do
+    Given "a command with the real factories; the engine and gh are intercepted at their construction seams"
+    publish("gh/#{ENGINE_REPO}", "5.8.0-wine-9", used_days_ago: 30)
+    command = Dev::Cli::Builtins::CacheStatusCommand.new(
+      out: @out, deps_store: Dev::Deps::LocalStore.new(data_root: @data_root, job: nil),
+      usage: ScriptedDiskUsage.new(filesystem: FILESYSTEM), data_root: @data_root,
+    )
+
+    When
+    command.call(args: no_args, context: build_context)
+
+    Then "the resolved engine answers the mounts and df; the reader built on the project root supplies main's roots"
+    1 * Dev::ContainerEngine.resolve >> FakeContainerEngine.new
+    1 * Dev::Deps::DefaultBranchLock.new(root: @project_root) >> reader_of(lock_engine("5.8.0-wine-9"))
+    @out.string.include?("  gh/d3mlabs/unreal-engine/5.8.0-wine-9  root: the default branch's deps.lock\n")
+  end
+
   test "a --ttl that is not a span is refused naming the flag, before anything is reported" do
     Given
     command = build_command
