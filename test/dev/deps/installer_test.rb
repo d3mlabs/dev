@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/activation_check"
 require "dev/deps/installer"
 require "dev/deps/lockfile"
 require "dev/deps/dependency"
@@ -32,6 +33,8 @@ end
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::InstallerTest < Minitest::Test
+  include SorbetHelper
+
   # Shorthand: a locked pin with the given provenance.
   def pin(name, integration, group: :app, needed_by: nil)
     metadata = needed_by ? { "needed_by" => needed_by } : {}
@@ -49,6 +52,29 @@ class Dev::Deps::InstallerTest < Minitest::Test
       [symbol, integration]
     end
   end
+
+  # The installer under test, over a check every probe passes unless the
+  # test is about the check: these installs activate no interpreter.
+  def build_installer(lockfile:, integrations:, ui: RecordingUi.new, activation_check: passing_check)
+    Dev::Deps::Installer.new(lockfile:, integrations:, ui:, activation_check:)
+  end
+
+  def passing_check
+    typed_mock(Dev::Deps::ActivationCheck).tap { |check| check.stubs(:check!) }
+  end
+
+  # A check recording what each probe covered into `order`, beside the
+  # installs, and refusing the pin named `refusing` as a mismatch.
+  def recording_check(order, refusing: nil)
+    check = typed_mock(Dev::Deps::ActivationCheck)
+    check.define_singleton_method(:check!) do |pins|
+      order << [:probe, *pins.map(&:name)]
+      wrong = pins.find { |pin| pin.name == refusing }
+      raise Dev::Deps::ActivationCheck::InterpreterMismatchError, "#{wrong.name} 1.0 is the lock's, but the PATH says 2.0" if wrong
+    end
+    check
+  end
+
   test "install reads lockfiles and dispatches to integrations" do
     Given "a lockfile with one cmake dep"
     dir = Dir.mktmpdir("installer-test-")
@@ -58,7 +84,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
     cmake_integration = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { cmake: cmake_integration },
     )
 
@@ -90,7 +116,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       call_batches << dependencies.map(&:name)
       @installed_deps.concat(dependencies)
     end
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { cmake: shared, url: shared },
     )
 
@@ -112,7 +138,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       pin("xcodes", :brew, group: :editor, needed_by: ["xcode"]),
     ])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
 
     When "running install"
     installer.install
@@ -129,7 +155,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake), pin("ccache", :brew, group: :build)])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :brew, prerequisite: [:brew]))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :brew, prerequisite: [:brew]))
 
     When "running install"
     installer.install
@@ -146,7 +172,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake, group: :app), pin("UnrealEngine", :gh, group: :build)])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :gh))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :cmake, :gh))
 
     When "running install"
     installer.install
@@ -167,7 +193,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       pin("xcodes", :brew, needed_by: ["xcode"]),
     ])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :custom, :xcode, :brew))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :custom, :xcode, :brew))
 
     When "running install"
     installer.install
@@ -184,7 +210,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("xcode", :xcode), pin("xcodes", :brew, needed_by: ["xcode"])])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :xcode, :brew))
 
     When "installing brew pins only"
     installer.install(selection: Dev::Deps::Selection.new(integration_types: [:brew]))
@@ -201,7 +227,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("a-tool", :alpha, needed_by: ["beta"]), pin("b-tool", :beta, needed_by: ["alpha"])])
     order = []
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording(order, :alpha, :beta))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording(order, :alpha, :beta))
 
     When "running install"
     error = assert_raises(Dev::Deps::Installer::DependencyCycleError) { installer.install }
@@ -219,7 +245,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     Given "a brew pin the lock says brew needs"
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("git", :brew, needed_by: ["brew"])])
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: recording([], :brew))
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: recording([], :brew))
 
     When "running install"
     installer.install
@@ -246,7 +272,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int },
     )
 
@@ -277,7 +303,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
     gh_int = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int, gh: gh_int },
     )
 
@@ -307,7 +333,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     bundler_int = RecordingIntegration.new
     luarocks_int = RecordingIntegration.new
     brew_int = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { bundler: bundler_int, luarocks: luarocks_int, brew: brew_int },
     )
 
@@ -338,7 +364,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
       raise "Homebrew prefix is not writable"
     end
     cmake_int = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int, cmake: cmake_int },
     )
 
@@ -375,7 +401,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         [["wwise-cli", RuntimeError.new("no bottle available")]],
       )
     end
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int })
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: { brew: brew_int })
 
     When "running install and capturing the aggregate error"
     error = nil
@@ -405,7 +431,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     xcode_int.define_singleton_method(:install_all) do |_dependencies|
       raise "xcodes missing"
     end
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       ui: RecordingUi.new, lockfile:, integrations: { xcode: xcode_int, brew: brew_int },
     )
 
@@ -436,7 +462,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     cmake = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
 
     When "installing only the build group"
     installer.install(selection: Dev::Deps::Selection.new(groups: [:build]))
@@ -460,7 +486,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     cmake = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: { brew:, cmake: })
 
     When "installing everything except the build group"
     installer.install(selection: Dev::Deps::Selection.new(except: [:build]))
@@ -484,7 +510,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ])
     brew = RecordingIntegration.new
     gh = RecordingIntegration.new
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: { brew:, gh: })
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: { brew:, gh: })
 
     When "installing the build group through brew only"
     installer.install(selection: Dev::Deps::Selection.new(groups: [:build], integration_types: [:brew]))
@@ -505,7 +531,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
         version: "1.0", hash: "SHA256=aaa", metadata: {}),
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
-    installer = Dev::Deps::Installer.new(ui: RecordingUi.new, lockfile:, integrations: {})
+    installer = build_installer(ui: RecordingUi.new, lockfile:, integrations: {})
 
     When "running install with no matching integration"
     installer.install
@@ -524,7 +550,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ui = RecordingUi.new
     cmake_int = RecordingIntegration.new
     cmake_int.define_singleton_method(:install_all) { |dependencies| ui.note("{{v}} #{dependencies.size} fetched") }
-    installer = Dev::Deps::Installer.new(
+    installer = build_installer(
       lockfile:, integrations: { brew: PrerequisiteIntegration.new, cmake: cmake_int, url: cmake_int }, ui: ui,
     )
 
@@ -547,7 +573,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     dir = Dir.mktmpdir("installer-test-")
     lockfile = Dev::Deps::Lockfile.new([pin("boost", :cmake, group: :test)])
     ui = RecordingUi.new
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { cmake: RecordingIntegration.new }, ui: ui)
+    installer = build_installer(lockfile:, integrations: { cmake: RecordingIntegration.new }, ui: ui)
 
     When "installing another group"
     installer.install(selection: Dev::Deps::Selection.new(groups: [:app]))
@@ -566,7 +592,7 @@ class Dev::Deps::InstallerTest < Minitest::Test
     ui = RecordingUi.new
     brew_int = RecordingIntegration.new
     brew_int.define_singleton_method(:install_all) { |_dependencies| raise "Homebrew prefix is not writable" }
-    installer = Dev::Deps::Installer.new(lockfile:, integrations: { brew: brew_int }, ui: ui)
+    installer = build_installer(lockfile:, integrations: { brew: brew_int }, ui: ui)
 
     When "running install"
     installer.install
@@ -575,6 +601,102 @@ class Dev::Deps::InstallerTest < Minitest::Test
     error = raises Dev::Deps::Installer::InstallFailedError
     error.message.include?("brew: Homebrew prefix is not writable")
     ui.rows == [[:frame, "brew: 1 pin", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "each batch's pins go to the activation check right after the batch, before the next batch runs; the whole selection is probed once more after the last (dev#948, dev#980)" do
+    Given "a gem locked ahead of the brew batch that carries the Ruby it runs under"
+    dir = Dir.mktmpdir("installer-test-")
+    lockfile = Dev::Deps::Lockfile.new([pin("rake", :bundler), pin("cmake", :brew, group: :build), pin("ruby", :ruby)])
+    order = []
+    brew = PrerequisiteIntegration.new
+    brew.define_singleton_method(:install_all) { |_dependencies| order << [:install, :brew] }
+    bundler = RecordingIntegration.new
+    bundler.define_singleton_method(:install_all) { |_dependencies| order << [:install, :bundler] }
+    installer = build_installer(lockfile:, integrations: { brew:, ruby: brew, bundler: }, activation_check: recording_check(order))
+
+    When "running install"
+    installer.install
+
+    Then "the Ruby is proven on the PATH between its batch and bundler's; the end pass covers the selection in lock order"
+    order == [
+      [:install, :brew], [:probe, "cmake", "ruby"],
+      [:install, :bundler], [:probe, "rake"],
+      [:probe, "rake", "cmake", "ruby"],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an interpreter a batch activated at another version halts the install: the batches under it never run, and the aggregate carries the refusal (dev#980)" do
+    Given "a healthy brew batch whose Ruby the activation resolves wrong, and a bundler batch that would run under it"
+    dir = Dir.mktmpdir("installer-test-")
+    lockfile = Dev::Deps::Lockfile.new([pin("rake", :bundler), pin("ruby", :ruby)])
+    order = []
+    brew = PrerequisiteIntegration.new
+    brew.define_singleton_method(:install_all) { |_dependencies| order << [:install, :brew] }
+    bundler = RecordingIntegration.new
+    installer = build_installer(
+      lockfile:, integrations: { brew:, ruby: brew, bundler: }, activation_check: recording_check(order, refusing: "ruby"),
+    )
+
+    When "running install"
+    installer.install
+
+    Then "bundler installed nothing, and the one entry is the check's message under the batch's label"
+    error = raises Dev::Deps::Installer::InstallFailedError
+    error.entries == ["ruby: ruby 1.0 is the lock's, but the PATH says 2.0"]
+    bundler.installed_deps.empty?
+    order == [[:install, :brew], [:probe, "ruby"]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a batch's own failures come before its interpreter's refusal: the root cause reads first, whether the batch failed in part or whole (dev#980)" do
+    Given "a brew batch that #{how}, over a check refusing its Ruby"
+    dir = Dir.mktmpdir("installer-test-")
+    lockfile = Dev::Deps::Lockfile.new([pin("cmake", :brew, group: :build), pin("ruby", :ruby)])
+    brew = PrerequisiteIntegration.new
+    brew.define_singleton_method(:install_all) { |_dependencies| raise failure }
+    installer = build_installer(lockfile:, integrations: { brew:, ruby: brew }, activation_check: recording_check([], refusing: "ruby"))
+
+    When "running install"
+    installer.install
+
+    Then
+    error = raises Dev::Deps::Installer::InstallFailedError
+    error.entries == [entry, "brew+ruby: ruby 1.0 is the lock's, but the PATH says 2.0"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    how             | failure                                                                                     | entry
+    "fails in part" | Dev::Deps::Integration::PartialInstallError.new([["cmake", RuntimeError.new("no bottle")]]) | "brew+ruby: cmake — no bottle"
+    "fails whole"   | RuntimeError.new("Homebrew prefix is not writable")                                         | "brew+ruby: Homebrew prefix is not writable"
+  end
+
+  test "an install with failures is not probed at the end: the activation is not proven over a tree that did not install" do
+    Given "a failing brew batch and a healthy cmake batch after it"
+    dir = Dir.mktmpdir("installer-test-")
+    lockfile = Dev::Deps::Lockfile.new([pin("ccache", :brew, group: :build), pin("boost", :cmake)])
+    order = []
+    brew = PrerequisiteIntegration.new
+    brew.define_singleton_method(:install_all) { |_dependencies| raise "Homebrew prefix is not writable" }
+    cmake = RecordingIntegration.new
+    cmake.define_singleton_method(:install_all) { |_dependencies| order << [:install, :cmake] }
+    installer = build_installer(lockfile:, integrations: { brew:, cmake: }, activation_check: recording_check(order))
+
+    When "running install"
+    installer.install
+
+    Then "each batch was still probed as it went; nothing probed the whole"
+    raises Dev::Deps::Installer::InstallFailedError
+    order == [[:probe, "ccache"], [:install, :cmake], [:probe, "boost"]]
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -39,13 +39,15 @@ module Dev
       extend T::Sig
 
       # Builds the Installer for a lockfile + integrations pair over the Ui
-      # the run speaks through; injected so tests can substitute a fake
-      # without touching the host.
+      # the run speaks through and the activation check it proves its
+      # interpreters with; injected so tests can substitute a fake without
+      # touching the host.
       InstallerFactory = T.type_alias do
         T.proc.params(
           lockfile: Dev::Deps::Lockfile,
           integrations: T::Hash[Symbol, Dev::Deps::Integration],
           ui: Dev::Ui,
+          activation_check: Dev::Deps::ActivationCheck,
         ).returns(Dev::Deps::Installer)
       end
 
@@ -61,7 +63,7 @@ module Dev
       #   when there is one
       # @param activation_check [ActivationCheckFactory] the check that the
       #   activated PATH resolves each installed interpreter pin to its
-      #   version, run after the install
+      #   version, which the installer runs as it goes
       sig do
         params(
           installer_factory: InstallerFactory,
@@ -71,7 +73,9 @@ module Dev
         ).void
       end
       def initialize(
-        installer_factory: ->(lockfile, integrations, ui) { Dev::Deps::Installer.new(lockfile:, integrations:, ui:) },
+        installer_factory: lambda { |lockfile, integrations, ui, activation_check|
+          Dev::Deps::Installer.new(lockfile:, integrations:, ui:, activation_check:)
+        },
         shadowenv_trust: Dev::ShadowenvTrust.new,
         host_environment: Dev::HostEnvironment.new,
         activation_check: lambda { |project_root|
@@ -94,16 +98,18 @@ module Dev
       # and within a pin locking several targets, to the ones this machine
       # executes and the ask's targets build for.
       #
-      # Once everything installed, the interpreter pins the install covered
-      # are probed through the activation it wrote (Dev::Deps::ActivationCheck):
-      # an install whose PATH runs another Ruby than the pin's is not a
-      # success, whatever put it there.
+      # The interpreter pins the install covers are probed through the
+      # activation it writes, under this project's shadowenv
+      # (Dev::Deps::ActivationCheck, run by the installer as each batch
+      # lands and once more at the end): an install whose PATH runs another
+      # Ruby than the pin's is not a success, whatever put it there.
       #
       # @param project [ProjectContext] the project whose lock installs
       # @param selection [Dev::Deps::Selection] the subset of the lock asked for
       # @param ui [Dev::Ui] what the install says its work through
       # @return [void]
-      # @raise [Dev::Deps::Installer::InstallFailedError] an integration reported failures
+      # @raise [Dev::Deps::Installer::InstallFailedError] an integration
+      #   reported failures, or a batch's interpreter resolved wrong
       # @raise [Dev::Deps::ActivationCheck::InterpreterMismatchError] the
       #   activated PATH resolves an installed interpreter pin to another version
       sig { params(project: ProjectContext, selection: Dev::Deps::Selection, ui: Dev::Ui).void }
@@ -122,13 +128,11 @@ module Dev
         integrations = integrations(
           project, ui:, pin_taps: selection.pinned_taps, target_selection: target_selection(host:, selection:),
         )
-        installer = @installer_factory.call(lockfile, integrations, ui)
+        installer = @installer_factory.call(lockfile, integrations, ui, @activation_check.call(project.root))
         # The environment this install runs in: the image this machine was
         # provisioned from (its marker), else the host of this OS.
         environment = Dev::Deps::Environment.current(image: @host_environment.name, host_os: host)
-        env = Dev::Deps.detect_env
-        installer.install(env:, environment:, selection:)
-        @activation_check.call(project.root).check!(lockfile.installable(env:, environment:, selection:))
+        installer.install(env: Dev::Deps.detect_env, environment:, selection:)
       end
 
       private
