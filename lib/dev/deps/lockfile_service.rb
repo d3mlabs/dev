@@ -110,11 +110,14 @@ module Dev
         const :locked, T::Boolean
         const :unanswered, T::Array[ScopedDeclaration]
         const :orphans, T::Array[Dependency]
+        # The lockers' own files out of step with what a lock would write
+        # (Locker#stale), relative to the project root.
+        const :stale, T::Array[String], default: []
 
         # @return [Boolean] whether the lock answers the manifest exactly
         sig { returns(T::Boolean) }
         def none?
-          unanswered.empty? && orphans.empty?
+          unanswered.empty? && orphans.empty? && stale.empty?
         end
       end
 
@@ -192,10 +195,13 @@ module Dev
       end
 
       # Read the lock against the manifest: which of its declarations no
-      # pin answers (PinService), and which pins no declaration asks for. A
-      # pin an integration's manifest needs is asked for by any declaration
-      # of that integration. A project never locked has every declaration
-      # unanswered.
+      # pin answers (PinService), which pins no declaration asks for, and
+      # which of the lockers' own files a lock would write differently
+      # (Locker#stale — each asked over its integration's declarations,
+      # none or not: a gem target's gemspec is checked whether or not the
+      # manifest holds a gem row). A pin an integration's manifest needs
+      # is asked for by any declaration of that integration. A project
+      # never locked has every declaration unanswered.
       #
       # @param declarations [Array<ScopedDeclaration>] the manifest's
       # @return [Drift]
@@ -211,6 +217,7 @@ module Dev
             pin && @pin_service.satisfies?(pin, decl)
           end,
           orphans: lockfile.pins.reject { |pin| asked?(pin, declarations) },
+          stale: @lockers.flat_map { |integration, locker| locker.stale(declarations.select { |decl| decl.integration == integration }) },
         )
       end
 

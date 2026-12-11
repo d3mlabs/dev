@@ -176,6 +176,40 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     service.messages == ["deps.lock no longer answers dependencies.rb (not locked: ninja; no longer declared: jq) — run dev deps update"]
   end
 
+  # A locker whose tool-owned files are out of step.
+  class StaleLocker < Dev::Deps::Locker
+    def initialize(stale)
+      super()
+      @stale = stale
+    end
+
+    def stale(_declarations)
+      @stale
+    end
+  end
+
+  test "a gem target's gemspec out of step with what dev deps update would write is named, alone or beside the lock's own drift (dev#941): #{what}" do
+    Given
+    declare
+    lock(*locked)
+    install_stamp.record!
+    with_stale = Dev::Deps::LockfileService.new(
+      ui: RecordingUi.new, store: lockfile_store,
+      pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
+      resolver: typed_mock(Dev::Deps::Resolver),
+      lockers: { bundler: StaleLocker.new(["rspock.gemspec", "gems/b/b.gemspec"]) },
+      integrations: {},
+    )
+
+    Expect
+    service(lockfile_service: with_stale).messages == [message]
+
+    Where
+    what                  | locked | message
+    "the gemspec alone"   | ["cmake"] | "rspock.gemspec, gems/b/b.gemspec: the dev regions are out of step with dependencies.rb and dev.yml — run dev deps update"
+    "beside the lock's"   | ["jq"]    | "deps.lock no longer answers dependencies.rb (not locked: cmake; no longer declared: jq; out of step: rspock.gemspec, gems/b/b.gemspec) — run dev deps update"
+  end
+
   test "a lock written before the root group was `project` no longer answers its manifest: every root pin reads `app` against a declaration saying `project`, and the fix named is dev deps update" do
     Given "a manifest with an ungrouped formula, and the lock a dev before the rename wrote for it"
     declare("Dev::Deps.define { brew \"jq\" }\n")

@@ -165,6 +165,13 @@ module Dev
         details = []
         details << "not locked: #{drift.unanswered.map(&:name).join(", ")}" if drift.unanswered.any?
         details << "no longer declared: #{drift.orphans.map(&:name).join(", ")}" if drift.orphans.any?
+        if details.empty?
+          # Only a locker's own file is behind: the lock answers the manifest.
+          return "#{drift.stale.join(", ")}: the dev regions are out of step with #{Dev::Deps::Integration::MANIFEST_FILE} " \
+            "and dev.yml — run dev deps update"
+        end
+
+        details << "out of step: #{drift.stale.join(", ")}" if drift.stale.any?
         "#{Dev::Deps::LockfileStore::DEPS_LOCK_FILE} no longer answers #{Dev::Deps::Integration::MANIFEST_FILE} " \
           "(#{details.join("; ")}) — run dev deps update"
       end

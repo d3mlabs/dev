@@ -356,6 +356,14 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
 
   MARKED_GEMSPEC = "Gem::Specification.new do |s|\n  s.version = X::VERSION\n  # dev:dependencies\n  # dev:end\n  # dev:files\n  s.files = []\n  # dev:end\nend\n"
   UNMARKED_GEMSPEC = "Gem::Specification.new do |s|\n  s.version = X::VERSION\nend\n"
+  # The files region as dev renders it for the whole root.
+  FILES_REGION = <<~RUBY.gsub(/^/, "  ")
+    rules = []
+    s.files = Dir.glob("**/*", File::FNM_DOTMATCH, base: __dir__).select do |path|
+      File.file?(File.join(__dir__, path)) &&
+        rules.reduce(true) { |kept, (glob, keep)| File.fnmatch?(glob, path, File::FNM_PATHNAME | File::FNM_DOTMATCH) ? keep : kept }
+    end.sort
+  RUBY
 
   test "gem mode: a gemspec on disk has its regions rewritten and nothing else" do
     Given
@@ -436,5 +444,45 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     "one Gemfile row"             | ["minitest"]            | ["--update", "minitest"]
     "every Gemfile row"           | ["minitest", "rake"]    | ["--update"]
     "nothing of bundler's"        | ["cmake"]               | []
+  end
+
+  test "stale names each gem target's gemspec that dev deps update would write differently — absent, regions out of step, or without the markers — and none in step: #{what}" do
+    Given
+    dir = Dir.mktmpdir("dev-bundler-locker-test-")
+    shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
+    locker = gem_locker(dir, shadowenv_exec, [gem_target("rspock"), gem_target("b", root: "gems/b", groups: [:b])])
+    decls = bundler_declarations { group(:runtime) { gem "zeitwerk" } }
+    (Pathname(dir) / "gems/b").mkpath
+    (Pathname(dir) / "gems/b/b.gemspec").write(MARKED_GEMSPEC.sub("s.files = []\n", ""))
+    (Pathname(dir) / "rspock.gemspec").write(rspock) if rspock
+
+    When
+    stale = locker.stale(decls)
+
+    Then
+    0 * shadowenv_exec.capture3
+    stale == expected
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                     | rspock                                                                       | expected
+    "absent"                 | nil                                                                          | ["rspock.gemspec", "gems/b/b.gemspec"]
+    "regions behind"         | MARKED_GEMSPEC                                                               | ["rspock.gemspec", "gems/b/b.gemspec"]
+    "no markers"             | UNMARKED_GEMSPEC                                                             | ["rspock.gemspec", "gems/b/b.gemspec"]
+    "in step"                | MARKED_GEMSPEC.sub("# dev:dependencies\n", "# dev:dependencies\n  s.add_dependency \"zeitwerk\"\n").sub("  s.files = []\n", FILES_REGION) | ["gems/b/b.gemspec"]
+  end
+
+  test "stale is nothing outside gem mode: the Gemfile is the lock's own, not a file the author shares" do
+    Given
+    dir = Dir.mktmpdir("dev-bundler-locker-test-")
+    locker = build_locker(dir, Dev::Deps::ShadowenvExec.new(project_root: dir))
+
+    Expect
+    locker.stale(bundler_declarations { gem "ffi" }) == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

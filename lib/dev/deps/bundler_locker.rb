@@ -124,6 +124,27 @@ module Dev
         run_bundle_lock(update_args(in_gemfile, floating, omitted: in_gemspecs))
       end
 
+      # The gem targets' gemspecs `dev deps update` would write differently:
+      # absent, their regions behind the manifest, or without the markers
+      # at all (what the update then refuses by name). Outside gem mode,
+      # nothing: the Gemfile is the lock's own.
+      #
+      # @param declarations [Array<ScopedDeclaration>] :bundler declarations
+      # @return [Array<String>] gemspec paths relative to the project root
+      sig { override.params(declarations: T::Array[ScopedDeclaration]).returns(T::Array[String]) }
+      def stale(declarations)
+        @gem_targets.select do |gem|
+          path = @project_root / gem.gemspec
+          next true unless path.file?
+
+          existing = path.read
+          # The regions alone decide, so the seeds and floor — authored once, never rewritten — play no part.
+          @gemspec_render.render(gem, declarations:, ruby_floor: nil, seeds: GemspecSeeds.new, existing:) != existing
+        rescue GemspecRender::MissingMarkersError
+          true
+        end.map(&:gemspec)
+      end
+
       private
 
       # @return [Boolean] whether the project ships gems
