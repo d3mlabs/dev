@@ -186,6 +186,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  `__shadowenv_data` for the child, or the inner dev loses the checkout's
  gem paths and dies at `require "sorbet-runtime"`.
  → .cursor/skills/learnings/nested-shadowenv-exec-in-tests/
+- [toolchain/exec-seam-is-stubbed-not-forked] A test of a method that
+ exec-replaces the process asserts `Kernel.exec` as an in-process RSpock
+ interaction, never by forking a child that execs: the child replaces
+ itself before coverage is written, so the line reads uncovered and only
+ codecov/patch catches it.
+ → .cursor/skills/learnings/exec-seam-is-stubbed-not-forked/
 
 ## org tier
 
