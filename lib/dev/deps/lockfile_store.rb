@@ -80,7 +80,17 @@ module Dev
       def read
         return Lockfile::EMPTY unless exists?
 
-        yaml = YAML.safe_load(File.read(path), permitted_classes: [Symbol])
+        self.class.parse(File.read(path))
+      end
+
+      # A lock from the text of a deps.lock, wherever it was read: the
+      # file here, or the same file at another ref.
+      #
+      # @param text [String] deps.lock contents
+      # @return [Lockfile] empty for an empty document
+      sig { params(text: String).returns(Lockfile) }
+      def self.parse(text)
+        yaml = YAML.safe_load(text, permitted_classes: [Symbol])
         return Lockfile::EMPTY if yaml.nil?
 
         Lockfile.new(yaml_hash_to_deps(yaml))
@@ -128,7 +138,7 @@ module Dev
       # @param yaml [Hash] a parsed lockfile
       # @return [Array<Dependency>]
       sig { params(yaml: T::Hash[String, T.untyped]).returns(T::Array[Dependency]) }
-      def yaml_hash_to_deps(yaml)
+      def self.yaml_hash_to_deps(yaml)
         deps = T.let([], T::Array[Dependency])
 
         yaml.each do |integration, section|
@@ -145,7 +155,7 @@ module Dev
       # @param integration [Symbol] the section key
       # @return [Dependency]
       sig { params(name: String, attrs: T::Hash[String, T.untyped], integration: Symbol).returns(Dependency) }
-      def hash_to_dep(name, attrs, integration:)
+      def self.hash_to_dep(name, attrs, integration:)
         metadata = attrs.reject { |k, _| ATTRIBUTE_KEYS.include?(k) }
 
         Dependency.new(
@@ -158,6 +168,8 @@ module Dev
           metadata: metadata.empty? ? {} : metadata,
         )
       end
+
+      private_class_method :yaml_hash_to_deps, :hash_to_dep
     end
   end
 end

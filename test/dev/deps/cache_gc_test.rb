@@ -111,7 +111,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     gc = build_gc(dir, lock_engine(version: "locked"), mounted: [File.join(base, "mounted")])
 
     When "collecting with ttl: 0"
-    gc.gc(ttl: 0)
+    gc.gc(ttl: Dev::CacheTtl::ZERO)
 
     Then "the one used today, being neither a root nor in use, is the one reclaimed"
     Dir.children(base).sort == %w[leased locked mounted]

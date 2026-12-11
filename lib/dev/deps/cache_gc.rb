@@ -8,6 +8,7 @@ require_relative "local_store"
 require_relative "lockfile"
 require_relative "tree_integrations"
 require_relative "../actions_job_context"
+require_relative "../cache_ttl"
 require_relative "../container_engine"
 require_relative "../environment_image"
 require_relative "../prefix_volumes"
@@ -56,10 +57,6 @@ module Dev
     class CacheGc
       extend T::Sig
 
-      # How long an unused tree stays. A week covers a branch's pause and
-      # a host that sees a repo's jobs in rotation with other hosts.
-      DEFAULT_TTL = T.let(7 * 24 * 60 * 60, Integer)
-
       # Longer than any extract, shorter than anyone waits for a dead one.
       STAGING_MAX_AGE = T.let(60 * 60, Integer)
 
@@ -99,15 +96,15 @@ module Dev
       # Reclaim the trees nothing keeps, the staging a dead publisher left,
       # and the images the lock no longer names.
       #
-      # @param ttl       [Integer] seconds since a tree's last use after which
-      #   it is reclaimable unless a root or in use; 0 keeps roots and in-use
+      # @param ttl       [Dev::CacheTtl] how long since a tree's last use it
+      #   stays when neither a root nor in use; zero keeps roots and in-use
       #   trees only
       # @param images    [Array<Dev::EnvironmentImage>] the lock's image pins —
       #   the live set; every other tag of their repositories is stale
       # @param tool_caches [Boolean] also drop every tool cache whole
       # @return [void]
-      sig { params(ttl: Integer, images: T::Array[Dev::EnvironmentImage], tool_caches: T::Boolean).void }
-      def gc(ttl: DEFAULT_TTL, images: [], tool_caches: false)
+      sig { params(ttl: Dev::CacheTtl, images: T::Array[Dev::EnvironmentImage], tool_caches: T::Boolean).void }
+      def gc(ttl: Dev::CacheTtl::DEFAULT, images: [], tool_caches: false)
         now = Time.now
         release_own_leases
         gc_staging(now:)
@@ -185,11 +182,11 @@ module Dev
       # Remove every tree that is neither a root, nor in use, nor used within
       # the TTL. One frame per base with something to reclaim, oldest first.
       #
-      # @param ttl [Integer] seconds
+      # @param ttl [Dev::CacheTtl]
       # @param mounted [Set<String>] absolute host paths mounted by live containers
       # @param now [Time]
       # @return [void]
-      sig { params(ttl: Integer, mounted: T::Set[String], now: Time).void }
+      sig { params(ttl: Dev::CacheTtl, mounted: T::Set[String], now: Time).void }
       def gc_trees(ttl:, mounted:, now:)
         roots = rooted_paths
         @store.trees.group_by { |tree| tree.path.dirname }.sort.each do |_base_dir, trees|
@@ -209,13 +206,13 @@ module Dev
       # @param tree [PublishedTree]
       # @param roots [Set<String>] paths the locks name
       # @param mounted [Set<String>]
-      # @param ttl [Integer]
+      # @param ttl [Dev::CacheTtl]
       # @param now [Time]
       # @return [Boolean]
-      sig { params(tree: PublishedTree, roots: T::Set[String], mounted: T::Set[String], ttl: Integer, now: Time).returns(T::Boolean) }
+      sig { params(tree: PublishedTree, roots: T::Set[String], mounted: T::Set[String], ttl: Dev::CacheTtl, now: Time).returns(T::Boolean) }
       def kept?(tree, roots:, mounted:, ttl:, now:)
         path = tree.path.to_s
-        roots.include?(path) || mounted?(path, mounted) || held?(tree, now:) || now - tree.last_used_at <= ttl
+        roots.include?(path) || mounted?(path, mounted) || held?(tree, now:) || !ttl.expired?(tree.last_used_at, now:)
       end
 
       # Whether a job still running holds the tree: a lease within its age.
