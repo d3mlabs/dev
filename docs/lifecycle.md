@@ -1114,13 +1114,20 @@ class DevCore < Formula
   end
   # dev:end
 
-  resource "cli-ui" do                # the author's, outside any region
+  # dev:resources
+  # rendered by `dev deploy brew` from the dev-core release entry — hand edits are overwritten
+  resource "cli-ui" do
     url "https://rubygems.org/downloads/cli-ui-2.7.0.gem"
     sha256 "e361…"
   end
 
+  resource "sorbet-runtime" do
+    url "https://rubygems.org/downloads/sorbet-runtime-0.6.13749.gem"
+    sha256 "0a40…"
+  end
+  # dev:end
+
   def install
-    ENV["GEM_HOME"] = libexec          # the author's: vendoring, anything brew-side
     # dev:install
     # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
     (libexec/"dev-core").install Dir["*"]
@@ -1130,11 +1137,23 @@ class DevCore < Formula
         "xcode": [ … ]
       }
     JSON
+    ENV["GEM_HOME"] = libexec
+    ENV["GEM_PATH"] = libexec
+    resources.each { |r| system formula_opt_bin("d3mlabs/d3mlabs/ruby@4.0.6")/"gem", "install", r.cached_download, "--no-document", "--ignore-dependencies", "--install-dir", libexec }
     bin.install_symlink libexec/"dev-core/bin/dev"
     # dev:end
   end
+
+  def caveats                          # the author's, outside any region
+    …
+  end
 end
 ```
+
+The installed tool runs on the pinned keg and nothing else: `bin/dev`
+finds the `ruby` pointer beside its tree and execs it, the vendored gems
+were built by that keg's `gem`, and the formula's `test do` probes
+`dev version --ruby` against the `ruby@X.Y.Z` it depends on.
 
 So a release that adds a file to a target, or a dependency to its
 runtime group, needs no tap edit. A build the tap has **no formula for**
