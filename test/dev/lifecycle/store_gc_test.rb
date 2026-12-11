@@ -46,13 +46,16 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     artifact
   end
 
-  # A release's directory with increasing mtimes in the order given, so the last named is the newest.
-  def downloaded_releases(*versions)
-    versions.each_with_index.map do |version, index|
+  DAY = 24 * 60 * 60
+
+  # A release's directory per version, written the given number of days
+  # ago: `downloaded_releases("1.0.0" => 30, "1.1.0" => 0)`.
+  def downloaded_releases(written_days_ago)
+    written_days_ago.map do |version, days|
       dir = @store.release_dir(Dev::Lifecycle::ReleaseTag.new(version))
       dir.mkpath
       (dir / "release.json").write("{}")
-      stamp = NOON + index
+      stamp = Time.now - (days * DAY)
       File.utime(stamp, stamp, dir)
       dir
     end
@@ -63,7 +66,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     current = packaged("cellbound-3d-win64-release")
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     @store.stage_dir(current.target).directory?
@@ -78,7 +81,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     current = packaged("cellbound-3d-server-linux64-release")
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then "the stale directory is gone, the current one untouched, one spin under the artifacts frame"
     !stale.dir.exist?
@@ -100,7 +103,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     current = packaged("cellbound-3d-win64-release")
 
     When
-    @gc.gc(state: Dev::Lifecycle::GitState.new(sha: HEAD, dirty: true), keep: 2)
+    @gc.gc(state: Dev::Lifecycle::GitState.new(sha: HEAD, dirty: true), ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     @store.artifact(current.target) == current
@@ -112,7 +115,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     elsewhere = packaged("cellbound-3d-win64-release", state: Dev::Lifecycle::GitState.new(sha: "aaaaaaaaaaaa", dirty: false))
 
     When
-    @gc.gc(state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true), keep: 2)
+    @gc.gc(state: Dev::Lifecycle::GitState.new(sha: nil, dirty: true), ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     @store.artifact(elsewhere.target) == elsewhere
@@ -125,7 +128,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     (stage / "bin").mkpath
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     stage.directory?
@@ -140,7 +143,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     (orphan / "build-id.json").write("{}")
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     !orphan.exist?
@@ -157,40 +160,40 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     (scratch / "unpacked").mkpath
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     scratch.directory?
     @ui.rows == []
   end
 
-  test "release downloads keep the newest `keep` by when they were last written; the rest are reclaimed, newest first" do
-    Given "four releases, the last named the newest"
-    oldest, older, newer, newest = downloaded_releases("1.0.0", "1.1.0", "1.2.0", "1.3.0")
+  test "release downloads written within the TTL are kept; the rest are reclaimed, oldest first" do
+    Given "four releases: written a month ago, ten days ago, yesterday, today"
+    oldest, older, newer, newest = downloaded_releases("1.0.0" => 30, "1.1.0" => 10, "1.2.0" => 1, "1.3.0" => 0)
 
-    When "collecting with keep: 2, twice"
-    @gc.gc(state: AT_HEAD, keep: 2)
+    When "collecting at the default TTL, twice"
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
     rows_after_first = @ui.rows.dup
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     @store.release_dirs == [newer, newest]
     rows_after_first == [
       [:frame, "Releases under #{@store.releases_dir}: 2 stale", 0],
-      [:spin, "Removing #{older}", 1],
       [:spin, "Removing #{oldest}", 1],
+      [:spin, "Removing #{older}", 1],
     ]
     @ui.rows == rows_after_first # the second pass, with nothing stale, says nothing
   end
 
-  test "keep: 0 reclaims every release download; a store with fewer than keep reclaims none" do
+  test "a zero TTL reclaims every release download; a TTL longer than any download's age reclaims none" do
     Given
-    downloaded_releases("1.0.0", "1.1.0")
+    downloaded_releases("1.0.0" => 30, "1.1.0" => 1)
 
     When
-    @gc.gc(state: AT_HEAD, keep: 5)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl.parse("60d"))
     kept = @store.release_dirs.size
-    @gc.gc(state: AT_HEAD, keep: 0)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::ZERO)
 
     Then
     kept == 2
@@ -204,7 +207,7 @@ class Dev::Lifecycle::StoreGcTest < Minitest::Test
     (dir / "build-id.json").write("{not json")
 
     When
-    @gc.gc(state: AT_HEAD, keep: 2)
+    @gc.gc(state: AT_HEAD, ttl: Dev::CacheTtl::DEFAULT)
 
     Then
     raises Dev::Lifecycle::Manifest::MalformedManifestError

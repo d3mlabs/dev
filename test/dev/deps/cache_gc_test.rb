@@ -13,38 +13,47 @@ require "support/fake_container_engine"
 require "set"
 require "tmpdir"
 
-# CacheGc with the docker boundary replaced by a fixed in-use set, so the
-# version-dir retention logic runs for real against the filesystem with no
-# docker dependency.
+# CacheGc with the docker boundary replaced by a fixed mounted set, so the
+# tree retention logic runs for real against the filesystem with no docker
+# dependency.
 class FixtureCacheGc < Dev::Deps::CacheGc
-  def initialize(in_use: [], **kwargs)
-    super(engine: FakeContainerEngine.new, **kwargs)
-    @in_use_fixture = Set.new(in_use)
+  def initialize(mounted: [], job: nil, **kwargs)
+    super(engine: FakeContainerEngine.new, job: job, **kwargs)
+    @mounted_fixture = Set.new(mounted)
   end
 
   private
 
   def running_mount_sources
-    @in_use_fixture
+    @mounted_fixture
   end
 end unless defined?(FixtureCacheGc)
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::CacheGcTest < Minitest::Test
-  # Create version subdirs under base with strictly increasing mtimes, so the
-  # last name listed is the newest.
-  def seed_versions(base, *versions)
-    FileUtils.mkdir_p(base)
-    versions.each_with_index do |version, index|
+  DAY = 24 * 60 * 60
+  ENGINE_REPO = "d3mlabs/unreal-engine"
+
+  # Publish version dirs under base, each last used the given number of
+  # days ago: `seed_versions(base, { "a" => 10, "b" => 0 })`.
+  def seed_versions(base, used_days_ago, marker: ".dev-gh-release")
+    used_days_ago.each do |version, days|
       dir = File.join(base, version)
       FileUtils.mkdir_p(dir)
-      File.write(File.join(dir, ".dev-gh-release"), version)
-      stamp = Time.now + index
-      File.utime(stamp, stamp, dir)
+      marker_path = File.join(dir, marker)
+      File.write(marker_path, version)
+      stamp = Time.now - (days * DAY)
+      File.utime(stamp, stamp, marker_path)
     end
   end
 
-  ENGINE_REPO = "d3mlabs/unreal-engine"
+  # A job's lease on a version, held the given seconds ago.
+  def lease(base, version, holder:, held_seconds_ago: 0)
+    path = File.join(base, version, ".dev-lease-#{holder}")
+    File.write(path, holder)
+    stamp = Time.now - held_seconds_ago
+    File.utime(stamp, stamp, path)
+  end
 
   # A lock pinning a gh engine; the store places it at <data root>/gh/<repo>/<version>.
   def lock_engine(version:, name: "UnrealEngine")
@@ -62,29 +71,30 @@ class Dev::Deps::CacheGcTest < Minitest::Test
   end
 
   def build_gc(dir, lockfile, **opts)
-    FixtureCacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), **opts)
+    FixtureCacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir, job: nil), **opts)
   end
 
-  test "gc keeps the locked version plus the newest others up to keep, removing the rest" do
-    Given "four versions where the locked one is not the newest"
+  test "gc keeps the locked version, what was used within the TTL, and what is mounted or leased; the rest goes, oldest first" do
+    Given "seven versions: locked but unused for a month, used today, used 6 days ago, two unused for 8 and 30 days, " \
+          "one mounted, one leased by a running job — all but the first three past the TTL"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
-    seed_versions(base, "a", "b", "c", "d") # d newest
-    lockfile = lock_engine(version: "c")
+    seed_versions(base, { "locked" => 30, "today" => 0, "recent" => 6, "stale" => 8, "ancient" => 30, "mounted" => 20, "leased" => 20 })
+    lease(base, "leased", holder: "acme-widget-2-1-build")
     ui = RecordingUi.new
-    gc = build_gc(dir, lockfile, ui: ui)
+    gc = build_gc(dir, lock_engine(version: "locked"), ui: ui, mounted: [File.join(base, "mounted")])
 
-    When "collecting with keep: 2, twice"
-    gc.gc(keep: 2)
+    When "collecting at the default TTL, twice"
+    gc.gc
     rows_after_first = ui.rows.dup
-    gc.gc(keep: 2)
+    gc.gc
 
-    Then "the locked version (c) and the newest (d) survive; a and b are reclaimed, a spin each in the base's frame"
-    Dir.children(base).sort == ["c", "d"]
+    Then "the two unused past the TTL are reclaimed, oldest first, a spin each in the base's frame; everything else stands"
+    Dir.children(base).sort == %w[leased locked mounted recent today]
     rows_after_first == [
       [:frame, "Trees under ~/.dev/gh/d3mlabs/unreal-engine: 2 stale", 0],
-      [:spin, "Removing #{base}/b", 1],
-      [:spin, "Removing #{base}/a", 1],
+      [:spin, "Removing #{base}/ancient (last used 30d ago)", 1],
+      [:spin, "Removing #{base}/stale (last used 8d ago)", 1],
     ]
     ui.rows == rows_after_first # the warm second pass, with nothing stale, says nothing
 
@@ -92,37 +102,102 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "gc sees one base for one tree however the lock names it" do
-    Given "two locked names for the same repo at two versions, a third version on disk"
+  test "ttl 0 keeps roots and in-use trees only" do
+    Given "a locked version, one used minutes ago, one five hours ago, one mounted, one leased"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
-    seed_versions(base, "a", "b", "c") # c newest
-    lockfile = Dev::Deps::Lockfile.new([
-      Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build,
-        version: "a", hash: nil, metadata: { "repo" => ENGINE_REPO }),
-      Dev::Deps::Dependency.new(name: "UnrealEngineToo", integration: :gh, group: :build,
-        version: "b", hash: nil, metadata: { "repo" => ENGINE_REPO }),
-    ])
-    gc = build_gc(dir, lockfile)
+    seed_versions(base, { "locked" => 30, "today" => 0, "earlier" => 5.0 / 24, "mounted" => 0, "leased" => 0 })
+    lease(base, "leased", holder: "acme-widget-2-1-build")
+    ui = RecordingUi.new
+    gc = build_gc(dir, lock_engine(version: "locked"), ui: ui, mounted: [File.join(base, "mounted")])
 
-    When "collecting with keep: 1"
-    gc.gc(keep: 1)
+    When "collecting with ttl: 0"
+    gc.gc(ttl: Dev::CacheTtl::ZERO)
 
-    Then "both locked versions survive under the one base; only the unlocked newest goes"
-    Dir.children(base).sort == ["a", "b"]
+    Then "the two merely used, being neither roots nor in use, are reclaimed, their ages in minutes and hours"
+    Dir.children(base).sort == %w[leased locked mounted]
+    ui.rows == [
+      [:frame, "Trees under ~/.dev/gh/d3mlabs/unreal-engine: 2 stale", 0],
+      [:spin, "Removing #{base}/earlier (last used 5h ago)", 1],
+      [:spin, "Removing #{base}/today (last used 0m ago)", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "gc walks a platform-keyed base under this host's platform: versions there are reclaimed, another platform's subtree is not a version" do
-    Given "a per-platform tool locked, three versions under this platform, one under another's"
+  test "the default branch's lock roots trees this checkout's lock does not name" do
+    Given "this checkout on a branch pinning v6; main pins v5; both unused past the TTL beside an old v4"
+    dir = Dir.mktmpdir("dev-cache-gc-test-")
+    base = engine_base(dir)
+    seed_versions(base, { "v4" => 20, "v5" => 20, "v6" => 20 })
+    gc = build_gc(dir, lock_engine(version: "v6"), main_lockfile: lock_engine(version: "v5"))
+
+    When "collecting"
+    gc.gc
+
+    Then "both locks' versions stand; v4 goes"
+    Dir.children(base).sort == %w[v5 v6]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a lease past its age holds nothing, and the gc's own job releases its leases before judging" do
+    Given "one version held by a job that died a day and a half ago, one held by this gc's own job; both unused past the TTL"
+    dir = Dir.mktmpdir("dev-cache-gc-test-")
+    base = engine_base(dir)
+    seed_versions(base, { "locked" => 0, "dead-job" => 20, "own-job" => 20 })
+    own = Dev::ActionsJob.new(run_id: "7", attempt: "1", name: "build", repository: "acme/widget")
+    lease(base, "dead-job", holder: "acme-widget-1-1-build", held_seconds_ago: 36 * 60 * 60)
+    lease(base, "own-job", holder: own.lease_holder)
+    gc = build_gc(dir, lock_engine(version: "locked"), job: own)
+
+    When "collecting"
+    gc.gc
+
+    Then "neither lease kept its tree"
+    Dir.children(base).sort == %w[locked]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "gc visits every base in the store: a tree no lock names anymore goes once past the TTL, and stays while recent" do
+    Given "the locked engine, and two bases no lock names — one unused for a month, one used yesterday"
+    dir = Dir.mktmpdir("dev-cache-gc-test-")
+    seed_versions(engine_base(dir), { "c" => 0 })
+    orphan_old = File.join(dir, "gh", "satisfactorymodding", "UnrealEngine")
+    orphan_recent = File.join(dir, "steam", "1690800")
+    seed_versions(orphan_old, { "5.6.1-css-87" => 30 })
+    seed_versions(orphan_recent, { "v1.4.0" => 1 }, marker: ".dev-steam-build")
+    ui = RecordingUi.new
+    gc = build_gc(dir, lock_engine(version: "c"), ui: ui)
+
+    When "collecting"
+    gc.gc
+
+    Then "the month-old orphan is reclaimed under its own base's frame; the recent one and the engine stand"
+    !File.exist?(File.join(orphan_old, "5.6.1-css-87"))
+    File.exist?(File.join(orphan_recent, "v1.4.0"))
+    Dir.children(engine_base(dir)) == ["c"]
+    ui.rows == [
+      [:frame, "Trees under ~/.dev/gh/satisfactorymodding/UnrealEngine: 1 stale", 0],
+      [:spin, "Removing #{orphan_old}/5.6.1-css-87 (last used 30d ago)", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a platform-keyed tree is rooted under this host's platform; another platform's trees of the same base are trees of their own" do
+    Given "a per-platform tool locked at 3.4.0; under this platform 3.4.0 and an old 3.3.0; under another platform an old 3.4.0 and a recent 3.2.0"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = File.join(dir, "gh", "SteamRE", "DepotDownloader")
     mine = Dev::Platform.current
     other = mine == "linux-x86_64" ? "darwin-arm64" : "linux-x86_64"
-    seed_versions(File.join(base, mine), "DepotDownloader_3.2.0", "DepotDownloader_3.3.0", "DepotDownloader_3.4.0")
-    seed_versions(File.join(base, other), "DepotDownloader_3.4.0")
+    seed_versions(File.join(base, mine), { "DepotDownloader_3.3.0" => 20, "DepotDownloader_3.4.0" => 20 })
+    seed_versions(File.join(base, other), { "DepotDownloader_3.4.0" => 20, "DepotDownloader_3.2.0" => 1 })
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "DepotDownloader", integration: :gh, group: :app,
         version: "DepotDownloader_3.4.0", hash: nil,
@@ -132,58 +207,39 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     ui = RecordingUi.new
     gc = build_gc(dir, lockfile, ui: ui)
 
-    When "collecting with keep: 1"
-    gc.gc(keep: 1)
+    When "collecting"
+    gc.gc
 
-    Then "this platform keeps the locked version alone; the other platform's subtree is untouched, " \
-         "and neither platform directory was taken for a stale version of the base"
+    Then "this platform keeps the locked version alone; the other platform keeps its recent one, its old 3.4.0 being no root here"
     Dir.children(File.join(base, mine)) == ["DepotDownloader_3.4.0"]
-    Dir.children(File.join(base, other)) == ["DepotDownloader_3.4.0"]
-    Dir.children(base).sort == [mine, other].sort
-    ui.rows == [
-      [:frame, "Trees under ~/.dev/gh/SteamRE/DepotDownloader/#{mine}: 2 stale", 0],
-      [:spin, "Removing #{base}/#{mine}/DepotDownloader_3.3.0", 1],
-      [:spin, "Removing #{base}/#{mine}/DepotDownloader_3.2.0", 1],
-    ]
+    Dir.children(File.join(base, other)) == ["DepotDownloader_3.2.0"]
+    ui.rows.map { |row| row.first(2) }.sort == [
+      [:frame, "Trees under ~/.dev/gh/SteamRE/DepotDownloader/#{mine}: 1 stale"],
+      [:frame, "Trees under ~/.dev/gh/SteamRE/DepotDownloader/#{other}: 1 stale"],
+      [:spin, "Removing #{base}/#{mine}/DepotDownloader_3.3.0 (last used 20d ago)"],
+      [:spin, "Removing #{base}/#{other}/DepotDownloader_3.4.0 (last used 20d ago)"],
+    ].sort
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "gc keeps a cmake source by the version its tree is keyed on, not the pin's label" do
-    Given "a url source published under its digest beside two older digests, locked under a display label"
+  test "gc roots a cmake source by the version its tree is keyed on, not the pin's label" do
+    Given "a url source published under its digest beside two old digests, locked under a display label"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = File.join(dir, "cmake", "example.com", "boost-1.90.0.tar.gz")
-    seed_versions(base, "SHA256=aaaa", "SHA256=bbbb", "SHA256=cccc") # cccc newest
+    seed_versions(base, { "SHA256=aaaa" => 20, "SHA256=bbbb" => 20, "SHA256=cccc" => 20 }, marker: ".dev-cmake-source")
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "boost", integration: :url, group: :app,
         version: "1.90.0", hash: "SHA256=aaaa", metadata: { "url" => "https://example.com/boost-1.90.0.tar.gz" }),
     ])
     gc = build_gc(dir, lockfile)
 
-    When "collecting with keep: 2"
-    gc.gc(keep: 2)
+    When "collecting"
+    gc.gc
 
-    Then "the locked digest survives with the newest other; the label never names a tree"
-    Dir.children(base).sort == ["SHA256=aaaa", "SHA256=cccc"]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "gc never removes a version mounted by a running container, even if unlocked and old" do
-    Given "an old unlocked version that a live container has mounted"
-    dir = Dir.mktmpdir("dev-cache-gc-test-")
-    base = engine_base(dir)
-    seed_versions(base, "a", "b", "c") # c newest
-    lockfile = lock_engine(version: "c")
-    gc = build_gc(dir, lockfile, in_use: [File.join(base, "a")])
-
-    When "collecting with a tight keep: 1"
-    gc.gc(keep: 1)
-
-    Then "the in-use version (a) and the locked version (c) survive; b is reclaimed"
-    Dir.children(base).sort == ["a", "c"]
+    Then "the locked digest survives alone; the label never names a tree"
+    Dir.children(base) == ["SHA256=aaaa"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -192,19 +248,17 @@ class Dev::Deps::CacheGcTest < Minitest::Test
   test "gc leaves tool caches alone by default and drops them whole when asked" do
     Given "a store with two tool caches the tools have filled, and a locked engine"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
-    store = Dev::Deps::LocalStore.new(data_root: dir)
+    store = Dev::Deps::LocalStore.new(data_root: dir, job: nil)
     (store.tool_cache("bundler") / "gems").mkpath
     (store.tool_cache("brew") / "bottle.tar.gz").write("bottle")
-    base = engine_base(dir)
-    seed_versions(base, "c")
-    lockfile = lock_engine(version: "c")
+    seed_versions(engine_base(dir), { "c" => 0 })
     ui = RecordingUi.new
-    gc = FixtureCacheGc.new(lockfile: lockfile, store: store, ui: ui)
+    gc = FixtureCacheGc.new(lockfile: lock_engine(version: "c"), store: store, ui: ui)
 
     When "collecting without, then with, tool caches"
-    gc.gc(keep: 2)
+    gc.gc
     untouched = store.tool_caches
-    gc.gc(keep: 2, tool_caches: true)
+    gc.gc(tool_caches: true)
 
     Then "the default pass never reaches into a tool's cache; the explicit pass removes each as a unit, a spin each in the tier's frame"
     untouched == %w[brew bundler]
@@ -219,38 +273,27 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "gc removes orphan staging dirs left by a killed install" do
-    Given "a published version and an orphan staging dir"
+  test "gc removes the staging a dead publisher left and leaves an extract in progress alone" do
+    Given "a published version, a staging dir two hours old, and one written just now"
     dir = Dir.mktmpdir("dev-cache-gc-test-")
     base = engine_base(dir)
-    seed_versions(base, "c")
-    FileUtils.mkdir_p(File.join(base, ".staging-999-deadbeef"))
-    lockfile = lock_engine(version: "c")
-    gc = build_gc(dir, lockfile)
+    seed_versions(base, { "c" => 0 })
+    dead = File.join(base, ".staging-999-deadbeef")
+    FileUtils.mkdir_p(dead)
+    File.utime(Time.now - 7200, Time.now - 7200, dead)
+    FileUtils.mkdir_p(File.join(base, ".staging-1000-cafe"))
+    ui = RecordingUi.new
+    gc = build_gc(dir, lock_engine(version: "c"), ui: ui)
 
     When "collecting"
-    gc.gc(keep: 2)
+    gc.gc
 
-    Then "the orphan staging is gone and the version remains"
-    Dir.children(base).sort == ["c"]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "gc keeps the locked version even when it is the oldest and keep is exceeded" do
-    Given "the locked version is the oldest of several"
-    dir = Dir.mktmpdir("dev-cache-gc-test-")
-    base = engine_base(dir)
-    seed_versions(base, "old", "mid", "new") # locked = old (oldest)
-    lockfile = lock_engine(version: "old")
-    gc = build_gc(dir, lockfile)
-
-    When "collecting with keep: 2"
-    gc.gc(keep: 2)
-
-    Then "the locked oldest survives alongside the single newest; mid is reclaimed"
-    Dir.children(base).sort == ["new", "old"]
+    Then "the dead staging is gone with a note in its frame; the live one and the version remain"
+    Dir.children(base).sort == [".staging-1000-cafe", "c"]
+    ui.rows == [
+      [:frame, "Staging: 1 stale", 0],
+      [:note, "{{v}} removed stale staging #{dead}", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -267,7 +310,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, job: nil)
 
     When "collecting mount sources"
     sources = gc.send(:running_mount_sources)
@@ -296,7 +339,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     })
     volumes = Dev::PrefixVolumes.new(engine: engine, host_os: "linux", user_exists: ->(name) { %w[jp runner].include?(name) })
     ui = RecordingUi.new
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui, prefix_volumes: volumes)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui, prefix_volumes: volumes, job: nil)
 
     When
     gc.gc
@@ -327,7 +370,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       end
     })
     ui = RecordingUi.new
-    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui)
+    gc = Dev::Deps::CacheGc.new(lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, ui: ui, job: nil)
 
     When "reaping for the lock's images"
     gc.send(:gc_docker, images: [image])
@@ -360,7 +403,7 @@ class Dev::Deps::CacheGcTest < Minitest::Test
       else ""
       end
     })
-    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: Dev::Deps::Lockfile::EMPTY, engine: engine, job: nil)
 
     When "reaping for both, then for none"
     gc.send(:gc_docker, images: [linux, server])
@@ -380,10 +423,11 @@ class Dev::Deps::CacheGcTest < Minitest::Test
     lockfile = lock_engine(version: "5.6.1-css-83")
     image = pinned_image("snappy-linux")
     engine = FakeContainerEngine.new
-    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir), engine: engine)
+    gc = Dev::Deps::CacheGc.new(ui: RecordingUi.new, lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir, job: nil),
+      engine: engine, job: nil)
 
     When
-    gc.gc(keep: 2, images: [image])
+    gc.gc(images: [image])
 
     Then "the pinned image's repository was listed for stale tags"
     engine.captures.include?(["images", image.repository, "--format", "{{.Repository}}:{{.Tag}}"])

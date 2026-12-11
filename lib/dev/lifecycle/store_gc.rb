@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/cache_ttl"
 require "dev/ui"
 require_relative "artifact"
 require_relative "git_state"
@@ -26,8 +27,8 @@ module Dev
     #   `package --no-build` is still to come, and nothing stamped says it
     #   is stale.
     # - `.releases/<tag>/` directories are a cache of the forge's assets
-    #   (`deploy --release` downloads and verifies): the newest `keep` by
-    #   mtime are kept, the rest reclaimed.
+    #   (`deploy --release` downloads and verifies): one written within the
+    #   TTL is kept, the rest reclaimed.
     # - A channel's scratch (`.<channel>/`) is the publisher's and is left
     #   alone.
     #
@@ -46,19 +47,20 @@ module Dev
         @ui = ui
       end
 
-      # Reclaim the stale artifact directories and the oldest release
-      # downloads.
+      # Reclaim the stale artifact directories and the release downloads
+      # past the TTL.
       #
       # @param state [GitState] the tree as it is now; its commit is what
       #   an artifact must be clean at to be current
-      # @param keep [Integer] release downloads to retain
+      # @param ttl [Dev::CacheTtl] how long since it was written a release
+      #   download stays
       # @return [void]
       # @raise [Store::MisnamedArtifactError]
       # @raise [Manifest::MalformedManifestError]
-      sig { params(state: GitState, keep: Integer).void }
-      def gc(state:, keep:)
+      sig { params(state: GitState, ttl: Dev::CacheTtl).void }
+      def gc(state:, ttl:)
         gc_artifacts(state)
-        gc_releases(keep)
+        gc_releases(ttl)
       end
 
       private
@@ -97,15 +99,15 @@ module Dev
         @store.artifacts.reject { |artifact| artifact.manifest.clean_at?(state.sha) }
       end
 
-      # Keep the `keep` release directories written most recently; remove
-      # the rest, oldest last.
+      # Remove the release directories written longer ago than the TTL,
+      # oldest first.
       #
-      # @param keep [Integer]
+      # @param ttl [Dev::CacheTtl]
       # @return [void]
-      sig { params(keep: Integer).void }
-      def gc_releases(keep)
-        # Newest first, so the retained ones are the most recently fetched.
-        stale = @store.release_dirs.sort_by { |directory| -directory.mtime.to_f }.drop(keep)
+      sig { params(ttl: Dev::CacheTtl).void }
+      def gc_releases(ttl)
+        now = Time.now
+        stale = @store.release_dirs.select { |directory| ttl.expired?(directory.mtime, now:) }.sort_by { |directory| directory.mtime.to_f }
         return if stale.empty?
 
         @ui.frame("Releases under #{@store.releases_dir}: #{stale.size} stale") do

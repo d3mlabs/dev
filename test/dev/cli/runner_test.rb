@@ -147,7 +147,7 @@ class RunnerTest < Minitest::Test
     "a builtin group, short"      | ["deps"]         | ["deps", "-h"]                            | "Usage: dev deps <command> [args...]"
     "a builtin leaf"              | ["deps", "path"] | ["deps", "path", "--help"]                | "Usage: dev deps path <target> | <integration> <target>"
     "a leaf, after a positional"  | ["deps", "path"] | ["deps", "path", "xcode", "-h"]           | "Usage: dev deps path <target> | <integration> <target>"
-    "a flagged leaf, among flags" | ["cache", "gc"]  | ["cache", "gc", "--keep", "3", "-h"]      | "Usage: dev cache gc [args...]"
+    "a flagged leaf, among flags" | ["cache", "gc"]  | ["cache", "gc", "--ttl", "3d", "-h"]      | "Usage: dev cache gc [args...]"
     "a global leaf in the tree"   | ["plan", "new"]  | ["plan", "new", "Carve system", "--help"] | "Usage: dev plan new <title>"
     "the help command itself"     | ["help"]         | ["help", "--help"]                        | "Usage: dev help [<command>…]"
   end
@@ -177,7 +177,7 @@ class RunnerTest < Minitest::Test
     "the root"                | ["--bogus"]                          | "--bogus" | "dev"           | "Usage: dev <command> [args...]"
     "a builtin group"         | ["deps", "--hlep"]                   | "--hlep"  | "dev deps"      | "Usage: dev deps <command> [args...]"
     "a builtin without flags" | ["deps", "path", "xcode", "-x"]      | "-x"      | "dev deps path" | "Usage: dev deps path <target> | <integration> <target>"
-    "a builtin with flags"    | ["cache", "gc", "--keep=3", "--kep"] | "--kep"   | "dev cache gc"  | "Usage: dev cache gc [args...]"
+    "a builtin with flags"    | ["cache", "gc", "--ttl=3d", "--tll"] | "--tll"   | "dev cache gc"  | "Usage: dev cache gc [args...]"
     "a global leaf"           | ["plan", "new", "x", "--hlep"]       | "--hlep"  | "dev plan new"  | "Usage: dev plan new <title>"
   end
 
@@ -1814,10 +1814,10 @@ class RunnerTest < Minitest::Test
     runner.run(["cache"])
 
     Then "the message reaches stderr under the dev: prefix"
-    _ * command_service.execute >> raises(ArgumentError.new("usage: dev cache gc [--keep N]"))
+    _ * command_service.execute >> raises(ArgumentError.new("usage: dev cache gc [--ttl <span>]"))
     e = raises SystemExit
     e.status == 1
-    $stderr.string.include?("dev: usage: dev cache gc [--keep N]")
+    $stderr.string.include?("dev: usage: dev cache gc [--ttl <span>]")
 
     Cleanup
     $stderr = old_stderr

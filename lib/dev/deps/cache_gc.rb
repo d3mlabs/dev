@@ -7,6 +7,8 @@ require "dev/ui"
 require_relative "local_store"
 require_relative "lockfile"
 require_relative "tree_integrations"
+require_relative "../actions_job_context"
+require_relative "../cache_ttl"
 require_relative "../container_engine"
 require_relative "../environment_image"
 require_relative "../prefix_volumes"
@@ -21,68 +23,92 @@ module Dev
     # into the layout itself — nor does this class: trees are enumerated and
     # removed through the store.
     #
-    # Size-tiered retention, because the tiers differ by orders of magnitude:
+    # A tree is kept for one of three reasons, and removed otherwise:
     #
-    # - tree versions (multi-GB each: the ~30GB engine, ~15GB server) get a
-    #   TIGHT default keep, since a few stale versions dwarf everything else.
-    # - orphan staging dirs (from a killed install) are always reclaimable.
+    # - it is a ROOT: a lock names it — this checkout's, or the one at the
+    #   tip of the repo's default branch on the remote, which is what the
+    #   next job on this host will need whatever this host built last;
+    # - it is IN USE: a running container mounts it, or a job still running
+    #   on this host holds a lease on it (a lease past TreeLease::MAX_AGE is
+    #   a dead job's and holds nothing);
+    # - it was USED within the TTL: bound by a `dev up` recently enough,
+    #   whichever checkout or user did so.
+    #
+    # Every tree in the store is visited, not only the bases this lock
+    # names, so a tree no lock anywhere names anymore is reclaimed once its
+    # last use is older than the TTL. The job this gc runs in releases its
+    # own leases first: the job is ending.
+    #
+    # The other tiers differ by orders of magnitude from the trees and from
+    # each other, and have their own rules:
+    #
+    # - staging dirs older than an hour are a dead publisher's; younger
+    #   ones are an extract in progress on another slot.
     # - docker content tags are pruned down to the live one.
     # - tool caches (bundler's, brew's, pip's download caches in the store)
     #   are left alone unless asked, and then dropped whole: their contents
     #   are the tool's, so dev never prunes inside one, and losing one costs
     #   a re-fetch, never correctness.
     #
-    # Two invariants make this safe under concurrency (multiple jobs/branches):
-    #
-    # - LOCKED versions (current lockfiles) are never evicted — the next build
-    #   would just reinstall them.
-    # - IN-USE versions (mounted by a running container) are never evicted —
-    #   removing a directory a job has mounted would corrupt that job.
-    #
     # What gc says, it says through its Ui: a frame per
     # tier that has something stale, a spin per removal (in-process, or a
-    # captured engine call), a note per fact (a volume kept, and why; an
-    # orphan already swept). A tier with nothing stale says nothing.
+    # captured engine call), a note per fact (a volume kept, and why; a
+    # staging dir swept). A tier with nothing stale says nothing.
     class CacheGc
       extend T::Sig
 
-      DEFAULT_KEEP = 2
+      # Longer than any extract, shorter than anyone waits for a dead one.
+      STAGING_MAX_AGE = T.let(60 * 60, Integer)
 
-      # @param lockfile [Lockfile] source of locked deps (tree identity + version)
+      # @param lockfile [Lockfile] this checkout's lock: its trees are roots
       # @param engine   [Dev::ContainerEngine] the invoking user's engine, so
       #   the in-use probes and image pruning see that user's daemon
       # @param store    [ArtifactStore] the store whose trees are reclaimed
       # @param ui       [Dev::Ui] what gc says its work through
       # @param prefix_volumes [Dev::PrefixVolumes] the engine's Linuxbrew
       #   prefix volumes, whose stale ones gc reclaims
+      # @param main_lockfile [Lockfile, nil] the lock at the default branch's
+      #   tip on the remote; its trees are roots too. nil when it could not
+      #   be read (offline), in which case this checkout's lock is the one root
+      # @param job [Dev::ActionsJob, nil] the job this gc ends, whose leases
+      #   it releases; nil outside a job
       sig do
         params(
           lockfile: Lockfile,
           engine: Dev::ContainerEngine, ui: Dev::Ui,
           store: ArtifactStore,
           prefix_volumes: Dev::PrefixVolumes,
+          main_lockfile: T.nilable(Lockfile),
+          job: T.nilable(Dev::ActionsJob),
         ).void
       end
-      def initialize(lockfile:, engine:, ui:, store: LocalStore.new, prefix_volumes: Dev::PrefixVolumes.new(engine:))
+      def initialize(lockfile:, engine:, ui:, store: LocalStore.new, prefix_volumes: Dev::PrefixVolumes.new(engine:),
+        main_lockfile: nil, job: Dev::ActionsJobContext.job)
         @lockfile = lockfile
         @engine = engine
         @store = store
         @ui = ui
         @prefix_volumes = prefix_volumes
+        @main_lockfile = main_lockfile
+        @job = job
       end
 
-      # Reclaim stale tree versions and the images the lock no longer names.
+      # Reclaim the trees nothing keeps, the staging a dead publisher left,
+      # and the images the lock no longer names.
       #
-      # @param keep      [Integer] versions to retain per tree base (locked and
-      #   in-use versions are always retained, even beyond this count)
+      # @param ttl       [Dev::CacheTtl] how long since a tree's last use it
+      #   stays when neither a root nor in use; zero keeps roots and in-use
+      #   trees only
       # @param images    [Array<Dev::EnvironmentImage>] the lock's image pins —
       #   the live set; every other tag of their repositories is stale
       # @param tool_caches [Boolean] also drop every tool cache whole
       # @return [void]
-      sig { params(keep: Integer, images: T::Array[Dev::EnvironmentImage], tool_caches: T::Boolean).void }
-      def gc(keep: DEFAULT_KEEP, images: [], tool_caches: false)
-        in_use = running_mount_sources
-        gc_trees(keep: keep, in_use: in_use)
+      sig { params(ttl: Dev::CacheTtl, images: T::Array[Dev::EnvironmentImage], tool_caches: T::Boolean).void }
+      def gc(ttl: Dev::CacheTtl::DEFAULT, images: [], tool_caches: false)
+        now = Time.now
+        release_own_leases
+        gc_staging(now:)
+        gc_trees(ttl:, mounted: running_mount_sources, now:)
         gc_docker(images: images)
         gc_prefix_volumes
         gc_tool_caches if tool_caches
@@ -130,98 +156,113 @@ module Dev
         end
       end
 
-      # Per locked base (and platform, for a platform-keyed tree), keep the
-      # locked version + in-use versions + the newest others up to `keep`;
-      # remove the rest and any orphan staging dirs. One frame per base with
-      # something to reclaim.
+      # The job this gc ends holds nothing anymore.
       #
-      # @param keep   [Integer]
-      # @param in_use [Set<String>] absolute host paths mounted by live containers
       # @return [void]
-      sig { params(keep: Integer, in_use: T::Set[String]).void }
-      def gc_trees(keep:, in_use:)
-        locked_versions_by_base.each do |(base, platform), locked|
-          orphans = @store.remove_orphan_staging(base, platform:)
-          stale = stale_versions(base, platform, locked: locked, keep: keep, in_use: in_use)
-          next if orphans.empty? && stale.empty?
+      sig { void }
+      def release_own_leases
+        job = @job
+        @store.release_leases(job.lease_holder) if job
+      end
 
-          @ui.frame("Trees under #{[base, platform].compact.join("/")}: #{stale.size} stale") do
-            orphans.each { |staging| @ui.note("{{v}} removed orphan staging #{staging}") }
-            stale.each do |version|
-              @ui.spin("Removing #{tree_path(base, platform, version)}") do
-                @store.remove_tree(TreeKey.new(base:, platform:, version:))
-              end
+      # Remove the staging directories a dead publisher left, one frame.
+      #
+      # @param now [Time]
+      # @return [void]
+      sig { params(now: Time).void }
+      def gc_staging(now:)
+        removed = @store.remove_stale_staging(before: now - STAGING_MAX_AGE)
+        return if removed.empty?
+
+        @ui.frame("Staging: #{removed.size} stale") do
+          removed.each { |staging| @ui.note("{{v}} removed stale staging #{staging}") }
+        end
+      end
+
+      # Remove every tree that is neither a root, nor in use, nor used within
+      # the TTL. One frame per base with something to reclaim, oldest first.
+      #
+      # @param ttl [Dev::CacheTtl]
+      # @param mounted [Set<String>] absolute host paths mounted by live containers
+      # @param now [Time]
+      # @return [void]
+      sig { params(ttl: Dev::CacheTtl, mounted: T::Set[String], now: Time).void }
+      def gc_trees(ttl:, mounted:, now:)
+        roots = rooted_paths
+        @store.trees.group_by { |tree| tree.path.dirname }.sort.each do |_base_dir, trees|
+          stale = trees.reject { |tree| kept?(tree, roots:, mounted:, ttl:, now:) }.sort_by(&:last_used_at)
+          next if stale.empty?
+
+          @ui.frame("Trees under #{T.must(stale.first).key.base}: #{stale.size} stale") do
+            stale.each do |tree|
+              @ui.spin("Removing #{tree.path} (last used #{age(now - tree.last_used_at)} ago)") { @store.remove_tree(tree.key) }
             end
           end
         end
       end
 
-      # The lock's tree deps grouped by where their integration places them:
-      # one base per identity, however many names the lock gives it — and,
-      # for a platform-keyed tree, the platform under the base, which is a
-      # directory of versions and never a version itself: this host's gc
-      # walks the subtree this host publishes to, and another platform's
-      # subtree beside it is nothing to reclaim. The version is the key's,
-      # not the pin's: a url source is keyed by its digest while its pin
-      # version is a display label, or nothing.
+      # Whether a tree stays: a root, in use, or used within the TTL.
       #
-      # @return [Hash{Array(String, String|nil) => Set<String>}] [base, platform] => locked versions
-      sig { returns(T::Hash[[String, T.nilable(String)], T::Set[String]]) }
-      def locked_versions_by_base
-        @lockfile.pins.each_with_object({}) do |dep, acc|
+      # @param tree [PublishedTree]
+      # @param roots [Set<String>] paths the locks name
+      # @param mounted [Set<String>]
+      # @param ttl [Dev::CacheTtl]
+      # @param now [Time]
+      # @return [Boolean]
+      sig { params(tree: PublishedTree, roots: T::Set[String], mounted: T::Set[String], ttl: Dev::CacheTtl, now: Time).returns(T::Boolean) }
+      def kept?(tree, roots:, mounted:, ttl:, now:)
+        path = tree.path.to_s
+        roots.include?(path) || mounted?(path, mounted) || held?(tree, now:) || !ttl.expired?(tree.last_used_at, now:)
+      end
+
+      # Whether a job still running holds the tree: a lease within its age.
+      #
+      # @param tree [PublishedTree]
+      # @param now [Time]
+      # @return [Boolean]
+      sig { params(tree: PublishedTree, now: Time).returns(T::Boolean) }
+      def held?(tree, now:)
+        tree.leases.any? { |lease| !lease.expired?(now:) }
+      end
+
+      # The paths of every tree the locks name: this checkout's and, when
+      # read, the default branch's. One path per identity and version,
+      # however many names a lock gives it — and, for a platform-keyed
+      # tree, the version under this host's platform; another platform's
+      # tree of the same version is a tree of its own. The version is the
+      # key's, not the pin's: a url source is keyed by its digest while its
+      # pin version is a display label, or nothing.
+      #
+      # @return [Set<String>]
+      sig { returns(T::Set[String]) }
+      def rooted_paths
+        [@lockfile, @main_lockfile].compact.flat_map(&:pins).each_with_object(Set.new) do |dep, roots|
           integration = TREE_INTEGRATIONS[dep.integration]
           next unless integration
 
-          key = integration.tree_key(dep)
-          (acc[[key.base, key.platform]] ||= Set.new) << key.version
+          roots << @store.tree_path(integration.tree_key(dep)).to_s
         end
       end
 
-      # The versions under a base (and platform) to remove: neither locked,
-      # nor among the newest `keep`, nor mounted by a live container.
-      #
-      # @param base     [String] tree base
-      # @param platform [String, nil] the platform under it, for a platform-keyed tree
-      # @param locked   [Set<String>]
-      # @param keep     [Integer]
-      # @param in_use   [Set<String>]
-      # @return [Array<String>] newest first
-      sig do
-        params(
-          base: String,
-          platform: T.nilable(String),
-          locked: T::Set[String],
-          keep: Integer,
-          in_use: T::Set[String],
-        ).returns(T::Array[String])
-      end
-      def stale_versions(base, platform, locked:, keep:, in_use:)
-        # Newest first, so the retained "others" are the most recently used.
-        versions = @store.tree_versions(base, platform:).sort_by { |v| -File.mtime(tree_path(base, platform, v)).to_f }
-
-        keepers = Set.new(locked)
-        versions.each { |v| keepers << v if keepers.size < keep }
-
-        versions.reject { |version| keepers.include?(version) || mounted?(tree_path(base, platform, version).to_s, in_use) }
-      end
-
-      # @param base [String] tree base
-      # @param platform [String, nil]
-      # @param version [String]
-      # @return [Pathname]
-      sig { params(base: String, platform: T.nilable(String), version: String).returns(Pathname) }
-      def tree_path(base, platform, version)
-        @store.tree_path(TreeKey.new(base:, platform:, version:))
+      # @param seconds [Float, Integer]
+      # @return [String] "3d", "5h", "12m"
+      sig { params(seconds: Numeric).returns(String) }
+      def age(seconds)
+        case seconds
+        when 0...3600 then "#{(seconds / 60).to_i}m"
+        when 3600...86_400 then "#{(seconds / 3600).to_i}h"
+        else "#{(seconds / 86_400).to_i}d"
+        end
       end
 
       # Whether path is mounted by a live container (exact dir or an ancestor).
       #
-      # @param path   [String]
-      # @param in_use [Set<String>]
+      # @param path    [String]
+      # @param mounted [Set<String>]
       # @return [Boolean]
-      sig { params(path: String, in_use: T::Set[String]).returns(T::Boolean) }
-      def mounted?(path, in_use)
-        in_use.any? { |source| source == path || source.start_with?("#{path}/") || path.start_with?("#{source}/") }
+      sig { params(path: String, mounted: T::Set[String]).returns(T::Boolean) }
+      def mounted?(path, mounted)
+        mounted.any? { |source| source == path || source.start_with?("#{path}/") || path.start_with?("#{source}/") }
       end
 
       # Host paths mounted by every running container, through the injected
