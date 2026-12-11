@@ -197,7 +197,7 @@ Each builtin runs in one of three scopes:
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |
 | `dev cache gc [--keep <n>] [--tool-caches]` | Reclaim caches. |
-| `dev version` | Print the version. |
+| `dev version` | Print the version. `--ruby` prints the Ruby this dev runs on instead — `ruby 4.0.6 /opt/homebrew/Cellar/ruby@4.0.6/4.0.6/bin/ruby` — the probe the formula's `test do` runs against an installed tree. |
 | `dev help [<command>…]` | Usage for any node. |
 
 ## Errors
