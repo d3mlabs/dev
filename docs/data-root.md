@@ -162,12 +162,16 @@ dev ships (the body every adopter's `dev-lifecycle.yml` stub calls) ends every j
 that runs only lifecycle dispatches is trimmed by nothing else. A
 hand-written CI job on a self-hosted runner does the same with `--keep N`.
 
-### WSL2 gives the space back only after a trim
+### WSL2 gives the space back on shutdown
 
-On WSL2 the distribution's disk is a VHDX on the Windows side that grows
-on demand and never shrinks on its own: after a gc reclaims hundreds of
-gigabytes inside the distribution, the file on the host is as large as
-before. The reclaim is real on the Windows side only after `sudo fstrim /`
-in the distribution and a compaction of the VHDX (`wsl --manage <distro>
---set-sparse true`, or `Optimize-VHD` from an elevated PowerShell with the
-distribution shut down).
+On WSL2 the distribution's disk is a VHDX on the Windows side. Space a gc
+frees inside the distribution reaches the Windows drive when the
+distribution shuts down: run `wsl --shutdown` from Windows after the gc,
+then start the distribution again. A distribution that stays up holds the
+freed blocks until then, so the Windows drive can read nearly full while
+`df` inside the distribution reads half empty.
+
+Do not run `wsl --manage <distro> --set-sparse true` or `Optimize-VHD`.
+The VHDX of a current WSL install is already sparse, which is what makes
+the shutdown return the space; `--set-sparse` is refused without
+`--allow-unsafe`, and `Optimize-VHD` refuses a sparse disk.
