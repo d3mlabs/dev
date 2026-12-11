@@ -172,6 +172,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  decides one — a host-placed target lands on its platform's host (either
  host when platform-less), and what depends on the machine is the verb's.
  → .cursor/skills/learnings/load-time-refusal-holds-on-every-machine/
+- [architecture/success-fact-is-read-back] An act that may lawfully not
+ happen (a first-writer-wins rename, a best-effort removal, a swallowed
+ exit) ends in a readback of the state it was for, and the readback is
+ the verdict: a `{{v}}` prints the fact read back, never a count of what
+ the step did, and a missing fact raises naming the path.
+ → .cursor/skills/learnings/success-fact-is-read-back/
 
 ## toolchain
 
