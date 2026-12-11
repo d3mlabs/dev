@@ -40,6 +40,24 @@ class Dev::Cli::GlobalCatalogTest < Minitest::Test
     1 * cd.resolve("dev", out: $stdout, err: $stderr)
   end
 
+  test "cred has a get leaf and a set leaf over the one credential accessor" do
+    Given "a catalog over an expecting credential accessor"
+    cred = typed_mock(Dev::CredentialAccessor)
+    catalog = build_catalog(cred_accessor: cred)
+    group = catalog.commands.fetch("cred")
+    ui = typed_mock(Dev::Ui)
+
+    When "calling both leaves"
+    get = group.children.fetch("get")
+    set = group.children.fetch("set")
+    get.call(args: parsed_args(get, ["wwise", "token"]), context: Dev::Cli::ExecutionContext.new(ui: ui))
+    set.call(args: parsed_args(set, ["wwise", "token"]), context: Dev::Cli::ExecutionContext.new(ui: ui))
+
+    Then "each reached its verb on the same accessor"
+    1 * cred.get(["wwise", "token"], ui: ui, out: anything)
+    1 * cred.set(["wwise", "token"], input: $stdin, ui: ui)
+  end
+
   private
 
   def build_catalog(**accessors)

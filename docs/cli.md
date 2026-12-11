@@ -189,6 +189,7 @@ Each builtin runs in one of three scopes:
 | `dev clone <repo> [--path]` | Clone into the canonical path and land there. |
 | `dev config list\|get <key>\|set <key> <value>` | Settings. |
 | `dev cred get <namespace> <key>` | Resolve a credential and print it. |
+| `dev cred set <namespace> <key>` | Store a credential; the value is read from stdin, or asked hidden at a terminal. |
 | `dev engine up\|down [--force]\|status` | The per-user container engine. |
 | `dev container up\|down\|reset\|status` | This checkout's images and containers. |
 | `dev runner register\|status\|unregister [<scope>\|<dir>] [--yes]` | Self-hosted runner enrollment. |

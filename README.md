@@ -111,7 +111,7 @@ The builtins:
 | `dev build\|package\|deploy\|release` | Build, archive, ship and release the project's targets | [Lifecycle](docs/lifecycle.md) |
 | `dev cd <repo>` / `dev clone <repo>` | Jump to or clone a checkout by name | [Shell](docs/shell.md) |
 | `dev config list\|get\|set` | Read and write dev's settings | [Configuration](docs/configuration.md) |
-| `dev cred get <ns> <key>` | Resolve a stored credential | [Shell](docs/shell.md#dev-cred) |
+| `dev cred get\|set <ns> <key>` | Resolve or store a credential | [Shell](docs/shell.md#dev-cred) |
 | `dev engine up\|down\|status` | The per-user container engine | [Containers](docs/containers.md) |
 | `dev container up\|down\|reset\|status` | This checkout's build containers | [Containers](docs/containers.md) |
 | `dev runner register\|status\|unregister` | Enroll this machine as a self-hosted runner | [Runners](docs/runners.md) |
