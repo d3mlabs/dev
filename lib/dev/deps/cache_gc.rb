@@ -10,6 +10,7 @@ require_relative "running_mounts"
 require_relative "tree_retention"
 require_relative "../actions_job_context"
 require_relative "../cache_ttl"
+require_relative "../elapsed_time"
 require_relative "../container_engine"
 require_relative "../environment_image"
 require_relative "../prefix_volumes"
@@ -200,7 +201,7 @@ module Dev
 
           @ui.frame("Trees under #{T.must(stale.first).key.base}: #{stale.size} stale") do
             stale.each do |tree|
-              @ui.spin("Removing #{tree.path} (last used #{TreeRetention.age(now - tree.last_used_at)} ago)") { @store.remove_tree(tree.key) }
+              @ui.spin("Removing #{tree.path} (last used #{Dev::ElapsedTime.format(now - tree.last_used_at)} ago)") { @store.remove_tree(tree.key) }
             end
           end
         end

@@ -105,18 +105,4 @@ class Dev::Deps::TreeRetentionTest < Minitest::Test
     retention.verdict(tree("v1", used_days_ago: 1)).kept?
     !retention.verdict(tree("v2", used_days_ago: 1)).kept?
   end
-
-  test "age spells a span in the largest unit under a day, then days: #{seconds}" do
-    Expect
-    Dev::Deps::TreeRetention.age(seconds) == text
-
-    Where
-    seconds        | text
-    0              | "0m"
-    59 * 60        | "59m"
-    3600           | "1h"
-    23 * 3600      | "23h"
-    DAY            | "1d"
-    (41 * DAY) + 7 | "41d"
-  end
 end

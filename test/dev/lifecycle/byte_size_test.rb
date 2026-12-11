@@ -49,4 +49,22 @@ class Dev::Lifecycle::ByteSizeTest < Minitest::Test
     Dev::Lifecycle::ByteSize.parse("1GiB") == Dev::Lifecycle::ByteSize.parse("1024MiB")
     Dev::Lifecycle::ByteSize.parse("1GiB") != Dev::Lifecycle::ByteSize.parse("2GiB")
   end
+
+  test "approximate reads a size to three figures in the largest unit it reaches: #{bytes}" do
+    Expect
+    Dev::Lifecycle::ByteSize.new(bytes:).approximate == text
+
+    Where
+    bytes                   | text
+    0                       | "0 B"
+    512                     | "512 B"
+    1023                    | "1023 B"
+    1024                    | "1.0 KiB"
+    1536                    | "1.5 KiB"
+    10 * 1024               | "10 KiB"
+    807 * (1024**2)         | "807 MiB"
+    (2.1 * (1024**3)).to_i  | "2.1 GiB"
+    67 * (1024**3)          | "67 GiB"
+    3 * (1024**4)           | "3.0 TiB"
+  end
 end

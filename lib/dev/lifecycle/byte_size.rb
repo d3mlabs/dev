@@ -50,6 +50,18 @@ module Dev
         "#{bytes / factor}#{unit == "B" ? "" : unit}"
       end
 
+      # The size as a report reads it: the largest unit it reaches, to
+      # three figures — `67 GiB`, `2.1 GiB`, `807 MiB`, `0 B`.
+      #
+      # @return [String]
+      sig { returns(String) }
+      def approximate
+        unit, factor = T.must(UNITS.reverse_each.find { |_unit, per_unit| bytes >= per_unit } || UNITS.first)
+        value = bytes.to_f / factor
+        number = factor == 1 || value >= 10 ? value.round.to_s : Kernel.format("%.1f", value)
+        "#{number} #{unit}"
+      end
+
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members

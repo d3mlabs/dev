@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "set"
 require_relative "../cache_ttl"
+require_relative "../elapsed_time"
 require_relative "artifact_store"
 require_relative "lockfile"
 require_relative "tree_integrations"
@@ -90,23 +91,8 @@ module Dev
         lease = tree.leases.reject { |candidate| candidate.expired?(now: @now) }.min_by(&:held_at)
         return Verdict.new(kind: :leased, detail: lease.holder) if lease
 
-        age = self.class.age(@now - tree.last_used_at)
+        age = Dev::ElapsedTime.format(@now - tree.last_used_at)
         Verdict.new(kind: @ttl.expired?(tree.last_used_at, now: @now) ? :stale : :used, detail: age)
-      end
-
-      class << self
-        extend T::Sig
-
-        # @param seconds [Numeric]
-        # @return [String] "3d", "5h", "12m"
-        sig { params(seconds: Numeric).returns(String) }
-        def age(seconds)
-          case seconds
-          when 0...3600 then "#{(seconds / 60).to_i}m"
-          when 3600...86_400 then "#{(seconds / 3600).to_i}h"
-          else "#{(seconds / 86_400).to_i}d"
-          end
-        end
       end
 
       private
