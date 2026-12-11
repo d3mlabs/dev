@@ -64,8 +64,9 @@ module Dev
           end
 
           (built / key.marker).write(key.version)
-          rename_into_place(key, built, destination)
-          destination
+          sweep_stale(key, destination)
+          rename_into_place(built, destination)
+          tree(key) || raise(TreeNotPublishedError, not_published_message(key, destination))
         ensure
           FileUtils.rm_rf(staging)
         end
@@ -192,27 +193,47 @@ module Dev
         path == staging || path.to_s.start_with?("#{staging}/")
       end
 
-      # Renaming onto an existing version dir raises. When what is there is
-      # a publication (its marker reads the version), another publisher
-      # finished first and its tree stands — ours is dropped by the caller's
-      # staging cleanup. Anything else at the path is not a tree the store
-      # ever hands out (#tree refuses it), so it is swept aside and ours
-      # takes the path; left in place it would shadow every later publish
-      # while reading as unpublished (dev#958).
+      # Clear the way for the rename. A publication at the path (its marker
+      # reads the version) is another publisher's finished tree and stands.
+      # Anything else there — a half-written tree, a marker naming another
+      # version — is not a tree the store ever hands out (#tree refuses
+      # it), so it goes; left in place it would shadow every later publish
+      # while reading as unpublished (dev#958). The removal is best-effort:
+      # what this process cannot remove is not its to replace, and the
+      # readback after the rename says so.
       #
       # @param key [TreeKey]
+      # @param destination [Pathname]
+      # @return [void]
+      sig { params(key: TreeKey, destination: Pathname).void }
+      def sweep_stale(key, destination)
+        FileUtils.rm_rf(destination) unless tree(key)
+      end
+
+      # Renaming onto an existing version dir raises: either a concurrent
+      # publisher finished first — first writer wins, ours is dropped by
+      # the caller's staging cleanup — or the stale one at the path was not
+      # ours to sweep. The readback in {#publish_tree} tells the two apart.
+      #
       # @param built [Pathname]
       # @param destination [Pathname]
       # @return [void]
-      sig { params(key: TreeKey, built: Pathname, destination: Pathname).void }
-      def rename_into_place(key, built, destination)
+      sig { params(built: Pathname, destination: Pathname).void }
+      def rename_into_place(built, destination)
         destination.dirname.mkpath
         File.rename(built.to_s, destination.to_s)
       rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOTDIR, Errno::EISDIR
-        return if tree(key)
+        nil
+      end
 
-        FileUtils.rm_rf(destination)
-        File.rename(built.to_s, destination.to_s)
+      # @param key [TreeKey]
+      # @param destination [Pathname]
+      # @return [String]
+      sig { params(key: TreeKey, destination: Pathname).returns(String) }
+      def not_published_message(key, destination)
+        "#{destination} does not read as #{key.version} once published: what is there carries no " \
+          "#{key.marker} recording #{key.version} and was not this process's to replace — " \
+          "check who owns it"
       end
     end
   end

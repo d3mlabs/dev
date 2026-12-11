@@ -189,6 +189,35 @@ class Dev::Deps::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "publish_tree refuses, naming the path, when what is there is not a publication and cannot be replaced" do
+    Given "a version dir that is not a publication and that this process cannot empty (dev#963)"
+    root = Dir.mktmpdir("local-store-")
+    store = Dev::Deps::LocalStore.new(data_root: root)
+    tree_key = key(base: "~/.dev/gh/d3mlabs/ai-flow", version: "v1.1.5", marker: ".dev-gh-release")
+    stale = store.tree_path(tree_key)
+    (stale / "exe").mkpath
+    (stale / "exe/ai-flow").write("stale")
+    FileUtils.chmod(0o555, stale)
+
+    When "a publisher finishes"
+    store.publish_tree(tree_key) do |staging|
+      (staging / "exe").mkpath
+      (staging / "exe/ai-flow").write("fresh")
+      staging
+    end
+
+    Then "the publish is refused naming the path; nothing reads as published and no staging remains"
+    error = raises Dev::Deps::ArtifactStore::TreeNotPublishedError
+    error.message.include?(stale.to_s)
+    error.message.include?(".dev-gh-release recording v1.1.5")
+    store.tree(tree_key).nil?
+    Dir.children(Pathname(root) / "gh/d3mlabs/ai-flow") == ["v1.1.5"]
+
+    Cleanup
+    FileUtils.chmod(0o755, stale)
+    FileUtils.rm_rf(root)
+  end
+
   test "tree honours the key's marker name, so legacy integration markers stay valid" do
     Given "a version dir published by an older dev under the gh marker name"
     root = Dir.mktmpdir("local-store-")
