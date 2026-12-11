@@ -41,6 +41,23 @@ class CannedStatusExecutor
   end
 end unless defined?(CannedStatusExecutor)
 
+# The sudo session seam (Dev::PrivilegedSteps#session!): counts the
+# sessions status opened; raises what it was built to, as a declined
+# prompt or a headless host would.
+class RecordingSteps
+  attr_reader :sessions
+
+  def initialize(error: nil)
+    @error = error
+    @sessions = 0
+  end
+
+  def session!
+    @sessions += 1
+    raise @error if @error
+  end
+end unless defined?(RecordingSteps)
+
 # The GitHub-side seam for status: answers find from a responder, so tests
 # canned-answer labels, absence, or a QueryError (offline); the group a
 # runner sits in, the repos a group is visible to, and a repo's visibility
@@ -968,6 +985,104 @@ class Dev::RunnerStatusTest < Minitest::Test
     !out.string.include?("can read")
   end
 
+  # dev#966: the edge the drop-in grants is runner → identity. Probed as
+  # the operator it read the operator's own (absent) rule — red without a
+  # cached root credential, green with one. It is probed as the runner
+  # user, the way a job exercises it, and so are the identity's rules.
+  test "on the Linux rule the runner → identity edge and the identity's rules are probed as the runner user — #{what}" do
+    Given "an org agent slot, the agent user, and a host whose edge probe as the runner user answers #{edge}"
+    out = StringIO.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    data_root = Dir.mktmpdir
+    executor = CannedStatusExecutor.new(
+      probe_results: {
+        ["id", "-u", "runner"] => true, ["id", "-u", "ai-agent"] => true, as_runner("true") => true,
+        as_runner("sudo", "-n", "-u", "ai-agent", "true") => edge,
+      },
+      capture_results: {
+        ["id", "-nG", "runner"] => "runner dev\n", ["id", "-nG", "ai-agent"] => "ai-agent dev\n",
+        ["stat", "-c", "%G %A", data_root] => "dev drwxrwsr-x\n",
+        as_runner(*AGENT_SUDO_LIST) => self.class.agent_rule("(runner) SETENV: NOPASSWD: #{LINUXBREW_REALPATH}"),
+      },
+    )
+    identity = Dev::JobIdentity::Linux.new(
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: data_root, tap: nil, brew_executable: nil,
+      owner_of: ->(_path) { "runner" },
+    )
+    status = build_status(out: out, home: home, registry: CannedRegistry.new { |_s, _n| nil }, executor: executor, identity: identity,
+      host_identity: host_identity("runner"), operator: "human", host_os: "linux")
+
+    When
+    status.report
+
+    Then "the edge fact is the runner user's probe, and the rules behind it are read the same way"
+    out.string.include?(expected_edge)
+    out.string.include?("brew edge present") == edge
+    !out.string.include?("✗ runner → ai-agent sudoers edge missing") || !edge
+
+    Where
+    what                | edge  | expected_edge
+    "the edge in place" | true  | "✓ runner → ai-agent sudoers edge (runner → ai-agent, NOPASSWD:SETENV)"
+    "the edge missing"  | false | "✗ runner → ai-agent sudoers edge missing (runner → ai-agent, NOPASSWD:SETENV)"
+  end
+
+  test "when the operator cannot run as the runner user without a prompt, the edge is unknown — not missing — and the identity's rules are not read" do
+    Given "an org agent slot and a runner user sudo -n refuses the operator for"
+    out = StringIO.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true, ["id", "-u", "ai-agent"] => true, as_runner("true") => false })
+    identity = Dev::JobIdentity::Linux.new(
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: Dir.mktmpdir, tap: nil, brew_executable: nil,
+      owner_of: ->(_path) { "runner" },
+    )
+    status = build_status(out: out, home: home, registry: CannedRegistry.new { |_s, _n| nil }, executor: executor, identity: identity,
+      host_identity: host_identity("runner"), operator: "human", host_os: "linux")
+
+    When
+    status.report
+
+    Then
+    out.string.include?("? runner → ai-agent sudoers edge: cannot tell as human (sudo as runner needs a password here) — check with `sudo -iu runner sudo -n -u ai-agent true`")
+    !out.string.include?("sudoers edge missing")
+    !out.string.include?("brew edge")
+  end
+
+  test "status opens one sudo session before the host frame when the runner user is not the operator — the report, never --check, never when the operator is the runner user — #{what}" do
+    Given "a Linux host rule whose runner user is #{runner}, status run by #{operator}"
+    steps = RecordingSteps.new
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", runner] => true })
+    status = build_status(out: StringIO.new, executor: executor, host_identity: host_identity(runner), operator: operator, host_os: "linux",
+      registry: CannedRegistry.new { |_s, _n| nil }, steps: steps)
+
+    When
+    verb == :report ? status.report : status.check
+
+    Then
+    steps.sessions == sessions
+
+    Where
+    what                                   | runner   | operator | verb    | sessions
+    "the report, as the operator"          | "runner" | "human"  | :report | 1
+    "--check, as the operator"             | "runner" | "human"  | :check  | 0
+    "the report, as the runner user (job)" | "runner" | "runner" | :report | 0
+  end
+
+  test "a declined or impossible sudo session leaves the report to its -n probes: the runner user's facts read unknown, nothing raises" do
+    Given "a session that cannot open"
+    out = StringIO.new
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true })
+    status = build_status(out: out, executor: executor, host_identity: host_identity("runner"), operator: "human", host_os: "linux",
+      registry: CannedRegistry.new { |_s, _n| nil }, steps: RecordingSteps.new(error: Dev::PrivilegedSteps::StepFailedError.new("declined")))
+
+    When
+    status.report
+
+    Then
+    out.string.include?("? gh login: cannot tell as human (sudo as runner needs a password here)")
+  end
+
   # dev#337: jobs upgrade dev through brew, so the prefix must be the
   # runner user's; status says whose it is.
   test "the host frame reports who owns the toolchain: the runner user, or drift with the chown" do
@@ -1759,13 +1874,14 @@ class Dev::RunnerStatusTest < Minitest::Test
                    identity_factory: ->(user) { identity || darwin_identity(user, executor, shared_root: shared_root, brew: brew, runner_user: runner_user) },
                    roles: Dev::RunnerRoleAliases::ALL, brewfile_path: nil,
                    container_required: false, host_identity: nil, pins: [], repo: nil, reach: nil, reach_factory: ->(_identity) { reach },
-                   wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user)
+                   wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new)
     # :default leaves RunnerStatus's own factory in place.
     reach_wiring = reach_factory == :default ? {} : { reach_factory: reach_factory }
     identity_wiring = identity_factory == :default ? {} : { identity_factory: identity_factory }
     Dev::RunnerStatus.new(
       pins: pins,
       repo: repo,
+      steps: steps,
       **reach_wiring,
       **identity_wiring,
       # The WSL runner host (dev#261): nil is any host but a WSL2 distro.

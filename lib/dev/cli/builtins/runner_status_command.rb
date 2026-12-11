@@ -118,7 +118,10 @@ module Dev
             family — each slot's reach, online state and labels against what its role
             expects — then the posture line. Nothing is recorded; every fact is
             re-derived from the host and GitHub each time, and the remedy is named
-            on each red line (most: re-run `dev runner register`).
+            on each red line (most: re-run `dev runner register`). On the Linux
+            rule the runner user's facts are read as the runner user, so status
+            asks your password once (sudo) at a terminal; declined, those facts
+            read `?` with the command that can tell.
 
             In a checkout, the roles its dev.yml declares (runner_roles:) are the
             ones a slot is held against — and the roles it references from another
