@@ -1077,7 +1077,7 @@ class DevCore < Formula
     # dev:install
     # rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten
     (libexec/"dev-core").install Dir["*"]
-    (libexec/"dev-core/ruby").make_symlink Formula["d3mlabs/d3mlabs/ruby@4.0.6"].opt_bin/"ruby"
+    (libexec/"dev-core/ruby").make_symlink formula_opt_bin("d3mlabs/d3mlabs/ruby@4.0.6")/"ruby"
     (libexec/"dev-core/carried-exports.json").write <<~'JSON'
       {
         "xcode": [ … ]

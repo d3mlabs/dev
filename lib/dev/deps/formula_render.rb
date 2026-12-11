@@ -286,13 +286,15 @@ module Dev
       end
 
       # The pinned formula's bin, as the install region reaches another keg:
-      # through `opt`, which survives that formula's rebuilds.
+      # through `opt`, which survives that formula's rebuilds, spelled with
+      # the DSL helper `brew style` asks for (Homebrew/FormulaPathMethods)
+      # rather than a `Formula[...]` lookup.
       #
       # @param pin [Lifecycle::Manifest::Release::Export] a formula pin
       # @return [String] a Ruby expression in the formula's `install`
       sig { params(pin: Lifecycle::Manifest::Release::Export).returns(String) }
       def keg_bin(pin)
-        "Formula[\"#{formula_name(pin)}\"].opt_bin"
+        "formula_opt_bin(\"#{formula_name(pin)}\")"
       end
 
       # The release's repository page: the asset url up to its `releases` path.
