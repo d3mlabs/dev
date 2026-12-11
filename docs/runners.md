@@ -268,6 +268,12 @@ online. Busy counts; offline does not. See
    deregisters at its old scope first.
 4. **The retired job-started hook**, per slot: removed when a slot still
    carries one from dev 0.9.x ([What a slot runs](#what-a-slot-runs)).
+5. **The registration record**, per slot: `.dev-registration` beside the
+   slot's `.runner`, written as the enrollments' owner — the checkout
+   register ran from, the repo, `--org`, `--role`, whether `--repo` was
+   given, the role's job identity, and the dev that wrote it. It is what
+   `dev runner status` reads to name the exact run that converges a slot
+   and the checkout to run it from, wherever status itself runs.
 
 Register never takes over another runner's registration. Runner names are
 unique per scope; a name held by a registration that is not this family's
@@ -442,15 +448,26 @@ memberships, the sudoers edge and the absence of a brew edge, data root,
 brew locks, engine) — the WSL keepalive and systemd facts inside a distro,
 and host tooling against the org Brewfile.
 
-Roles are held against their declarations. In a checkout, the roles its
-`dev.yml` declares are bound to the checkout's repo and series, and the
-roles it [references](#referenced-roles) are read from their declaring
-repos at the versions its lock pins, so the repo's lane is held against
-the referenced shape; a slot of a role declared elsewhere and referenced
-nowhere is known by its runner group alone: its frame is titled by the
-group, its reach reads `?` with the clauses as GitHub has them, and the
-line names the fix — run `dev runner status` from the checkout whose
-`dev.yml` declares it.
+Roles are held against their declarations. A slot's registration record
+names the checkout it was registered from, and that checkout's `dev.yml`
+is read: its declarations bound to the recorded repo (gh is not asked —
+the record spells it) at the checkout's series, and the roles it
+[references](#referenced-roles) read from their declaring repos at the
+versions that checkout's lock pins. So the directory status runs from
+does not decide what a slot is held against. In a checkout, the roles
+its own `dev.yml` declares and references are held against too, on top.
+A slot registered before dev kept the record, of a role no checkout at
+hand declares, is known by its runner group alone: its frame is titled
+by the group, its reach reads `?` with the clauses as GitHub has them,
+and the line names the fix — run `dev runner status` from the checkout
+whose `dev.yml` declares it.
+
+Every remedy names the recorded run: `re-run dev runner register --org
+--role agent from /Users/me/src/plans` — the command as it was typed and
+the checkout to run it from (`from any directory` for a slot registered
+`--repo` outside one). When the record was written by another dev, the
+red line adds `registered under dev 0.9.35 (this is 0.9.37)`, which tells
+a posture change in a dev release from a host that drifted on its own.
 
 Each family frame opens with its **reach** — what GitHub lets this
 family's slots run, compared with what the role expects — as one fact in
@@ -474,8 +491,9 @@ out the same way, with `jobs have no gh credential`; register writes it.
 The mechanism behind the reach — the group's name, its visibility, its
 workflow pins, a repo registration — is not a fact of its own: it is
 printed only under a ✗, as the `cause:` line, with the remedy when a
-clause drifted (`re-run dev runner register --org --role agent from the
-checkout whose dev.yml declares agent`). A build host sitting in the
+clause drifted (`re-run dev runner register --org --role agent from
+/Users/me/src/plans`, or, for a slot without a record, `from the checkout
+whose dev.yml declares agent`). A build host sitting in the
 unpinned `Default` group and a grouped role whose group lost its workflow
 pin each render that way; a
 registration at a public repo renders as `exposed:` with the cause and no
@@ -484,8 +502,9 @@ service installed, who it runs as, no leftover hook, the jobs' token on a
 Mac, the `_work` grant for agents) fold into
 one line while uniform, and a deviating slot breaks out on its own ✗ line
 with its directory and the findings. A red slot's remedy names both ways
-out — `re-run dev runner register to repair, or dev runner unregister
-<dir> to retire it` — since a slot offline on GitHub is as likely one
+out — `re-run dev runner register --org --role agent from
+/Users/me/src/plans to repair, or dev runner unregister <dir> to retire
+it` — since a slot offline on GitHub is as likely one
 nobody wants anymore as one to repair; when every slot of a family is
 red, the family adds `dev runner unregister <scope> retires the family`.
 
@@ -512,16 +531,18 @@ brew edge, data root, brew locks), the WSL systemd and keepalive facts,
 host tooling against the org Brewfile. The family frames — reach, online,
 labels, the runner group — need the org token and stay the human's `dev
 runner status`. Which roles are enrolled is read from each enrollment's
-own `.runner` record (its runner group), as for a slot GitHub has lost; a
-repo-scoped family records no group, so a job identity's user existing
-on the host is what brings its facts in there. A role the checkout
-references is read from its declaring repo, so `--check` leaves it out:
-its lane's slots are held like any repo-scoped family's. Run
+own records: the registration record's job identity and recorded
+checkout (its declarations, bound to the recorded repo; its references
+are a read of GitHub and are left out), and the `.runner` record's runner
+group, as for a slot GitHub has lost. A slot registered before the record
+was kept is known by its group, and a repo-scoped one records no group,
+so there a job identity's user existing on the host is what brings its
+facts in. Run
 as the job's own identity, facts that identity cannot probe read `?`, not
 `✗` — the runner user's gh login from a job that cannot sudo, the
 keepalive from a service without interop — and only a `✗` fails the
-check. Each red line names its remedy; most are `re-run dev runner
-register`; the tooling line's is `dev up` as the prefix's owner —
+check. Each red line names its remedy; most are the recorded register
+run, as typed and from where; the tooling line's is `dev up` as the prefix's owner —
 `sudo -iu runner dev up` (outside a checkout) when that is the runner
 user and the reader is not, `dev up` when the reader owns the prefix (a
 Mac, a job running as the runner user).
