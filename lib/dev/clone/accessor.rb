@@ -13,7 +13,8 @@ module Dev
   module Clone
     # Dispatch for `dev clone …` — clone a GitHub repo via the user's gh auth
     # into the canonical checkout layout under the search root ($DEV_CD_ROOT,
-    # default ~/src): `github.com/<org>/<repo>`. Clone only — no `dev up`:
+    # default ~/src): `github.com/<org>/<repo>`, spelled as GitHub spells
+    # the repo rather than as the target was typed. Clone only — no `dev up`:
     # provisioning stays a deliberate second step, where credential prompts
     # are expected.
     #
@@ -59,7 +60,8 @@ module Dev
         @settings = settings
       end
 
-      # Clone a repo into its canonical checkout path.
+      # Clone a repo into its canonical checkout path: the one GitHub spells,
+      # whatever casing (or pre-rename name) the target used.
       #
       # @param target [String] "<repo>" or "<org>/<repo>"
       # @param plumbing [Boolean] the shell wrapper is calling: print the
@@ -69,7 +71,8 @@ module Dev
       # @return [void]
       # @raise [RepoSpec::MalformedRepoError] when the target isn't "<repo>" or "<org>/<repo>"
       # @raise [RepoSpec::MissingDefaultOrgError] on a bare "<repo>" with no default_org setting
-      # @raise [DestinationExistsError] when the canonical path already exists
+      # @raise [DestinationExistsError] when a checkout of the repo already exists
+      # @raise [GhCloner::LookupFailedError] when gh cannot name the repo
       # @raise [GhCloner::CloneFailedError] when the clone itself fails
       sig do
         params(
@@ -80,17 +83,52 @@ module Dev
         ).void
       end
       def run(target, plumbing:, out: $stdout, err: $stderr)
-        spec = RepoSpec.parse(target, default_org: @settings.default_org)
-        destination = @root / spec.relative_path
-        if destination.exist?
-          raise DestinationExistsError, "#{destination} already exists — jump there with `dev cd #{spec.name}`"
-        end
+        typed = RepoSpec.parse(target, default_org: @settings.default_org)
+        # Before the lookup: an existing checkout needs no network. After it
+        # again: the canonical name may differ beyond casing.
+        refuse_existing(typed)
+        spec = RepoSpec.parse(@cloner.canonical_full_name(typed.full_name))
+        refuse_existing(spec)
 
+        destination = @root / spec.relative_path
         @cloner.clone(spec.full_name, destination)
         plumbing ? out.puts(destination) : announce(spec, destination, err:)
       end
 
       private
+
+      # @param spec [Dev::Clone::RepoSpec]
+      # @return [void]
+      # @raise [DestinationExistsError] when a checkout of spec's repo exists
+      sig { params(spec: RepoSpec).void }
+      def refuse_existing(spec)
+        existing = existing_checkout(spec)
+        return unless existing
+
+        raise DestinationExistsError, "#{existing} already exists — jump there with `dev cd #{existing.basename}`"
+      end
+
+      # The checkout already holding spec's repo, at any casing of its org
+      # and name: GitHub compares both case-insensitively, the filesystem
+      # may not.
+      #
+      # @param spec [Dev::Clone::RepoSpec]
+      # @return [Pathname, nil]
+      sig { params(spec: RepoSpec).returns(T.nilable(Pathname)) }
+      def existing_checkout(spec)
+        org_dir = child_named(@root / RepoSpec::HOST, spec.org)
+        org_dir && child_named(org_dir, spec.name)
+      end
+
+      # @param dir [Pathname]
+      # @param name [String]
+      # @return [Pathname, nil] the subdirectory whose name matches, case-insensitively
+      sig { params(dir: Pathname, name: String).returns(T.nilable(Pathname)) }
+      def child_named(dir, name)
+        return nil unless dir.directory?
+
+        dir.children.find { |child| child.directory? && child.basename.to_s.casecmp?(name) }
+      end
 
       # Report a hook-less clone: where it landed, and how to get the landing
       # behavior next time. Also self-heals the hook — a fresh machine's first

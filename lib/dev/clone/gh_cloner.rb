@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "open3"
 require "pathname"
 
 module Dev
@@ -14,6 +15,10 @@ module Dev
 
       # `gh repo clone` failed (gh missing, unauthenticated, or a git error).
       class CloneFailedError < RuntimeError; end
+
+      # `gh repo view` could not name the repo (gh missing, unauthenticated,
+      # or no such repo visible to this login).
+      class LookupFailedError < RuntimeError; end
 
       # Thin wrapper over the gh CLI boundary. Tests inject a fake.
       class Executor
@@ -30,12 +35,43 @@ module Dev
         def system(*argv)
           T.unsafe(Kernel).system(*argv, out: $stderr) ? true : false
         end
+
+        # Run argv capturing its stdout; its stderr streams through, so gh's
+        # own diagnostics reach the user.
+        #
+        # @param argv [Array<String>]
+        # @return [Array(String, Boolean)] stdout, whether the command exited 0
+        sig { params(argv: String).returns([String, T::Boolean]) }
+        def capture(*argv)
+          out, status = T.unsafe(Open3).capture2(*argv)
+          [out, status.success?]
+        rescue Errno::ENOENT
+          ["", false]
+        end
       end
 
       # @param executor [Executor] CLI boundary (injectable for tests)
       sig { params(executor: Executor).void }
       def initialize(executor: Executor.new)
         @executor = executor
+      end
+
+      # The repo's name as GitHub spells it: the owner's and repo's own
+      # casing, and the current name after a rename or transfer. GitHub
+      # resolves the typed name case-insensitively and through redirects;
+      # the checkout layout needs the one spelling it settles on.
+      #
+      # @param full_name [String] "owner/repo" as typed
+      # @return [String] "owner/repo" as GitHub reports it
+      # @raise [LookupFailedError] when gh cannot name the repo
+      sig { params(full_name: String).returns(String) }
+      def canonical_full_name(full_name)
+        out, ok = @executor.capture("gh", "repo", "view", full_name, "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+        canonical = out.strip
+        return canonical if ok && !canonical.empty?
+
+        raise LookupFailedError,
+          "gh repo view #{full_name} failed — does the repo exist, and is gh authenticated? (gh auth login)"
       end
 
       # Clone full_name into destination, creating parent directories first

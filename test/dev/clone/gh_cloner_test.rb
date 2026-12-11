@@ -8,19 +8,26 @@ require "pathname"
 require "tmpdir"
 
 # An executor stand-in over the gh CLI boundary, recording argv and answering
-# a scripted exit status — the one true boundary this module has. Subclasses
-# the real executor so the cloner's typed constructor accepts it.
+# a scripted exit status (and, for captures, a scripted stdout) — the one
+# true boundary this module has. Subclasses the real executor so the
+# cloner's typed constructor accepts it.
 class RecordingCloneExecutor < Dev::Clone::GhCloner::Executor
   attr_reader :argvs
 
-  def initialize(success: true)
+  def initialize(success: true, stdout: "")
     @success = success
+    @stdout = stdout
     @argvs = []
   end
 
   def system(*argv)
     @argvs << argv
     @success
+  end
+
+  def capture(*argv)
+    @argvs << argv
+    [@stdout, @success]
   end
 end unless defined?(RecordingCloneExecutor)
 
@@ -84,5 +91,48 @@ class Dev::Clone::GhClonerTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(root)
+  end
+
+  test "canonical_full_name asks gh for nameWithOwner and returns it trimmed" do
+    Given "an executor answering GitHub's spelling of the owner"
+    executor = RecordingCloneExecutor.new(stdout: "JPDuchesne/unreal-engine-css\n")
+    cloner = Dev::Clone::GhCloner.new(executor: executor)
+
+    When "we look up the typed name"
+    canonical = cloner.canonical_full_name("jpduchesne/unreal-engine-css")
+
+    Then "the lookup went through gh repo view, and the answer is the bare owner/repo"
+    canonical == "JPDuchesne/unreal-engine-css"
+    executor.argvs == [
+      ["gh", "repo", "view", "jpduchesne/unreal-engine-css", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+    ]
+  end
+
+  test "a lookup that #{reason} raises LookupFailedError naming the remedy" do
+    Given "an executor whose gh repo view #{reason}"
+    cloner = Dev::Clone::GhCloner.new(executor: RecordingCloneExecutor.new(success: success, stdout: stdout))
+
+    When "we look up a name"
+    error = assert_raises(Dev::Clone::GhCloner::LookupFailedError) { cloner.canonical_full_name("acme/widget") }
+
+    Then "the error names the lookup and gh auth"
+    assert_includes error.message, "gh repo view acme/widget"
+    assert_includes error.message, "gh auth login"
+
+    Where
+    reason                 | success | stdout
+    "exits non-zero"       | false   | ""
+    "prints nothing"       | true    | "\n"
+  end
+
+  test "the real executor captures a command's stdout with its success" do
+    Expect "stdout comes back with true on exit 0, and a non-zero exit comes back false"
+    Dev::Clone::GhCloner::Executor.new.capture("echo", "acme/widget") == ["acme/widget\n", true]
+    Dev::Clone::GhCloner::Executor.new.capture("false") == ["", false]
+  end
+
+  test "the real executor reports a missing command as a failed capture" do
+    Expect "no raise: the remedy belongs to the caller's error"
+    Dev::Clone::GhCloner::Executor.new.capture("dev-no-such-command-#{$PID}") == ["", false]
   end
 end

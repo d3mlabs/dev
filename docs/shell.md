@@ -52,9 +52,15 @@ Clones through your `gh` login into `$DEV_CD_ROOT/github.com/<org>/<repo>`
 and lands your shell there. A bare `<repo>` needs the `default_org` setting
 (`dev config set default_org d3mlabs`, or `DEV_DEFAULT_ORG`).
 
+The path uses the org and repo as GitHub spells them, not as you typed
+them: `dev clone jpduchesne/unreal-engine-css` lands at
+`github.com/JPDuchesne/unreal-engine-css`, and a repo that was renamed
+lands under its current name. A checkout of the repo that already exists
+at any casing of that path is the destination; `dev clone` errors, names
+it, and points at `dev cd`.
+
 `dev clone` does not run `dev up`. Provisioning is a deliberate second
-step so you see its credential prompts coming. If the destination exists,
-`dev clone` errors and points at `dev cd`. Without the shell wrapper
+step so you see its credential prompts coming. Without the shell wrapper
 active, the clone still happens and dev prints the destination instead of
 jumping there.
 
