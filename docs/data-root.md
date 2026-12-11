@@ -122,6 +122,42 @@ rewriting it, so the release keeps what was attached), and `deploy
 from the host that cut it, crosses the wire at most once. A file that does
 not verify is deleted and fetched again.
 
+## dev cache status
+
+```bash
+dev cache status [--ttl <span>] [--sizes]
+```
+
+What the data root holds and what `dev cache gc` would do with each
+entry, read by gc's own rules so the two agree:
+
+```
+Data root /var/lib/dev on /dev/sdd: 357 GiB used, 600 GiB free
+Trees (ttl 7d)
+  gh/d3mlabs/unreal-engine/5.8.0-wine-8             root: this checkout's deps.lock
+  gh/d3mlabs/unreal-engine/5.8.0-wine-9             root: the default branch's deps.lock
+  gh/JPDuchesne/satisfactory-mod-base/v1.4.0        mounted: dev-snappy-linux
+  gh/d3mlabs/unreal-engine/5.8.0-wine-7             leased: d3mlabs-cellbound-3d-48817837576-1-build-game
+  gh/JPDuchesne/unreal-engine-css/5.6.1-css-91      used 2d ago
+  gh/satisfactorymodding/UnrealEngine/5.6.1-css-87  used 41d ago — next gc removes it
+Tool caches: brew, bundler, pip  (kept unless dev cache gc --tool-caches)
+Artifacts under /var/lib/dev/artifacts/cellbound-3d
+  cellbound-3d-win64-release  current at 1a2b3c4d5e6f (1.2.0+1a2b3c4d5e6f)
+Releases under /var/lib/dev/artifacts/cellbound-3d/.releases
+  v1.2.0  written 12d ago — next gc removes it
+Not dev's: images 75.2GB (60.1GB (80%) reclaimable), build cache 0B (0B reclaimable) — docker image prune -a, docker builder prune
+```
+
+Every published tree in the store appears, base by base, with the
+reason it stays or the word that the next gc removes it. The two locks
+are read as gc reads them, the default branch's through gh; when that
+one is out of reach the report says so first and judges by this
+checkout's lock alone. `--ttl` previews another TTL's verdicts — `--ttl
+0` shows what a gc at zero would leave. `--sizes` adds a size column
+from `du`, the slow part on a large store, and is off by default. The
+last line is docker's own accounting, which dev does not reclaim beyond
+the lock's image tags.
+
 ## dev cache gc
 
 ```bash

@@ -160,7 +160,7 @@ Each builtin runs in one of three scopes:
 - **anywhere** — no `dev.yml` needed: `cd`, `clone`, `config`, `cred`,
   `plan`, `learnings`, `skills`, `runner`, `engine`, `version`, `help`, and
   `up` (host layer only).
-- **project** — needs a `dev.yml`: `deps`, `cache gc`.
+- **project** — needs a `dev.yml`: `deps`, `cache status`, `cache gc`.
 - **gated** — exists only when the project declares what it acts on:
   `build`, `run` and `package` need `targets:`; `deploy` needs a channel; `release`
   needs `commands: release:`; `down` and `container` need an `image` pin
@@ -196,6 +196,7 @@ Each builtin runs in one of three scopes:
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |
+| `dev cache status [--ttl <span>] [--sizes]` | What the data root holds, and what `gc` would do with each entry. |
 | `dev cache gc [--ttl <span>] [--tool-caches]` | Reclaim what no lock roots, no job holds and nothing used within the TTL. |
 | `dev version` | Print the version. `--ruby` prints the Ruby this dev runs on instead — `ruby 4.0.6 /opt/homebrew/Cellar/ruby@4.0.6/4.0.6/bin/ruby` — the probe the formula's `test do` runs against an installed tree. |
 | `dev help [<command>…]` | Usage for any node. |
