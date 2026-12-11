@@ -1229,6 +1229,29 @@ class RunnerTest < Minitest::Test
     $stderr = old_stderr
   end
 
+  test "`dev deps update` under a `targets:` this dev cannot read refuses with the fault instead of rendering the project's Gemfile without its gem (dev#941)" do
+    Given "a gem repository whose target name this dev refuses, with a manifest to lock"
+    out = StringIO.new
+    runner = build_runner(out: out, targets: { "ast_transform" => { "packager" => { "rubygem" => { "files" => ["/lib"] } } } })
+    root = @tmp_roots.fetch(-1)
+    (root / "dependencies.rb").write("Dev::Deps.define do\n  group :test do\n    gem \"minitest\"\n  end\nend\n")
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When
+    runner.run(["deps", "update"])
+
+    Then "the refusal names the target and the way out, and no Gemfile is written"
+    e = raises SystemExit
+    e.status == 1
+    $stderr.string.include?(%(target "ast_transform": a target name is lower-case alphanumeric segments joined by single dashes))
+    $stderr.string.include?("fix the declaration, or upgrade dev")
+    !(root / "Gemfile").exist?
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "the faulted verb's refusal is its own typed error, a RuntimeError the CLI boundary reports as a clean dev: line" do
     Given
     fault = Dev::Cli::LifecycleFault.new(refusal: ArgumentError.new("target 't': archive takes format, not files"), verbs: ["build", "package"])

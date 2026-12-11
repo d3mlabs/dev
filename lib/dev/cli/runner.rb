@@ -310,6 +310,7 @@ module Dev
           manifest_store: Dev::Deps::DependencyManifestStore.new(dir: project_root),
           lockfile_service: build_lockfile_service(context.project!, ui: context.ui, gem_targets: gem_targets(manifest, bindings.closure)),
           install_stamp: Dev::Deps::InstallStamp.new(project_root:),
+          lifecycle_fault: manifest.lifecycle_fault,
         )
         # Help and completion walk the tree the service serves, and that tree
         # contains them — a self-reference by construction. The provider

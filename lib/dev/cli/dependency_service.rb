@@ -6,6 +6,7 @@ require "dev/deps/config"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/install_stamp"
 require "dev/deps/lockfile_service"
+require_relative "lifecycle_fault"
 
 module Dev
   module Cli
@@ -31,6 +32,11 @@ module Dev
       # A name given to lock is not one the manifest declares.
       class UnknownDeclarationError < ArgumentError; end
 
+      # A lock was asked for on a dev.yml whose `targets:` this dev cannot
+      # read (LifecycleFault): the Gemfile and the gemspecs are written from
+      # the targets, so a render without them would be the wrong one.
+      class UnreadableTargetsError < RuntimeError; end
+
       NEVER_LOCKED = T.let("#{Dev::Deps::Integration::MANIFEST_FILE} has never been locked — run dev deps update".freeze, String)
       NEVER_INSTALLED = "dependencies have never been installed on this machine — run dev up"
       LOCK_CHANGED = "lockfiles changed since the last install — run dev up"
@@ -40,19 +46,23 @@ module Dev
       # @param install_stamp [Dev::Deps::InstallStamp] what this machine last installed
       # @param env [String] "ci" or "dev" (Dev::Deps.detect_env): where a
       #   stale state is a pipeline bug rather than a reminder
+      # @param lifecycle_fault [LifecycleFault, nil] why this dev could not
+      #   read dev.yml's `targets:`, when it could not
       sig do
         params(
           manifest_store: Dev::Deps::DependencyManifestStore,
           lockfile_service: Dev::Deps::LockfileService,
           install_stamp: Dev::Deps::InstallStamp,
           env: String,
+          lifecycle_fault: T.nilable(LifecycleFault),
         ).void
       end
-      def initialize(manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env)
+      def initialize(manifest_store:, lockfile_service:, install_stamp:, env: Dev::Deps.detect_env, lifecycle_fault: nil)
         @manifest_store = manifest_store
         @lockfile_service = lockfile_service
         @install_stamp = install_stamp
         @env = env
+        @lifecycle_fault = lifecycle_fault
       end
 
       # Lock the named declarations: their pins and what they need move,
@@ -61,9 +71,11 @@ module Dev
       # @param names [Array<String>] names the manifest declares
       # @return [Dev::Deps::LockfileService::Outcome]
       # @raise [UnknownDeclarationError] when a name is not in the manifest
+      # @raise [UnreadableTargetsError] when dev.yml's `targets:` could not be read
       # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
       sig { params(names: T::Array[String]).returns(Dev::Deps::LockfileService::Outcome) }
       def lock(names)
+        targets_readable!
         declarations = read_manifest.declarations
         known = declarations.map(&:name).uniq
         unknown = names - known
@@ -79,9 +91,11 @@ module Dev
       # declaration admits.
       #
       # @return [Dev::Deps::LockfileService::Outcome]
+      # @raise [UnreadableTargetsError] when dev.yml's `targets:` could not be read
       # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest
       sig { returns(Dev::Deps::LockfileService::Outcome) }
       def lock_all
+        targets_readable!
         @lockfile_service.lock_all(read_manifest.declarations)
       end
 
@@ -130,6 +144,18 @@ module Dev
       end
 
       private
+
+      # @return [void]
+      # @raise [UnreadableTargetsError] when dev.yml's `targets:` could not be read
+      sig { void }
+      def targets_readable!
+        fault = @lifecycle_fault
+        return if fault.nil?
+
+        raise UnreadableTargetsError,
+          "dev deps update writes the Gemfile and the gemspecs from dev.yml's targets:, which this dev cannot read — " \
+            "#{fault.message} — fix the declaration, or upgrade dev to the one it was written for"
+      end
 
       # @return [Dev::Deps::Config] the manifest, read
       # @raise [Dev::Deps::ManifestNotFoundError] when there is no manifest

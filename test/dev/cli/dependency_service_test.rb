@@ -4,6 +4,7 @@
 require "test_helper"
 require "support/recording_ui"
 require "dev/cli/dependency_service"
+require "dev/cli/lifecycle_fault"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/dependency"
@@ -76,13 +77,35 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
     )
   end
 
-  def service(env: "dev", lockfile_service: self.lockfile_service)
+  def service(env: "dev", lockfile_service: self.lockfile_service, lifecycle_fault: nil)
     Dev::Cli::DependencyService.new(
       manifest_store: Dev::Deps::DependencyManifestStore.new(dir: @project),
       lockfile_service:,
       install_stamp:,
       env:,
+      lifecycle_fault:,
     )
+  end
+
+  test "a lock under a targets: this dev cannot read is refused naming the fault — the Gemfile and the gemspecs are written from the targets, and a render without them would turn a gem repository into an app's (dev#941): #{how}" do
+    Given "a manifest, and the loader's fault over dev.yml's targets:"
+    declare
+    fault = Dev::Cli::LifecycleFault.new(refusal: ArgumentError.new(%(target "ast_transform": a target name is lower-case alphanumeric segments joined by single dashes)), verbs: ["build"])
+    lock_service = typed_mock(Dev::Deps::LockfileService)
+
+    When "locking"
+    ask.call(service(lockfile_service: lock_service, lifecycle_fault: fault))
+
+    Then "the refusal names the fault and the way out, and nothing is locked"
+    error = raises(Dev::Cli::DependencyService::UnreadableTargetsError)
+    0 * lock_service.lock(anything, within: anything)
+    0 * lock_service.lock_all(anything)
+    error.message == %(dev deps update writes the Gemfile and the gemspecs from dev.yml's targets:, which this dev cannot read — target "ast_transform": a target name is lower-case alphanumeric segments joined by single dashes — fix the declaration, or upgrade dev to the one it was written for)
+
+    Where
+    how        | ask
+    "every"    | ->(service) { service.lock_all }
+    "by name"  | ->(service) { service.lock(["cmake"]) }
   end
 
   def outcome

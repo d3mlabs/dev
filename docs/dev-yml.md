@@ -1061,7 +1061,11 @@ command runs. The rules that need only the block's presence hold as
 before: `deploy` and `release` leave the command tree, `commands: build:`
 is refused at load. `dev runner register` for a role anchored to the
 project's channels refuses too, since the channels derive from what could
-not be read.
+not be read. So does `dev deps update`: the Gemfile and the gemspecs are
+written from the targets ([dependencies.md — Gem
+mode](dependencies.md#gem-mode)), and a render over targets it could not
+read would leave a gem repository's Gemfile without its gem. `dev up`
+installs the lock as it stands.
 
 Everything outside `targets:` — `name`, `engine`, `commands`,
 `runner_roles` — is read at load as before; a key an older dev does not
