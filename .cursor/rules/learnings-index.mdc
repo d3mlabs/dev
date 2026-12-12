@@ -172,6 +172,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  decides one — a host-placed target lands on its platform's host (either
  host when platform-less), and what depends on the machine is the verb's.
  → .cursor/skills/learnings/load-time-refusal-holds-on-every-machine/
+- [architecture/matched-role-is-not-the-contract] A role `for_slot`
+ matches a family to by pool or labels names the family; only a role
+ bound at the family's scope (an org family: the declaration carrying
+ the group pin) is a contract to hold its reach against — a pooled
+ stand-in or a reference reads `?`, never ✗.
+ → .cursor/skills/learnings/matched-role-is-not-the-contract/
 - [architecture/success-fact-is-read-back] An act that may lawfully not
  happen (a first-writer-wins rename, a best-effort removal, a swallowed
  exit) ends in a readback of the state it was for, and the readback is
