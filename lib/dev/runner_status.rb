@@ -42,7 +42,10 @@ module Dev
   # slot's recorded checkout lends its own (RecordedRoles), so a slot of
   # a role declared in either is held against that role. A slot of a role
   # no declaration at hand names is known by its pool (RunnerRole.pooled):
-  # its reach is read and shown, not verified.
+  # its reach is read and shown, not verified — as is an org family's
+  # whose role at hand is a reference (RunnerRole#referenced?): a
+  # reference is a repo lane's shape, and the org pool's contract is the
+  # declaring project's.
   #
   # The report is framed by **subject**: the host first, then one frame
   # per **family** — this host's slots of one role at one scope
@@ -504,8 +507,10 @@ module Dev
     # --- reach ---------------------------------------------------------------
 
     # The family's reach fact, or why there is none: GitHub unreachable,
-    # every slot lost, an org slot no group lists. A family known by its
-    # pool alone has its reach read, not held against anything.
+    # every slot lost, an org slot no group lists. An org family whose
+    # role at hand carries no group contract — known by its pool alone,
+    # or matched to a reference — has its reach read, not held against
+    # anything.
     #
     # @param family [Dev::RunnerFamily]
     sig { params(family: RunnerFamily).void }
@@ -534,9 +539,9 @@ module Dev
     end
 
     # GitHub's reach for the family held against the role's — unverified
-    # for a role known by its pool alone (no declaration at hand obliges
-    # anything). nil when an org slot sits in no group (nothing fixes its
-    # reach).
+    # for an org family whose role at hand obliges nothing of an org pool
+    # (#org_contract_absent?). nil when an org slot sits in no group
+    # (nothing fixes its reach).
     #
     # @param family [Dev::RunnerFamily]
     # @param runner [Dev::RunnerRegistry::Runner] the first listed slot's record
@@ -558,10 +563,26 @@ module Dev
       workflows = group.restricted_to_workflows ? Set.new(group.selected_workflows) : Reach::ANY
       observed = Reach.new(repos: repos, workflows: workflows, labels: labels)
       placement = ReachFact::GroupPlacement.new(group: group)
-      return ReachFact.unverified(observed: observed, fixed_by: placement) if family.role.pooled?
+      return ReachFact.unverified(observed: observed, fixed_by: placement) if org_contract_absent?(family.role)
 
       target = Reach::Target.new(repo: org_target_repo(family, observed), public: false, org_scoped: true)
       compare_reach(family.role, target, observed, placement)
+    end
+
+    # Whether the role an org family was matched to says nothing of what
+    # an org pool must reach: a role known by its pool alone (no
+    # declaration at hand), or a reference — the shape a repo lane
+    # borrows, bound with no group (RunnerRole::Declaration#as_referenced),
+    # which the declaring project's org family shares labels with. Held
+    # against either, the family would be judged by a repo-scoped
+    # expectation it never had; the declaring checkout's `status` holds
+    # it against the group contract.
+    #
+    # @param role [Dev::RunnerRole]
+    # @return [Boolean]
+    sig { params(role: RunnerRole).returns(T::Boolean) }
+    def org_contract_absent?(role)
+      role.pooled? || role.referenced?
     end
 
     # The role's expectation for the target against GitHub's reach — or
@@ -601,8 +622,8 @@ module Dev
     # The fact's three clauses — the first on the glyph line, the rest
     # under the hanging indent — each naming what the role expects where
     # it drifts, then the mechanism and remedy as evidence under a ✗. An
-    # unverified fact reads `{{?}}`: the clauses as GitHub has them, and
-    # where the declaration that could judge them is.
+    # unverified fact reads `{{?}}`: the clauses as GitHub has them, why
+    # nothing at hand judges them, and where the declaration that could is.
     #
     # @param fact [Dev::ReachFact]
     # @param family [Dev::RunnerFamily]
@@ -614,7 +635,7 @@ module Dev
       from = "jobs from #{repos_clause(fact.observed, family)}"
       from += " — the #{role} role expects #{expected.open? ? "every repo" : "a selection"}" if expected && drift.include?(:repos)
       if fact.unverified?
-        unknown("reach: #{from} — unverified: no declaration of a role in group `#{role}` at hand " \
+        unknown("reach: #{from} — unverified: #{unverified_reason(family.role)} " \
                 "(run `dev runner status` from the checkout whose dev.yml declares it)")
       else
         line(fact.ok?, "reach: #{from}")
@@ -637,6 +658,22 @@ module Dev
       cause = "cause: #{fact.fixed_by.evidence}"
       cause += " — #{remedy(family)}" unless drift.empty?
       clause(cause)
+    end
+
+    # Why an org family's reach went unjudged (#org_contract_absent?): a
+    # pooled role is named for its group, so the group is what no
+    # declaration at hand covers; a referenced role is at hand, but as a
+    # repo lane's shape, not the org pool's contract.
+    #
+    # @param role [Dev::RunnerRole] the family's, pooled or referenced
+    # @return [String]
+    sig { params(role: RunnerRole).returns(String) }
+    def unverified_reason(role)
+      if role.referenced?
+        "the #{role.name} role is referenced here, not declared, and an org family is held against the declaring project's group contract"
+      else
+        "no declaration of a role in group `#{role.name}` at hand"
+      end
     end
 
     # @param observed [Dev::Reach]

@@ -107,9 +107,11 @@ module Dev
         new(expected: nil, exposure: exposure, observed: observed, fixed_by: fixed_by)
       end
 
-      # The fact for a family known by its pool alone (RunnerRole.pooled):
-      # GitHub's reach is read, but no declaration is at hand to hold it
-      # against — the declaring checkout's `dev runner status` can.
+      # The fact for a family nothing at hand obliges — one known by its
+      # pool alone (RunnerRole.pooled), or an org family whose role at
+      # hand is a reference (RunnerRole#referenced?): GitHub's reach is
+      # read, but no declaration is at hand to hold it against — the
+      # declaring checkout's `dev runner status` can.
       #
       # @param observed [Dev::Reach] GitHub's
       # @param fixed_by [GroupPlacement] the group the slots sit in
