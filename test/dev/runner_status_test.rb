@@ -1091,7 +1091,7 @@ class Dev::RunnerStatusTest < Minitest::Test
         as_runner("gh", "api", "user", "-i") => headers,
       },
     )
-    status = build_status(ui: ui, executor: executor, host_identity: host_identity("runner"), host: "JPSFF", host_os: "linux")
+    status = build_status(ui: ui, executor: executor, host_identity: host_identity("runner"), operator: "human", host: "JPSFF", host_os: "linux")
 
     When
     status.report
@@ -1264,7 +1264,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       capture_results: { as_runner("gh", "api", "user", "--jq", ".login") => "d3mlabs-buildhost\n" },
     )
     identity = host_identity("runner", brew: "/home/linuxbrew/.linuxbrew/bin/brew", owner_of: ->(_path) { owner })
-    status = build_status(out: out, executor: executor, host_identity: identity)
+    status = build_status(out: out, executor: executor, host_identity: identity, operator: "human")
 
     When
     status.report
@@ -1304,7 +1304,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     verdict = Dev::HostReach::Verdict.new(target: target, grant: "gh api -X PUT repos/d3mlabs/unreal-engine/collaborators/d3mlabs-buildhost -f permission=pull")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true, as_runner("true") => true, as_runner("gh", "auth", "status") => true },
       capture_results: { as_runner("gh", "api", "user", "--jq", ".login") => "d3mlabs-buildhost\n" })
-    status = build_status(ui: ui, executor: executor, host_identity: host_identity("runner"), pins: pins, reach: reach)
+    status = build_status(ui: ui, executor: executor, host_identity: host_identity("runner"), operator: "human", pins: pins, reach: reach)
 
     When
     status.report
