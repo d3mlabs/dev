@@ -179,4 +179,79 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     Cleanup
     nil
   end
+
+  test "a parsed issue carries GitHub's numeric id — what the sub-issue and dependency endpoints key on" do
+    Given "an executor replaying an issue with an id"
+    json = JSON.generate(
+      id: 6963361715, number: 189, title: "T", body: "B", updated_at: "2026-07-13T00:00:01Z",
+      html_url: "https://github.com/d3mlabs/demo/issues/189",
+    )
+    issues = Dev::Plan::GithubIssues.new(executor: RecordingPlanExecutor.new([[json, "", true]]))
+
+    Expect
+    issues.get("d3mlabs/demo", 189).id == 6963361715
+
+    Cleanup
+    nil
+  end
+
+  test "add_sub_issue POSTs the child's id to the parent's sub_issues endpoint — in the parent's repo, which may not be the child's" do
+    Given "an executor replaying the parent as the endpoint returns it"
+    executor = RecordingPlanExecutor.new([[ISSUE_JSON, "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+    parent = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 46)
+
+    When "adding"
+    issues.add_sub_issue(parent, sub_issue_id: 6963361715)
+
+    Then "one POST, the id on stdin"
+    call = executor.calls.fetch(0)
+    call[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/plans/issues/46/sub_issues"]
+    JSON.parse(call[:stdin]) == { "sub_issue_id" => 6963361715 }
+
+    Cleanup
+    nil
+  end
+
+  test "add_blocked_by looks the blocker up for its id, then POSTs it to the blocked issue's dependencies endpoint" do
+    Given "an executor replaying the blocker, then the edge"
+    blocker_json = JSON.generate(
+      id: 6963361715, number: 189, title: "T", body: "B", updated_at: "2026-07-13T00:00:01Z",
+      html_url: "https://github.com/d3mlabs/demo/issues/189",
+    )
+    executor = RecordingPlanExecutor.new([[blocker_json, "", true], ["{}", "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+    blocked = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 191)
+    blocker = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 189)
+
+    When "adding the edge"
+    issues.add_blocked_by(blocked, blocker)
+
+    Then "a GET of the blocker, then one POST with its id on stdin"
+    executor.calls.map { |call| call[:argv] } == [
+      ["gh", "api", "repos/d3mlabs/demo/issues/189"],
+      ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/191/dependencies/blocked_by"],
+    ]
+    JSON.parse(executor.calls.fetch(1)[:stdin]) == { "issue_id" => 6963361715 }
+
+    Cleanup
+    nil
+  end
+
+  test "add_blocked_by on a blocker whose response carries no id raises the typed error rather than POSTing a null" do
+    Given "an executor replaying a blocker without an id"
+    executor = RecordingPlanExecutor.new([[ISSUE_JSON, "", true]])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When "adding the edge"
+    issues.add_blocked_by(ref, ref)
+
+    Then "it raises, and nothing was POSTed"
+    raises Dev::Plan::GithubIssues::Error
+    executor.calls.size == 1
+
+    Cleanup
+    nil
+  end
 end

@@ -24,6 +24,7 @@ conflict guard so local content can never clobber newer remote edits.
 | "canonize this plan" / "link this plan to an issue" | `dev plan link <file>` to create a new issue from it, or `dev plan link <n> <file>` to attach it to existing issue #n |
 | "create a plan / project brief / tech design for X" | `dev plan new "X"` — templated by default (brief sections + empty `## Tech design`), then edit the created file |
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
+| "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `owner/repo#n` or a URL |
 | "set up / update the plan template in this repo" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "address the open feedback on this plan" | see below |

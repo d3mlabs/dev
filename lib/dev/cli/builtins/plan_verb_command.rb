@@ -30,6 +30,19 @@ module Dev
         ORG_FLAG = "--org"
         ORG = Cli::Flag.new(ORG_FLAG, desc: "target the org plans repo instead of this project's").freeze
 
+        # Placement at creation (dev#993): the plan the issue is a sub-issue of,
+        # and the issues it waits on. Shared by the verbs that create or attach
+        # an issue. A ref is n, #n, owner/repo#n or an issue URL; a bare n is
+        # in the repo the verb targets.
+        PARENT_FLAG = "--parent"
+        PARENT = Cli::Flag.new(
+          PARENT_FLAG, takes_value: true, desc: "the plan to place the issue under, as a native sub-issue (n, owner/repo#n, or URL)"
+        ).freeze
+        BLOCKED_BY_FLAG = "--blocked-by"
+        BLOCKED_BY = Cli::Flag.new(
+          BLOCKED_BY_FLAG, takes_value: true, desc: "an issue this one waits on — a blocked-by edge; repeatable"
+        ).freeze
+
         # The production factory; a constant so its wiring is testable apart
         # from any verb.
         DEFAULT_ACCESSOR_FACTORY = T.let(

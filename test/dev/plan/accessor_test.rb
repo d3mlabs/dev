@@ -34,10 +34,38 @@ class FakePlanIssues
     number = @next_number
     @next_number += 1
     @issues[[owner_repo, number]] = Dev::Plan::GithubIssues::Issue.new(
-      number: number, title: title, body: body, updated_at: tick,
+      id: 1000 + number, number: number, title: title, body: body, updated_at: tick,
       html_url: "https://github.com/#{owner_repo}/issues/#{number}",
     )
     get(owner_repo, number)
+  end
+
+  # The placement writes, recorded as the API would receive them.
+  # @return [Array<Array(String, Integer)>] [parent ref, child id] per add_sub_issue
+  def sub_issue_adds
+    @sub_issue_adds ||= []
+  end
+
+  # @return [Array<Array(String, String)>] [blocked ref, blocker ref] per add_blocked_by
+  def blocked_by_adds
+    @blocked_by_adds ||= []
+  end
+
+  # Make every placement write fail, as gh does for an issue the token cannot write.
+  def refuse_placement!
+    @refuse_placement = true
+  end
+
+  def add_sub_issue(parent, sub_issue_id:)
+    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues failed: HTTP 403" if @refuse_placement
+
+    sub_issue_adds << [parent.to_s, sub_issue_id]
+  end
+
+  def add_blocked_by(issue, blocker)
+    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{issue.owner_repo}/issues/#{issue.number}/dependencies/blocked_by failed: HTTP 403" if @refuse_placement
+
+    blocked_by_adds << [issue.to_s, blocker.to_s]
   end
 
   def get(owner_repo, number)
@@ -57,7 +85,7 @@ class FakePlanIssues
   end
 
   # The native sub-issues of a plan, as `dev plan pull` renders them.
-  def add_sub_issue(owner_repo, number, ref:, title:, state: "open", assignees: [], blocked_by: [])
+  def seed_sub_issue(owner_repo, number, ref:, title:, state: "open", assignees: [], blocked_by: [])
     @sub_issues ||= {}
     (@sub_issues[[owner_repo, number]] ||= []) << Dev::Plan::SubIssues::Entry.new(
       ref: ref, title: title, state: state, assignees: assignees, blocked_by: blocked_by,
@@ -287,6 +315,90 @@ class Dev::Plan::AccessorTest < Minitest::Test
     header, body = read_plan(root, "gh-plans-1-org-roadmap.plan.md")
     header.owner_repo == "d3mlabs/plans"
     body.include?("Target repos:")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --parent --blocked-by places the issue at creation: a native sub-issue of the parent, an edge to each blocker, " \
+       "bare refs read in the target repo and full refs as given, all named in the confirmation" do
+    Given "a workspace with a parent plan and a sibling already filed"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
+    issues.create(REPO, title: "Sibling", body: "# Sibling\n")
+
+    When "creating a plan under the parent, blocked by the sibling and by an issue in another repo"
+    accessor.new_plan("Port lane", blank: true, org: false, parent: "1", blocked_by: ["#2", "d3mlabs/dev#993"])
+
+    Then "the issue exists and is linked locally as before; it was added under the parent by its id, each blocker became " \
+         "an edge on it, the frame spun each write, and the confirmation names the placement"
+    issues.get(REPO, 3).title == "Port lane"
+    read_plan(root, "gh-3-port-lane.plan.md").fetch(0).issue_ref == "#{REPO}#3"
+    issues.sub_issue_adds == [["#{REPO}#1", 1003]]
+    issues.blocked_by_adds == [["#{REPO}#3", "#{REPO}#2"], ["#{REPO}#3", "d3mlabs/dev#993"]]
+    ui.rows == [
+      [:frame, "Creating \"Port lane\" at #{REPO}", 0],
+      [:spin, "Creating the issue at #{REPO}", 1],
+      [:spin, "Adding it under #{REPO}#1", 1],
+      [:spin, "Blocking it on #{REPO}#2", 1],
+      [:spin, "Blocking it on d3mlabs/dev#993", 1],
+      [:note, "{{v}} created #{REPO}#3 (https://github.com/#{REPO}/issues/3) — sub-issue of #{REPO}#1 — blocked by #{REPO}#2, d3mlabs/dev#993", 1],
+      [:note, "plan file: #{root / ".cursor" / "plans" / "gh-3-port-lane.plan.md"}", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --org --parent reads a bare parent ref in the org plans repo" do
+    Given "a workspace"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _root, issues = build_env(dir)
+    issues.create("d3mlabs/plans", title: "Org plan", body: "# Org plan\n")
+
+    When "creating an org plan under it"
+    accessor.new_plan("Org shard", blank: true, org: true, parent: "1", blocked_by: [])
+
+    Then
+    issues.sub_issue_adds == [["d3mlabs/plans#1", 1002]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new with a malformed ref is a usage error, and nothing was created" do
+    Given "a workspace"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _root, issues = build_env(dir)
+
+    When "creating with a ref in no known form"
+    accessor.new_plan("Port lane", blank: true, org: false, parent: "d3mlabs/demo", blocked_by: [])
+
+    Then
+    raises Dev::Plan::Accessor::UsageError
+    assert_raises(KeyError) { issues.get(REPO, 1) }.is_a?(KeyError)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a placement write the API refuses raises PlacementError naming the issue, which exists and is linked" do
+    Given "a workspace whose API refuses placement writes"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
+    issues.refuse_placement!
+
+    When "creating a plan under the parent"
+    accessor.new_plan("Port lane", blank: true, org: false, parent: "1", blocked_by: [])
+
+    Then "the error names the created issue and the failed write; the plan file is there to work from"
+    error = raises Dev::Plan::Accessor::PlacementError
+    error.message.include?("#{REPO}#2 is created and linked")
+    error.message.include?("sub_issues")
+    (root / ".cursor" / "plans" / "gh-2-port-lane.plan.md").file?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -532,8 +644,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     accessor, root, issues = build_env(dir)
     accessor.new_plan("Carve system", blank: true, org: false)
-    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
-    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#3", title: "Grant the bot read", assignees: ["jpduchesne"], blocked_by: ["#{REPO}#2"])
+    issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#3", title: "Grant the bot read", assignees: ["jpduchesne"], blocked_by: ["#{REPO}#2"])
     path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
 
     When "pulling, then editing the body and pushing"
@@ -567,7 +679,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
     accessor.new_plan("Carve system", blank: true, org: false)
-    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
     accessor.pull(1, merge: false, org: false)
     issues.sub_issues(REPO, 1).fetch(0).state = "closed"
     ui.events.clear
@@ -588,7 +700,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     accessor, root, issues = build_env(dir)
     accessor.new_plan("Carve system", blank: false, org: false)
-    issues.add_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
+    issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
     path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
     original = Dev::Plan::Content.parse(path.read)
     path.write(original.with_body(original.body.sub("# Carve system", "# Carve system\n\nLocal first line.")).render)
@@ -709,6 +821,29 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "{{v}} linked #{linked} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
       [:note, "local content kept — run `dev plan push` to publish it.", 1],
     ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "link <n> --parent --blocked-by places the existing issue; link <file> --parent places the created one" do
+    Given "a parent, an existing issue, and two drafts"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
+    issues.create(REPO, title: "Existing issue", body: "# Existing issue\n")
+    plans = root / ".cursor" / "plans"
+    FileUtils.mkdir_p(plans)
+    (plans / "a.plan.md").write("# Draft A\n")
+    (plans / "b.plan.md").write("# Draft B\n")
+
+    When "attaching one draft to the existing issue under the parent, and canonizing the other under it too"
+    accessor.link("2", file: (plans / "a.plan.md").to_s, org: false, parent: "1", blocked_by: ["https://github.com/#{REPO}/issues/1"])
+    accessor.link((plans / "b.plan.md").to_s, file: nil, org: false, parent: "1", blocked_by: [])
+
+    Then "the existing issue was placed by its own id, the new one by its; the edge reads the URL form"
+    issues.sub_issue_adds == [["#{REPO}#1", 1002], ["#{REPO}#1", 1003]]
+    issues.blocked_by_adds == [["#{REPO}#2", "#{REPO}#1"]]
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -6,12 +6,16 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan link <n> [<file>] | link <file> [--org]`: attach a plan file to issue
-      # #n, or create an issue from a plan file.
+      # `dev plan link <n> [<file>] | link <file> [--org] [--parent <ref>] [--blocked-by <ref>]...`:
+      # attach a plan file to issue #n, or create an issue from a plan file; either
+      # way placed under its parent and behind what it waits on.
       class PlanLinkCommand < PlanVerbCommand
         extend T::Sig
 
-        USAGE = T.let("usage: dev plan link <n> [<file>] | link <file> [#{ORG_FLAG}]".freeze, String)
+        USAGE = T.let(
+          "usage: dev plan link <n> [<file>] | link <file> [#{ORG_FLAG}] [#{PARENT_FLAG} <ref>] [#{BLOCKED_BY_FLAG} <ref>]...".freeze,
+          String,
+        )
 
         sig { override.returns(String) }
         def desc
@@ -34,7 +38,7 @@ module Dev
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          [ORG]
+          [ORG, PARENT, BLOCKED_BY]
         end
 
         private
@@ -44,7 +48,10 @@ module Dev
           target, file = args.positionals
           raise Dev::Plan::Accessor::UsageError, USAGE if target.nil? || args.positionals.size > 2
 
-          accessor.link(target, file:, org: args.flag?(ORG_FLAG))
+          accessor.link(
+            target, file:, org: args.flag?(ORG_FLAG),
+            parent: args.value(PARENT_FLAG), blocked_by: args.values(BLOCKED_BY_FLAG),
+          )
         end
       end
     end

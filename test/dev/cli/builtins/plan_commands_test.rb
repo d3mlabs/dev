@@ -75,10 +75,12 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
 
     Where
     klass           | verb      | args                   | positional    | options
-    LEAVES[:new]    | :new_plan | ["A title", "--blank"] | ["A title"]   | { blank: true, org: false }
-    LEAVES[:new]    | :new_plan | ["A title", "--org"]   | ["A title"]   | { blank: false, org: true }
-    LEAVES[:link]   | :link     | ["12", "x.plan.md"]    | ["12"]        | { file: "x.plan.md", org: false }
-    LEAVES[:link]   | :link     | ["x.plan.md", "--org"] | ["x.plan.md"] | { file: nil, org: true }
+    LEAVES[:new]    | :new_plan | ["A title", "--blank"] | ["A title"]   | { blank: true, org: false, parent: nil, blocked_by: [] }
+    LEAVES[:new]    | :new_plan | ["A title", "--org"]   | ["A title"]   | { blank: false, org: true, parent: nil, blocked_by: [] }
+    LEAVES[:new]    | :new_plan | ["A title", "--parent", "176", "--blocked-by", "189", "--blocked-by", "o/r#1"] | ["A title"] | { blank: false, org: false, parent: "176", blocked_by: ["189", "o/r#1"] }
+    LEAVES[:link]   | :link     | ["12", "x.plan.md"]    | ["12"]        | { file: "x.plan.md", org: false, parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["x.plan.md", "--org"] | ["x.plan.md"] | { file: nil, org: true, parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["x.plan.md", "--parent", "176"] | ["x.plan.md"] | { file: nil, org: false, parent: "176", blocked_by: [] }
     LEAVES[:pull]   | :pull     | ["12", "--merge"]      | [12]          | { merge: true, org: false }
     LEAVES[:push]   | :push     | ["--org"]              | [nil]         | { org: true }
     LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false }

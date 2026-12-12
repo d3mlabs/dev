@@ -13,7 +13,9 @@ module Dev
 
       class Error < RuntimeError; end
 
-      Issue = Struct.new(:number, :title, :body, :updated_at, :html_url, keyword_init: true)
+      # `id` is GitHub's numeric issue id — what the sub-issue and dependency
+      # endpoints key on, distinct from the per-repo `number`.
+      Issue = Struct.new(:id, :number, :title, :body, :updated_at, :html_url, keyword_init: true)
 
       # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
@@ -92,6 +94,36 @@ module Dev
         end
       rescue KeyError => e
         raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Make `sub_issue_id` a native sub-issue of `parent`. The endpoint is the
+      # parent's, in the parent's repo: a sub-issue may live elsewhere.
+      #
+      # @param parent [Dev::Plan::IssueRef] the plan to place it under
+      # @param sub_issue_id [Integer] the child's numeric id (Issue#id)
+      # @return [void]
+      # @raise [Error] when the write fails
+      sig { params(parent: IssueRef, sub_issue_id: Integer).void }
+      def add_sub_issue(parent, sub_issue_id:)
+        payload = JSON.generate({ sub_issue_id: sub_issue_id })
+        gh_api("repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues", method: "POST", input: payload)
+      end
+
+      # Record that `issue` is blocked by `blocker` — the edge `/build --split`
+      # walks and `dev plan pull` renders. The endpoint wants the blocker's
+      # numeric id, so the blocker is fetched first.
+      #
+      # @param issue [Dev::Plan::IssueRef] the issue that waits
+      # @param blocker [Dev::Plan::IssueRef] the issue it waits on
+      # @return [void]
+      # @raise [Error] when the blocker can't be fetched or carries no id, or the write fails
+      sig { params(issue: IssueRef, blocker: IssueRef).void }
+      def add_blocked_by(issue, blocker)
+        blocker_id = get(blocker.owner_repo, blocker.number).id
+        raise Error, "unexpected gh api response: #{blocker} has no id" if blocker_id.nil?
+
+        payload = JSON.generate({ issue_id: blocker_id })
+        gh_api("repos/#{issue.owner_repo}/issues/#{issue.number}/dependencies/blocked_by", method: "POST", input: payload)
       end
 
       # Fetch a file's raw content from a repo's default branch — the same gh
@@ -183,6 +215,7 @@ module Dev
       def parse_issue(json)
         data = JSON.parse(json)
         Issue.new(
+          id: data["id"],
           number: data.fetch("number"),
           title: data.fetch("title"),
           body: data["body"] || "",

@@ -11,8 +11,8 @@ The GitHub issue is the canonical plan; the local
 
 | Verb | What it does |
 |---|---|
-| `dev plan new "<title>" [--blank] [--org]` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. |
-| `dev plan link <n> [<file>]` / `link <file>` | Attach a draft to an existing issue, or create an issue from it. |
+| `dev plan new "<title>" [--blank] [--org] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan; each `--blocked-by` adds a blocked-by edge. |
+| `dev plan link <n> [<file>]` / `link <file>` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue, or create an issue from it; placed the same way. |
 | `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
 | `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
@@ -20,6 +20,15 @@ The GitHub issue is the canonical plan; the local
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
 the current repo.
+
+A ref is `n`, `#n`, `owner/repo#n` or an issue URL; a bare `n` is in the
+repo the verb targets. The parent and the edges are the two facts GitHub
+holds that `gh` has no verb for, so `dev plan` writes them, at the moment the
+issue is born, and names them on the confirmation line (`✓ created o/r#m
+(url) — sub-issue of o/r#n — blocked by o/r#a, o/r#b`). What `gh issue
+create`/`edit` already set — milestone, labels, assignees, project fields —
+stays with `gh`. A placement write the API refuses after the issue exists
+raises `PlacementError` naming the issue, which is created and linked.
 
 For auto-push on save, add a Cursor `afterFileEdit` hook to
 `.cursor/hooks.json` running `dev plan hook-after-edit`; it no-ops unless
