@@ -179,6 +179,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  the step did, and a missing fact raises naming the path.
  → .cursor/skills/learnings/success-fact-is-read-back/
 
+## style
+
+- [style/comment-line-width] Code comments fill the 120-char rubocop
+ width; don't pattern-match the legacy ~80-column wrapping left unswept
+ from the 80→120 expansion (sweep: dev#156).
+ → .cursor/skills/learnings/comment-line-width/
+
 ## toolchain
 
 - [toolchain/nested-shadowenv-exec-in-tests] A test that spawns bin/dev
