@@ -137,9 +137,14 @@ the file.
 - Linked plan files start with an `<!-- ai-flow -->` HTML comment header
   carrying `issue:` and `synced_at:`. **Never hand-edit `synced_at`** — it is
   the sync guard's record of the remote state.
-- **Always sync through `dev plan`.** Never `gh issue edit` a plan issue
-  directly: that bypasses the conflict guard and stales the merge base, which
-  degrades future pulls from auto-merge to manual reconciliation.
+- **The body and title sync only through `dev plan`.** Never change a plan
+  issue's body outside it (`gh issue edit --body`, the web editor): that
+  bypasses the conflict guard and stales the merge base, which degrades
+  future pulls from auto-merge to manual reconciliation. The title follows
+  the local H1 on push, so a title changed on GitHub is overwritten next
+  push. Metadata is not the body: milestone, labels, assignees and project
+  fields are set with `gh issue edit` or on the board as usual, and the guard
+  ignores them.
 - A plan file without the header is a local draft; nothing syncs until it is
   linked (`dev plan link`). Ask before canonizing a scratch draft.
 - If `dev plan push` refuses because the remote changed, run
