@@ -351,8 +351,10 @@ module Dev
           sig { returns(Deps::PackageAddress) }
           attr_reader :address
 
-          # @return [String] the version the upstream locked
-          sig { returns(String) }
+          # @return [String, nil] the version the upstream locked; nil on a
+          #   cask, which Homebrew names no version for — the name is the
+          #   whole coordinate, and a consumer takes any
+          sig { returns(T.nilable(String)) }
           attr_reader :version
 
           # @return [Array<String>] the targets the pin locks, in dev's grammar
@@ -376,14 +378,14 @@ module Dev
           attr_reader :metadata
 
           # @param address [Deps::PackageAddress]
-          # @param version [String]
+          # @param version [String, nil] nil on a cask alone
           # @param targets [Array<String>]
           # @param source [String, nil]
           # @param digest [String, nil]
           # @param metadata [Hash, nil] present on a carried export, even empty
           sig do
             params(
-              address: Deps::PackageAddress, version: String, targets: T::Array[String],
+              address: Deps::PackageAddress, version: T.nilable(String), targets: T::Array[String],
               source: T.nilable(String), digest: T.nilable(String), metadata: T.nilable(JsonHash),
             ).void
           end
@@ -415,7 +417,8 @@ module Dev
 
             # @param hash [Hash] one entry of an archive's `exports`
             # @return [Export]
-            # @raise [KeyError, TypeError, ArgumentError] on a malformed shape
+            # @raise [KeyError, TypeError, ArgumentError] on a malformed
+            #   shape — a version missing from any export but a cask's
             sig { params(hash: JsonHash).returns(Export) }
             def from_json_hash(hash)
               targets = hash.fetch("targets")
@@ -424,9 +427,12 @@ module Dev
               metadata = hash[METADATA]
               raise TypeError, "#{METADATA}: expected an object" unless metadata.nil? || metadata.is_a?(Hash)
 
+              address = Deps::PackageAddress.from_json_hash(hash)
+              version = address.integration == Deps::Dependency::CASK_INTEGRATION ? hash["version"]&.to_s : hash.fetch("version").to_s
+
               new(
-                address: Deps::PackageAddress.from_json_hash(hash),
-                version: hash.fetch("version").to_s,
+                address:,
+                version:,
                 targets: targets.map(&:to_s),
                 source: hash[SOURCE]&.to_s,
                 digest: hash[HASH]&.to_s,
@@ -436,12 +442,12 @@ module Dev
           end
 
           # @return [Hash] the JSON shape: the address's members, `version`
-          #   and `targets`, then the carried pin's `source`, `hash` and
-          #   `metadata` — each only where the pin has one
+          #   (absent on a cask) and `targets`, then the carried pin's
+          #   `source`, `hash` and `metadata` — each only where the pin has one
           sig { returns(JsonHash) }
           def to_json_hash
             carried = { SOURCE => source, HASH => digest, METADATA => metadata }.compact
-            address.to_json_hash.merge("version" => version, "targets" => targets).merge(carried)
+            address.to_json_hash.merge({ "version" => version }.compact).merge("targets" => targets).merge(carried)
           end
         end
 

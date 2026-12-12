@@ -72,6 +72,11 @@ module Dev
       # (Lockfile#images).
       IMAGE_INTEGRATION = :image
 
+      # The integration whose pins are Homebrew casks: the one versionless
+      # pin — Homebrew names no version for a cask, so the name is the
+      # whole coordinate, in the lock and across a release boundary.
+      CASK_INTEGRATION = :cask
+
       # The pin's identity in the lock: the package, in its integration's
       # universe. What a merge replaces by, what drift pairs by.
       #

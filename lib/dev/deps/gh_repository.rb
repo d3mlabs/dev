@@ -296,7 +296,7 @@ module Dev
           declaration = Declaration.new(
             name: export.address.name,
             integration: export.address.integration,
-            requirement: Requirement::Exact.new(version: export.version),
+            requirement: requirement_of(export),
             coordinate: export.address.coordinate,
           )
           Edge.new(declaration:, carried: carried_version(export))
@@ -306,18 +306,32 @@ module Dev
           "#{repo_slug}@#{tag}: its #{Lifecycle::Manifest::Release::FILE_NAME} does not read as one dev wrote: #{e.message}"
       end
 
+      # What the consumer asks of an export: the exact version the upstream
+      # locked, or any of a cask, which has none — the name is the whole
+      # coordinate (the only requirement CaskScheme admits).
+      #
+      # @param export [Lifecycle::Manifest::Release::Export]
+      # @return [Requirement]
+      sig { params(export: Lifecycle::Manifest::Release::Export).returns(Requirement) }
+      def requirement_of(export)
+        version = export.version
+        version.nil? ? Requirement::Any.new : Requirement::Exact.new(version:)
+      end
+
       # The version a carried export is minted from; nil for a coordinate
-      # export (written before exports carried the pin), which resolves
-      # against its universe.
+      # export (written before exports carried the pin) and for a cask,
+      # which resolve against their universes — the cask's an offline
+      # singleton.
       #
       # @param export [Lifecycle::Manifest::Release::Export]
       # @return [PackageVersion, nil]
       sig { params(export: Lifecycle::Manifest::Release::Export).returns(T.nilable(PackageVersion)) }
       def carried_version(export)
         metadata = export.metadata
-        return nil if metadata.nil?
+        version = export.version
+        return nil if metadata.nil? || version.nil?
 
-        PackageVersion.carried(version: export.version, digest: export.digest, source: export.source, metadata:)
+        PackageVersion.carried(version:, digest: export.digest, source: export.source, metadata:)
       end
 
       # Enumerate a paginated list endpoint to exhaustion.

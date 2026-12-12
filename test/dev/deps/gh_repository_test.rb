@@ -255,6 +255,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
           { "integration" => "ficsit", "name" => "SML", "version" => "3.11.1", "targets" => ["SML-win64"] },
           { "integration" => "brew", "name" => "jq", "coordinate" => { "tap" => "homebrew/core" }, "version" => "1.7.1", "targets" => [],
             "source" => "homebrew/core@abc123", "metadata" => { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" } },
+          { "integration" => "cask", "name" => "cursor-cli", "targets" => [], "metadata" => { "cask" => true } },
         ],
       },
     ],
@@ -282,7 +283,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     package.version("v1.1.2").declarations.is_a?(Dev::Deps::Declarations::Published)
   end
 
-  test "reading the claim downloads release.json and lifts each exported pin into an edge at its address and exact version — carrying the pin where the upstream wrote one, so the consumer mints it without a universe; a coordinate export resolves as before" do
+  test "reading the claim downloads release.json and lifts each exported pin into an edge at its address and exact version — carrying the pin where the upstream wrote one, so the consumer mints it without a universe; a coordinate export resolves as before; a cask, versionless, takes any and resolves against its own universe" do
     Given
     repo = Dev::Deps::GhRepository.new
 
@@ -309,6 +310,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
           metadata: { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle" },
         ),
       ),
+      Dev::Deps::Edge.new(declaration: Dev::Deps::Declaration.new(name: "cursor-cli", integration: :cask, requirement: Dev::Deps::Requirement::Any.new)),
     ]
   end
 
@@ -331,7 +333,7 @@ class Dev::Deps::GhRepositoryTest < Minitest::Test
     "not JSON"           | "<html>"
     "not an object"      | "[]"
     "no archives"        | JSON.generate({ "tag" => "v1.1.2" })
-    "an export of no version" | JSON.generate({ "archives" => [{ "exports" => [{ "integration" => "gh", "name" => "dev", "targets" => [] }] }] })
+    "an export of no version, not a cask" | JSON.generate({ "archives" => [{ "exports" => [{ "integration" => "gh", "name" => "dev", "targets" => [] }] }] })
   end
 
   test "a release.json the API refuses to serve refuses the claim as an ApiError" do

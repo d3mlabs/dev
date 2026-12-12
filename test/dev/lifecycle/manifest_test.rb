@@ -243,6 +243,38 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a cask exports without a version — Homebrew names none — and reads back as the versionless pin it is; its entry has no version key" do
+    Given
+    dir = Pathname(Dir.mktmpdir("manifest-"))
+    cask = Dev::Lifecycle::Manifest::Release::Export.new(
+      address: Dev::Deps::PackageAddress.new(integration: :cask, name: "cursor-cli"),
+      version: nil, targets: [], metadata: { "cask" => true },
+    )
+    manifest = Dev::Lifecycle::Manifest::Release.new(
+      stamp: Dev::Lifecycle::Manifest::Stamp.now(dev_version: "0.7.2", now: NOON),
+      tag: "v1.2.0",
+      sha: "3f2a1c9d8e7b",
+      archives: [
+        Dev::Lifecycle::Manifest::Release::Archive.new(
+          target: target("rspock"), name: "rspock-1.2.0.gem",
+          sha256: "ef" * 32, build_id: Dev::Lifecycle::BuildId.new("1.2.0+3f2a1c9d8e7b"), exports: [cask],
+        ),
+      ],
+    )
+
+    When
+    manifest.write(dir)
+    read = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations)
+    document = JSON.parse((dir / "release.json").read)
+
+    Then
+    read.archives.first.exports == [cask]
+    document["archives"].first["exports"] == [{ "integration" => "cask", "name" => "cursor-cli", "targets" => [], "metadata" => { "cask" => true } }]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   # What an archive carries for the integrations (dev#916): the pins of a
   # carried target's exported group, placement kept — a tool held on one
   # host installs on that host alone.
@@ -502,7 +534,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     Where
     what                        | exports                                                                                              | said
     "not a list"                | { "integration" => "gh" }                                                                            | "exports: expected a list"
-    "no version"                | [{ "integration" => "gh", "name" => "ai-flow", "targets" => [] }]                                    | "version"
+    "no version, not a cask"    | [{ "integration" => "gh", "name" => "ai-flow", "targets" => [] }]                                    | "version"
     "targets not a list"        | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => "ai-flow" }]          | "targets: expected a list"
     "a coordinate of no kind"   | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => [], "coordinate" => { "slug" => "a/b" } }] | "expected one key of tap, repo, git, url, image, steam"
     "metadata not an object"    | [{ "integration" => "gh", "name" => "ai-flow", "version" => "v1", "targets" => [], "metadata" => "repo" }] | "metadata: expected an object"

@@ -661,7 +661,7 @@ module Dev
           new(
             declaration: Declaration.new(
               name: spec.name,
-              integration: cask ? :cask : :brew,
+              integration: cask ? Dependency::CASK_INTEGRATION : :brew,
               requirement: spellings.values.first || Requirement::Any.new,
               options: options.transform_keys(&:to_s),
               coordinate: tap.nil? ? nil : TapName.new(name: tap.to_s),

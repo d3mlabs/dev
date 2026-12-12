@@ -118,6 +118,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     {
       gh: Dev::Deps::GhRepository.new, ficsit: Dev::Deps::Repository.new, url: Dev::Deps::UrlRepository.new,
       brew: Dev::Deps::BrewRepository.new, ruby: Dev::Deps::BrewRepository.new, bundler: Dev::Deps::BundlerRepository.new(project_root: @root),
+      cask: Dev::Deps::BrewCaskRepository.new,
     }
   end
 
@@ -133,6 +134,12 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     source: "0b19a372029d4df04fe663b61bc436fc0178c43a", digest: nil,
     metadata: { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" },
   )
+  # A cask has no version to export: a consumer takes the name as the
+  # whole coordinate, as the cask's own universe does.
+  CURSOR_CLI = EXPORT.new(
+    address: ADDRESS.new(integration: :cask, name: "cursor-cli"), version: nil, targets: [],
+    source: nil, digest: nil, metadata: { "cask" => true },
+  )
   SML = EXPORT.new(
     address: ADDRESS.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
     source: nil, digest: nil,
@@ -144,9 +151,9 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     source: nil, digest: nil, metadata: { "url" => "https://example.com/sdk-2.0.0.tar.gz" },
   )
 
-  test "the pins of the groups a target exports, each at its address, version and locked targets, in lock order — never the interpreter, a gem under it, the image, nor a versionless pin a consumer could not lock" do
+  test "the pins of the groups a target exports, each at its address, version and locked targets, in lock order — never the interpreter, a gem under it, nor the image; a cask exports versionless, the name being its whole coordinate" do
     Expect
-    exported_pins.exports(target("lib")) == [AI_FLOW, SML]
+    exported_pins.exports(target("lib")) == [AI_FLOW, CURSOR_CLI, SML]
   end
 
   test "each export carries the pin — source, digest, the integration's facts — less the placement and provenance the consumer's own walk restates" do
@@ -163,7 +170,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
 
   test "a target exporting nothing of its own still exports what the targets it builds on export: the artifact carries theirs" do
     Expect
-    exported_pins.exports(target("app")) == [AI_FLOW, SML]
+    exported_pins.exports(target("app")) == [AI_FLOW, CURSOR_CLI, SML]
   end
 
   test "a group named only in deps never exports; one named in exports does whichever group it is" do
@@ -186,7 +193,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
 
     Then
     pins.carries(target("core")) == Dev::Lifecycle::Manifest::Release::CarriedExports.new({ xcode: [XCODES] })
-    pins.exports(target("core")) == [AI_FLOW]
+    pins.exports(target("core")) == [AI_FLOW, CURSOR_CLI]
   end
 
   test "a target carrying nothing carries nothing, whatever it exports" do

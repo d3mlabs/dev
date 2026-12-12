@@ -274,8 +274,10 @@ consumer's lock at exactly the version the upstream locked, minted from
 the pin the release carries (its source, integrity and facts) rather
 than asked of its channel — so a version the channel has since moved
 past still locks — under the `gh` row's group, host and env
-([gh](#gh-steam-cmake-ficsit-egs)). A row the consumer writes for the
-same package is the consumer's: it resolves as any other.
+([gh](#gh-steam-cmake-ficsit-egs)). A cask crosses without a version,
+Homebrew naming none: the consumer locks it by name, as it would its own
+`cask: true` row. A row the consumer writes for the same package is the
+consumer's: it resolves as any other.
 
 ### image
 
