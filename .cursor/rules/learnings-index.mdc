@@ -30,6 +30,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  applies `Dev::Footprint::Gitignore` before its first commit, as `dev up`
  leaves a real repo — the working verbs' install writes `.shadowenv.d/`.
  → .cursor/skills/learnings/checkout-fixture-carries-footprint/
+- [testing/test-identity-is-named-not-inherited] A test whose branch
+ turns on who the operator is relative to a host rule names the operator
+ explicitly; a fixture default derived from the process user flips with
+ the machine (hosted CI runs as `runner`).
+ → .cursor/skills/learnings/test-identity-is-named-not-inherited/
 
 ## process
 
