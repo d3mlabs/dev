@@ -191,6 +191,19 @@ same labels. Re-running without `--slots` keeps the size it finds; a
 smaller number lists the surplus and asks before retiring it. `dev runner
 status` reports a family as one header per scope (`d3mlabs — 3 slots`).
 
+A slot is a job at a time, not a warm tree. An agent slot's persistent
+workspace is one checkout per slot, and GitHub picks the slot a job lands
+on, so a repo with N visible slots on a host has N checkouts, each holding
+only the build state of the jobs that landed on it. A repo whose builds
+depend on that state — a UE project's `Intermediate/`, action history and
+PCH — keeps one visible slot per host and lets its jobs queue: `--slots 1`,
+as cellbound-3d's slot on its Mac is. More slots suit repos whose
+checkouts start cold in seconds, which is what the org `agent` family
+serves. The data root's engine and toolchain trees and the Linuxbrew
+prefix are shared by every slot regardless; that is the warmth `dev up`
+keeps ([Build hosts, cold to warm](#build-hosts-cold-to-warm)). Design
+notes: [plans#92](https://github.com/d3mlabs/plans/issues/92).
+
 A **family** is the runners one host enrolls in one role at one scope. A
 host plays each role at most once per scope; registering the same role
 again amends the family it finds. One host may hold several families at
