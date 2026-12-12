@@ -1109,6 +1109,30 @@ class Dev::RunnerStatusTest < Minitest::Test
     "no such user"              | false  | false     | nil        | "{{x}} runner user runner missing (re-run `dev runner register`)"
   end
 
+  # dev#1001: a job runs status as the runner user, with the App's GH_TOKEN
+  # in its environment. The login went through `sudo -n` regardless (the
+  # runner user has no rule for itself: "no gh login" on every reply),
+  # and bare it would have read the job's token, not the stored login.
+  test "as the runner user (a job) the gh login is probed bare, without the job's token in the environment" do
+    Given "status run by the runner user, whose stored login answers only when the job's token is out of the way"
+    ui = RecordingUi.new
+    executor = CannedStatusExecutor.new(
+      probe_results: { ["id", "-u", "runner"] => true, without_job_token("gh", "auth", "status") => true },
+      capture_results: {
+        without_job_token("gh", "api", "user", "--jq", ".login") => "d3mlabs-buildhost\n",
+        without_job_token("gh", "api", "user", "-i") => "HTTP/2.0 200 OK\n\n{}",
+      },
+    )
+    status = build_status(ui: ui, executor: executor, host_identity: host_identity("runner"), operator: "runner", host: "JPSFF", host_os: "linux")
+
+    When
+    status.report
+
+    Then "the stored login is the fact, as from a login shell"
+    ui.rows.include?([:note, "{{v}} gh login: d3mlabs-buildhost (token does not expire)", 1])
+    ui.rows.none? { |row| row[1].to_s.include?("no gh login") }
+  end
+
   # dev#348: a sudo the operator cannot pass without a prompt used to read
   # as "no gh login" — a red line whose remedy would overwrite a working
   # login. Status never prompts; what it cannot ask as the runner user it
@@ -2041,6 +2065,12 @@ class Dev::RunnerStatusTest < Minitest::Test
   # (`-n`), in the runner user's home, on the host's PATH.
   def as_runner(*cmd, user: "runner")
     ["sudo", "-n", "-u", user, "-H", "env", "-C", "/", "PATH=#{HOST_PATH}", *cmd]
+  end
+
+  # A gh probe made bare by the runner user itself (a job), with the job's
+  # token out of the environment so the stored login answers.
+  def without_job_token(*cmd)
+    ["env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", *cmd]
   end
 
   # The WSL runner host's facts as status reads them: the distro's keepalive

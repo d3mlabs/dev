@@ -102,6 +102,10 @@ module Dev
     # The response header a classic PAT with an expiry carries.
     EXPIRATION_HEADER = T.let(/^github-authentication-token-expiration:\s*(\d{4}-\d{2}-\d{2})/i, Regexp)
 
+    # The environment tokens gh prefers over a stored login, in the order
+    # it reads them. A job carries one (dev#1001).
+    GH_ENV_TOKENS = T.let(%w[GH_TOKEN GITHUB_TOKEN].freeze, T::Array[String])
+
     # What runs the runner service on each OS, named in the host frame.
     SERVICE_MANAGERS = T.let({ "darwin" => "launchd", "linux" => "systemd" }.freeze, T::Hash[String, String])
 
@@ -343,6 +347,24 @@ module Dev
     def as_runner_user(*cmd)
       identity = @host_identity
       probing_through_runner_user? && identity ? T.unsafe(identity).probe_argv(*cmd) : cmd
+    end
+
+    # A gh probe as the runner user, reading its *stored* login — the
+    # credential a job without a token of its own, and the container's
+    # gh, run on. Through sudo the environment is reset, so the stored
+    # login is what answers; bare (a job, whose environment carries the
+    # App's token) gh would answer for that token instead — `gh auth
+    # status` green, `gh api user` empty for an installation token — so
+    # the tokens are taken out of the probe's environment (dev#1001).
+    #
+    # @param cmd [Array<String>] the gh arguments
+    # @return [Array<String>]
+    sig { params(cmd: String).returns(T::Array[String]) }
+    def gh_as_runner_user(*cmd)
+      gh = ["gh"] + cmd
+      return as_runner_user(*T.unsafe(gh)) if probing_through_runner_user?
+
+      ["env"] + GH_ENV_TOKENS.flat_map { |key| ["-u", key] } + gh
     end
 
     # Whether probes as the runner user can be made at all: trivially
@@ -948,13 +970,13 @@ module Dev
                 "check with `#{identity.status_command}`")
         return false
       end
-      unless @executor.quiet?(*identity.probe_argv("gh", "auth", "status"))
+      unless @executor.quiet?(*gh_as_runner_user("auth", "status"))
         line(false, "no gh login — `#{identity.login_command}`")
         return false
       end
 
-      login = @executor.capture(*identity.probe_argv("gh", "api", "user", "--jq", ".login")).strip
-      expires = token_expiry(identity)
+      login = @executor.capture(*gh_as_runner_user("api", "user", "--jq", ".login")).strip
+      expires = token_expiry
       if expires.nil?
         line(true, "gh login: #{login} (token does not expire)")
       elsif expires - Date.today > EXPIRY_WARNING_DAYS
@@ -1010,11 +1032,10 @@ module Dev
     # When the runner user's token expires, from the response header GitHub
     # sets for expiring tokens; nil for one that does not.
     #
-    # @param identity [Dev::RunnerUser]
     # @return [Date, nil]
-    sig { params(identity: Dev::RunnerUser).returns(T.nilable(Date)) }
-    def token_expiry(identity)
-      headers = @executor.capture(*identity.probe_argv("gh", "api", "user", "-i"))
+    sig { returns(T.nilable(Date)) }
+    def token_expiry
+      headers = @executor.capture(*gh_as_runner_user("api", "user", "-i"))
       match = EXPIRATION_HEADER.match(headers)
       match && Date.parse(T.must(match[1]))
     end

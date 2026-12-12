@@ -593,9 +593,11 @@ was kept is known by its group, and a repo-scoped one records no group,
 so there a job identity's user existing on the host is what brings its
 facts in. Run
 as the job's own identity, facts that identity cannot probe read `?`, not
-`✗` — the runner user's gh login from a job that cannot sudo, the
+`✗` — the runner user's gh login from a reader who cannot sudo as it, the
 keepalive from a service without interop — and only a `✗` fails the
-check. Each red line names its remedy; most are the recorded register
+check. A job runs as the runner user, so it reads the login directly,
+with its own `GH_TOKEN` taken out of the probe: the fact is the stored
+login, the one a job without a token of its own runs on. Each red line names its remedy; most are the recorded register
 run, as typed and from where; the tooling line's is `dev up` as the prefix's owner —
 `sudo -iu runner dev up` (outside a checkout) when that is the runner
 user and the reader is not, `dev up` when the reader owns the prefix (a
