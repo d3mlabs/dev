@@ -495,12 +495,14 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo, scheme: Dev::Deps::SemverScheme.new).resolve(declarations)
 
-    Then "the child resolved under the edge requirement with the parent's scoping"
+    Then "the child resolved under the edge requirement with the parent's scoping, recorded as admitted by the parent; the parent, a row's own, by nothing"
     child = result.find { |d| d.name == "child" }
     child.version == "2.0.0"
     child.group == :test
     child.metadata["environments"] == { "host" => ["darwin"] }
     child.metadata["env"] == "ci"
+    child.metadata["admitted_by"] == ["ficsit:parent"]
+    !result.find { |d| d.name == "parent" }.metadata.key?("admitted_by")
   end
 
   test "resolves deep transitive chains and terminates on cycles" do
@@ -533,9 +535,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:ficsit, repo, scheme: Dev::Deps::SemverScheme.new).resolve(declarations)
 
-    Then
+    Then "d is admitted by both, each named once, sorted"
     result.size == 4
     result.map(&:name).sort == ["a", "b", "c", "d"]
+    result.find { |d| d.name == "d" }.metadata["admitted_by"] == ["ficsit:b", "ficsit:c"]
   end
 
   test "does not duplicate deps declared directly and reachable transitively" do
@@ -590,10 +593,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and environment, each from its own universe at the coordinate exported"
     reads == ["v1.1.2"]
-    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"]] } == [
-      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }],
-      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }],
-      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }],
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"], pin.metadata["admitted_by"]] } == [
+      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }, nil],
+      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }, ["gh:ai-flow"]],
+      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }, ["gh:ai-flow"]],
     ]
     gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
   end

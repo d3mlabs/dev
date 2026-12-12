@@ -276,8 +276,12 @@ than asked of its channel — so a version the channel has since moved
 past still locks — under the `gh` row's group, host and env
 ([gh](#gh-steam-cmake-ficsit-egs)). A cask crosses without a version,
 Homebrew naming none: the consumer locks it by name, as it would its own
-`cask: true` row. A row the consumer writes for the same package is the
-consumer's: it resolves as any other.
+`cask: true` row. Each admitted pin records the row that admitted it
+(`admitted_by: [gh:ai-flow]`), which is what keeps it through a
+`dev deps update <other row>` and drops it when the row moves to a
+release that no longer exports it, or leaves the manifest. A row the
+consumer writes for the same package is the consumer's: it resolves as
+any other.
 
 ### image
 

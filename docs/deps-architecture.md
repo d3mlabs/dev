@@ -209,7 +209,8 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      the integration its repository stamped — the resolved set is keyed
      by `PackageId`); a `Published` claim is read first — the one
      fetch, for the version picked — and walked the same; a `ToolOwned`
-     claim has nothing to walk;
+     claim has nothing to walk. Each edge's package is recorded as
+     admitted by the declaration's, whichever path reached it first;
    - queues the declaration's *integration's* needs — the pins of its
      tooling group in dev's own lock (see [Integration
      tooling](#integration-tooling)) — under the declaration's `Scope`
@@ -221,15 +222,19 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      itself, in which case the project's row resolves as any other and
      the need only adds provenance. A need's integration's needs queue in
      turn. Provenance is stamped last, as the pin's `needed_by` metadata
-     (sorted integration names).
+     (sorted integration names) and `admitted_by` (sorted package
+     identities, `<integration>:<name>`).
 3. **Merge** — the resolved pins replace the lock's by identity
    (integration, name), in place; a pin the lock did not have is appended;
-   every other pin the manifest still asks for — declared by identity, or
-   `needed_by` an integration the manifest declares through — stays
-   verbatim, whatever its declaration now says; a pin nothing asks for is
-   dropped. A re-resolved pin whose facts are the lock's (version, hash,
-   group, metadata but provenance) keeps the lock's provenance (`source`,
-   `tap_commit`), so an update that moves nothing changes no lock line
+   every other pin the manifest still asks for — declared by identity,
+   `needed_by` an integration the manifest declares through, or
+   `admitted_by` a package the manifest declares — stays verbatim,
+   whatever its declaration now says; a pin nothing asks for is dropped,
+   as is one admitted only by rows this lock moved whose resolution no
+   longer names it. A re-resolved pin whose facts are the lock's (version,
+   hash, group, metadata but provenance) keeps the lock's provenance
+   (`source`, `tap_commit`), so an update that moves nothing changes no
+   lock line
    (ADR-0005). The outcome is the lock written and the lock it replaced;
    the moves between them — added, moved, dropped, each with the rule that
    chose its version where one did — are what the command reports. Only

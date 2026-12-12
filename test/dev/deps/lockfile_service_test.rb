@@ -171,6 +171,57 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     service.drift([declared("cmake")]).orphans.map(&:name) == ["Xcode", "xcodes"]
   end
 
+  # A pin the resolver admitted by walking a row's declared edges — an
+  # upstream's export (dev#911), a mod's dependency — is asked for by
+  # the admitting row, which the lock records as the pin's admitted_by.
+  def ai_flow(version)
+    dep("ai-flow", :gh, group: :dev, version:, source: "abc", metadata: { "repo" => "d3mlabs/ai-flow" })
+  end
+
+  def cursor_cli
+    dep("cursor-cli", :cask, group: :dev, version: nil, metadata: { "cask" => true, "admitted_by" => ["gh:ai-flow"] })
+  end
+
+  test "a pin admitted through a row's edges lands with the row, and stays through a lock that moves another row — the row still asks for it" do
+    Given "a lock with the row at its old version, and a resolution admitting a pin through it"
+    @store.write(Dev::Deps::Lockfile.new([ai_flow("v1.2.1"), brew("cmake", "4.4.4")]))
+    manifest = [declared("ai-flow", integration: :gh, group: :dev), declared("cmake")]
+    @resolver.stubs(:resolve).with([declared("ai-flow", integration: :gh, group: :dev)]).returns([ai_flow("v1.2.3"), cursor_cli])
+    @resolver.stubs(:resolve).with([declared("cmake")]).returns([brew("cmake", "4.5.0")])
+
+    When "locking the row, then the other row"
+    service.lock([declared("ai-flow", integration: :gh, group: :dev)], within: manifest)
+    landed = versions
+    service.lock([declared("cmake")], within: manifest)
+
+    Then "the admitted pin landed and stayed; the lock spells the admitter"
+    landed == { "ai-flow" => "v1.2.3", "cursor-cli" => nil, "cmake" => "4.4.4" }
+    versions == { "ai-flow" => "v1.2.3", "cursor-cli" => nil, "cmake" => "4.5.0" }
+    lock_text.include?("admitted_by:\n    - gh:ai-flow")
+  end
+
+  test "an admitted pin its row's re-resolution no longer names is dropped with that move" do
+    Given "a lock holding the admitted pin"
+    @store.write(Dev::Deps::Lockfile.new([ai_flow("v1.2.3"), cursor_cli, brew("cmake", "4.4.4")]))
+    manifest = [declared("ai-flow", integration: :gh, group: :dev), declared("cmake")]
+    @resolver.stubs(:resolve).with([declared("ai-flow", integration: :gh, group: :dev)]).returns([ai_flow("v1.3.0")])
+
+    When "the row moves to a version exporting nothing"
+    outcome = service.lock([declared("ai-flow", integration: :gh, group: :dev)], within: manifest)
+
+    Then
+    versions == { "ai-flow" => "v1.3.0", "cmake" => "4.4.4" }
+    outcome.moves.map { |move| [move.id.name, move.from, move.to] } == [["ai-flow", "v1.2.3", "v1.3.0"], ["cursor-cli", nil, nil]]
+  end
+
+  test "an admitted pin whose row left the manifest is an orphan, as the row is" do
+    Given "a lock holding the row and its admitted pin, and a manifest without the row"
+    @store.write(Dev::Deps::Lockfile.new([ai_flow("v1.2.3"), cursor_cli, brew("cmake", "4.4.4")]))
+
+    Expect
+    service.drift([declared("cmake")]).orphans.map(&:name) == ["ai-flow", "cursor-cli"]
+  end
+
   test "a re-resolved pin keeps the lock's provenance when nothing else about it changed, so an unmoved pin changes no lock line (ADR-0005)" do
     Given "a lock whose cmake carries a source and a tap commit, and a resolution landing on the same version from today's commit"
     locked = brew("cmake", "4.4.4", source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core", "tap_commit" => "0f1ba9ea" })

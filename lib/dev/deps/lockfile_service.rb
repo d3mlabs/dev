@@ -187,8 +187,11 @@ module Dev
         interpreters = install_interpreters(declarations, within:, previous:)
         run_lockers(declarations, within:, lockfile: Lockfile.new(merge(previous, interpreters)))
 
-        merged = merge(previous, @resolver.resolve(declarations))
-        lockfile = Lockfile.new(merged.select { |pin| asked?(pin, within) })
+        resolved = @resolver.resolve(declarations)
+        moved = declarations.map(&:id)
+        today = resolved.map(&:id)
+        merged = merge(previous, resolved)
+        lockfile = Lockfile.new(merged.select { |pin| asked?(pin, within) && !stale_admission?(pin, moved, today) })
         lockfile = @integrations.values.uniq.reduce(lockfile) { |lock, integration| integration.lock(lock) }
         @store.write(lockfile)
         Outcome.new(lockfile:, previous:)
@@ -284,7 +287,8 @@ module Dev
       end
 
       # Whether the declarations ask for a pin: one of them is the pin's,
-      # or an integration one of them is of needs it.
+      # an integration one of them is of needs it, or one of them is a
+      # package whose declared edges admitted it.
       #
       # @param pin [Dependency]
       # @param declarations [Array<ScopedDeclaration>]
@@ -292,7 +296,31 @@ module Dev
       sig { params(pin: Dependency, declarations: T::Array[ScopedDeclaration]).returns(T::Boolean) }
       def asked?(pin, declarations)
         declarations.any? { |decl| decl.integration == pin.integration && decl.name == pin.name } ||
-          Array(pin.metadata[Dependency::NEEDED_BY]).map(&:to_s).intersect?(declarations.map { |decl| decl.integration.to_s })
+          Array(pin.metadata[Dependency::NEEDED_BY]).map(&:to_s).intersect?(declarations.map { |decl| decl.integration.to_s }) ||
+          admitters(pin).intersect?(declarations.map(&:id))
+      end
+
+      # Whether a lock's pin is admitted only through rows this lock moved
+      # and today's resolution of them no longer names: its admitters were
+      # all re-resolved, and none admitted it again.
+      #
+      # @param pin [Dependency] a pin of the merge
+      # @param moved [Array<PackageId>] the rows this lock re-resolved
+      # @param today [Array<PackageId>] the pins their resolution produced
+      # @return [Boolean]
+      sig { params(pin: Dependency, moved: T::Array[PackageId], today: T::Array[PackageId]).returns(T::Boolean) }
+      def stale_admission?(pin, moved, today)
+        admitters = admitters(pin)
+        return false if admitters.empty? || today.include?(pin.id)
+
+        (admitters - moved).empty?
+      end
+
+      # @param pin [Dependency]
+      # @return [Array<PackageId>] the packages whose declared edges admitted the pin
+      sig { params(pin: Dependency).returns(T::Array[PackageId]) }
+      def admitters(pin)
+        Array(pin.metadata[Dependency::ADMITTED_BY]).map { |text| PackageId.parse(text.to_s) }
       end
 
       # The resolution's pin with the lock's provenance, where the lock has
@@ -309,14 +337,14 @@ module Dev
         )
       end
 
-      # Everything the lock says about a pin but where it came from and
-      # who needs it.
+      # Everything the lock says about a pin but where it came from, who
+      # needs it and what admitted it.
       #
       # @param pin [Dependency]
       # @return [Array] the pin's fact tuple
       sig { params(pin: Dependency).returns(T::Array[T.untyped]) }
       def facts(pin)
-        [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY)]
+        [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY, Dependency::ADMITTED_BY)]
       end
     end
   end
