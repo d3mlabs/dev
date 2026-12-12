@@ -408,16 +408,59 @@ idempotently and with admin prompts:
   Linux), brew's lock directory as a group space, and the deployment tap
   trusted by the job identity;
 - on a Mac, the identity's own **colima** engine when the repo pins an
-  image. On Linux there is no such engine: the jobs of an image-built
-  repo run inside the project's container, and until that lands a Linux
-  host refuses to serve a role with a job identity for such a repo;
+  image. A Linux host has no engine to give a user of its own; there,
+  for a checkout that pins an image, [the container is the
+  identity](#linux-the-container-is-the-identity);
 - after enrollment, the `_work` tree as a group space, and the **runner
   service environment**: umask 002, `AI_FLOW_AGENT_USER`,
   `AI_FLOW_AGENT_GROUP`, `AI_FLOW_RUNNER_SLOT` — the names the dispatcher
-  spawning the identity reads.
+  spawning the identity reads. An in-container slot carries
+  `AI_FLOW_AGENT_SPAWN=container` in place of the user.
 
 What the identity needs beyond this — an agent CLI, say — is the declaring
 project's to install; dev converges none of it.
+
+#### Linux: the container is the identity
+
+On a Linux host whose checkout pins an image, a role with a job identity
+gets no OS user and no sudoers edge. The only engine on a Linux box is the
+runner user's docker, whose socket is root-equivalent across the user
+line, so a user of the identity's own could never build an image-built
+repo there without a path to that socket. The project's persistent
+container is the identity instead: the dispatcher execs the agent into
+the checkout's container, where the image's user carries the runner
+user's ids ([Inside the container](containers.md#inside-the-container))
+and sees the three mounts
+every build command sees — the data root, the checkout at its own path,
+the Linuxbrew prefix volume — and nothing else of the host: no docker
+socket, no sudo, no runner or operator home. The container's commands
+are native there (`dev test` needs no engine inside).
+
+Register converges, for such a slot, the runner user's membership of the
+`dev` group and the data root's cooperative shape — what the container
+writes the tree and the store through — and after enrollment the same
+`_work` grant as every slot's, and the service environment as
+`AI_FLOW_AGENT_SPAWN=container`, `AI_FLOW_AGENT_GROUP`,
+`AI_FLOW_RUNNER_SLOT`, with no `AI_FLOW_AGENT_USER`: the dispatcher reads
+exactly one of the user and the spawn. No brew lock directory is shared
+and no tap is trusted for the identity: it is not a brew user on the
+host. The `job_identity:` name still frames the register run, rides in
+the registration record and titles the identity's facts in `dev runner
+status`; nothing on the host answers to it.
+
+A box carries both shapes at once: host-side slots for its repos that
+build on the host, with their `ai-agent` user and edge, and in-container
+slots for the repos that pin an image. An in-container register leaves
+the user and the edge alone (they are the other slots'), and a slot
+re-registered from one shape to the other has its drop-in rewritten and
+its service bounced.
+
+`dev runner status` run from such a checkout reports the identity as the
+runner user's membership, the data root, and the engine line —
+`in-container: the agent runs in the checkout's persistent container as
+the runner user's ids — no OS user, no sudoers edge, no engine of its own
+(the container is the boundary)` — with no user, sudoers-edge or
+brew-lock line, since the identity has none.
 
 ### dev runner status
 
@@ -438,8 +481,11 @@ the toolchain, whether that identity can read this checkout's lock
 facts — for every identity an enrolled family's role names or a role at
 hand declares, when it is enrolled or its user exists (the user, group
 memberships, the sudoers edge and the absence of a brew edge, data root,
-brew locks, engine) — the WSL keepalive and systemd facts inside a distro,
-and host tooling against the org Brewfile.
+brew locks, engine; an [in-container
+identity](#linux-the-container-is-the-identity) has only the runner
+user's membership, the data root and its engine fact) — the WSL
+keepalive and systemd facts inside a distro, and host tooling against
+the org Brewfile.
 
 Roles are held against their declarations. A slot's registration record
 names the checkout it was registered from, and that checkout's `dev.yml`
@@ -520,7 +566,9 @@ What `--check` reads is today's host against today's contract — no stamp,
 no version file — and nothing GitHub would have to be asked for: the
 runner user and its login, the toolchain's owner, each job identity's
 facts (its user, group memberships, the sudoers edge and the absence of a
-brew edge, data root, brew locks), the WSL systemd and keepalive facts,
+brew edge, data root, brew locks — of an in-container identity, the
+runner user's membership and the data root), the WSL systemd and
+keepalive facts,
 host tooling against the org Brewfile. The family frames — reach, online,
 labels, the runner group — need the org token and stay the human's `dev
 runner status`. Which roles are enrolled is read from each enrollment's

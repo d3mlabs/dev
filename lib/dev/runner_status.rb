@@ -12,6 +12,7 @@ require "dev/deps/dependency"
 require "dev/host_reach"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
+require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
 require "dev/platform"
 require "dev/reach"
@@ -159,10 +160,12 @@ module Dev
     #   the enclosing checkout's dev.yml roles bound to it
     # @param recorded_roles [RecordedRoles] reads the roles a slot's recorded
     #   checkout declares; they stand beneath `roles`
-    # @param identity_factory [Proc] builds the job identity for a user, whose
-    #   inspection methods answer that identity's host facts; injected for tests
-    # @param brewfile_path [String, nil] the org Brewfile (nil when none ships)
     # @param container_required [Boolean] whether the served repo's lock pins an image
+    # @param identity_factory [Proc] builds the job identity for a user, whose
+    #   inspection methods answer that identity's host facts — for the
+    #   enclosing checkout's container fact, which on Linux picks the
+    #   in-container adapter; injected for tests
+    # @param brewfile_path [String, nil] the org Brewfile (nil when none ships)
     # @param pins [Array<Dev::Deps::Dependency>] the enclosing checkout's lock, when run in one
     # @param repo [String, nil] the enclosing checkout's "owner/repo", when run in one — the
     #   repo whose jobs the invocation line says which families reach
@@ -183,9 +186,9 @@ module Dev
         host_identity: T.nilable(Dev::RunnerUser),
         roles: T::Hash[String, RunnerRole],
         recorded_roles: RecordedRoles,
+        container_required: T::Boolean,
         identity_factory: T.proc.params(user: String).returns(JobIdentity),
         brewfile_path: T.nilable(String),
-        container_required: T::Boolean,
         pins: T::Array[Deps::Dependency],
         repo: T.nilable(String),
         reach_factory: T.proc.params(identity: Dev::RunnerUser).returns(T.nilable(HostReach)),
@@ -201,9 +204,11 @@ module Dev
                    host_identity: Dev::RunnerUser.for_host(ui:),
                    roles: {},
                    recorded_roles: NO_RECORDED_ROLES,
-                   identity_factory: ->(user) { JobIdentity.for_host(user: user, ui:, runner_user: host_identity&.name, executor: executor) },
-                   brewfile_path: self.class.default_brewfile_path,
                    container_required: false,
+                   identity_factory: ->(user) {
+                     JobIdentity.for_host(user: user, ui:, runner_user: host_identity&.name, executor: executor, containerized: container_required)
+                   },
+                   brewfile_path: self.class.default_brewfile_path,
                    pins: [],
                    repo: nil,
                    reach_factory: ->(identity) { HostReach.new(identity: identity) },
@@ -1121,7 +1126,10 @@ module Dev
     # name is on it: register creates that user for the role alone, so
     # its presence says the host was converged for it — what tells under
     # `--check`, where GitHub is not asked and a repo-scoped family's
-    # record names no pool. Nothing on any other host.
+    # record names no pool. An identity the checkout's container realises
+    # has no user to find: its family's record names it (SlotRegistration
+    # #job_identity), which is what enrolls it here. Nothing on any other
+    # host.
     #
     # @param families [Array<Dev::RunnerFamily>] this host's families
     sig { params(families: T::Array[RunnerFamily]).void }
@@ -1136,18 +1144,21 @@ module Dev
       end
     end
 
-    # One job identity's facts.
+    # One job identity's facts. The user and the edge to it are facts of
+    # an identity that is an OS user on the host (JobIdentity#os_user?);
+    # for one the checkout's container realises, nothing on the host
+    # answers to the name, and the engine line says what it is instead.
     #
     # @param identity [Dev::JobIdentity]
     # @param exists [Boolean] whether its user is on the host
     sig { params(identity: JobIdentity, exists: T::Boolean).void }
     def report_job_identity(identity, exists)
       group = DataRoot::GROUP
-      line(exists, "job identity #{identity.user} exists")
-      [identity.runner_user, identity.user].each do |member|
+      line(exists, "job identity #{identity.user} exists") if identity.os_user?
+      identity.group_members.each do |member|
         line(identity.group_member?(member), "#{member} in the #{group} group")
       end
-      report_sudoers_edges(identity)
+      report_sudoers_edges(identity) if identity.os_user?
       root = identity.data_root
       line(identity.cooperative_dir?(root), "data root #{root} shared with group #{group} (setgid)")
       locks = identity.brew_locks_dir

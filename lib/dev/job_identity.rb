@@ -36,14 +36,18 @@ module Dev
   # brew user); and after enrollment, the `_work` tree as a group space
   # and the service env naming the user, the group and the slot.
   #
-  # One contract, two adapters: the facts are the same on a Mac and on a
+  # One contract, three adapters: the facts are the same on a Mac and on a
   # Linux dev host; the CLIs that establish them are not, and the *runner
   # user* differs — the operator on a Mac (the service is a per-user
   # LaunchAgent), `runner` on Linux. The platform primitives are the
   # abstract methods below; JobIdentity::Darwin and JobIdentity::Linux
   # implement them, chosen at the composition root (JobIdentity.for_host).
-  # What a job identity's tools are is its role's project's business
-  # (its dependencies.rb); dev looks none of them up.
+  # The third, JobIdentity::InContainer, is the Linux adapter for a
+  # checkout that pins an image (plans#61): there the project's container
+  # is the identity — no OS user, no sudoers edge — and the service env
+  # says so (AGENT_SPAWN_ENV) in place of the user. What a job identity's
+  # tools are is its role's project's business (its dependencies.rb); dev
+  # looks none of them up.
   class JobIdentity
     extend T::Sig
     extend T::Helpers
@@ -59,9 +63,18 @@ module Dev
     # "jobs landing here execute as X, in group Y, on slot N" that the
     # dispatcher spawning the identity reads (ai-flow's AgentIsolation).
     # The keys are the contract with that reader and keep their spelling.
+    # A slot carries the user *or* the spawn, never both: the user names
+    # an OS user the dispatcher sudos to; AGENT_SPAWN_ENV=CONTAINER_SPAWN
+    # says the identity is the checkout's own container, entered as the
+    # runner user's ids (InContainer).
     AGENT_USER_ENV = "AI_FLOW_AGENT_USER"
+    AGENT_SPAWN_ENV = "AI_FLOW_AGENT_SPAWN"
     AGENT_GROUP_ENV = "AI_FLOW_AGENT_GROUP"
     RUNNER_SLOT_ENV = "AI_FLOW_RUNNER_SLOT"
+
+    # AGENT_SPAWN_ENV's one value: the dispatcher execs the agent into the
+    # checkout's persistent container instead of sudoing to a user.
+    CONTAINER_SPAWN = "container"
 
     # The sudoers drop-in carrying the one-way spawn edge. The file keeps
     # the name the agent host bootstrap gave it, so a host converged before
@@ -177,10 +190,16 @@ module Dev
 
       # The job identity for this host — the composition root: the Darwin
       # adapter on a Mac (the operator is the runner user), the Linux
-      # adapter on a Linux dev host (the runner user is). `dev runner
-      # status` builds its inspector over the same object, so register and
-      # status read one set of facts. The adapters are the caller's to
-      # require (`dev/job_identity/darwin`, `dev/job_identity/linux`): each
+      # adapter on a Linux dev host (the runner user is) — or, when the
+      # served checkout pins an image, the in-container adapter there: the
+      # only engine on a Linux box is the runner user's rootful docker,
+      # root-equivalent across the user line, so the identity for an
+      # image-built repo is the project's container itself (plans#61). A
+      # Mac gives the identity its own engine (colima) and keeps its user.
+      # `dev runner status` builds its inspector over the same object, so
+      # register and status read one set of facts. The adapters are the
+      # caller's to require (`dev/job_identity/darwin`,
+      # `dev/job_identity/linux`, `dev/job_identity/in_container`): each
       # requires this file, so this file cannot require them.
       #
       # @param user [String] the OS user the role's jobs run as
@@ -190,6 +209,8 @@ module Dev
       # @param ui [Ui] where the convergence speaks; the plain tier for a
       #   read-only build (`dev runner status`)
       # @param host_os [String] "darwin" / "linux" / "windows" (injectable for tests)
+      # @param containerized [Boolean] whether the served checkout's lock
+      #   pins an image (ProjectImages#containerized?)
       # @return [Dev::JobIdentity]
       # @raise [UnsupportedPlatformError] on a host no adapter converges
       sig do
@@ -198,15 +219,17 @@ module Dev
           runner_user: T.nilable(String),
           executor: T.untyped,
           host_os: String,
+          containerized: T::Boolean,
         ).returns(JobIdentity)
       end
-      def for_host(user:, ui:, runner_user: nil, executor: Executor.new, host_os: Platform.os)
+      def for_host(user:, ui:, runner_user: nil, executor: Executor.new, host_os: Platform.os, containerized: false)
         case host_os
         when "darwin"
           Darwin.new(user: user, executor: executor, ui: ui,
             runner_user: runner_user || T.must(Etc.getpwuid(Process.uid)).name)
         when "linux"
-          Linux.new(user: user, executor: executor, ui: ui,
+          adapter = containerized ? InContainer : Linux
+          adapter.new(user: user, executor: executor, ui: ui,
             runner_user: runner_user || RunnerUser::DEFAULT_NAME)
         else
           raise UnsupportedPlatformError,
@@ -282,11 +305,12 @@ module Dev
 
     # Converge the host-singular facts: the user, the group, the sudoers
     # edge, the data root, and the identity's trust of the deployment's
-    # tap (after the user exists to hold it).
+    # tap (after the user exists to hold it). The in-container adapter
+    # converges the subset the container writes through (InContainer).
     #
     # @return [void]
     # @raise [StepFailedError] when an admin command fails
-    sig { void }
+    sig { overridable.void }
     def converge!
       ensure_user!
       ensure_group!
@@ -328,12 +352,13 @@ module Dev
     # here execute as X — no manual env step), the group the dispatcher
     # shares fresh workspaces with, and which of the host's slots this is
     # (the dispatcher keys per-slot state by it, and only dev knows the
-    # naming). One record, written by both adapters in their service's
-    # own shape.
+    # naming). One record, written by each adapter in its service's own
+    # shape; the in-container adapter names the spawn in place of the
+    # user (InContainer#service_env).
     #
     # @param slot [Integer] 1-based
     # @return [Hash{String => String}]
-    sig { params(slot: Integer).returns(T::Hash[String, String]) }
+    sig { overridable.params(slot: Integer).returns(T::Hash[String, String]) }
     def service_env(slot)
       { AGENT_USER_ENV => @user, AGENT_GROUP_ENV => DataRoot::GROUP, RUNNER_SLOT_ENV => slot.to_s }
     end
@@ -414,6 +439,30 @@ module Dev
       cooperative_dir?(dir) && locks_inherit_group_write?(dir)
     end
 
+    # Inspection: whether the identity is realised as an OS user on this
+    # host — one register creates, that the runner user's service reaches
+    # through the sudoers edge. Every fact about that user (it exists, it
+    # is in the group, the edge to it) hangs off this; the in-container
+    # adapter answers false, since the checkout's container is the
+    # identity there and nothing on the host names it.
+    #
+    # @return [Boolean]
+    sig { overridable.returns(T::Boolean) }
+    def os_user?
+      true
+    end
+
+    # The users the cooperative group must hold for this identity: the
+    # runner user (its service shares the tree) and the identity's own
+    # user, when it is one (#os_user?). What #converge! enrolls and `dev
+    # runner status` holds against.
+    #
+    # @return [Array<String>]
+    sig { overridable.returns(T::Array[String]) }
+    def group_members
+      [@runner_user, @user]
+    end
+
     # Inspection: whether a user is in the cooperative group — the probe
     # `dev runner status` reads, never a mutation.
     #
@@ -470,12 +519,13 @@ module Dev
       @ui.step("Creating the #{@user} user (non-admin)") { create_user! }
     end
 
-    # Step 2: the cooperative group with both identities enrolled.
+    # Step 2: the cooperative group with the identity's members enrolled
+    # (#group_members).
     sig { void }
     def ensure_group!
       @ui.step("Creating the #{DataRoot::GROUP} group") { create_group! } unless group_exists?
 
-      [@runner_user, @user].each do |member|
+      group_members.each do |member|
         next if group_member?(member)
 
         @ui.step("Adding #{member} to the #{DataRoot::GROUP} group") { add_group_member!(member) }
