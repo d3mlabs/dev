@@ -168,9 +168,47 @@ from the plan's own text:
 - **Ask** — neither (new behaviour nobody asked for, blocking nothing): ask
   before filing. This is the only case that needs the human.
 
+Order it when it is placed: a blocked-by edge from the new issue to each
+issue it waits on (plan siblings or anything else, cross-repo included), and
+the same issues in the table row's "Depends on" cell. `/build --split` walks
+the edges, not the table; prose ordering alone is drift.
+
 Whatever the case, the turn's summary reports each issue filed: number,
-parent, milestone, the case, and the one-sentence reason — placement is
-verified from that line without opening anything. Until `dev plan new` takes
-`--parent` ([dev#993](https://github.com/d3mlabs/dev/issues/993)), the
-sub-issue link is the GraphQL `addSubIssue` mutation and the milestone is
-`gh issue edit --milestone`.
+parent, milestone, blocked by, the case, and the one-sentence reason —
+placement is verified from that line without opening anything.
+
+Which tool: the body, title, parent and edges go through `dev plan`
+(`dev plan new --parent --blocked-by`, [dev#993](https://github.com/d3mlabs/dev/issues/993);
+until it lands, the GraphQL `addSubIssue` mutation and
+`POST repos/<o>/<r>/issues/<n>/dependencies/blocked_by` via `gh api`).
+Everything `gh` has a flag for — milestone, labels, assignees, project
+fields — goes through `gh`.
+
+### A new or changed decision
+
+A decision recorded in a plan's Key decisions can rework issues that were
+planned under the old one. Before pushing it, read a bounded set and flag what
+it touches:
+
+- the plan itself: table, Out list, Related, sub-issue render;
+- each ancestor's lines that name this plan or its theme, and the issues
+  those lines point at;
+- one hop out from any link in the above, and one hop in: the issue
+  timeline's `cross-referenced` events (`gh api repos/<o>/<r>/issues/<n>/timeline`)
+  list every issue that mentions the plan, in one call.
+
+Never transitive. Within the set, the decision's own nouns pick what is
+affected (an issue that does not use the decision's concepts is not touched by
+it). The set is the floor, not the method: anything the conversation shows is
+affected is flagged whether or not a link reaches it.
+
+The output is a list — issue, what changes (re-scope, a new edge, close, a
+note) — and it is an ask, since it reworks scope the human set. A miss
+("you forgot #n") is answered by adding the link that would have put #n in
+the set (an ancestor dependency line, a Related entry), so the next decision
+in the area is bounded by construction.
+
+Reading produces links: an issue used as context for a decision is linked
+from the plan (Related) or by a one-line cross-reference comment on it.
+Context that is only in the conversation is already drifted; the link is its
+serialized form, and the timeline picks it up next time.
