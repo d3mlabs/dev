@@ -443,6 +443,71 @@ class Dev::HostServiceTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # dev#1000: brew protects etc/, so an upgraded deployment's payload lands
+  # beside the file it would have replaced, as `<name>.default`, and the
+  # host kept converging a Brewfile dev had stopped shipping.
+  test "a .default brew left beside the deployment's #{name} is adopted in its place" do
+    Given "a stale #{name} and the fresh copy brew left beside it"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    stale = write_payload(dir, name, stale_content)
+    write_payload(dir, "#{name}.default", fresh_content)
+    service = build_service(dir, brew_executor: RecordingExecutor.new)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then "the fresh copy is the file, nothing is left beside it, and the adoption is said"
+    File.read(stale) == fresh_content
+    !File.exist?("#{stale}.default")
+    stderr.include?("dev: #{name}: adopted the deployment's copy")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    name         | stale_content                        | fresh_content
+    "Brewfile"   | %(cask "cursor-cli"\n)               | "# Empty for now\n"
+    "config.yml" | "deployment_formula: old/tap/dev\n" | "deployment_formula: d3mlabs/d3mlabs/dev\n"
+  end
+
+  test "the Brewfile converges after its adoption, so brew bundle reads the deployment's current list" do
+    Given "a stale Brewfile, the fresh copy beside it, and the brew trail recorded"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    brewfile = write_brewfile(dir, %(cask "cursor-cli"\n))
+    write_payload(dir, "Brewfile.default", "# Empty for now\n")
+    executor = RecordingExecutor.new
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    capture_stderr { service.converge_tooling }
+
+    Then "brew bundle ran last, against the adopted file"
+    executor.commands.last == ["brew", "bundle", "install", "--file=#{brewfile}"]
+    File.read(brewfile) == "# Empty for now\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a .default identical to the payload file is removed without a word" do
+    Given "a Brewfile and a byte-identical .default beside it"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    brewfile = write_brewfile(dir, "# Empty for now\n")
+    write_payload(dir, "Brewfile.default", "# Empty for now\n")
+    service = build_service(dir, brew_executor: RecordingExecutor.new)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then "the .default is gone, the file is as it was, and nothing was said"
+    !File.exist?("#{brewfile}.default")
+    File.read(brewfile) == "# Empty for now\n"
+    !stderr.include?("adopted")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a failed scoped upgrade warns and still converges the Brewfile" do
     Given "a named deployment whose upgrade fails"
     dir = Dir.mktmpdir("dev-host-service-test-")
@@ -781,7 +846,13 @@ class Dev::HostServiceTest < Minitest::Test
   # @return [String] the Brewfile path (beside the system config, as a
   #   deployment ships it)
   def write_brewfile(dir, content)
-    path = File.join(dir, "etc", "Brewfile")
+    write_payload(dir, "Brewfile", content)
+  end
+
+  # @return [String] the path of a file in the deployment's etc/dev/ — a
+  #   payload file, or the .default brew leaves beside one it kept
+  def write_payload(dir, name, content)
+    path = File.join(dir, "etc", name)
     FileUtils.mkdir_p(File.dirname(path))
     File.write(path, content)
     path

@@ -87,7 +87,12 @@ org's. On every `dev up`, before project provisioning, dev:
 1. runs `brew update`;
 2. upgrades one formula: the `deployment_formula` setting when set, else
    `dev-core` when brew installed it, else nothing (a source checkout);
-3. runs `brew bundle install` against the Brewfile when one exists.
+3. adopts the deployment's payload: brew keeps an existing file under
+   `etc/` across upgrades and installs the fresh one beside it as
+   `<name>.default`, so a `config.yml.default` or `Brewfile.default` found
+   there replaces the file (the payload is the deployment's; operator
+   settings live in the user `config.yml`);
+4. runs `brew bundle install` against the Brewfile when one exists.
 
 The step is warn-only: offline machines and failed upgrades never block
 project provisioning. There is no throttle beyond brew's own
