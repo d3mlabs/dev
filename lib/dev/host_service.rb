@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "fileutils"
 require "json"
 require "open3"
 require "pathname"
@@ -49,6 +50,14 @@ module Dev
     # The generic tool's own formula — the self-update target for tapless
     # individuals who installed dev-core directly (no deployment).
     CORE_FORMULA = "dev-core"
+
+    # The deployment formula's payload into the prefix's etc/dev/, by
+    # file name: the system config and the org Brewfile.
+    DEPLOYMENT_PAYLOAD = T.let(%w[config.yml Brewfile].freeze, T::Array[String])
+
+    # brew's suffix for the fresh copy of an etc file it would not
+    # overwrite on upgrade.
+    BREW_KEPT_SUFFIX = ".default"
 
     # Answers whether this process may write the brew prefix.
     PrefixWritable = T.type_alias { T.proc.returns(T::Boolean) }
@@ -242,6 +251,7 @@ module Dev
 
       warn_unnamed_deployment
       self_update
+      adopt_deployment_payload
       converge_brewfile if brewfile_path.file?
       TOOLING_CONVERGED
     end
@@ -433,13 +443,41 @@ module Dev
       $stderr.puts "dev: warning: brew bundle failed for #{brewfile_path} — host tooling may be incomplete."
     end
 
+    # brew protects etc/: a payload file already on the host survives the
+    # deployment's upgrade and the fresh copy lands beside it as
+    # `<name>.default`, so a deployment change reached no host that had
+    # one (dev#1000). The payload is the deployment's, not the operator's
+    # — the operator's layer is the user config, and the Brewfile has
+    # none — so the fresh copy becomes the file. Said only when the
+    # content changes; a kept copy identical to the file is just removed.
+    #
+    # @return [void]
+    sig { void }
+    def adopt_deployment_payload
+      DEPLOYMENT_PAYLOAD.each do |name|
+        current = payload_dir / name
+        kept = payload_dir / "#{name}#{BREW_KEPT_SUFFIX}"
+        next unless kept.file?
+
+        changed = !current.file? || current.read != kept.read
+        FileUtils.mv(kept, current)
+        $stderr.puts "dev: #{name}: adopted the deployment's copy (brew had kept the previous one)." if changed
+      end
+    end
+
     # The org Brewfile lives beside the system config.yml — both are the
     # deployment formula's payload into the prefix's etc/dev/.
     #
     # @return [Pathname]
     sig { returns(Pathname) }
     def brewfile_path
-      Pathname(system_config_path.to_s).dirname / "Brewfile"
+      payload_dir / "Brewfile"
+    end
+
+    # @return [Pathname] the prefix's etc/dev/, where the deployment's payload lands
+    sig { returns(Pathname) }
+    def payload_dir
+      Pathname(system_config_path.to_s).dirname
     end
 
     # @return [String, nil] nil on brewless machines (empty layer)
