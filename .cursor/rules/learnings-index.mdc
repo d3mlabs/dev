@@ -179,6 +179,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  the step did, and a missing fact raises naming the path.
  → .cursor/skills/learnings/success-fact-is-read-back/
 
+## ruby
+
+- [ruby/dsl-verbs-are-defined-methods] A DSL verb that shares a name with
+ a Kernel private method (`gem`, `format`, `test`, `open`…) never reaches
+ method_missing; define every verb as a real method.
+ → .cursor/skills/learnings/dsl-verbs-are-defined-methods/
+
 ## toolchain
 
 - [toolchain/nested-shadowenv-exec-in-tests] A test that spawns bin/dev
