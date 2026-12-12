@@ -29,4 +29,29 @@ class Dev::Deps::PackageIdTest < Minitest::Test
     Expect
     Dev::Deps::PackageId.new(integration: :bundler, name: "ffi") != Dev::Deps::PackageId.new(integration: :pip, name: "ffi")
   end
+
+  test "writes as <integration>:<name> and parses back — the lock's spelling of a package another pin names" do
+    Given
+    id = Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow")
+
+    Expect
+    id.to_s == "gh:ai-flow"
+    Dev::Deps::PackageId.parse("gh:ai-flow") == id
+    Dev::Deps::PackageId.parse("bundler:rubocop-d3mlabs:extra") == Dev::Deps::PackageId.new(integration: :bundler, name: "rubocop-d3mlabs:extra")
+  end
+
+  test "a spelling without an integration or a name is refused — #{what}" do
+    When
+    Dev::Deps::PackageId.parse(text)
+
+    Then
+    raises(Dev::Deps::PackageId::MalformedIdError)
+
+    Where
+    text       | what
+    "ai-flow"  | "no integration"
+    ":ai-flow" | "an empty integration"
+    "gh:"      | "an empty name"
+    ""         | "nothing"
+  end
 end

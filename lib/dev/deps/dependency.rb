@@ -57,6 +57,13 @@ module Dev
       # as the edges it orders batches by.
       NEEDED_BY = "needed_by"
 
+      # The metadata key naming the packages whose declared edges admitted
+      # this pin (a dev-released upstream's export, a mod's dependency),
+      # each as PackageId writes it: provenance in the lock, written by the
+      # Resolver's walk and read by the merge as what still asks for a pin
+      # no row names.
+      ADMITTED_BY = "admitted_by"
+
       # The metadata key of a pin's targets block: the targets the pin
       # locks, keyed by name in dev's target grammar (DependencyTarget —
       # `SML-win64`, `SML-server-linux64`), each to its install facts

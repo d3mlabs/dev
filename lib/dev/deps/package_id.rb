@@ -19,9 +19,18 @@ module Dev
     #
     # Declarations and pins both answer `id` (ScopedDeclaration#id,
     # Dependency#id); the same value from either side is the same package.
+    #
+    # Where a pin names another package — the lock's `admitted_by` — the
+    # identity is written `<integration>:<name>` and read back by `parse`.
     class PackageId
       extend T::Sig
       include Dev::ValueEquality::Derived
+
+      # A spelling that is not `<integration>:<name>`.
+      class MalformedIdError < ArgumentError; end
+
+      # What separates the integration from the name; a name may carry it.
+      SEPARATOR = ":"
 
       # @return [Symbol] the integration whose universe this package lives in
       sig { returns(Symbol) }
@@ -44,6 +53,29 @@ module Dev
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
         [integration, name]
+      end
+
+      # @return [String] `<integration>:<name>`
+      sig { returns(String) }
+      def to_s
+        "#{integration}#{SEPARATOR}#{name}"
+      end
+
+      class << self
+        extend T::Sig
+
+        # @param text [String] `<integration>:<name>`, as {#to_s} writes it
+        # @return [PackageId]
+        # @raise [MalformedIdError] without an integration or a name
+        sig { params(text: String).returns(PackageId) }
+        def parse(text)
+          integration, name = text.split(SEPARATOR, 2)
+          if integration.nil? || integration.empty? || name.nil? || name.empty?
+            raise MalformedIdError, "#{text.inspect} is not a package identity: expected <integration>#{SEPARATOR}<name>"
+          end
+
+          new(integration: integration.to_sym, name:)
+        end
       end
     end
   end

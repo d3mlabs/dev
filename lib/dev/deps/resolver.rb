@@ -158,6 +158,7 @@ module Dev
         pins = T.let({}, T::Hash[PackageId, Dependency])
         chosen = T.let({}, T::Hash[PackageId, PackageVersion])
         needed_by = T.let({}, T::Hash[PackageId, T::Array[Symbol]])
+        admitted_by = T.let({}, T::Hash[PackageId, T::Array[PackageId]])
         held = Holdings.new
         carried = T.let({}, T::Hash[PackageId, PackageVersion])
         queue = declarations.dup
@@ -171,7 +172,7 @@ module Dev
             # this scope. Nothing new to hold, nothing to walk.
             next unless widened
 
-            queue.concat(universe_edges(chosen.fetch(id), decl, asks, carried))
+            queue.concat(universe_edges(chosen.fetch(id), decl, asks, carried, admitted_by))
             queue.concat(needs_under(decl, asks, needed_by, carried))
             next
           end
@@ -184,11 +185,11 @@ module Dev
             end
           pins[id] = mint(picked, decl, named)
           chosen[id] = picked.version
-          queue.concat(universe_edges(picked.version, decl, asks, carried))
+          queue.concat(universe_edges(picked.version, decl, asks, carried, admitted_by))
           queue.concat(needs_under(decl, asks, needed_by, carried))
         end
 
-        stamp_provenance(stamp_environments(pins, held), needed_by)
+        stamp_provenance(stamp_environments(pins, held), needed_by, admitted_by)
       end
 
       # Bring the universes the declarations resolve against up to today,
@@ -217,10 +218,16 @@ module Dev
       # the package itself, in which case its own row resolves as any other
       # (the project locks what it declares; the upstream what it does not).
       #
+      # Each edge's package is recorded as admitted by the declaration's —
+      # recorded even when the package is already resolved, so the
+      # provenance is complete whichever path reached it first: the merge
+      # reads it as what still asks for a pin no row names.
+      #
       # @param chosen [PackageVersion] the version just pinned
       # @param decl [ScopedDeclaration] the declaration it satisfies
       # @param asks [Hash{PackageId => Ask}] the project's asks, by package
       # @param carried [Hash{PackageId => PackageVersion}] the versions edges are minted from; grown here
+      # @param admitted_by [Hash{PackageId => Array<PackageId>}] provenance under construction; grown here
       # @return [Array<ScopedDeclaration>] the edges to queue
       sig do
         params(
@@ -228,26 +235,30 @@ module Dev
           decl: ScopedDeclaration,
           asks: T::Hash[PackageId, Ask],
           carried: T::Hash[PackageId, PackageVersion],
+          admitted_by: T::Hash[PackageId, T::Array[PackageId]],
         ).returns(T::Array[ScopedDeclaration])
       end
-      def universe_edges(chosen, decl, asks, carried)
-        case (claim = chosen.declarations)
-        when Declarations::Resolved
-          claim.declarations.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
-        when Declarations::Published
-          # Fetched now, for the one version picked.
-          claim.read.map do |edge|
-            scoped = ScopedDeclaration.new(declaration: edge.declaration, scope: decl.scope)
-            version = edge.carried
-            carried[scoped.id] = version if version && !asks.key?(scoped.id)
-            scoped
+      def universe_edges(chosen, decl, asks, carried, admitted_by)
+        edges =
+          case (claim = chosen.declarations)
+          when Declarations::Resolved
+            claim.declarations.map { |edge| ScopedDeclaration.new(declaration: edge, scope: decl.scope) }
+          when Declarations::Published
+            # Fetched now, for the one version picked.
+            claim.read.map do |edge|
+              scoped = ScopedDeclaration.new(declaration: edge.declaration, scope: decl.scope)
+              version = edge.carried
+              carried[scoped.id] = version if version && !asks.key?(scoped.id)
+              scoped
+            end
+          when Declarations::ToolOwned
+            # The ecosystem's tool owns the closure; there is nothing to walk.
+            []
+          else
+            T.absurd(claim)
           end
-        when Declarations::ToolOwned
-          # The ecosystem's tool owns the closure; there is nothing to walk.
-          []
-        else
-          T.absurd(claim)
-        end
+        edges.each { |edge| (admitted_by[edge.id] ||= []) << decl.id }
+        edges
       end
 
       # The needs of the declaration's integration, as declarations under
@@ -392,23 +403,27 @@ module Dev
       end
 
       # Write each pin's provenance: the integrations whose manifests need
-      # the package, sorted, so the lock reads the same whichever order the
-      # walk ran.
+      # the package, and the packages whose declared edges admitted it,
+      # each sorted, so the lock reads the same whichever order the walk
+      # ran.
       #
       # @param pins [Hash{PackageId => Dependency}] the walk's pins
       # @param needed_by [Hash{PackageId => Array<Symbol>}] provenance per package
+      # @param admitted_by [Hash{PackageId => Array<PackageId>}] provenance per package
       # @return [Array<Dependency>] the pins, provenance stamped
       sig do
         params(
           pins: T::Hash[PackageId, Dependency],
           needed_by: T::Hash[PackageId, T::Array[Symbol]],
+          admitted_by: T::Hash[PackageId, T::Array[PackageId]],
         ).returns(T::Array[Dependency])
       end
-      def stamp_provenance(pins, needed_by)
+      def stamp_provenance(pins, needed_by, admitted_by)
         pins.map do |id, pin|
-          next pin unless needed_by.key?(id)
-
-          pin.with(metadata: pin.metadata.merge(Dependency::NEEDED_BY => needed_by.fetch(id).map(&:to_s).uniq.sort))
+          provenance = {}
+          provenance[Dependency::NEEDED_BY] = needed_by.fetch(id).map(&:to_s).uniq.sort if needed_by.key?(id)
+          provenance[Dependency::ADMITTED_BY] = admitted_by.fetch(id).map(&:to_s).uniq.sort if admitted_by.key?(id)
+          provenance.empty? ? pin : pin.with(metadata: pin.metadata.merge(provenance))
         end
       end
 
