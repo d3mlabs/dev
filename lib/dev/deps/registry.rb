@@ -333,7 +333,7 @@ module Dev
           # separate universe: Homebrew publishes no versions or bottle
           # digests for casks, so BrewRepository's formula facts don't apply.
           Entry.new(
-            symbol: :cask,
+            symbol: Dependency::CASK_INTEGRATION,
             repository: BrewCaskRepository,
             scheme: CaskScheme,
             integration: BrewIntegration,

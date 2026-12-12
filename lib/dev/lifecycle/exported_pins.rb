@@ -72,9 +72,9 @@ module Dev
         @repositories = repositories
       end
 
-      # What +target+'s archive exports, in lock order. A versionless pin
-      # (a cask) stays out: a consumer locks an export at its exact version,
-      # and such a pin has none to lock.
+      # What +target+'s archive exports, in lock order. A cask exports
+      # without a version: Homebrew names none, so a consumer takes the
+      # name as the whole coordinate, as the cask's own universe does.
       #
       # @param target [Target]
       # @return [Array<Manifest::Release::Export>]
@@ -84,7 +84,7 @@ module Dev
       def exports(target)
         groups = closure!.exports(target)
         @lock_store.read.pins
-          .select { |pin| groups.include?(pin.group) && !NEVER_EXPORTED.include?(pin.integration) && pin.version }
+          .select { |pin| groups.include?(pin.group) && !NEVER_EXPORTED.include?(pin.integration) }
           .map { |pin| export_of(pin) }
       end
 

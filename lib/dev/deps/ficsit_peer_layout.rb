@@ -106,7 +106,8 @@ module Dev
       sig { override.params(peer: Lifecycle::Peer, into: Pathname).void }
       def materialize(peer, into:)
         target = FicsitTarget.of_dependency_target(peer.target)
-        key = FicsitIntegration.cache_key(name: peer.name, version: peer.export.version, target:, hash: peer.integrity)
+        # A ficsit pin always locks a version: SMR publishes nothing without one.
+        key = FicsitIntegration.cache_key(name: peer.name, version: T.must(peer.export.version), target:, hash: peer.integrity)
         zip = @store.blob(key) ||
           raise(NotCachedError, "#{peer.target}@#{peer.export.version} is not in this host's cache — run `dev up --target <a target that builds for it>`")
         @unpacker.unpack(zip, into:)

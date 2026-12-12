@@ -712,8 +712,10 @@ nothing of the target is built on the consuming side. Each pin is
 recorded at the address the upstream read it from (`integration`,
 `name`, and the `coordinate` for channels that have one — a tap, a
 repo, a git remote, a url, an image floor, a Steam app and branch, keyed
-by kind), at the version locked, with the targets its pin locks in dev's
-grammar (empty for a universal artifact), and carrying the pin itself:
+by kind), at the version locked (a cask records none — Homebrew names
+no version for one, and the name is the whole coordinate), with the
+targets its pin locks in dev's grammar (empty for a universal artifact),
+and carrying the pin itself:
 its `source`, its `hash` where it has one, and its `metadata` — the
 integration's facts, less the placement and provenance the consumer's
 own walk restates. The interpreters never export
@@ -727,7 +729,8 @@ A consumer's `gh` row naming this release admits the exported pins into
 its own closure, each at its address and exact version, minted from the
 carried pin without asking its channel — a formula the tap has since
 moved past still locks at the version the upstream built against
-([Dependencies: gh](dependencies.md#gh)). A `release.json` written
+([Dependencies: gh](dependencies.md#gh)); a cask, by name, against its
+own universe. A `release.json` written
 before exports carried the pin is still read; its pins resolve against
 their channels as before.
 

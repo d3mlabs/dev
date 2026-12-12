@@ -46,7 +46,8 @@ module Dev
         # @raise [Requirement::ParseError] a version SMR would not have published: not semver
         sig { params(export: Lifecycle::Manifest::Release::Export).returns(FicsitPeer) }
         def of_export(export)
-          new(mod_reference: export.address.name, requirement: Requirement::Caret.new(version: export.version))
+          # A ficsit pin always locks a version: SMR publishes nothing without one.
+          new(mod_reference: export.address.name, requirement: Requirement::Caret.new(version: T.must(export.version)))
         end
 
         # The peers among what a deploy's shipments export: the
