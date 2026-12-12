@@ -27,6 +27,51 @@ module Dev
       # instead of a backtrace (same for the other plan error classes).
       class UsageError < RuntimeError; end
 
+      # The issue was created (or fetched) and the plan file linked, but a
+      # placement write — under its parent, or an edge to a blocker — was
+      # refused. The message names the issue so the write can be redone.
+      class PlacementError < RuntimeError; end
+
+      # Where an issue sits among the plans: the plan it is a sub-issue of and
+      # the issues it waits on, read from what was typed. Both empty is the
+      # unplaced default, so every verb takes one.
+      class Placement
+        extend T::Sig
+
+        # @return [Dev::Plan::IssueRef, nil]
+        sig { returns(T.nilable(IssueRef)) }
+        attr_reader :parent
+
+        # @return [Array<Dev::Plan::IssueRef>]
+        sig { returns(T::Array[IssueRef]) }
+        attr_reader :blocked_by
+
+        sig { params(parent: T.nilable(IssueRef), blocked_by: T::Array[IssueRef]).void }
+        def initialize(parent:, blocked_by:)
+          @parent = parent
+          @blocked_by = blocked_by
+        end
+
+        class << self
+          extend T::Sig
+
+          # @param parent [String, nil] as typed
+          # @param blocked_by [Array<String>] as typed
+          # @param default_repo [String] "owner/repo" a bare number belongs to
+          # @return [Placement]
+          # @raise [Dev::Plan::Accessor::UsageError] on a malformed ref
+          sig { params(parent: T.nilable(String), blocked_by: T::Array[String], default_repo: String).returns(Placement) }
+          def parse(parent, blocked_by, default_repo:)
+            new(
+              parent: parent && IssueRef.parse(parent, default_repo:),
+              blocked_by: blocked_by.map { |text| IssueRef.parse(text, default_repo:) },
+            )
+          rescue IssueRef::MalformedError => e
+            raise UsageError, e.message
+          end
+        end
+      end
+
       # One public method per verb; the `plan` group in the command tree
       # routes each to its leaf, which calls #refresh_host and then the verb
       # with the values it parsed from argv.
@@ -87,13 +132,29 @@ module Dev
       # narrows /split's routing menu (see ai-flow's docs/plan-lifecycle.md).
       # Left blank it is inert — the menu falls back to every org repo.
       #
+      # An issue filed while a plan is being built is placed as it is born:
+      # `parent` makes it a native sub-issue of that plan and each `blocked_by`
+      # an edge to what it waits on — the two facts GitHub holds that `gh` has
+      # no verb for (milestone, labels and the rest have `gh issue edit`).
+      # Refs are read against the target repo (`IssueRef.parse`); a malformed
+      # one is refused before anything is created.
+      #
       # @param title [String] the issue title (and the plan's H1)
       # @param blank [Boolean] scaffold only the H1
       # @param org [Boolean] target the org plans repo
+      # @param parent [String, nil] the plan to place it under, as typed
+      # @param blocked_by [Array<String>] the issues it waits on, as typed
       # @return [void]
-      sig { params(title: String, blank: T::Boolean, org: T::Boolean).void }
-      def new_plan(title, blank:, org:)
+      # @raise [UsageError] on a malformed ref
+      # @raise [PlacementError] when a placement write is refused after the issue exists
+      sig do
+        params(
+          title: String, blank: T::Boolean, org: T::Boolean, parent: T.nilable(String), blocked_by: T::Array[String],
+        ).void
+      end
+      def new_plan(title, blank:, org:, parent: nil, blocked_by: [])
         owner_repo = target_repo(org:)
+        placement = Placement.parse(parent, blocked_by, default_repo: owner_repo)
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
           body += "\nTarget repos:\n<!-- comma-separated owner/repo list — declares scope; /split routes sub-issues within it -->\n" if org
@@ -102,7 +163,8 @@ module Dev
             @issues.create(owner_repo, title: title, body: Plan.to_issue_body(body))
           end
           path = write_linked_plan(owner_repo, issue, body)
-          @ui.note("{{v}} created #{owner_repo}##{issue.number} (#{issue.html_url})")
+          placed = place(owner_repo, issue, placement)
+          @ui.note("{{v}} created #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{path}")
         end
       end
@@ -169,18 +231,27 @@ module Dev
       # @param target [String] an issue number, or the plan file to create from
       # @param file [String, nil] the plan file to attach to issue `target`
       # @param org [Boolean] target the org plans repo
+      # @param parent [String, nil] the plan to place the issue under, as typed (see #new_plan)
+      # @param blocked_by [Array<String>] the issues it waits on, as typed
       # @return [void]
-      sig { params(target: String, file: T.nilable(String), org: T::Boolean).void }
-      def link(target, file:, org:)
+      # @raise [UsageError] on a malformed ref
+      # @raise [PlacementError] when a placement write is refused
+      sig do
+        params(
+          target: String, file: T.nilable(String), org: T::Boolean, parent: T.nilable(String), blocked_by: T::Array[String],
+        ).void
+      end
+      def link(target, file:, org:, parent: nil, blocked_by: [])
+        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:))
         if target.match?(/\A\d+\z/)
-          link_to_existing(Integer(target), file, org:)
+          link_to_existing(Integer(target), file, org:, placement:)
         else
-          create_from_file(target, org:)
+          create_from_file(target, org:, placement:)
         end
       end
 
-      sig { params(number: Integer, file: T.nilable(String), org: T::Boolean).void }
-      def link_to_existing(number, file, org:)
+      sig { params(number: Integer, file: T.nilable(String), org: T::Boolean, placement: Placement).void }
+      def link_to_existing(number, file, org:, placement:)
         path = file ? Pathname.new(file) : sole_unlinked_plan
         plan = Content.parse(path.read)
         raise UsageError, "#{path} is already linked to #{T.must(plan.header).issue_ref}" if plan.header
@@ -194,13 +265,14 @@ module Dev
           target = move_into_convention(path, owner_repo, issue)
           target.write(plan.with_header(new_header).render)
           @merge_base.write(owner_repo, issue.number, Plan.from_issue_body(issue.body))
-          @ui.note("{{v}} linked #{target} to #{owner_repo}##{issue.number} (#{issue.html_url})")
+          placed = place(owner_repo, issue, placement)
+          @ui.note("{{v}} linked #{target} to #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("local content kept — run `dev plan push` to publish it.")
         end
       end
 
-      sig { params(file: String, org: T::Boolean).void }
-      def create_from_file(file, org:)
+      sig { params(file: String, org: T::Boolean, placement: Placement).void }
+      def create_from_file(file, org:, placement:)
         path = Pathname.new(file)
         raise UsageError, "no such plan file: #{path}" unless path.exist?
 
@@ -218,7 +290,8 @@ module Dev
             owner_repo, issue, plan.body,
             path: target, frontmatter: plan.frontmatter, session_comment: plan.session_comment
           )
-          @ui.note("{{v}} created #{owner_repo}##{issue.number} from #{path} (#{issue.html_url})")
+          placed = place(owner_repo, issue, placement)
+          @ui.note("{{v}} created #{owner_repo}##{issue.number} from #{path} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{target}")
         end
       end
@@ -453,6 +526,41 @@ module Dev
         elsif remote_dirty then "behind"
         else "clean"
         end
+      end
+
+      # Apply a placement to an issue that exists and is linked: one write per
+      # fact, each spun. Returns the suffix the confirmation line carries
+      # (" — sub-issue of X — blocked by Y, Z"), empty when nothing was placed.
+      #
+      # @param owner_repo [String] the issue's "owner/repo"
+      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param placement [Placement]
+      # @return [String]
+      # @raise [PlacementError] when a write is refused, naming the issue and the write
+      sig { params(owner_repo: String, issue: GithubIssues::Issue, placement: Placement).returns(String) }
+      def place(owner_repo, issue, placement)
+        ref = IssueRef.new(owner_repo: owner_repo, number: issue.number)
+        suffix = +""
+        if (parent = placement.parent)
+          @ui.spin("Adding it under #{parent}") { @issues.add_sub_issue(parent, sub_issue_id: issue_id(issue, ref)) }
+          suffix << " — sub-issue of #{parent}"
+        end
+        placement.blocked_by.each do |blocker|
+          @ui.spin("Blocking it on #{blocker}") { @issues.add_blocked_by(ref, blocker) }
+        end
+        suffix << " — blocked by #{placement.blocked_by.join(", ")}" unless placement.blocked_by.empty?
+        suffix
+      rescue GithubIssues::Error => e
+        raise PlacementError, "#{ref} is created and linked, but placing it failed: #{e.message}"
+      end
+
+      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param ref [Dev::Plan::IssueRef] the same issue, for the message
+      # @return [Integer] the issue's numeric id
+      # @raise [Dev::Plan::GithubIssues::Error] when the response carried none
+      sig { params(issue: GithubIssues::Issue, ref: IssueRef).returns(Integer) }
+      def issue_id(issue, ref)
+        issue.id || raise(GithubIssues::Error, "unexpected gh api response: #{ref} has no id")
       end
 
       # @param org [Boolean] true targets the configured org plans repo

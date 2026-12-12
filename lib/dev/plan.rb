@@ -4,6 +4,7 @@
 require "dev/settings"
 require "dev/host_service"
 require "dev/plan/executor"
+require "dev/plan/issue_ref"
 require "dev/plan/header"
 require "dev/plan/frontmatter"
 require "dev/plan/sub_issues"
