@@ -150,3 +150,27 @@ the file.
 - If `dev plan push` refuses because the remote changed, run
   `dev plan pull <n> --merge`, resolve any conflict markers in the file, then
   push again.
+
+## Issues filed while building a plan
+
+Discovering work mid-deliverable is normal. Every issue filed during a plan's
+work is placed under that plan at creation — a native sub-issue (so the
+plan's sub-issue list and `/build --split` see it), with its milestone set —
+and the plan body says where it sits. Which of three cases applies is read
+from the plan's own text:
+
+- **Absorbed** — it blocks one of the plan's success criteria or trips one of
+  its tripwires: a row in the plan's implementation table, the plan's
+  milestone.
+- **Deferred** — it needs a decision the plan reserved to itself, or a scope
+  the plan lists as out: a later milestone, and an entry in the plan's Out
+  list naming it.
+- **Ask** — neither (new behaviour nobody asked for, blocking nothing): ask
+  before filing. This is the only case that needs the human.
+
+Whatever the case, the turn's summary reports each issue filed: number,
+parent, milestone, the case, and the one-sentence reason — placement is
+verified from that line without opening anything. Until `dev plan new` takes
+`--parent` ([dev#993](https://github.com/d3mlabs/dev/issues/993)), the
+sub-issue link is the GraphQL `addSubIssue` mutation and the milestone is
+`gh issue edit --milestone`.
