@@ -179,11 +179,9 @@ parent, milestone, blocked by, the case, and the one-sentence reason —
 placement is verified from that line without opening anything.
 
 Which tool: the body, title, parent and edges go through `dev plan`
-(`dev plan new --parent --blocked-by`, [dev#993](https://github.com/d3mlabs/dev/issues/993);
-until it lands, the GraphQL `addSubIssue` mutation and
-`POST repos/<o>/<r>/issues/<n>/dependencies/blocked_by` via `gh api`).
-Everything `gh` has a flag for — milestone, labels, assignees, project
-fields — goes through `gh`.
+(`dev plan new --parent <ref> --blocked-by <ref>`; `dev plan link` takes the
+same flags). Everything `gh` has a flag for — milestone, labels, assignees,
+project fields — goes through `gh`.
 
 ### A new or changed decision
 
