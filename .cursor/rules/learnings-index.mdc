@@ -179,6 +179,9 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  the step did, and a missing fact raises naming the path.
  → .cursor/skills/learnings/success-fact-is-read-back/
 
+## coding
+
+
 ## toolchain
 
 - [toolchain/nested-shadowenv-exec-in-tests] A test that spawns bin/dev
