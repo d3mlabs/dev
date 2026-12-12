@@ -550,6 +550,64 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.none? { |_kind, text, _depth| text.include?("whose dev.yml declares agent") }
   end
 
+  # dev#999: a reference describes a repo lane, not an org pool. The
+  # declaring project's org family, matched by its labels to the reference
+  # at hand in a referencing checkout, is not held against the reference's
+  # repo-shaped expectation — its group contract is the declaring
+  # project's, which only that checkout has.
+  test "an org family sharing a referenced role's labels is unverified from the referencing checkout, while the repo lane is held against the reference" do
+    Given "ai-flow's agent family at d3mlabs and snappy's agent lane at the repo, both on this host; status run from snappy, whose agent is a reference"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_runner(home, "actions-runner-snappy-agent", scope: "JPDuchesne/snappy", name: "box-agent")
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/ai-flow"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => REFERENCED_AGENT }, repo: "JPDuchesne/snappy")
+
+    When
+    status.report
+
+    Then "the org family's reach is a ? fact with the clauses as GitHub has them, pointing at the declaring checkout — no drift, no remedy; the repo lane is held against the referenced shape and reads ok"
+    rows_from(ui, "agent · 1 slot · d3mlabs").take(4) == [
+      [:frame, "agent · 1 slot · d3mlabs", 0],
+      [:note, "{{?}} reach: jobs from d3mlabs/ai-flow, d3mlabs/dev — unverified: the agent role is referenced here, not declared, " \
+              "and an org family is held against the declaring project's group contract " \
+              "(run `dev runner status` from the checkout whose dev.yml declares it)", 1],
+      [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
+      [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
+    ]
+    ui.rows.none? { |_kind, text, _depth| text.include?("the agent role expects any workflow") }
+    ui.rows.none? { |_kind, text, _depth| text.include?("cause: slots sit in org group `ai-flow`") }
+    rows_from(ui, "agent · 1 slot · JPDuchesne/snappy").take(3) == [
+      [:frame, "agent · 1 slot · JPDuchesne/snappy", 0],
+      [:note, "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}", 1],
+      [:note, "#{INDENT}via any workflow", 1],
+    ]
+  end
+
+  test "the same org family from the declaring checkout is held against its declaration" do
+    Given "the agent family at d3mlabs, status run where ai-flow declares the role"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/ai-flow"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, roles: AI_FLOW_ROLES, repo: "d3mlabs/ai-flow")
+
+    When
+    status.report
+
+    Then
+    rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
+      [:frame, "agent · 1 slot · d3mlabs", 0],
+      [:note, "{{v}} reach: jobs from {{bold:d3mlabs/ai-flow}}, d3mlabs/dev", 1],
+      [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
+    ]
+  end
+
   # --- the job-started hook dev 0.9.x left (dev#700) -------------------------
 
   test "a slot still carrying the retired job-started hook is a finding — the hook's keys in .env or its script — #{what}" do

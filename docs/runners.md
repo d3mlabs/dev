@@ -93,7 +93,11 @@ on the host like a declared role's), no runner group, the slot named
 role is refused: an org pool is declared and registered by its owner, from
 the declaring checkout. `dev runner status` from the referencing checkout
 reports the lane under the referenced role, read the same way; `--check`
-leaves referenced roles out, since it asks GitHub nothing.
+leaves referenced roles out, since it asks GitHub nothing. When the host
+also holds the declaring project's org family (its slots share the role's
+labels), that family's reach reads `?` from the referencing checkout: a
+reference is the lane's shape, not the org pool's group contract, and the
+declaring checkout's `status` is what holds the org family against it.
 
 ### What a slot runs
 
@@ -512,7 +516,9 @@ A slot registered before dev kept the record, of a role no checkout at
 hand declares, is known by its runner group alone: its frame is titled
 by the group, its reach reads `?` with the clauses as GitHub has them,
 and the line names the fix — run `dev runner status` from the checkout
-whose `dev.yml` declares it.
+whose `dev.yml` declares it. An org family whose role is at hand only as
+a [reference](#referenced-roles) reads the same `?`: the reference has
+no group contract to hold an org pool against.
 
 Every remedy names the recorded run: `re-run dev runner register --org
 --role agent from /Users/me/src/plans` — the command as it was typed and
