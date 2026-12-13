@@ -46,12 +46,15 @@ skills from three sources, refreshed on `dev up`, `dev deps install` and
 |---|---|---|
 | dev's own (`share/cursor-skills/*`) | `~/.cursor/skills/<name>` | machine |
 | the org knowledge repo's `skills/*` | `~/.cursor/skills/<name>` | machine |
-| gems in the project's lock that ship `skills/*/SKILL.md` | `.agents/skills/dev/gem/<gem>/<skill>` | project |
+| packages in the project's lock that ship `skills/*/SKILL.md` — the gem set, and every pin a tree integration placed in the store (`gh`, `steam`, `wwise`, `cmake`) | `.agents/skills/dev/<integration>/<package>/<skill>` | project |
 
-Package skills are keyed by integration and package, so two ecosystems
-shipping a `tdd` skill both load. The links are repointed on a version
-bump and pruned when a package leaves the lock. `.agents/skills/dev/`
-ignores itself; everything else under `.agents/skills/` is the repo's own.
+A package states its skills one way whatever channel brought it:
+`skills/<name>/SKILL.md` at its root. Package skills are keyed by
+integration and package, so two ecosystems shipping a `tdd` skill both
+load. The links are repointed on a version bump and pruned when a package
+leaves the lock; a pin held in an environment this machine is not has no
+tree here and links nothing. `.agents/skills/dev/` ignores itself;
+everything else under `.agents/skills/` is the repo's own.
 
 ```bash
 dev skills status [--json]   # every link, grouped by source, with package and version

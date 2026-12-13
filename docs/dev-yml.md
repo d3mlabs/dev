@@ -840,6 +840,12 @@ says which ship. dev's own `dev.yml` is the example — `dev-core` lists
 deployment lists `/deploy/d3mlabs/config.yml`, `/deploy/d3mlabs/Brewfile`,
 `/LICENSE`, `/README.md`, and its formula installs them by those paths.
 
+A target that ships agent skills lists `/skills` among its files: a
+consumer's `dev up` scans each installed pin's tree at `skills/*/SKILL.md`
+and links what it finds under the consumer's `.agents/skills/dev/`
+([agents.md — Skills](agents.md#skills)), so a skill reaches an adopter
+with the pin that brings the tool, at the version the lock names.
+
 ### rubygem
 
 ```yaml

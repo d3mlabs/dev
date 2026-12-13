@@ -687,23 +687,24 @@ class Dev::HostServiceTest < Minitest::Test
   end
 
   test "sync_skills inside a project adds the project's gem channel" do
-    Given "a service over a mocked materializer and a recording gem channel factory"
+    Given "a service over a mocked materializer and a recording package channel factory"
     dir = Dir.mktmpdir("dev-host-service-test-")
     materializer = typed_mock(Dev::Skills::Materializer)
     own = Dev::Skills::OwnSkills.new(root: File.join(dir, "global"))
     gem = Dev::Skills::CorpusChannel.new(name: "gem", root: File.join(dir, "project"), corpus_root: File.join(dir, "gems"))
+    gh = Dev::Skills::CorpusChannel.new(name: "gh", root: File.join(dir, "project"), corpus_root: File.join(dir, "trees"))
     roots = []
     factory = lambda do |project_root|
       roots << project_root
-      gem
+      [gem, gh]
     end
-    service = build_service(dir, materializer: materializer, own_skills: own, gem_skills_factory: factory)
+    service = build_service(dir, materializer: materializer, own_skills: own, package_skills_factory: factory)
 
     When "syncing skills inside a project"
     service.sync_skills(project_root: "/tmp/some-project")
 
-    Then "the gem channel was built for that project and materialized after the own channel"
-    1 * materializer.sync([own, gem])
+    Then "the package channels were built for that project and materialized after the own channel, in their order"
+    1 * materializer.sync([own, gem, gh])
     roots == [Pathname("/tmp/some-project")]
 
     Cleanup
@@ -721,7 +722,7 @@ class Dev::HostServiceTest < Minitest::Test
     materializer = typed_mock(Dev::Skills::Materializer)
     own = Dev::Skills::OwnSkills.new(root: File.join(dir, "global"))
     gem = Dev::Skills::CorpusChannel.new(name: "gem", root: skills / "dev", corpus_root: File.join(dir, "gems"))
-    service = build_service(dir, materializer: materializer, own_skills: own, gem_skills_factory: ->(_root) { gem })
+    service = build_service(dir, materializer: materializer, own_skills: own, package_skills_factory: ->(_root) { [gem] })
 
     When "syncing skills inside the project"
     service.sync_skills(project_root: project)
@@ -735,14 +736,14 @@ class Dev::HostServiceTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "skill_channels lists own, org (when configured), and gem (when in a project), in that order" do
-    Given "a service with a configured synchronizer and a gem channel factory"
+  test "skill_channels lists own, org (when configured), and the package channels (when in a project), in that order" do
+    Given "a service with a configured synchronizer and a package channel factory"
     dir = Dir.mktmpdir("dev-host-service-test-")
     own = Dev::Skills::OwnSkills.new(root: File.join(dir, "global"))
     gem = Dev::Skills::CorpusChannel.new(name: "gem", root: File.join(dir, "project"), corpus_root: File.join(dir, "gems"))
     org = Dev::Skills::CorpusChannel.new(name: "org", root: File.join(dir, "global"), corpus_root: File.join(dir, "cache"))
     synchronizer = typed_mock(Dev::Learnings::Synchronizer)
-    service = build_service(dir, own_skills: own, gem_skills_factory: ->(_root) { gem }, synchronizer: synchronizer)
+    service = build_service(dir, own_skills: own, package_skills_factory: ->(_root) { [gem] }, synchronizer: synchronizer)
 
     When "listing the channels inside and outside a project"
     in_project = service.skill_channels(project_root: "/tmp/some-project")
@@ -752,6 +753,38 @@ class Dev::HostServiceTest < Minitest::Test
     _ * synchronizer.org_channel >> org
     in_project == [own, org, gem]
     outside == [own, org]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # dev#1026: the package channels come from the lock — the gem set, then one
+  # channel per tree integration the lock pins — not from a hand list.
+  test "the default package channels are the gem set and one channel per tree integration in the project's lock" do
+    Given "a project whose lock pins a gh upstream and a brew tool, and a store"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    project = Pathname(dir) / "repo"
+    project.mkpath
+    (project / "deps.lock").write(<<~LOCK)
+      brew:
+        jq:
+          group: dev
+          version: "1.7"
+      gh:
+        ai-flow:
+          group: dev
+          version: v1.2.5
+          repo: d3mlabs/ai-flow
+    LOCK
+    store = Dev::Deps::LocalStore.new(data_root: File.join(dir, "data"), job: nil)
+
+    When "building the default package channels"
+    channels = Dev::HostService.default_package_skills(project, store: store)
+
+    Then "gem first, then gh; nothing for brew"
+    channels.map(&:name) == ["gem", "gh"]
+    channels.first.is_a?(Dev::Deps::GemSkills)
+    channels.all? { |channel| channel.root == project / ".agents" / "skills" / "dev" }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -812,7 +845,7 @@ class Dev::HostServiceTest < Minitest::Test
   def build_service(dir, brew_executor: RecordingExecutor.new, hook_installer: Dev::Cd::HookInstaller.new,
                     materializer: Dev::Skills::Materializer.new,
                     own_skills: Dev::Skills::OwnSkills.new(root: File.join(dir, "global")),
-                    gem_skills_factory: ->(root) { Dev::Deps::GemSkills.new(project_root: root) },
+                    package_skills_factory: ->(root) { [Dev::Deps::GemSkills.new(project_root: root)] },
                     synchronizer: nil, prefix_writable: -> { true }, prefix_owner: -> { "human" })
     settings = Dev::Settings.new(
       config_path: File.join(dir, "user", "config.yml"),
@@ -824,7 +857,7 @@ class Dev::HostServiceTest < Minitest::Test
       hook_installer: hook_installer,
       materializer: materializer,
       own_skills: own_skills,
-      gem_skills_factory: gem_skills_factory,
+      package_skills_factory: package_skills_factory,
       synchronizer: synchronizer || Dev::Learnings::Synchronizer.for(settings: settings, materializer: materializer),
       prefix_writable: prefix_writable,
       prefix_owner: prefix_owner,

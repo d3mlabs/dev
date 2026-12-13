@@ -47,7 +47,7 @@ module Dev
       end
     end
 
-    # Dev's own shipped skills (ai-flow, capture-learning, …), the same on
+    # Dev's own shipped skills (dev-plan, capture-learning, …), the same on
     # every project: materialized user-globally, resolving through the
     # installed tree so a `brew upgrade` refreshes them.
     class OwnSkills < CorpusChannel

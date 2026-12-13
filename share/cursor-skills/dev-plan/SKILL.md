@@ -1,5 +1,5 @@
 ---
-name: ai-flow
+name: dev-plan
 description: >-
   Sync Cursor plans with GitHub issues via the `dev plan` CLI. Use when the
   user mentions plans, plan files, GitHub issues as plans, canonizing/linking
@@ -8,7 +8,7 @@ description: >-
   this plan", "address the open feedback on this plan").
 ---
 
-# ai-flow: Cursor plans ⇄ GitHub issues
+# dev plan: Cursor plans ⇄ GitHub issues
 
 The GitHub issue is the canonical plan. The local plan file is a transient
 working copy at `.cursor/plans/gh-<issue-number>-<slug>.plan.md` (gitignored).

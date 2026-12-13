@@ -7,6 +7,9 @@ require "open3"
 require "pathname"
 require_relative "cd/hook_installer"
 require_relative "deps/gem_skills"
+require_relative "deps/local_store"
+require_relative "deps/lockfile_store"
+require_relative "deps/package_skills"
 require_relative "learnings/synchronizer"
 require_relative "provisioning_guard"
 require_relative "runner_user"
@@ -33,7 +36,7 @@ module Dev
   class HostService
     extend T::Sig
 
-    GemSkillsFactory = T.type_alias { T.proc.params(project_root: Pathname).returns(Dev::Skills::Channel) }
+    PackageSkillsFactory = T.type_alias { T.proc.params(project_root: Pathname).returns(T::Array[Dev::Skills::Channel]) }
 
     # A canonical brew formula token: bare name or fully tap-qualified
     # user/repo/name (exactly one or three segments — a two-segment form is
@@ -117,6 +120,22 @@ module Dev
           prefix && RunnerUser.owner_of(prefix)
         end
       end
+
+      # The package skills channels of a project, from its lock: the gem set
+      # (bundler's roots), then one channel per tree integration the lock
+      # pins, over the trees this store holds (dev#1026).
+      #
+      # @param project_root [Pathname, String]
+      # @param store [Dev::Deps::ArtifactStore] where tree integrations publish
+      # @return [Array<Dev::Skills::Channel>]
+      sig { params(project_root: T.any(Pathname, String), store: Dev::Deps::ArtifactStore).returns(T::Array[Dev::Skills::Channel]) }
+      def default_package_skills(project_root, store: Dev::Deps::LocalStore.new)
+        lockfile = Dev::Deps::LockfileStore.new(dir: project_root).read
+        [
+          Dev::Deps::GemSkills.new(project_root: project_root),
+          *Dev::Deps::PackageSkills.tree_channels(project_root: project_root, lockfile: lockfile, store: store),
+        ]
+      end
     end
 
     # Runs brew commands. Split by what the caller needs: `run` streams
@@ -169,8 +188,9 @@ module Dev
     # @param materializer [Dev::Skills::Materializer] places skill channels
     # @param own_skills [Dev::Skills::OwnSkills] dev's shipped skills channel
     #   (defaults to the user-global root; override for tests)
-    # @param gem_skills_factory [Proc] builds a project's gem skills channel
-    #   (injectable so tests never spawn bundler)
+    # @param package_skills_factory [Proc] builds a project's package skills
+    #   channels — the gem set, then one per tree integration its lock pins
+    #   (.default_package_skills; injectable so tests never spawn bundler)
     # @param synchronizer [Dev::Learnings::Synchronizer, Dev::Learnings::UnconfiguredSynchronizer]
     #   the org learnings read path (the unconfigured null object when no
     #   knowledge repo is set)
@@ -187,7 +207,7 @@ module Dev
         hook_installer: Dev::Cd::HookInstaller,
         materializer: Dev::Skills::Materializer,
         own_skills: Dev::Skills::OwnSkills,
-        gem_skills_factory: GemSkillsFactory,
+        package_skills_factory: PackageSkillsFactory,
         synchronizer: T.untyped,
         prefix_writable: PrefixWritable,
         prefix_owner: PrefixOwner,
@@ -197,7 +217,7 @@ module Dev
                    hook_installer: Dev::Cd::HookInstaller.new,
                    materializer: Dev::Skills::Materializer.new,
                    own_skills: Dev::Skills::OwnSkills.new,
-                   gem_skills_factory: ->(project_root) { Dev::Deps::GemSkills.new(project_root: project_root) },
+                   package_skills_factory: ->(project_root) { HostService.default_package_skills(project_root) },
                    synchronizer: Dev::Learnings::Synchronizer.for(settings: settings, materializer: materializer),
                    prefix_writable: HostService.default_prefix_writable,
                    prefix_owner: HostService.default_prefix_owner)
@@ -206,7 +226,7 @@ module Dev
       @hook_installer = hook_installer
       @materializer = materializer
       @own_skills = own_skills
-      @gem_skills_factory = gem_skills_factory
+      @package_skills_factory = package_skills_factory
       @synchronizer = synchronizer
       @prefix_writable = prefix_writable
       @prefix_owner = prefix_owner
@@ -278,7 +298,7 @@ module Dev
     # refreshes the cache (see sync_learnings). In a project, flat gem
     # links from the older layout are swept first.
     #
-    # @param project_root [Pathname, String, nil] project whose gem skills
+    # @param project_root [Pathname, String, nil] project whose package skills
     #   to materialize; nil skips them (no project context)
     # @return [void]
     sig { params(project_root: T.nilable(T.any(Pathname, String))).void }
@@ -289,15 +309,15 @@ module Dev
 
     # Every skills channel dev materializes on this machine, for a project:
     # dev's own, the org tier (when a knowledge repo is configured), the
-    # project's gem set (when in a project). What `dev skills` reports and
-    # re-materializes.
+    # project's package channels (when in a project). What `dev skills`
+    # reports and re-materializes.
     #
     # @param project_root [Pathname, String, nil]
     # @return [Array<Dev::Skills::Channel>]
     sig { params(project_root: T.nilable(T.any(Pathname, String))).returns(T::Array[Dev::Skills::Channel]) }
     def skill_channels(project_root: nil)
-      own, *gem = hook_channels(project_root)
-      [T.must(own), @synchronizer.org_channel, *gem].compact
+      own, *packages = hook_channels(project_root)
+      [T.must(own), @synchronizer.org_channel, *packages].compact
     end
 
     # Refresh the machine's org learnings artifacts, best-effort (the
@@ -315,11 +335,11 @@ module Dev
     private
 
     # @param project_root [Pathname, String, nil]
-    # @return [Array<Dev::Skills::Channel>] own + (gem when in a project)
+    # @return [Array<Dev::Skills::Channel>] own + (the package channels when in a project)
     sig { params(project_root: T.nilable(T.any(Pathname, String))).returns(T::Array[Dev::Skills::Channel]) }
     def hook_channels(project_root)
       channels = T.let([@own_skills], T::Array[Dev::Skills::Channel])
-      channels << @gem_skills_factory.call(Pathname(project_root)) if project_root
+      channels.concat(@package_skills_factory.call(Pathname(project_root))) if project_root
       channels
     end
 
