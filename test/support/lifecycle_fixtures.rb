@@ -107,9 +107,10 @@ module LifecycleFixtures
   # @return [Dev::Lifecycle::ExportedPins]
   def empty_exports(declarations, dir)
     Dev::Lifecycle::ExportedPins.new(
-      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}),
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}, kinds: Dev::Deps::Registry.kinds),
       lock_store: Dev::Deps::LockfileStore.new(dir:),
       repositories: {},
+      kinds: Dev::Deps::Registry.kinds,
     )
   end
 
@@ -122,7 +123,7 @@ module LifecycleFixtures
   # @return [Dev::Lifecycle::RuntimePeers]
   def empty_peers(declarations, dir)
     Dev::Lifecycle::RuntimePeers.new(
-      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}),
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: {}, kinds: Dev::Deps::Registry.kinds),
       lock_store: Dev::Deps::LockfileStore.new(dir:),
       runtimes: {},
       exports: empty_exports(declarations, dir),

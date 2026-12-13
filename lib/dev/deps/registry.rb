@@ -3,6 +3,7 @@
 
 require_relative "artifact_store"
 require_relative "dependency_target_selection"
+require_relative "integration_kind"
 require_relative "tap"
 require_relative "brew_repository"
 require_relative "brew_integration"
@@ -141,10 +142,15 @@ module Dev
       #   under `FactoryGame/Mods/`). nil for a type whose pins no bare
       #   destination places.
       # @param peer_layout_needs [Array<Symbol>] extra kwargs the layout takes
+      # @param kind [IntegrationKind] what the type's pins are to dev's
+      #   policies: an interpreter (installed first, never exported), a
+      #   tool under one (its closure must pin the interpreter, never
+      #   exported), an image (never exported), or a package (the default:
+      #   what a release exports and a destination installs)
       Entry = Data.define(
         :symbol, :repository, :repository_needs, :scheme, :locker, :locker_needs,
         :integration, :integration_needs, :install_alias, :publisher, :publisher_needs, :channel, :reached_by,
-        :runtime, :runtime_needs, :peer_layout, :peer_layout_needs,
+        :runtime, :runtime_needs, :peer_layout, :peer_layout_needs, :kind,
       ) do
         extend T::Sig
 
@@ -237,6 +243,11 @@ module Dev
           to_h.fetch(:peer_layout_needs)
         end
 
+        sig { returns(IntegrationKind) }
+        def kind
+          to_h.fetch(:kind)
+        end
+
         sig do
           params(
             symbol: Symbol,
@@ -256,12 +267,14 @@ module Dev
             runtime_needs: T::Array[Symbol],
             peer_layout: T.nilable(T::Class[Lifecycle::PeerLayout]),
             peer_layout_needs: T::Array[Symbol],
+            kind: IntegrationKind,
           ).void
         end
         def initialize(symbol:, repository:, scheme:, integration:,
                        repository_needs: [], locker: nil, locker_needs: [],
                        integration_needs: [], install_alias: nil, publisher: nil, publisher_needs: [], channel: nil,
-                       reached_by: Reach::Pin, runtime: nil, runtime_needs: [], peer_layout: nil, peer_layout_needs: [])
+                       reached_by: Reach::Pin, runtime: nil, runtime_needs: [], peer_layout: nil, peer_layout_needs: [],
+                       kind: IntegrationKind::DEFAULT)
           super
           return if publisher
 
@@ -306,6 +319,7 @@ module Dev
           # channel, named for the store rather than for bundler, the tool.
           Entry.new(
             symbol: :bundler,
+            kind: IntegrationKind::UnderInterpreter.new(interpreter: :ruby),
             repository: BundlerRepository,
             repository_needs: %i[project_root],
             scheme: GemScheme,
@@ -349,6 +363,7 @@ module Dev
           # interpreter key on the pin, not its name.
           Entry.new(
             symbol: :ruby,
+            kind: IntegrationKind::Interpreter.new,
             repository: BrewRepository,
             scheme: GemScheme,
             integration: nil,
@@ -356,6 +371,7 @@ module Dev
           ),
           Entry.new(
             symbol: :python,
+            kind: IntegrationKind::Interpreter.new,
             repository: BrewRepository,
             scheme: BrewScheme,
             integration: nil,
@@ -473,6 +489,7 @@ module Dev
           ),
           Entry.new(
             symbol: :pip,
+            kind: IntegrationKind::UnderInterpreter.new(interpreter: :python),
             repository: PipRepository,
             scheme: Pep440Scheme,
             integration: PipIntegration,
@@ -486,6 +503,7 @@ module Dev
           # registry the floor is pulled from: the `ghcr` channel.
           Entry.new(
             symbol: :image,
+            kind: IntegrationKind::Image.new,
             repository: OciRepository,
             scheme: nil,
             integration: ImageIntegration,
@@ -498,6 +516,17 @@ module Dev
 
       class << self
         extend T::Sig
+
+        # What each integration's pins are to dev's policies, by symbol —
+        # the table LockfileService (interpreters first), Closure (a tool
+        # under an interpreter needs it pinned) and ExportedPins (packages
+        # export, nothing else) read.
+        #
+        # @return [Hash{Symbol => IntegrationKind}]
+        sig { returns(T::Hash[Symbol, IntegrationKind]) }
+        def kinds
+          INTEGRATIONS.to_h { |entry| [entry.symbol, entry.kind] }
+        end
 
         # Build the integration-type -> Repository hash the Resolver consumes.
         #

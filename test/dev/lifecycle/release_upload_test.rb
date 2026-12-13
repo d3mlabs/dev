@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/deps/brew_repository"
 require "dev/deps/gh_repository"
 require "dev/deps/lockfile_store"
@@ -55,8 +56,8 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
   # at @root — and the repositories its pins need read back through.
   def upload(declarations: all_declarations)
     exports = Dev::Lifecycle::ExportedPins.new(
-      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group),
-      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new, brew: Dev::Deps::BrewRepository.new },
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds),
+      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new, brew: Dev::Deps::BrewRepository.new }, kinds: Dev::Deps::Registry.kinds,
     )
     Dev::Lifecycle::ReleaseUpload.new(releases:, facts: facts(declarations:), store: @store, exports:)
   end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/deps/demand"
 require "dev/deps/dependency"
 require "dev/deps/package_id"
@@ -33,7 +34,7 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
   end
 
   def closure(declarations)
-    Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+    Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] }, kinds: Dev::Deps::Registry.kinds)
   end
 
   def placements(declarations)
@@ -75,7 +76,7 @@ class Dev::Cli::TargetDemandTest < Minitest::Test
     pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:project, :pak])
     app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
     declarations = [pak_tool, app]
-    closure = Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], pak: [] })
+    closure = Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [], pak: [] }, kinds: Dev::Deps::Registry.kinds)
     placements = declarations.to_h do |declaration|
       [declaration.name, Dev::Cli::TargetPlacement.new(
         declaration:, placements: declaration.platforms.to_h { |platform| [platform, image_placement] }, host_platform: PLATFORM::Linux64,

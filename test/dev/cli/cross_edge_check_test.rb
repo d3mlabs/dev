@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/deps/dependency"
 require "dev/environment_image"
 require "dev/lifecycle"
@@ -123,7 +124,7 @@ class Dev::Cli::CrossEdgeCheckTest < Minitest::Test
   private
 
   def check(declarations, placements)
-    closure = Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [] })
+    closure = Dev::Lifecycle::Closure.new(declarations:, lock_groups: { project: [], build: [] }, kinds: Dev::Deps::Registry.kinds)
     CHECK.new(closure:, placements:)
   end
 

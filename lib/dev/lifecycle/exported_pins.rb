@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "dev/deps/admission"
 require "dev/deps/dependency"
+require "dev/deps/integration_kind"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
 require "dev/deps/resolver"
@@ -50,27 +51,24 @@ module Dev
       # lock was unreadable at load).
       class UnresolvedGraphError < RuntimeError; end
 
-      # The integrations whose pins stay out of every export: the tools
-      # that install under an interpreter, the interpreters, and images.
-      NEVER_EXPORTED = T.let(
-        (Closure::INTERPRETER_OF.keys + Closure::INTERPRETER_OF.values + [Deps::Dependency::IMAGE_INTEGRATION]).freeze,
-        T::Array[Symbol],
-      )
-
       # @param closure [Closure, nil] the project's dependency graph; nil when the lock was unreadable
       # @param lock_store [Deps::LockfileStore] where the project's lock is read from
       # @param repositories [Hash{Symbol => Deps::Repository}] by integration, each reading a pin's address back
+      # @param kinds [Hash{Symbol => Deps::IntegrationKind}] integration → what its pins are
+      #   (Deps::Registry.kinds): packages export, nothing else does; images never install
       sig do
         params(
           closure: T.nilable(Closure),
           lock_store: Deps::LockfileStore,
           repositories: T::Hash[Symbol, Deps::Repository],
+          kinds: T::Hash[Symbol, Deps::IntegrationKind],
         ).void
       end
-      def initialize(closure:, lock_store:, repositories:)
+      def initialize(closure:, lock_store:, repositories:, kinds:)
         @closure = closure
         @lock_store = lock_store
         @repositories = repositories
+        @kinds = kinds
       end
 
       # What +target+'s archive exports, in lock order. A cask exports
@@ -85,7 +83,7 @@ module Dev
       def exports(target)
         groups = closure!.exports(target)
         @lock_store.read.pins
-          .select { |pin| groups.include?(pin.group) && !NEVER_EXPORTED.include?(pin.integration) }
+          .select { |pin| groups.include?(pin.group) && exported?(pin) }
           .map { |pin| export_of(pin) }
       end
 
@@ -105,7 +103,7 @@ module Dev
         groups = closure.carries(target).flat_map { |carried| closure.exports(carried) }.uniq
         return Manifest::Release::CarriedExports.none if groups.empty?
 
-        pins = @lock_store.read.pins.select { |pin| groups.include?(pin.group) && !NEVER_EXPORTED.include?(pin.integration) && pin.version }
+        pins = @lock_store.read.pins.select { |pin| groups.include?(pin.group) && exported?(pin) && pin.version }
         Manifest::Release::CarriedExports.new(
           groups.filter_map do |group|
             held = pins.select { |pin| pin.group == group }
@@ -128,7 +126,7 @@ module Dev
         return [] if groups.empty?
 
         @lock_store.read.pins
-          .select { |pin| groups.include?(pin.group) && pin.integration != Deps::Dependency::IMAGE_INTEGRATION && pin.version }
+          .select { |pin| groups.include?(pin.group) && installed?(pin) && pin.version }
           .map { |pin| export_of(pin, restate: false) }
       end
 
@@ -140,6 +138,44 @@ module Dev
       def closure!
         @closure || raise(UnresolvedGraphError,
           "the targets' dependency graph is unbound: the lock could not be read against dev.yml — run `dev deps update`")
+      end
+
+      # Whether a pin crosses a release boundary: a package's does; an
+      # interpreter's, a tool's under one and an image's never — a library
+      # does not pick its consumer's Ruby, and an image is a place.
+      #
+      # @param pin [Deps::Dependency]
+      # @return [Boolean]
+      sig { params(pin: Deps::Dependency).returns(T::Boolean) }
+      def exported?(pin)
+        case kind = kind_of(pin)
+        when Deps::IntegrationKind::Package then true
+        when Deps::IntegrationKind::Interpreter, Deps::IntegrationKind::UnderInterpreter, Deps::IntegrationKind::Image then false
+        else T.absurd(kind)
+        end
+      end
+
+      # Whether a destination installing the archive installs a pin: every
+      # kind but an image, which is where a target runs, not what it
+      # consumes — the interpreters and the gems under them too, since the
+      # destination installs the archive's runtime.
+      #
+      # @param pin [Deps::Dependency]
+      # @return [Boolean]
+      sig { params(pin: Deps::Dependency).returns(T::Boolean) }
+      def installed?(pin)
+        case kind = kind_of(pin)
+        when Deps::IntegrationKind::Image then false
+        when Deps::IntegrationKind::Package, Deps::IntegrationKind::Interpreter, Deps::IntegrationKind::UnderInterpreter then true
+        else T.absurd(kind)
+        end
+      end
+
+      # @param pin [Deps::Dependency]
+      # @return [Deps::IntegrationKind] what the pin's integration's pins are
+      sig { params(pin: Deps::Dependency).returns(Deps::IntegrationKind) }
+      def kind_of(pin)
+        @kinds.fetch(pin.integration, Deps::IntegrationKind::DEFAULT)
       end
 
       # @param pin [Deps::Dependency]

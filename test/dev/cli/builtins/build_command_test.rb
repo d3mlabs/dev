@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/cli/target_dispatcher"
 require "dev/cli/target_listing"
 require "dev/cli/target_selector"
@@ -125,7 +126,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
   def demand(placements: host_placements)
     Dev::Cli::TargetDemand.new(
       declarations: targets,
-      closure: Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: { project: [], build: [], test: [], runtime: [] }),
+      closure: Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: { project: [], build: [], test: [], runtime: [] }, kinds: Dev::Deps::Registry.kinds),
       placements:,
     )
   end

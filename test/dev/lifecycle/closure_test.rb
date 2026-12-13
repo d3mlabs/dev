@@ -2,11 +2,13 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/lifecycle"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::ClosureTest < Minitest::Test
   CLOSURE = Dev::Lifecycle::Closure
+  KINDS = Dev::Deps::Registry.kinds
   DECLARATION = Dev::Lifecycle::TargetDeclaration
   EDGES = Dev::Lifecycle::TargetEdges
   PLATFORM = Dev::Lifecycle::Platform
@@ -43,7 +45,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "groups: a declaration's own deps, and along an edge the dependency's deps and exports — the recipe's INTERFACE case" do
     Given
     declarations = recipe_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], shell: [], dev: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], shell: [], dev: [] })
 
     Expect "the recipe installs nothing of its own; the checks their group; the seed check reaches the exported root through its edge"
     closure.groups(target("satisfactory-mod-base", declarations)) == []
@@ -57,7 +59,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "groups: a builder's default deps flow to the test declaration along the edge, beside the test declaration's own" do
     Given
     declarations = snappy_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Expect
     closure.groups(target("snappy-editor-linux64", declarations)) == [:build, :project]
@@ -73,7 +75,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
       DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], deps: [:test], launcher: RUN, packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: { runtime: [], test: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { runtime: [], test: [] })
 
     Expect
     closure.dependencies(target("tests", declarations)) == [target("lib", declarations), target("app-linux64", declarations)]
@@ -88,7 +90,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"]),
       DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], launcher: RUN, packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: {})
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: {})
 
     Expect
     closure.edges(target("tests", declarations)) == [target("app-linux64", declarations), target("lib", declarations)]
@@ -103,7 +105,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "xcode-integration", deps: [:xcode], exports: [:xcode], packager: NONE),
       DECLARATION.new(name: "wwise-integration", deps: [:wwise], exports: [:wwise], packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], xcode: [], wwise: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], xcode: [], wwise: [] })
     core = target("dev-core", declarations)
 
     Expect "the carried targets are named; nothing of them enters the carrier's own closure"
@@ -120,7 +122,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = snappy_declarations + [DECLARATION.new(name: "tool", carries: ["snappy"])]
 
     When
-    CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Then
     error = raises(CLOSURE::InvalidDependencyError)
@@ -134,7 +136,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       DECLARATION.new(name: "app", platforms: [PLATFORM::Linux64], builder: BUILDER, depends_on: ["lib"], deps: [:build, :tooling]),
       DECLARATION.new(name: "tests", depends_on: ["app-linux64", "lib"], deps: [:test], launcher: RUN, packager: NONE),
     ]
-    closure = CLOSURE.new(declarations:, lock_groups: { runtime: [], test: [], tooling: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { runtime: [], test: [], tooling: [] })
 
     Expect
     closure.exports(target("lib", declarations)) == [:runtime]
@@ -147,7 +149,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:project, :pak_runtime])
     app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
     declarations = [pak_tool, app]
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], pak_runtime: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], pak_runtime: [] })
 
     Expect "the groups both sides name at both platforms, the app's first; the tool's runtime at linux64 only"
     closure.platforms_by_group(target("app-win64", declarations)) == {
@@ -163,7 +165,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "platforms_by_group: a platform-less target's own groups carry no platform, and those it reaches along an edge carry the edge's target's (dev#839)" do
     Given
     declarations = snappy_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Expect
     closure.platforms_by_group(target("snappy-tests", declarations)) == { test: [], build: [PLATFORM::Linux64], project: [PLATFORM::Linux64] }
@@ -191,7 +193,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
   test "edges are per platform: each target of a platforms: map resolves its own block's deps and depends_on (dev#877)" do
     Given
     declarations = per_platform_declarations
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], sdk_win: [], sdk_linux: [], runtime: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], sdk_win: [], sdk_linux: [], runtime: [] })
 
     Expect "win64 reaches the Windows SDK and app-win64, linux64 the Linux SDK and app-linux64, neither the other's"
     closure.groups(target("app-tests-win64", declarations)) == [:build, :project, :test, :sdk_win, :runtime]
@@ -214,7 +216,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     )
     check = DECLARATION.new(name: "editor-check", depends_on: ["cellbound-3d-editor-macos"], deps: [:asset], launcher: RUN, packager: NONE)
     declarations = [editor, check]
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], editor: [], asset: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], editor: [], asset: [] })
 
     Expect
     closure.exports(target("cellbound-3d-editor-linux64", declarations)) == [:project]
@@ -230,7 +232,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     )]
 
     When
-    CLOSURE.new(declarations:, lock_groups: { test: [] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { test: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
@@ -239,7 +241,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a flat declaration over several platforms is reported once, by its name, as before the map form" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], deps: [:tset])], lock_groups: { test: [] })
+    CLOSURE.new(declarations: [DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], deps: [:tset])], kinds: KINDS, lock_groups: { test: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
@@ -260,7 +262,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     ]
 
     When
-    CLOSURE.new(declarations:, lock_groups: {})
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: {})
 
     Then
     error = raises(CLOSURE::DependencyCycleError)
@@ -272,12 +274,12 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = [DECLARATION.new(name: "app", builder: BUILDER)]
 
     Expect
-    CLOSURE.new(declarations:, lock_groups: {}).groups(target("app", declarations)) == [:build, :project]
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: {}).groups(target("app", declarations)) == [:build, :project]
   end
 
   test "a #{key} naming a group the lock does not declare is refused at construction, listing the groups and the fix" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "mod-base-tests", **{ key => [:shel] })], lock_groups: { shell: [], dev: [] })
+    CLOSURE.new(declarations: [DECLARATION.new(name: "mod-base-tests", **{ key => [:shel] })], kinds: KINDS, lock_groups: { shell: [], dev: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
@@ -293,7 +295,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "several unknown groups are listed together, in the plural" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "app", deps: [:a, :shell, :b])], lock_groups: { shell: [] })
+    CLOSURE.new(declarations: [DECLARATION.new(name: "app", deps: [:a, :shell, :b])], kinds: KINDS, lock_groups: { shell: [] })
 
     Then
     error = raises(CLOSURE::UnknownGroupError)
@@ -305,7 +307,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = [DECLARATION.new(name: "snappy-format", deps: [:style], launcher: RUN, packager: NONE)]
 
     When
-    CLOSURE.new(declarations:, lock_groups: { project: [:ruby, :python, :image], style: [tool] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [:ruby, :python, :image], style: [tool] })
 
     Then
     error = raises(CLOSURE::MissingInterpreterError)
@@ -322,7 +324,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a closure holding pip pins when the lock has no python at all is refused naming the declaration to add" do
     When
-    CLOSURE.new(declarations: [DECLARATION.new(name: "lint", deps: [:style], launcher: RUN, packager: NONE)], lock_groups: { style: [:pip] })
+    CLOSURE.new(declarations: [DECLARATION.new(name: "lint", deps: [:style], launcher: RUN, packager: NONE)], kinds: KINDS, lock_groups: { style: [:pip] })
 
     Then
     error = raises(CLOSURE::MissingInterpreterError)
@@ -332,7 +334,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "the interpreter satisfies the rule from any group in the closure: #{description}" do
     Expect "construction succeeds"
-    CLOSURE.new(declarations:, lock_groups:).groups(target(name, declarations)) == groups
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups:).groups(target(name, declarations)) == groups
 
     Where
     description | declarations | lock_groups | name | groups
@@ -353,7 +355,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
       platforms: { PLATFORM::Win64 => EDGES.new(deps: [:test], depends_on: ["app"]), PLATFORM::Linux64 => EDGES.new(deps: [:test], depends_on: ["app"]) },
     )
     declarations = [lib, app, tests]
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], runtime: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], runtime: [] })
 
     Expect "each platform's edge lands on its own platform's target, transitively"
     closure.edges(target("app-win64", declarations)) == [target("lib-win64", declarations)]
@@ -368,7 +370,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     pak_tool = DECLARATION.new(name: "pak-tool", platforms: [PLATFORM::Linux64], builder: BUILDER, exports: [:pak])
     app = DECLARATION.new(name: "app", platforms: [PLATFORM::Win64, PLATFORM::Linux64], builder: BUILDER, depends_on: ["pak-tool-linux64"])
     declarations = [pak_tool, app]
-    closure = CLOSURE.new(declarations:, lock_groups: { project: [], build: [], pak: [] })
+    closure = CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], pak: [] })
 
     Expect
     closure.edges(target("app-win64", declarations)) == [target("pak-tool-linux64", declarations)]
@@ -382,7 +384,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = [editor, consumer]
 
     When
-    CLOSURE.new(declarations:, lock_groups: { project: [], build: [] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::AmbiguousDependencyError)
@@ -404,7 +406,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     tests = DECLARATION.new(name: "snappy-tests", depends_on: ["snappy-editor"], launcher: RUN, packager: NONE)
 
     When
-    CLOSURE.new(declarations: [editor, tests], lock_groups: { project: [], build: [] })
+    CLOSURE.new(declarations: [editor, tests], kinds: KINDS, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::AmbiguousDependencyError)
@@ -418,7 +420,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     tests = DECLARATION.new(name: "app-tests", platforms: [PLATFORM::Linux64], depends_on: ["app"], launcher: RUN, packager: NONE)
 
     When
-    CLOSURE.new(declarations: [app, tests], lock_groups: { project: [], build: [] })
+    CLOSURE.new(declarations: [app, tests], kinds: KINDS, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::AmbiguousDependencyError)
@@ -431,7 +433,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
     declarations = snappy_declarations + [DECLARATION.new(name: "tests", depends_on: [entry], launcher: RUN, packager: NONE)]
 
     When
-    CLOSURE.new(declarations:, lock_groups: { project: [], build: [], test: [], style: [] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [], test: [], style: [] })
 
     Then
     error = raises(CLOSURE::InvalidDependencyError)
@@ -448,7 +450,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a depends_on: cycle is refused naming the path: #{fault}" do
     When
-    CLOSURE.new(declarations:, lock_groups: { project: [], build: [] })
+    CLOSURE.new(declarations:, kinds: KINDS, lock_groups: { project: [], build: [] })
 
     Then
     error = raises(CLOSURE::DependencyCycleError)
@@ -463,7 +465,7 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "a target of a declaration the closure was not built over is refused, whichever relation is asked: #{relation}" do
     Given
-    closure = CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] })
+    closure = CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] })
     foreign = Dev::Lifecycle::Target.new(declaration: DECLARATION.new(name: "snappy"))
 
     When
@@ -482,8 +484,8 @@ class Dev::Lifecycle::ClosureTest < Minitest::Test
 
   test "closures are values: the declarations and the groups they were resolved against" do
     Expect
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }) == CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] })
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }) != CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [], dev: [] })
-    CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }).hash == CLOSURE.new(declarations: recipe_declarations, lock_groups: { shell: [] }).hash
+    CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] }) == CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] })
+    CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] }) != CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [], dev: [] })
+    CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] }).hash == CLOSURE.new(declarations: recipe_declarations, kinds: KINDS, lock_groups: { shell: [] }).hash
   end
 end

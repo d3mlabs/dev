@@ -27,6 +27,7 @@ two roles.
 | Peer layout | `Lifecycle::PeerLayout` — `FicsitPeerLayout` | Where a pin of an integration lives in a runtime's root and which of its targets a bare destination takes, for the **placed** form of a peer (the declared form is `FicsitPeer`, above): a ficsit mod at `FactoryGame/Mods/<ModReference>/`, the mod manager's layout; the pin's one target for a runtime's platform, or the target a stage's own Alpakit archive was cooked for; the content-cached zip extracted there. Reads the lock only for the facts the integration owns about the exported pin — the hash the placement is idempotent on and the cache key — and refuses an export the lock does not pin or pins at another version. Contributed by the entry's `peer_layout:`; `Lifecycle::PeerPlacement` asks it per export. |
 | Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock), its `scope` (the group and env it was minted under, and the environments holding it) and its `admissions`. |
 | Published pin | `PublishedPin` | A pin as it crosses a release boundary: the package at the address the upstream read it from, the version it locked (nil for a cask), the targets its pin locks, and the pin's facts (`source`, digest, metadata less what the consumer's walk restates). What `Lifecycle::ExportedPins` builds from the lock and `Manifest::Release` nests under each archive's `exports`, `carries` and `deps`; what `GhRepository` reads back, each as the `Edge` it stands for (`PublishedPin#edge`: an exact ask minted from the carried facts; an exact ask of the universe for a coordinate written before pins crossed with facts; any, for a versionless one). Owns its wire form. |
+| Integration kind | `IntegrationKind` | What an integration's pins are to dev's policies, stated once on its `Registry::Entry` — sealed: `Interpreter`, `UnderInterpreter(interpreter)`, `Image`, `Package`. The interpreters install first in a re-lock; a closure consuming tools under an interpreter must pin it; packages export and nothing else does. The cask's versionless regime is not a kind: its universe mints no version, and the pin says so. |
 | Admission | `Admission` | Why the lock holds a pin no row names — sealed: `ByNeed(integration)`, an integration's own manifest needs it; `ByEdge(admitter)`, a package's declared edges admitted it (a dev-released upstream's export, a mod's dependency). A row's own pin has none. Written by the Resolver's walk; read by the Installer (a need is the edge it orders batches by) and by the merge (what still asks for the pin). The lock spells them as `needed_by` and `admitted_by` lines; `Admission.serialize` / `deserialize` are the only readers and writers of that spelling. |
 | Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
@@ -86,7 +87,15 @@ lock reaches the entry ([dev#422](https://github.com/d3mlabs/dev/issues/422);
 their constructor kwargs as `integration_needs` does; `ficsit`'s is its
 own `FicsitRepository`, which both resolves and publishes over one
 `FicsitClient` — [dev#427](https://github.com/d3mlabs/dev/issues/427)) —
-and scope.
+scope, and its `kind` (`IntegrationKind`, sealed): what the entry's pins
+are to dev's policies — an `Interpreter` (ruby, python), a tool
+`UnderInterpreter(interpreter)` (bundler under ruby, pip under python),
+an `Image`, or a `Package` (the default). `Registry.kinds` is that table
+by symbol, and the one place the classification is stated: the
+`LockfileService` installs the interpreters first, the `Closure` refuses
+a group of tools under an interpreter no group of the closure pins, and
+`ExportedPins` exports packages and nothing else — each reading the
+table it was constructed with.
 Consistency tests fail
 the build if a `*_repository.rb`, `*_integration.rb`, `*_scheme.rb`, or
 `*_locker.rb` class exists without a registry entry.
@@ -628,8 +637,9 @@ self-describing by kind), the exact version locked, the targets its
 `targets:` block keys, and the pin itself — its `source`, its `hash`
 and its metadata less the placement the consumer's own walk restates
 (`Resolver::RESTATED_METADATA`); its admissions stay behind for the same
-reason. The interpreters, the
-gems and pip pins under them, and images never export. The exports ride
+reason. What exports is the integration's kind (`Registry.kinds`):
+packages do; the interpreters, the gems and pip pins under them, and
+images never. The exports ride
 the build's fact into the archive's `release.json` entry
 ([lifecycle-architecture.md](lifecycle-architecture.md)).
 
