@@ -1,11 +1,14 @@
 ---
 name: dev-plan
 description: >-
-  Sync Cursor plans with GitHub issues via the `dev plan` CLI. Use when the
-  user mentions plans, plan files, GitHub issues as plans, canonizing/linking
-  a plan, pulling or pushing a plan, loading an issue as a plan, or addressing
-  plan feedback (e.g. "load issue 123 as a plan", "push this plan", "canonize
-  this plan", "address the open feedback on this plan").
+  MUST be used whenever a plan issue is read, discussed, corrected or
+  commented on, or an issue is filed that a plan should own — not only on
+  plan-file verbs. A plan issue is one in the org plans repo (d3mlabs/plans)
+  or any issue whose body carries the plan template (Problem / Opportunity,
+  Success criteria, Tripwires, Implementation plan). Also covers the `dev
+  plan` CLI: canonizing/linking a plan, pulling or pushing, loading an issue
+  as a plan, addressing plan feedback (e.g. "load issue 123 as a plan", "push
+  this plan", "what about this in relation to plans#93").
 ---
 
 # dev plan: Cursor plans ⇄ GitHub issues
@@ -69,6 +72,20 @@ other body content. Full reference:
 and
 [docs/plan-lifecycle.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/plan-lifecycle.md)
 in d3mlabs/ai-flow.
+
+## A correction is an edit, not a comment
+
+When analysis shows a plan's text is wrong or incomplete — a step that
+names one issue where two are needed, a tripwire stated too narrowly, a
+background sentence describing intended behavior as current, a missing
+ordering between steps — the fix is an edit to the plan body through
+`dev plan` (pull, edit, push). A comment that says "step 0 should read X"
+leaves the plan saying something else until someone transcribes it.
+
+Comments are for what the plan's champion has to decide: a question, a
+proposal that changes scope or a Key decision, feedback that argues with
+the plan rather than correcting it. The "new or changed decision" procedure
+below applies to those.
 
 ## Addressing open feedback
 
@@ -152,12 +169,14 @@ the file.
   `dev plan pull <n> --merge`, resolve any conflict markers in the file, then
   push again.
 
-## Issues filed while building a plan
+## Issues a plan should own
 
-Discovering work mid-deliverable is normal. Every issue filed during a plan's
-work is placed under that plan at creation — a native sub-issue (so the
-plan's sub-issue list and `/build --split` see it), with its milestone set —
-and the plan body says where it sits. Which of three cases applies is read
+Discovering work is normal, whether mid-deliverable or while analysing a
+plan against the code. Every issue filed that a plan's text accounts for is
+placed under that plan at creation — a native sub-issue (so the plan's
+sub-issue list and `/build --split` see it), with its milestone set — and
+the plan body says where it sits. An existing issue the plan turns out to
+depend on is parented the same way. Which of three cases applies is read
 from the plan's own text:
 
 - **Absorbed** — it blocks one of the plan's success criteria or trips one of
@@ -181,7 +200,11 @@ placement is verified from that line without opening anything.
 Which tool: the body, title, parent and edges go through `dev plan`
 (`dev plan new --parent <ref> --blocked-by <ref>`; `dev plan link` takes the
 same flags). Everything `gh` has a flag for — milestone, labels, assignees,
-project fields — goes through `gh`.
+project fields — goes through `gh`. Parenting an issue that already exists
+has no `dev plan` verb; it is one API call:
+`gh api -X POST repos/<o>/<plans-repo>/issues/<n>/sub_issues -F sub_issue_id=<id>`,
+where `<id>` is the child's `id` field (`gh api repos/<o>/<r>/issues/<m> --jq .id`),
+not its number.
 
 ### A new or changed decision
 
