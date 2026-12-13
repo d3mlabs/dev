@@ -122,7 +122,7 @@ class Dev::Deps::DependencyTest < Minitest::Test
     Then
     h[:name] == "boost"
     h[:integration] == :cmake
-    h[:group] == :app
+    h[:placement] == Dev::Deps::Placement.new(group: :app)
     h[:version] == "1.90.0"
     h[:hash] == "SHA256=deadbeef"
     h[:metadata] == { url: "https://example.com/boost.tar.gz" }
@@ -149,8 +149,8 @@ class Dev::Deps::DependencyTest < Minitest::Test
 
   test "scope reads back the scope the pin was minted under: its group, and the env it carries" do
     Given
-    scoped = Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, group: :build, version: "1.6.2", hash: nil,
-      metadata: { "tap" => "xcodesorg/made", "env" => "ci" })
+    scoped = Dev::Deps::Dependency.new(name: "xcodes", integration: :brew, placement: Dev::Deps::Placement.new(group: :build, env: "ci"), version: "1.6.2", hash: nil,
+      metadata: { "tap" => "xcodesorg/made" })
     bare = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
 
     Expect
@@ -158,10 +158,10 @@ class Dev::Deps::DependencyTest < Minitest::Test
     bare.scope == Dev::Deps::Scope.new(group: :build)
   end
 
-  test "environments reads the lock's `environments` block: the set holding the pin, nil for a universal pin (dev#875)" do
+  test "environments reads the placement's set holding the pin, nil for a universal pin (dev#875)" do
     Given "a pin two blocks hold and a universal one"
-    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, group: :build, version: "1.5.7", hash: nil,
-      metadata: { "environments" => { "host" => ["darwin"], "image" => ["app-linux"] } })
+    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, version: "1.5.7", hash: nil, metadata: {},
+      placement: Dev::Deps::Placement.new(group: :build, environments: [Dev::Deps::Environment::Host.new(os: :darwin), Dev::Deps::Environment::Image.new(name: "app-linux")]))
     universal = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
 
     Expect
@@ -171,8 +171,8 @@ class Dev::Deps::DependencyTest < Minitest::Test
 
   test "held_in? is whether an install in an environment places the pin: a universal pin everywhere, a held one only where held" do
     Given
-    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, group: :build, version: "1.5.7", hash: nil,
-      metadata: { "environments" => { "image" => ["app-linux"] } })
+    held = Dev::Deps::Dependency.new(name: "zstd", integration: :brew, version: "1.5.7", hash: nil, metadata: {},
+      placement: Dev::Deps::Placement.new(group: :build, environments: [Dev::Deps::Environment::Image.new(name: "app-linux")]))
     universal = Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build, version: "4.4.4", hash: nil, metadata: {})
     linux_image = Dev::Deps::Environment::Image.new(name: "app-linux")
     mac = Dev::Deps::Environment::Host.new(os: :darwin)

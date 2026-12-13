@@ -21,8 +21,9 @@ class Dev::Deps::AccessorTest < Minitest::Test
   LIN_HASH = "SHA256=#{"b" * 64}".freeze
 
   # The SML pin under the given `targets:` block.
-  def sml_pin(metadata: sml_targets)
-    Dev::Deps::Dependency.new(name: "SML", integration: :ficsit, group: :app, version: "3.12.0", hash: nil, metadata: metadata)
+  def sml_pin(metadata: sml_targets, environments: nil)
+    placement = Dev::Deps::Placement.new(group: :app, environments:)
+    Dev::Deps::Dependency.new(name: "SML", integration: :ficsit, placement:, version: "3.12.0", hash: nil, metadata: metadata)
   end
 
   # Lock the given pins (an SML pin by default) and seed the cache for each
@@ -368,8 +369,9 @@ class Dev::Deps::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("dev-accessor-test-")
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
-        name: "SML", integration: :gh, group: :build, version: "v3.12.1", hash: nil,
-        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader", "environments" => { "image" => ["satisfactory-mod-base-linux"] } },
+        name: "SML", integration: :gh, version: "v3.12.1", hash: nil,
+        placement: Dev::Deps::Placement.new(group: :build, environments: [Dev::Deps::Environment::Image.new(name: "satisfactory-mod-base-linux")]),
+        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader" },
       ),
     ])
     accessor = Dev::Deps::Accessor.new(
@@ -394,8 +396,9 @@ class Dev::Deps::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("dev-accessor-test-")
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
-        name: "SML", integration: :gh, group: :build, version: "v3.12.1", hash: nil,
-        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader", "environments" => { "image" => ["satisfactory-mod-base-linux"] } },
+        name: "SML", integration: :gh, version: "v3.12.1", hash: nil,
+        placement: Dev::Deps::Placement.new(group: :build, environments: [Dev::Deps::Environment::Image.new(name: "satisfactory-mod-base-linux")]),
+        metadata: { "repo" => "satisfactorymodding/SatisfactoryModLoader" },
       ),
     ])
     accessor = Dev::Deps::Accessor.new(
@@ -417,7 +420,7 @@ class Dev::Deps::AccessorTest < Minitest::Test
   test "path for a ficsit zip of a pin held in other environments names them before the install that fetches it (dev#879)" do
     Given "SML's zips held in the Linux image, asked for on a Mac host with nothing cached"
     dir = Dir.mktmpdir("dev-accessor-test-")
-    pin = sml_pin(metadata: sml_targets.merge("environments" => { "image" => ["snappy-linux"] }))
+    pin = sml_pin(environments: [Dev::Deps::Environment::Image.new(name: "snappy-linux")])
     lockfile = Dev::Deps::Lockfile.new([pin])
     accessor = Dev::Deps::Accessor.new(
       lockfile: lockfile, store: Dev::Deps::LocalStore.new(data_root: dir),
@@ -440,9 +443,10 @@ class Dev::Deps::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("dev-accessor-test-")
     lockfile = Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(
-        name: "UnrealEngine", integration: :gh, group: :build,
+        name: "UnrealEngine", integration: :gh,
+        placement: Dev::Deps::Placement.new(group: :build, environments: [Dev::Deps::Environment::Host.new(os: :linux)]),
         version: GH_ENGINE_TAG, hash: nil,
-        metadata: { "repo" => "d3mlabs/unreal-engine", "environments" => { "host" => ["linux"] } },
+        metadata: { "repo" => "d3mlabs/unreal-engine" },
       ),
     ])
     accessor = Dev::Deps::Accessor.new(

@@ -124,6 +124,6 @@ class Dev::HostReachTest < Minitest::Test
   end
 
   def dep(name, integration, metadata)
-    Dev::Deps::Dependency.new(name: name, integration: integration, group: "build", version: "1", hash: nil, metadata: metadata)
+    Dev::Deps::Dependency.new(name: name, integration: integration, group: :build, version: "1", hash: nil, metadata: metadata)
   end
 end

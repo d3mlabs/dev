@@ -96,13 +96,6 @@ module Dev
       # What two declarations of one package must agree on to resolve once.
       Ask = T.type_alias { T::Hash[Symbol, T.untyped] }
 
-      # The keys of a carried pin's metadata the project's own walk restates:
-      # placement and the env axis.
-      RESTATED_METADATA = T.let(
-        [Environment::METADATA_KEY, "env"].freeze,
-        T::Array[String],
-      )
-
       # @param repositories [Hash{Symbol => Repository}] integration type → repository
       # @param schemes [Hash{Symbol => VersionScheme}] integration type → requirement semantics
       # @param needs [Hash{Symbol => Array<Dependency>}] integration type →
@@ -332,15 +325,14 @@ module Dev
       end
 
       # The pin as a version to mint from: what dev locked — version, source,
-      # integrity, the integration's facts — less what the project's own walk
-      # restates: where it is held, who needs it, the group it was in.
+      # integrity, the integration's facts. Its placement and admissions
+      # stay behind: the project's own walk restates them.
       #
       # @param pin [Dependency]
       # @return [PackageVersion]
       sig { params(pin: Dependency).returns(PackageVersion) }
       def carried_version(pin)
-        metadata = pin.metadata.reject { |key, _| RESTATED_METADATA.include?(key) }
-        PackageVersion.carried(version: pin.version, digest: pin.hash, source: pin.source, metadata:)
+        PackageVersion.carried(version: pin.version, digest: pin.hash, source: pin.source, metadata: pin.metadata)
       end
 
       # Where each package is held, as the walk learns it: every scope a
@@ -401,7 +393,7 @@ module Dev
           environments = held.of(id)
           next [id, pin] if environments.nil? || environments.empty?
 
-          [id, pin.with(metadata: pin.metadata.merge(Environment::METADATA_KEY => Environment.serialize(environments)))]
+          [id, pin.with(placement: pin.placement.held_by(environments))]
         end
       end
 
@@ -724,10 +716,10 @@ module Dev
       # @return [Dependency]
       sig { params(dependency: Dependency, decl: ScopedDeclaration).returns(Dependency) }
       def attach_install_scoping(dependency, decl)
-        extra = decl.scope.to_metadata
-        return dependency if extra.empty?
+        env = decl.scope.env
+        return dependency if env.nil?
 
-        dependency.with(metadata: dependency.metadata.merge(extra))
+        dependency.with(placement: dependency.placement.with_env(env))
       end
 
       # Collect, per package (integration + name), the targets of every row

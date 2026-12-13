@@ -34,8 +34,9 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
     Dev::Cli::ExecutionContext.new(ui: RecordingUi.new, project: Dev::Cli::ProjectContext.new(name: "TestProject", root: Pathname("/tmp/p")))
   end
 
-  def pin(name, version, integration: :brew, group: :build, metadata: {}, rule: nil)
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, metadata:, rule:)
+  def pin(name, version, integration: :brew, group: :build, environments: nil, metadata: {}, rule: nil)
+    placement = Dev::Deps::Placement.new(group:, environments:)
+    Dev::Deps::Dependency.new(name:, integration:, placement:, version:, hash: nil, metadata:, rule:)
   end
 
   def outcome(lockfile, previous)
@@ -148,7 +149,7 @@ class Dev::Cli::Builtins::UpdateDepsCommandTest < Minitest::Test
         pin("cmake", "4.4.3", metadata: { "format" => "bottle" }),
         pin("wwise-cli", "1.0.0", metadata: { "tap" => "d3mlabs/d3mlabs", "format" => "source" }),
         pin("jq", "1.7", group: :app, metadata: { "format" => "source" }),
-        pin("xcodes", "1.6.2", metadata: { "tap" => "xcodesorg/made", "environments" => { "host" => ["darwin"] }, "format" => "source" }),
+        pin("xcodes", "1.6.2", environments: [Dev::Deps::Environment::Host.new(os: :darwin)], metadata: { "tap" => "xcodesorg/made", "format" => "source" }),
       ],
       [],
     )

@@ -29,8 +29,9 @@ class Dev::Deps::PinServiceTest < Minitest::Test
   PUBLIC = Dev::Deps::SteamBranch.new(app: "1690800")
   EXPERIMENTAL = Dev::Deps::SteamBranch.new(app: "1690800", branch: "experimental")
 
-  def pin(name, integration: :brew, group: :build, version: "4.4.4", source: "homebrew/core@abc", metadata: {})
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, source:, metadata:)
+  def pin(name, integration: :brew, group: :build, env: nil, environments: nil, version: "4.4.4", source: "homebrew/core@abc", metadata: {})
+    placement = Dev::Deps::Placement.new(group:, env:, environments:)
+    Dev::Deps::Dependency.new(name:, integration:, placement:, version:, hash: nil, source:, metadata:)
   end
 
   def declared(name, integration: :brew, requirement: nil, coordinate: nil, group: :build, env: nil, revision: nil,
@@ -64,8 +65,8 @@ class Dev::Deps::PinServiceTest < Minitest::Test
   test "a pin answers only a declaration with the same group and scope" do
     Expect
     match.satisfies?(pin("cmake", group: :build), declared("cmake", group: :app)) == false
-    match.satisfies?(pin("cmake", metadata: { "env" => "ci" }), declared("cmake", env: "ci"))
-    match.satisfies?(pin("cmake", metadata: { "env" => "ci" }), declared("cmake")) == false
+    match.satisfies?(pin("cmake", env: "ci"), declared("cmake", env: "ci"))
+    match.satisfies?(pin("cmake", env: "ci"), declared("cmake")) == false
     match.satisfies?(pin("cmake"), declared("cmake", env: "ci")) == false
   end
 
@@ -73,7 +74,7 @@ class Dev::Deps::PinServiceTest < Minitest::Test
     Given
     linux_image = Dev::Deps::Environment::Image.new(name: "app-linux")
     mac = Dev::Deps::Environment::Host.new(os: :darwin)
-    held = pin("zstd", metadata: { "environments" => { "image" => ["app-linux"] } })
+    held = pin("zstd", environments: [linux_image])
     universal = pin("zstd")
 
     Expect

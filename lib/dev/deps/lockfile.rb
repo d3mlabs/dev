@@ -133,7 +133,7 @@ module Dev
       end
       def installable(env: nil, environment: nil, selection: Selection::ALL)
         @pins.select do |pin|
-          matches_scope?(pin.metadata["env"], env) &&
+          matches_scope?(pin.env, env) &&
             (environment.nil? || pin.held_in?(environment)) &&
             selection.covers?(pin)
         end
@@ -149,16 +149,16 @@ module Dev
       # @return [Array]
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        recorded = @pins.map { |pin| [pin.integration.to_s, pin.name, pin.group, pin.version, pin.hash, pin.source, pin.metadata, pin.admissions] }
+        recorded = @pins.map { |pin| [pin.integration.to_s, pin.name, pin.placement, pin.version, pin.hash, pin.source, pin.metadata, pin.admissions] }
         [recorded.sort_by { |integration, name, *_| [integration, name] }]
       end
 
       private
 
-      # @param declared [String, nil] the pin's metadata value for the axis
+      # @param declared [String, nil] the env the pin's placement names
       # @param detected [String, nil] the axis value for this install
       # @return [Boolean]
-      sig { params(declared: T.untyped, detected: T.nilable(String)).returns(T::Boolean) }
+      sig { params(declared: T.nilable(String), detected: T.nilable(String)).returns(T::Boolean) }
       def matches_scope?(declared, detected)
         detected.nil? || declared.nil? || declared == detected
       end

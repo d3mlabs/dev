@@ -462,7 +462,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     repo.finds == [{ id: Dev::Deps::PackageAddress.new(integration: :gh, name: "engine", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/unreal-engine")) }]
   end
 
-  test "attaches env from the declaration onto minted metadata" do
+  test "attaches env from the declaration onto the minted pin's placement" do
     Given "declarations with and without the install-scoping axis"
     repo = StubRepository.new(universes: {
       "UnrealEngineMac" => [version("5.8.0", metadata: { "repo" => "d3mlabs/unreal-engine" })],
@@ -476,11 +476,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When "resolving"
     result = resolver_for(:gh, repo).resolve(declarations)
 
-    Then "env lands in metadata, existing metadata intact, the axis never reaches find"
+    Then "env lands on the placement, metadata intact, the axis never reaches find"
     mac = result.find { |d| d.name == "UnrealEngineMac" }
-    mac.metadata.key?("env") == false
+    mac.env.nil?
     mac.metadata["repo"] == "d3mlabs/unreal-engine"
-    result.find { |d| d.name == "ruby" }.metadata["env"] == "ci"
+    result.find { |d| d.name == "ruby" }.env == "ci"
   end
 
   test "walks transitive edges, inheriting group, environment, and env" do
@@ -500,8 +500,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
     child = result.find { |d| d.name == "child" }
     child.version == "2.0.0"
     child.group == :test
-    child.metadata["environments"] == { "host" => ["darwin"] }
-    child.metadata["env"] == "ci"
+    child.environments == Set[DARWIN]
+    child.env == "ci"
     child.admissions == [Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :ficsit, name: "parent"))]
     result.find { |d| d.name == "parent" }.admissions == []
   end
@@ -595,10 +595,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and environment, each from its own universe at the coordinate exported"
     reads == ["v1.1.2"]
     by_ai_flow = [Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow"))]
-    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"], pin.admissions] } == [
-      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }, []],
-      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }, by_ai_flow],
-      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }, by_ai_flow],
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.environments, pin.admissions] } == [
+      [:gh, "ai-flow", "v1.1.2", :build, Set[LINUX], []],
+      [:ficsit, "SML", "3.12.0", :build, Set[LINUX], by_ai_flow],
+      [:gh, "dev", "v0.9.1", :build, Set[LINUX], by_ai_flow],
     ]
     gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
   end
@@ -1164,8 +1164,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
   # A pin of dev's own lock: what an integration's tooling group holds.
   def carried(name, integration:, version:, environments: nil, metadata: {}, source: nil, hash: nil)
-    placement = environments ? { "environments" => Dev::Deps::Environment.serialize(environments) } : {}
-    Dev::Deps::Dependency.new(name:, integration:, group: :tooling, version:, hash:, source:, metadata: metadata.merge(placement))
+    placement = Dev::Deps::Placement.new(group: :tooling, environments:)
+    Dev::Deps::Dependency.new(name:, integration:, placement:, version:, hash:, source:, metadata:)
   end
 
   # A resolver over two integrations — :xcode (a tool the project declares)
@@ -1200,7 +1200,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
     xcodes.group == :editor
     xcodes.version == "2.2.1"
     xcodes.source == "homebrew/core@3a5de1d"
-    xcodes.metadata == XCODES.merge("environments" => { "host" => ["darwin"] })
+    xcodes.metadata == XCODES
+    xcodes.environments == Set[DARWIN]
     xcodes.admissions == [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]
     xcodes.rule.nil?
     result.find { |d| d.name == "Xcode" }.admissions == []
@@ -1333,7 +1334,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     pin = resolver_for(:brew, repo).resolve(declarations).fetch(0)
 
     Then "the lock's environments block is the union, absent for a universal pin"
-    pin.metadata["environments"] == recorded
+    pin.placement.serialize == (recorded ? { "environments" => recorded } : {})
     pin.environments == (recorded && Set.new(rows.compact))
 
     Where

@@ -1893,7 +1893,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Given "a runner user that cannot read one of the repo's gh pins"
     runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
     reach = typed_mock(Dev::HostReach)
-    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: "build", version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
+    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     harness = build_harness(runner_user: runner_user, reach: reach, pins: pins)
 
     When

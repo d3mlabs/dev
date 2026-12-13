@@ -25,15 +25,16 @@ two roles.
 | Ficsit peer | `FicsitPeer` | A ficsit-published mod a plugin is built against — compiled against, deployed beside, never bundled — as the `ficsit` publisher declares it in the uploaded `.uplugin`: the mod's reference and the caret range over the version the lock holds (`SML ^3.11.1`). Derived from the ficsit pins the shipments export (`Deps::PublishedPin`), each mod once, two versions of one mod refused; the pins of every other integration are no peer. `PluginDescriptor` is the `.uplugin` the peers are declared in: the engine's `Plugins` references, a referenced mod given the range, an unreferenced one added enabled, the rest left as the project wrote it — written to the merged zip's laid-out copies only, the archives untouched. What SMR reads back as the version's `dependencies`, so a consumer's `find` sees what the upstream's lock said. |
 | Runtime | `Lifecycle::Runtime` — `SteamRuntime` | What a pin of an integration materialises that a build runs in: a game root on this host and the platform it executes. The depot pin's install under its store tree, for the platform its one target names (`SteamIntegration.platform_of`, the one fact the install's steamcmd spelling and the runtime read). Contributed by the entry's `runtime:`; `dev run` looks for one among a target's closure and places the target's peers into it (`Lifecycle::RuntimePeers`). |
 | Peer layout | `Lifecycle::PeerLayout` — `FicsitPeerLayout` | Where a pin of an integration lives in a runtime's root and which of its targets a bare destination takes, for the **placed** form of a peer (the declared form is `FicsitPeer`, above): a ficsit mod at `FactoryGame/Mods/<ModReference>/`, the mod manager's layout; the pin's one target for a runtime's platform, or the target a stage's own Alpakit archive was cooked for; the content-cached zip extracted there. Reads the lock only for the facts the integration owns about the exported pin — the hash the placement is idempotent on and the cache key — and refuses an export the lock does not pin or pins at another version. Contributed by the entry's `peer_layout:`; `Lifecycle::PeerPlacement` asks it per export. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock), its `scope` (the group and env it was minted under, and the environments holding it) and its `admissions`. |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, the integration's facts as its metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock), its `placement` (where it is held) and its `admissions` (why the lock holds it). |
+| Placement | `Placement` | Where a pin is held: its `group`, the environments holding it (nil for a universal pin, the union over the rows that declare it) and the `env` axis it was minted under. A value: `held_in?(environment)` is whether an install there places the pin; `scope` is the `Scope` the pin was minted under. The Resolver stamps it (`with_env` from the row's scope at mint, `held_by` once the walk is complete); the Installer and `Lockfile#installable` filter on it. The lock spells it as the pin's `group`, `env` and `environments` lines; `Placement#serialize` / `.deserialize` are the only readers and writers of that spelling. |
 | Published pin | `PublishedPin` | A pin as it crosses a release boundary: the package at the address the upstream read it from, the version it locked (nil for a cask), the targets its pin locks, and the pin's facts (`source`, digest, metadata less what the consumer's walk restates). What `Lifecycle::ExportedPins` builds from the lock and `Manifest::Release` nests under each archive's `exports`, `carries` and `deps`; what `GhRepository` reads back, each as the `Edge` it stands for (`PublishedPin#edge`: an exact ask minted from the carried facts; an exact ask of the universe for a coordinate written before pins crossed with facts; any, for a versionless one). Owns its wire form. |
 | Integration kind | `IntegrationKind` | What an integration's pins are to dev's policies, stated once on its `Registry::Entry` — sealed: `Interpreter`, `UnderInterpreter(interpreter)`, `Image`, `Package`. The interpreters install first in a re-lock; a closure consuming tools under an interpreter must pin it; packages export and nothing else does. The cask's versionless regime is not a kind: its universe mints no version, and the pin says so. |
 | Admission | `Admission` | Why the lock holds a pin no row names — sealed: `ByNeed(integration)`, an integration's own manifest needs it; `ByEdge(admitter)`, a package's declared edges admitted it (a dev-released upstream's export, a mod's dependency). A row's own pin has none. Written by the Resolver's walk; read by the Installer (a need is the edge it orders batches by) and by the merge (what still asks for the pin). The lock spells them as `needed_by` and `admitted_by` lines; `Admission.serialize` / `deserialize` are the only readers and writers of that spelling. |
 | Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
-published digest), `Scope` (the walk-inherited context, projected onto
-pins as host/env metadata), and `Declarations` — a sealed sum type for a
+published digest), `Scope` (the walk-inherited context a pin is minted under; the pin's
+`Placement` records it), and `Declarations` — a sealed sum type for a
 version's declared-deps claim: `Resolved([Declaration…])` (facts dev can
 walk; `Resolved([])` affirmatively requires nothing), `Published(reader)`
 (facts dev can walk, published beside the version — a dev-released
@@ -212,8 +213,9 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      `platforms`, keyed by the publisher's own names, over every one
      (brew bottles: the lock describes the universe, not the machine that
      wrote it); a version without named platforms takes the version
-     digest as the pin's hash — and projects the declaration's `Scope`
-     onto the pin's metadata (host/env keys, present only when pinned);
+     digest as the pin's hash — and places the pin under the
+     declaration's `Scope` (its group and env; the environments holding
+     it are stamped once the walk is complete);
    - cases on the chosen version's `declarations` claim: a `Resolved`
      claim's declarations are queued as synthetic `ScopedDeclaration`s
      inheriting the parent's `Scope` as one unit (each already carries
@@ -635,9 +637,8 @@ those of the targets it `depends_on:`, never its `deps:` — and
 reads it back (`Repository#address_of`, the coordinate written
 self-describing by kind), the exact version locked, the targets its
 `targets:` block keys, and the pin itself — its `source`, its `hash`
-and its metadata less the placement the consumer's own walk restates
-(`Resolver::RESTATED_METADATA`); its admissions stay behind for the same
-reason. What exports is the integration's kind (`Registry.kinds`):
+and its metadata, the integration's facts; its placement and
+admissions stay behind, since the consumer's own walk restates them. What exports is the integration's kind (`Registry.kinds`):
 packages do; the interpreters, the gems and pip pins under them, and
 images never. The exports ride
 the build's fact into the archive's `release.json` entry
@@ -717,7 +718,7 @@ used from `group :editor` it locks as `brew`/`xcodes` in `:editor`, held
 in the darwin host; used from inside an image's block it applies nowhere
 and is dropped). When the need's turn comes it is minted from the carried
 pin — `PackageVersion` built from the pin's version, source, integrity
-and metadata less what the project's walk restates (placement) — so no
+and metadata; its placement is the project's walk's to restate — so no
 universe is asked and a project's `dev deps update` moves a need only
 when the installed dev's carried pins moved. The need is recorded as
 admitted by its integration (`Admission::ByNeed`); after the walk every
