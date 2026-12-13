@@ -12,6 +12,7 @@ require_relative "edge"
 require_relative "package"
 require_relative "package_address"
 require_relative "package_version"
+require_relative "published_pin"
 require_relative "repo_slug"
 require_relative "repository"
 require_relative "requirement"
@@ -37,8 +38,8 @@ module Dev
     #
     # One asset is read, and only for the version the Resolver picks: a
     # release dev cut carries a `release.json`, whose archives record the
-    # pins they export (Lifecycle::Manifest::Release::Export — the
-    # upstream's lock pins in the groups its targets `exports:`). Such a
+    # pins they export (PublishedPin — the upstream's lock pins in the
+    # groups its targets `exports:`). Such a
     # version's declared-deps claim is Published: read on the pick, each
     # exported pin becomes a declaration at the address and exact version
     # the upstream locked, so the consumer's closure admits it as a
@@ -269,11 +270,11 @@ module Dev
       end
 
       # Read a release's `release.json` and lift each pin its archives
-      # export into an edge: the package at the address the upstream read
-      # it from, at exactly the version it locked — and, where the export
-      # carries the pin, the version to mint it from without asking its
-      # universe. The integration is the export's own — an upstream exports
-      # pins of any channel.
+      # export into an edge (PublishedPin#edge): the package at the address
+      # the upstream read it from, at exactly the version it locked — and,
+      # where the pin crosses with its facts, the version to mint it from
+      # without asking its universe. The integration is the pin's own — an
+      # upstream exports pins of any channel.
       #
       # @param repo_slug [String] "owner/repo"
       # @param tag [String] the version's tag, for the message
@@ -292,46 +293,10 @@ module Dev
         document = JSON.parse(out)
         raise TypeError, "expected a JSON object" unless document.is_a?(Hash)
 
-        Lifecycle::Manifest::Release.exported_pins(document).map do |export|
-          declaration = Declaration.new(
-            name: export.address.name,
-            integration: export.address.integration,
-            requirement: requirement_of(export),
-            coordinate: export.address.coordinate,
-          )
-          Edge.new(declaration:, carried: carried_version(export))
-        end
+        Lifecycle::Manifest::Release.exported_pins(document).map(&:edge)
       rescue JSON::ParserError, KeyError, TypeError, ArgumentError => e
         raise MalformedReleaseManifestError,
           "#{repo_slug}@#{tag}: its #{Lifecycle::Manifest::Release::FILE_NAME} does not read as one dev wrote: #{e.message}"
-      end
-
-      # What the consumer asks of an export: the exact version the upstream
-      # locked, or any of a cask, which has none — the name is the whole
-      # coordinate (the only requirement CaskScheme admits).
-      #
-      # @param export [Lifecycle::Manifest::Release::Export]
-      # @return [Requirement]
-      sig { params(export: Lifecycle::Manifest::Release::Export).returns(Requirement) }
-      def requirement_of(export)
-        version = export.version
-        version.nil? ? Requirement::Any.new : Requirement::Exact.new(version:)
-      end
-
-      # The version a carried export is minted from; nil for a coordinate
-      # export (written before exports carried the pin) and for a cask,
-      # which resolve against their universes — the cask's an offline
-      # singleton.
-      #
-      # @param export [Lifecycle::Manifest::Release::Export]
-      # @return [PackageVersion, nil]
-      sig { params(export: Lifecycle::Manifest::Release::Export).returns(T.nilable(PackageVersion)) }
-      def carried_version(export)
-        metadata = export.metadata
-        version = export.version
-        return nil if metadata.nil? || version.nil?
-
-        PackageVersion.carried(version:, digest: export.digest, source: export.source, metadata:)
       end
 
       # Enumerate a paginated list endpoint to exhaustion.

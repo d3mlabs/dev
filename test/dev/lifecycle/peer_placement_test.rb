@@ -13,7 +13,7 @@ require "tmpdir"
 # of an integration without a layout is not placed at all.
 transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::PeerPlacementTest < Minitest::Test
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
   TARGET = Dev::Deps::DependencyTarget
 

@@ -26,7 +26,7 @@ class Dev::Lifecycle::ScriptPublisherTest < Minitest::Test
     super
   end
 
-  SML = Dev::Lifecycle::Manifest::Release::Export.new(
+  SML = Dev::Deps::PublishedPin.new(
     address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-server-linux64"],
   )
 

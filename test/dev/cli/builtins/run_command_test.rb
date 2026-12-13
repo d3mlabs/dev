@@ -279,7 +279,7 @@ class Dev::Cli::Builtins::RunCommandTest < Minitest::Test
   end
 
   def placed_sml
-    export = Dev::Lifecycle::Manifest::Release::Export.new(
+    export = Dev::Deps::PublishedPin.new(
       address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-server-linux64"],
     )
     peer = Dev::Lifecycle::Peer.new(

@@ -10,7 +10,7 @@ require "dev/lifecycle/manifest"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::FicsitPeerTest < Minitest::Test
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
   CARET = Dev::Deps::Requirement::Caret
 

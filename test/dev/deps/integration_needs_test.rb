@@ -64,7 +64,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     sidecar = @dir / Dev::Lifecycle::Manifest::Release::CarriedExports::FILE_NAME
     sidecar.write(Dev::Lifecycle::Manifest::Release::CarriedExports.new({
       xcode: [
-        Dev::Lifecycle::Manifest::Release::Export.new(
+        Dev::Deps::PublishedPin.new(
           address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
           version: "1.6.2", targets: [], source: "xcodesorg/made@def456",
           metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },

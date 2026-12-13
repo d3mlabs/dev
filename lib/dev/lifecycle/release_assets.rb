@@ -50,11 +50,11 @@ module Dev
       #
       # @param artifact [Artifact] as the store holds it
       # @param tag [ReleaseTag] the release the assets are named for
-      # @param exports [Array<Manifest::Release::Export>] the pins the
+      # @param exports [Array<Deps::PublishedPin>] the pins the
       #   archive exports to a consumer of the release, as its entry records
       # @param carries [Manifest::Release::CarriedExports] the pins it
       #   carries for the integrations, recorded apart
-      # @param deps [Array<Manifest::Release::Export>] the pins its build
+      # @param deps [Array<Deps::PublishedPin>] the pins its build
       #   installs at a destination, recorded apart
       # @return [Gathered]
       # @raise [UnnamedArchiveError]
@@ -63,9 +63,9 @@ module Dev
         params(
           artifact: Artifact,
           tag: ReleaseTag,
-          exports: T::Array[Manifest::Release::Export],
+          exports: T::Array[Deps::PublishedPin],
           carries: Manifest::Release::CarriedExports,
-          deps: T::Array[Manifest::Release::Export],
+          deps: T::Array[Deps::PublishedPin],
         ).returns(Gathered)
       end
       def gather(artifact, tag:, exports: [], carries: Manifest::Release::CarriedExports.none, deps: [])

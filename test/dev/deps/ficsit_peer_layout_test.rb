@@ -22,7 +22,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Deps::FicsitPeerLayoutTest < Minitest::Test
   include AlpakitFixtures
 
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
   PLATFORM = Dev::Lifecycle::Platform
   DESTINATION = Dev::Lifecycle::PeerDestination

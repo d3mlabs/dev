@@ -4,6 +4,7 @@
 require "pathname"
 require "sorbet-runtime"
 require "dev/lifecycle/manifest"
+require_relative "published_pin"
 require_relative "environment"
 require_relative "formula_file"
 require_relative "tap_name"
@@ -70,9 +71,9 @@ module Dev
       # The `depends_on` region.
       #
       # @param name [String] the target, for the header
-      # @param deps [Array<Lifecycle::Manifest::Release::Export>] what the build installs
+      # @param deps [Array<PublishedPin>] what the build installs
       # @return [Array<String>] unindented
-      sig { params(name: String, deps: T::Array[Lifecycle::Manifest::Release::Export]).returns(T::Array[String]) }
+      sig { params(name: String, deps: T::Array[PublishedPin]).returns(T::Array[String]) }
       def deps(name, deps)
         universal = []
         by_host = Hash.new { |hash, key| hash[key] = [] }
@@ -97,10 +98,10 @@ module Dev
       # The `resource` region: one block per gem the build installs.
       #
       # @param name [String] the target, for the header
-      # @param deps [Array<Lifecycle::Manifest::Release::Export>] what the build installs
+      # @param deps [Array<PublishedPin>] what the build installs
       # @return [Array<String>] unindented
       # @raise [MissingGemDigestError]
-      sig { params(name: String, deps: T::Array[Lifecycle::Manifest::Release::Export]).returns(T::Array[String]) }
+      sig { params(name: String, deps: T::Array[PublishedPin]).returns(T::Array[String]) }
       def resources(name, deps)
         blocks = gems(deps).map do |gem|
           digest = gem.digest
@@ -132,14 +133,14 @@ module Dev
       # @param name [String] the target, the installed tree's directory under libexec
       # @param tree [Pathname] the archive, unpacked
       # @param carries [Lifecycle::Manifest::Release::CarriedExports]
-      # @param deps [Array<Lifecycle::Manifest::Release::Export>] what the build installs
+      # @param deps [Array<PublishedPin>] what the build installs
       # @return [Array<String>] unindented
       sig do
         params(
           name: String,
           tree: Pathname,
           carries: Lifecycle::Manifest::Release::CarriedExports,
-          deps: T::Array[Lifecycle::Manifest::Release::Export],
+          deps: T::Array[PublishedPin],
         ).returns(T::Array[String])
       end
       def install(name, tree, carries:, deps:)
@@ -208,9 +209,9 @@ module Dev
         "# rendered by `dev deploy brew` from the #{name} release entry — hand edits are overwritten"
       end
 
-      # @param deps [Array<Lifecycle::Manifest::Release::Export>]
-      # @return [Array<Lifecycle::Manifest::Release::Export>] the gems among them
-      sig { params(deps: T::Array[Lifecycle::Manifest::Release::Export]).returns(T::Array[Lifecycle::Manifest::Release::Export]) }
+      # @param deps [Array<PublishedPin>]
+      # @return [Array<PublishedPin>] the gems among them
+      sig { params(deps: T::Array[PublishedPin]).returns(T::Array[PublishedPin]) }
       def gems(deps)
         deps.select { |export| export.address.integration == GEM_INTEGRATION }
       end
@@ -218,9 +219,9 @@ module Dev
       # The formula a pin names, as brew resolves it: tap-qualified unless
       # core, versioned by the lock's suffix unless the name already is.
       #
-      # @param export [Lifecycle::Manifest::Release::Export] a formula pin
+      # @param export [PublishedPin] a formula pin
       # @return [String]
-      sig { params(export: Lifecycle::Manifest::Release::Export).returns(String) }
+      sig { params(export: PublishedPin).returns(String) }
       def formula_name(export)
         name = export.address.name
         suffix = export.metadata&.dig("version_suffix")
@@ -234,9 +235,9 @@ module Dev
       # held on every host; the one OS for a pin held on one host; empty
       # for a pin held in images alone.
       #
-      # @param export [Lifecycle::Manifest::Release::Export]
+      # @param export [PublishedPin]
       # @return [Array<Symbol>, nil]
-      sig { params(export: Lifecycle::Manifest::Release::Export).returns(T.nilable(T::Array[Symbol])) }
+      sig { params(export: PublishedPin).returns(T.nilable(T::Array[Symbol])) }
       def hosts_of(export)
         held = Environment.deserialize(export.metadata || {})
         return nil if held.nil?
@@ -266,9 +267,9 @@ module Dev
       # sandbox, so the cached download is what `gem install` reads — the
       # pinned keg's `gem` when the build pins a Ruby, PATH's otherwise.
       #
-      # @param ruby [Lifecycle::Manifest::Release::Export, nil] the Ruby pin
+      # @param ruby [PublishedPin, nil] the Ruby pin
       # @return [Array<String>] unindented
-      sig { params(ruby: T.nilable(Lifecycle::Manifest::Release::Export)).returns(T::Array[String]) }
+      sig { params(ruby: T.nilable(PublishedPin)).returns(T::Array[String]) }
       def vendoring(ruby)
         gem = ruby ? "#{keg_bin(ruby)}/\"gem\"" : '"gem"'
         [
@@ -278,9 +279,9 @@ module Dev
         ]
       end
 
-      # @param deps [Array<Lifecycle::Manifest::Release::Export>]
-      # @return [Lifecycle::Manifest::Release::Export, nil] the Ruby the build pins, if one
-      sig { params(deps: T::Array[Lifecycle::Manifest::Release::Export]).returns(T.nilable(Lifecycle::Manifest::Release::Export)) }
+      # @param deps [Array<PublishedPin>]
+      # @return [PublishedPin, nil] the Ruby the build pins, if one
+      sig { params(deps: T::Array[PublishedPin]).returns(T.nilable(PublishedPin)) }
       def ruby_of(deps)
         deps.find { |export| export.address.integration == :ruby }
       end
@@ -290,9 +291,9 @@ module Dev
       # the DSL helper `brew style` asks for (Homebrew/FormulaPathMethods)
       # rather than a `Formula[...]` lookup.
       #
-      # @param pin [Lifecycle::Manifest::Release::Export] a formula pin
+      # @param pin [PublishedPin] a formula pin
       # @return [String] a Ruby expression in the formula's `install`
-      sig { params(pin: Lifecycle::Manifest::Release::Export).returns(String) }
+      sig { params(pin: PublishedPin).returns(String) }
       def keg_bin(pin)
         "formula_opt_bin(\"#{formula_name(pin)}\")"
       end

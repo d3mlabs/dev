@@ -12,7 +12,7 @@ require "tmpdir"
 # release entry (what it installs) and its archive (what it ships).
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::FormulaRenderTest < Minitest::Test
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
   TAP = Dev::Deps::TapName
 

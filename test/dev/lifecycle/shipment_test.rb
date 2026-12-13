@@ -23,7 +23,7 @@ class Dev::Lifecycle::ShipmentTest < Minitest::Test
   end
 
   # What a build exports across the release boundary: one ficsit pin.
-  SML_EXPORT = Dev::Lifecycle::Manifest::Release::Export.new(
+  SML_EXPORT = Dev::Deps::PublishedPin.new(
     address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64"],
   )
 

@@ -57,11 +57,11 @@ module Dev
 
       # Place the peers among +exports+ at +destination+.
       #
-      # @param exports [Array<Manifest::Release::Export>] what the build exports
+      # @param exports [Array<Deps::PublishedPin>] what the build exports
       # @param destination [PeerDestination]
       # @return [Array<PlacedPeer>] in export order; the exports no layout places are not among them
       # @raise [StandardError] a layout's refusal (PeerLayout#peer_of)
-      sig { params(exports: T::Array[Manifest::Release::Export], destination: PeerDestination).returns(T::Array[PlacedPeer]) }
+      sig { params(exports: T::Array[Deps::PublishedPin], destination: PeerDestination).returns(T::Array[PlacedPeer]) }
       def place(exports, destination)
         exports.filter_map do |export|
           layout = @layouts[export.address.integration]
