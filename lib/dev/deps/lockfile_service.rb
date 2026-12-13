@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "dev/ui"
+require_relative "admission"
 require_relative "brew_repository"
 require_relative "dependency"
 require_relative "integration"
@@ -287,17 +288,31 @@ module Dev
       end
 
       # Whether the declarations ask for a pin: one of them is the pin's,
-      # an integration one of them is of needs it, or one of them is a
-      # package whose declared edges admitted it.
+      # or one of them stands behind one of its admissions.
       #
       # @param pin [Dependency]
       # @param declarations [Array<ScopedDeclaration>]
       # @return [Boolean]
       sig { params(pin: Dependency, declarations: T::Array[ScopedDeclaration]).returns(T::Boolean) }
       def asked?(pin, declarations)
-        declarations.any? { |decl| decl.integration == pin.integration && decl.name == pin.name } ||
-          Array(pin.metadata[Dependency::NEEDED_BY]).map(&:to_s).intersect?(declarations.map { |decl| decl.integration.to_s }) ||
-          admitters(pin).intersect?(declarations.map(&:id))
+        declarations.any? { |decl| decl.id == pin.id } ||
+          pin.admissions.any? { |admission| admitted?(admission, declarations) }
+      end
+
+      # Whether the declarations stand behind an admission: for a need,
+      # one of them is of the needing integration; for an edge, one of
+      # them is the admitting package.
+      #
+      # @param admission [Admission]
+      # @param declarations [Array<ScopedDeclaration>]
+      # @return [Boolean]
+      sig { params(admission: Admission, declarations: T::Array[ScopedDeclaration]).returns(T::Boolean) }
+      def admitted?(admission, declarations)
+        case admission
+        when Admission::ByNeed then declarations.any? { |decl| decl.integration == admission.integration }
+        when Admission::ByEdge then declarations.any? { |decl| decl.id == admission.admitter }
+        else T.absurd(admission)
+        end
       end
 
       # Whether a lock's pin is admitted only through rows this lock moved
@@ -320,7 +335,7 @@ module Dev
       # @return [Array<PackageId>] the packages whose declared edges admitted the pin
       sig { params(pin: Dependency).returns(T::Array[PackageId]) }
       def admitters(pin)
-        Array(pin.metadata[Dependency::ADMITTED_BY]).map { |text| PackageId.parse(text.to_s) }
+        pin.admissions.grep(Admission::ByEdge).map(&:admitter)
       end
 
       # The resolution's pin with the lock's provenance, where the lock has
@@ -337,14 +352,14 @@ module Dev
         )
       end
 
-      # Everything the lock says about a pin but where it came from, who
-      # needs it and what admitted it.
+      # Everything the lock says about a pin but where it came from and
+      # what admitted it.
       #
       # @param pin [Dependency]
       # @return [Array] the pin's fact tuple
       sig { params(pin: Dependency).returns(T::Array[T.untyped]) }
       def facts(pin)
-        [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS, Dependency::NEEDED_BY, Dependency::ADMITTED_BY)]
+        [pin.version, pin.hash, pin.group, pin.metadata.except(*PROVENANCE_KEYS)]
       end
     end
   end

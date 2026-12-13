@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/admission"
 require "dev/lifecycle"
 require "support/lifecycle_fixtures"
 require "fileutils"
@@ -282,7 +283,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
     version: "1.6.2", targets: [],
     source: "xcodesorg/made@def456", digest: nil,
-    metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+    metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] }, "needed_by" => ["xcode"] },
   )
   WWISE_CLI = Dev::Lifecycle::Manifest::Release::Export.new(
     address: Dev::Deps::PackageAddress.new(integration: :gh, name: "wwise-cli", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/wwise-cli")),
@@ -323,7 +324,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     document["archives"].first["carries"] == {
       "xcode" => [{ "integration" => "brew", "name" => "xcodes", "coordinate" => { "tap" => "xcodesorg/made" }, "version" => "1.6.2", "targets" => [],
                     "source" => "xcodesorg/made@def456",
-                    "metadata" => { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } } }],
+                    "metadata" => { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] }, "needed_by" => ["xcode"] } }],
       "wwise" => [{ "integration" => "gh", "name" => "wwise-cli", "coordinate" => { "repo" => "d3mlabs/wwise-cli" }, "version" => "v0.3.0", "targets" => [],
                     "source" => "9a8b", "metadata" => { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" } }],
     }
@@ -368,12 +369,13 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "carried exports read back as the pins dev locked, each in its group — what the installed dev's needs table is built from" do
+  test "carried exports read back as the pins dev locked, each in its group, a `needed_by` line as the pin's admission — what the installed dev's needs table is built from" do
     Expect
     carried.pins == [
       Dev::Deps::Dependency.new(
         name: "xcodes", integration: :brew, group: :xcode, version: "1.6.2", hash: nil, source: "xcodesorg/made@def456",
         metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+        admissions: [Dev::Deps::Admission::ByNeed.new(integration: :xcode)],
       ),
       Dev::Deps::Dependency.new(
         name: "wwise-cli", integration: :gh, group: :wwise, version: "v0.3.0", hash: nil, source: "9a8b",

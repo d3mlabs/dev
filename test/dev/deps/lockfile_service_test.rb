@@ -5,7 +5,12 @@ require "test_helper"
 require "dev/deps/package_id"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
+require "dev/deps/admission"
 require "dev/deps/declaration"
+require "dev/deps/declarations"
+require "dev/deps/edge"
+require "dev/deps/package"
+require "dev/deps/package_version"
 require "dev/deps/dependency"
 require "dev/deps/integration"
 require "dev/deps/locker"
@@ -19,12 +24,39 @@ require "dev/deps/resolver"
 require "dev/deps/scope"
 require "dev/deps/scoped_declaration"
 require "dev/deps/selection_rule"
+require "dev/deps/tap_name"
+require "dev/deps/version_scheme"
 require "support/recording_ui"
 require "tmpdir"
 
 # LockfileService over a real lock on disk, with the resolver, the lockers
 # and the integrations as roles: what a lock writes, and how the lock on
 # disk stands against the manifest.
+# A repository of one universe per name, as a gh universe reports a
+# release: every version given, nothing else known.
+class OneUniverse < Dev::Deps::Repository
+  def initialize(universes)
+    @universes = universes
+  end
+
+  def find(id)
+    versions = @universes.fetch(id.name) { raise Dev::Deps::Repository::PackageNotFoundError, "no package #{id.name}" }
+    Dev::Deps::Package.new(id:, versions:)
+  end
+end
+
+# A scheme for a universe whose versions are labels: Any and an exact
+# match satisfy, order as reported.
+class ExactOrAnyScheme < Dev::Deps::VersionScheme
+  def satisfies?(version, requirement)
+    requirement.any? || (requirement.is_a?(Dev::Deps::Requirement::Exact) && requirement.version == version.version)
+  end
+
+  def sort(versions)
+    versions.dup
+  end
+end
+
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::LockfileServiceTest < Minitest::Test
   include SorbetHelper
@@ -51,8 +83,16 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     )
   end
 
-  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {}, rule: nil)
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, rule:)
+  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {}, rule: nil, admissions: [])
+    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, rule:, admissions:)
+  end
+
+  def needed_by(*integrations)
+    integrations.map { |integration| Dev::Deps::Admission::ByNeed.new(integration:) }
+  end
+
+  def admitted_by(*ids)
+    ids.map { |id| Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.parse(id)) }
   end
 
   def brew(name, version, source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core" })
@@ -158,7 +198,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   test "a pin an integration needs is asked for by any declaration of that integration, and moves with a named one" do
     Given "a lock where xcodes is needed by xcode, and Xcode named"
     xcode = dep("Xcode", :xcode, version: "26.1")
-    xcodes = brew("xcodes", "1.6.1", metadata: { "tap" => "homebrew/core", "needed_by" => ["xcode"] })
+    xcodes = dep("xcodes", :brew, group: :build, version: "1.6.1", source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core" }, admissions: needed_by(:xcode))
     @store.write(Dev::Deps::Lockfile.new([xcode, xcodes, brew("cmake", "4.4.4")]))
     manifest = [declared("Xcode", integration: :xcode), declared("cmake")]
     @resolver.stubs(:resolve).with([declared("Xcode", integration: :xcode)]).returns([xcode.with(version: "26.2"), xcodes.with(version: "1.6.2")])
@@ -179,7 +219,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   end
 
   def cursor_cli
-    dep("cursor-cli", :cask, group: :dev, version: nil, metadata: { "cask" => true, "admitted_by" => ["gh:ai-flow"] })
+    dep("cursor-cli", :cask, group: :dev, version: nil, metadata: { "cask" => true }, admissions: admitted_by("gh:ai-flow"))
   end
 
   test "a pin admitted through a row's edges lands with the row, and stays through a lock that moves another row — the row still asks for it" do
@@ -198,6 +238,39 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     landed == { "ai-flow" => "v1.2.3", "cursor-cli" => nil, "cmake" => "4.4.4" }
     versions == { "ai-flow" => "v1.2.3", "cursor-cli" => nil, "cmake" => "4.5.0" }
     lock_text.include?("admitted_by:\n    - gh:ai-flow")
+  end
+
+  # The real resolver over a universe publishing its exports, into the real
+  # lock on disk — the walk from a gh row to the row its release admits,
+  # end to end (dev#1009 lived between two unit tests).
+  test "a row of a dev-released upstream brings the pins its release exports into the lock, through the resolver and the merge alike" do
+    Given "a gh universe whose release carries a brew pin as its export, and a project declaring the row alone"
+    carried = Dev::Deps::PackageVersion.carried(version: "1.7.1", digest: nil, source: "homebrew/core@abc123", metadata: { "tap" => "homebrew/core" })
+    jq = Dev::Deps::Declaration.new(
+      name: "jq", integration: :brew, requirement: Dev::Deps::Requirement::Exact.new(version: "1.7.1"),
+      coordinate: Dev::Deps::TapName.new(name: "homebrew/core"),
+    )
+    release = Dev::Deps::PackageVersion.new(
+      version: "v1.1.2", source: "0b19a372", declarations: Dev::Deps::Declarations::Published.new { [Dev::Deps::Edge.new(declaration: jq, carried:)] },
+    )
+    repositories = { gh: OneUniverse.new("ai-flow" => [release]), brew: Dev::Deps::BrewRepository.new }
+    schemes = { gh: ExactOrAnyScheme.new, brew: Dev::Deps::BrewScheme.new }
+    resolver = Dev::Deps::Resolver.new(repositories:, schemes:)
+    service = Dev::Deps::LockfileService.new(
+      store: @store, pin_service: Dev::Deps::PinService.new(repositories:, schemes:), resolver:, lockers: {}, integrations: {}, ui: @ui,
+    )
+    row = Dev::Deps::ScopedDeclaration.new(
+      declaration: Dev::Deps::Declaration.new(name: "ai-flow", integration: :gh, requirement: Dev::Deps::Requirement::Exact.new(version: "v1.1.2")),
+      scope: Dev::Deps::Scope.new(group: :dev),
+    )
+
+    When "locking the row"
+    service.lock_all([row])
+
+    Then "the lock holds the row and the pin its release exported, admitted by the row, and the row's requirement still holds against it"
+    versions == { "ai-flow" => "v1.1.2", "jq" => "1.7.1" }
+    @store.read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "jq")).admissions == admitted_by("gh:ai-flow")
+    service.drift([row]).orphans.empty?
   end
 
   test "an admitted pin its row's re-resolution no longer names is dropped with that move" do
@@ -388,7 +461,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     Given "a lock answering some of a manifest, with a pin the manifest dropped and a need of a declared integration"
     @store.write(Dev::Deps::Lockfile.new([
       brew("cmake", "4.4.4"), brew("gone", "1.0"),
-      brew("xcodes", "1.6.2", metadata: { "tap" => "homebrew/core", "needed_by" => ["xcode"] }),
+      dep("xcodes", :brew, group: :build, version: "1.6.2", source: "homebrew/core@0f1ba9ea", metadata: { "tap" => "homebrew/core" }, admissions: needed_by(:xcode)),
       dep("Xcode", :xcode, group: :build, version: "26.1"),
     ]))
     manifest = [declared("cmake"), declared("ninja"), declared("Xcode", integration: :xcode)]

@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require_relative "admission"
 require_relative "package_id"
 require_relative "environment"
 require_relative "scope"
@@ -23,7 +24,10 @@ module Dev
     #                 reference (a cask, a Steam branch tip); such a pin cannot be kept
     #                 by a re-lock and is re-resolved every time.
     # - metadata:     integration-specific extras (url:, repo:, cmake_targets:, tap:, …) plus
-    #                 the install-scoping axis (env) and provenance (NEEDED_BY)
+    #                 the install-scoping axis (env) and placement (environments)
+    # - admissions:   why the lock holds the pin when no row names it (Admission): the
+    #                 integrations whose manifests need it, the packages whose edges
+    #                 admitted it. Empty for a pin a row names and nothing else asks for.
     # - dependencies: transitive dependencies discovered during fetch ([{name:, requirement:}, …])
     # - rule:         the SelectionRule the Resolver chose the version by; nil on an addressed
     #                 pin (the author chose) and on a pin the lock carried rather than resolved.
@@ -31,9 +35,9 @@ module Dev
     # The :hash member (integrity hash) shadows Data#hash; instances are never
     # used as Hash keys, and renaming it would ripple through the lockfile
     # format. Known trade-off.
-    Dependency = Data.define(:name, :integration, :group, :version, :hash, :source, :metadata, :dependencies, :rule) do # rubocop:disable Lint/DataDefineOverride
-      def initialize(name:, integration:, group:, version:, hash:, metadata:, source: nil, dependencies: [], rule: nil)
-        super(name:, integration:, group:, version:, hash:, source:, metadata:, dependencies:, rule:)
+    Dependency = Data.define(:name, :integration, :group, :version, :hash, :source, :metadata, :dependencies, :rule, :admissions) do # rubocop:disable Lint/DataDefineOverride
+      def initialize(name:, integration:, group:, version:, hash:, metadata:, source: nil, dependencies: [], rule: nil, admissions: [])
+        super(name:, integration:, group:, version:, hash:, source:, metadata:, dependencies:, rule:, admissions:)
       end
 
       # Whether every re-lock must re-resolve this pin: it names a version
@@ -51,19 +55,6 @@ module Dev
     # constant would land on the enclosing module (blocks keep the lexical
     # constant scope).
     class Dependency
-      # The metadata key naming the integrations whose own manifests need
-      # this pin (e.g. ["xcode"] on the xcodes formula): provenance in the
-      # lock, written by the Resolver's needs walk and read by the Installer
-      # as the edges it orders batches by.
-      NEEDED_BY = "needed_by"
-
-      # The metadata key naming the packages whose declared edges admitted
-      # this pin (a dev-released upstream's export, a mod's dependency),
-      # each as PackageId writes it: provenance in the lock, written by the
-      # Resolver's walk and read by the merge as what still asks for a pin
-      # no row names.
-      ADMITTED_BY = "admitted_by"
-
       # The metadata key of a pin's targets block: the targets the pin
       # locks, keyed by name in dev's target grammar (DependencyTarget —
       # `SML-win64`, `SML-server-linux64`), each to its install facts
