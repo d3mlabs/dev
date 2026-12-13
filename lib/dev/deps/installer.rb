@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "dev/ui"
 require_relative "activation_check"
+require_relative "admission"
 require_relative "dependency"
 require_relative "environment"
 require_relative "integration"
@@ -185,8 +186,8 @@ module Dev
         prerequisites.each { |prerequisite| others.each { |other| (before[other] ||= []) << prerequisite } }
         batches.each do |integration, deps|
           deps.each do |dep|
-            Array(dep.metadata[Dependency::NEEDED_BY]).each do |parent|
-              needing = @integrations[parent.to_sym]
+            dep.admissions.grep(Admission::ByNeed).each do |need|
+              needing = @integrations[need.integration]
               (before[needing] ||= []) << integration if needing && batches.key?(needing)
             end
           end

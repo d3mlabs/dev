@@ -25,7 +25,8 @@ two roles.
 | Ficsit peer | `FicsitPeer` | A ficsit-published mod a plugin is built against — compiled against, deployed beside, never bundled — as the `ficsit` publisher declares it in the uploaded `.uplugin`: the mod's reference and the caret range over the version the lock holds (`SML ^3.11.1`). Derived from the ficsit pins the shipments export (`Lifecycle::Manifest::Release::Export`), each mod once, two versions of one mod refused; the pins of every other integration are no peer. `PluginDescriptor` is the `.uplugin` the peers are declared in: the engine's `Plugins` references, a referenced mod given the range, an unreferenced one added enabled, the rest left as the project wrote it — written to the merged zip's laid-out copies only, the archives untouched. What SMR reads back as the version's `dependencies`, so a consumer's `find` sees what the upstream's lock said. |
 | Runtime | `Lifecycle::Runtime` — `SteamRuntime` | What a pin of an integration materialises that a build runs in: a game root on this host and the platform it executes. The depot pin's install under its store tree, for the platform its one target names (`SteamIntegration.platform_of`, the one fact the install's steamcmd spelling and the runtime read). Contributed by the entry's `runtime:`; `dev run` looks for one among a target's closure and places the target's peers into it (`Lifecycle::RuntimePeers`). |
 | Peer layout | `Lifecycle::PeerLayout` — `FicsitPeerLayout` | Where a pin of an integration lives in a runtime's root and which of its targets a bare destination takes, for the **placed** form of a peer (the declared form is `FicsitPeer`, above): a ficsit mod at `FactoryGame/Mods/<ModReference>/`, the mod manager's layout; the pin's one target for a runtime's platform, or the target a stage's own Alpakit archive was cooked for; the content-cached zip extracted there. Reads the lock only for the facts the integration owns about the exported pin — the hash the placement is idempotent on and the cache key — and refuses an export the lock does not pin or pins at another version. Contributed by the entry's `peer_layout:`; `Lifecycle::PeerPlacement` asks it per export. |
-| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock) and its `scope` (the group and env it was minted under, and the environments holding it). |
+| Pin | `Dependency` | What was chosen: exact version, integrity hash, metadata. What the lock holds and integrations install. Answers its `id` (its identity in the lock), its `scope` (the group and env it was minted under, and the environments holding it) and its `admissions`. |
+| Admission | `Admission` | Why the lock holds a pin no row names — sealed: `ByNeed(integration)`, an integration's own manifest needs it; `ByEdge(admitter)`, a package's declared edges admitted it (a dev-released upstream's export, a mod's dependency). A row's own pin has none. Written by the Resolver's walk; read by the Installer (a need is the edge it orders batches by) and by the merge (what still asks for the pin). The lock spells them as `needed_by` and `admitted_by` lines; `Admission.serialize` / `deserialize` are the only readers and writers of that spelling. |
 | Lock | `Lockfile` | The pins a resolution produced, and nothing else: a value, equal to any lock with the same pins, answering what a consumer asks of a lock (`of`, `images`, `pin`, `unkeepable`, `installable`). It records nothing about the manifest it was resolved from. `LockfileStore` is the file: it reads and writes `deps.lock` and nothing else. `LockfileService` is the domain service over the lock: it writes the lock from the manifest's declarations (`lock`, `lock_all`) and reads it against them (`drift`); `PinService` is the one reading of a pin against a declaration — same package at the same coordinate (the pin's repository's `address_of` against `ScopedDeclaration#address`), same scope, a version still asked for — with nothing per channel in it. `DependencyManifestStore` is the manifest file, read into its declarations. |
 
 Supporting types: `Artifact` (one downloadable file with an optional
@@ -215,24 +216,25 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
      tooling group in dev's own lock (see [Integration
      tooling](#integration-tooling)) — under the declaration's `Scope`
      (`Scope#under`: the user's group and environment narrowed by where
-     dev's lock holds the pin), recording the integration as the need's
-     `needed_by`. A need is minted from the carried pin when its turn
+     dev's lock holds the pin), recording the need as admitted by the
+     integration (`Admission::ByNeed`). A need is minted from the carried pin when its turn
      comes — version, source, integrity and facts as dev locked them, no
      universe asked — unless the project declares the same package
      itself, in which case the project's row resolves as any other and
-     the need only adds provenance. A need's integration's needs queue in
-     turn. Provenance is stamped last, as the pin's `needed_by` metadata
-     (sorted integration names) and `admitted_by` (sorted package
-     identities, `<integration>:<name>`).
+     the need only adds an admission. A need's integration's needs queue in
+     turn. Admissions are stamped last, sorted (needs by integration, then
+     edges by package identity), so the lock reads the same whichever
+     order the walk ran.
 3. **Merge** — the resolved pins replace the lock's by identity
    (integration, name), in place; a pin the lock did not have is appended;
    every other pin the manifest still asks for — declared by identity,
-   `needed_by` an integration the manifest declares through, or
-   `admitted_by` a package the manifest declares — stays verbatim,
+   or holding an admission the manifest stands behind (a need of an
+   integration it declares through, an edge of a package it declares) —
+   stays verbatim,
    whatever its declaration now says; a pin nothing asks for is dropped,
    as is one admitted only by rows this lock moved whose resolution no
    longer names it. A re-resolved pin whose facts are the lock's (version,
-   hash, group, metadata but provenance) keeps the lock's provenance
+   hash, group, metadata but `tap_commit`) keeps the lock's provenance
    (`source`, `tap_commit`), so an update that moves nothing changes no
    lock line
    (ADR-0005). The outcome is the lock written and the lock it replaced;
@@ -250,8 +252,8 @@ ecosystem's canonical form and validated at the DSL boundary (a cmake
 `dev deps install` reads the lockfile and hands each integration its pins,
 one batch per integration instance, in the order the lock's graph
 dictates: the host prerequisite's batch (brew — `host_prerequisite?`)
-before every other, and a pin's batch before each integration its
-`needed_by` names, when that integration has a batch in the install.
+before every other, and a pin's batch before each integration a `ByNeed`
+admission of it names, when that integration has a batch in the install.
 Ties keep lock order. A cycle is refused (`DependencyCycleError`) before
 anything is attempted; a group name orders nothing. No resolution happens
 at install time.
@@ -310,10 +312,10 @@ sequenceDiagram
             Note over res: queue its Declarations as ScopedDeclarations under the parent's Scope
         end
         opt the declaration's integration has needs
-            Note over res: queue each tooling pin under the declaration's Scope (Scope#under), carried unless the project asks for the package itself; record needed_by
+            Note over res: queue each tooling pin under the declaration's Scope (Scope#under), carried unless the project asks for the package itself; record the admission (ByNeed)
         end
     end
-    Note over res: stamp needed_by provenance onto the needed pins
+    Note over res: stamp each pin's admissions (ByNeed, ByEdge), sorted
     res-->>lock: Dependency pins
     Note over lock: merge - a resolved pin replaces the lock's by identity (keeping the lock's provenance when its facts did not change), a new one is appended, a pin the manifest still asks for stays verbatim, a pin nothing asks for is dropped
     lock->>integ: lock(Lockfile) each - the image integration stamps each image pin with the digest this dev computes for it
@@ -623,8 +625,9 @@ those of the targets it `depends_on:`, never its `deps:` — and
 reads it back (`Repository#address_of`, the coordinate written
 self-describing by kind), the exact version locked, the targets its
 `targets:` block keys, and the pin itself — its `source`, its `hash`
-and its metadata less the placement and provenance the consumer's own
-walk restates (`Resolver::RESTATED_METADATA`). The interpreters, the
+and its metadata less the placement the consumer's own walk restates
+(`Resolver::RESTATED_METADATA`); its admissions stay behind for the same
+reason. The interpreters, the
 gems and pip pins under them, and images never export. The exports ride
 the build's fact into the archive's `release.json` entry
 ([lifecycle-architecture.md](lifecycle-architecture.md)).
@@ -703,17 +706,17 @@ used from `group :editor` it locks as `brew`/`xcodes` in `:editor`, held
 in the darwin host; used from inside an image's block it applies nowhere
 and is dropped). When the need's turn comes it is minted from the carried
 pin — `PackageVersion` built from the pin's version, source, integrity
-and metadata less what the project's walk restates (placement,
-provenance) — so no universe is asked and a project's `dev deps update`
-moves a need only when the installed dev's carried pins moved. The need's
-integration is recorded as `needed_by`; after the walk every needed pin
-carries `needed_by: [xcode]` (sorted, deduplicated) in its metadata,
-which the lock serializes like any other attribute. A project that also
-declares `brew "xcodes"` takes the version over: its row resolves against
-the universe as any other, one pin in the project's scope, provenance
-kept — the project locks what it declares, dev what it does not.
+and metadata less what the project's walk restates (placement) — so no
+universe is asked and a project's `dev deps update` moves a need only
+when the installed dev's carried pins moved. The need is recorded as
+admitted by its integration (`Admission::ByNeed`); after the walk every
+needed pin holds its admissions (sorted, deduplicated), which the lock
+writes as `needed_by: [xcode]` after the pin's metadata. A project that
+also declares `brew "xcodes"` takes the version over: its row resolves
+against the universe as any other, one pin in the project's scope,
+admission kept — the project locks what it declares, dev what it does not.
 
-**Why the installer orders by this graph.** `needed_by` is exactly the
+**Why the installer orders by this graph.** A need's admission is exactly the
 edge "install me before the integration that needs me". The Installer
 batches pins per integration instance and sorts the batches
 topologically: the host prerequisite (brew, `host_prerequisite?`) first,
@@ -774,7 +777,7 @@ resolution.
    `dev.yml` (`packager: none`, `deps: [<group>]`, `exports: [<group>]`),
    add the target to `dev-core`'s `carries:`, name the group from the
    class (`tooling_group`), and `dev deps update` — consumers receive
-   the pin as dev locked it, with `needed_by:` provenance, installed
+   the pin as dev locked it, admitted by the integration, installed
    before your batch. Needs must be pins of *other* integrations
    (`SelfNeedError`). The three ownerships are one rule: the tooling is
    a group of the manifest that owns the integration, named by the

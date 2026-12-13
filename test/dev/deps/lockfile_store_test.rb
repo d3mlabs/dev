@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/admission"
 require "dev/deps/package_id"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
@@ -22,8 +23,8 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {})
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:)
+  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {}, admissions: [])
+    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, admissions:)
   end
 
   def lock_text
@@ -47,7 +48,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     read.pins[1].group == :test
   end
 
-  test "every attribute a pin carries survives the round-trip: needed_by, install instructions, an image's container shape, a source" do
+  test "every attribute a pin carries survives the round-trip: its admissions, install instructions, an image's container shape, a source" do
     Given "pins as the DSL and resolver mint them"
     image_metadata = {
       "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "platform" => "linux/amd64", "platforms" => ["linux/amd64"],
@@ -56,7 +57,9 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     }
     wwise_metadata = { "integration_version" => "2023.1.14.3555", "ue" => "5.6", "packages" => ["SDK"], "deployment_platforms" => ["Linux", ""] }
     lockfile = Dev::Deps::Lockfile.new([
-      dep("xcodes", :brew, group: :editor, version: "1.6.2", metadata: { "host" => "darwin", Dev::Deps::Dependency::NEEDED_BY => ["xcode"] }),
+      dep("xcodes", :brew, group: :editor, version: "1.6.2", metadata: { "host" => "darwin" }, admissions: [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]),
+      dep("cursor-cli", :cask, group: :dev, version: nil, metadata: { "cask" => true },
+        admissions: [Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow"))]),
       dep("Wwise", :wwise, group: :build, version: "2023.1.14.8770", metadata: wwise_metadata),
       dep("snappy-linux", :image, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}", metadata: image_metadata),
       dep("zlib", :brew, version: "1.3", source: "homebrew/core@0f1ba9ea", metadata: { "tap_commit" => "0f1ba9ea" }),
@@ -67,9 +70,12 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     @service.write(lockfile)
     read = @service.read
 
-    Then "the lock reads back equal, the root group is written as project, and a source is its own key beside the hash"
+    Then "the lock reads back equal, the root group is written as project, and a source is its own key beside the hash; admissions are the lock's needed_by and admitted_by lines, after the metadata, and never metadata"
     read == lockfile
-    read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")).metadata[Dev::Deps::Dependency::NEEDED_BY] == ["xcode"]
+    read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")).admissions == [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]
+    read.pin(Dev::Deps::PackageId.new(integration: :brew, name: "xcodes")).metadata == { "host" => "darwin" }
+    YAML.safe_load(lock_text).fetch("brew").fetch("xcodes").keys == %w[group version host needed_by]
+    YAML.safe_load(lock_text).fetch("cask").fetch("cursor-cli") == { "group" => "dev", "cask" => true, "admitted_by" => ["gh:ai-flow"] }
     read.pin(Dev::Deps::PackageId.new(integration: :image, name: "snappy-linux")).metadata == image_metadata
     YAML.safe_load(lock_text).fetch("pip").fetch("kimimaro") ==
       { "group" => "project", "version" => "5.9.0", "hash" => "SHA256=k", "source" => "kimimaro==5.9.0" }

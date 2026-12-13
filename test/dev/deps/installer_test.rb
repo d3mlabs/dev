@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/admission"
 require "dev/deps/activation_check"
 require "dev/deps/installer"
 require "dev/deps/lockfile"
@@ -37,8 +38,8 @@ class Dev::Deps::InstallerTest < Minitest::Test
 
   # Shorthand: a locked pin with the given provenance.
   def pin(name, integration, group: :app, needed_by: nil)
-    metadata = needed_by ? { "needed_by" => needed_by } : {}
-    Dev::Deps::Dependency.new(name:, integration:, group:, version: "1.0", hash: nil, metadata:)
+    admissions = Array(needed_by).map { |parent| Dev::Deps::Admission::ByNeed.new(integration: parent.to_sym) }
+    Dev::Deps::Dependency.new(name:, integration:, group:, version: "1.0", hash: nil, metadata: {}, admissions:)
   end
 
   # Wire integrations that record the order install_all reached them.

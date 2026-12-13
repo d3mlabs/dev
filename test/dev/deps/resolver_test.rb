@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/admission"
 require "dev/deps/brew_repository"
 require "dev/deps/oci_repository"
 require "dev/deps/resolver"
@@ -501,8 +502,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
     child.group == :test
     child.metadata["environments"] == { "host" => ["darwin"] }
     child.metadata["env"] == "ci"
-    child.metadata["admitted_by"] == ["ficsit:parent"]
-    !result.find { |d| d.name == "parent" }.metadata.key?("admitted_by")
+    child.admissions == [Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :ficsit, name: "parent"))]
+    result.find { |d| d.name == "parent" }.admissions == []
   end
 
   test "resolves deep transitive chains and terminates on cycles" do
@@ -538,7 +539,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Then "d is admitted by both, each named once, sorted"
     result.size == 4
     result.map(&:name).sort == ["a", "b", "c", "d"]
-    result.find { |d| d.name == "d" }.metadata["admitted_by"] == ["ficsit:b", "ficsit:c"]
+    result.find { |d| d.name == "d" }.admissions == %w[b c].map { |name| Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :ficsit, name:)) }
   end
 
   test "does not duplicate deps declared directly and reachable transitively" do
@@ -593,10 +594,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then "only the picked version's claim (the last reported, unconstrained) was read; its pins are in the lock under the row's group and environment, each from its own universe at the coordinate exported"
     reads == ["v1.1.2"]
-    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"], pin.metadata["admitted_by"]] } == [
-      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }, nil],
-      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }, ["gh:ai-flow"]],
-      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }, ["gh:ai-flow"]],
+    by_ai_flow = [Dev::Deps::Admission::ByEdge.new(admitter: Dev::Deps::PackageId.new(integration: :gh, name: "ai-flow"))]
+    result.map { |pin| [pin.integration, pin.name, pin.version, pin.group, pin.metadata["environments"], pin.admissions] } == [
+      [:gh, "ai-flow", "v1.1.2", :build, { "host" => ["linux"] }, []],
+      [:ficsit, "SML", "3.12.0", :build, { "host" => ["linux"] }, by_ai_flow],
+      [:gh, "dev", "v0.9.1", :build, { "host" => ["linux"] }, by_ai_flow],
     ]
     gh_repo.finds.last[:id] == Dev::Deps::PackageAddress.new(integration: :gh, name: "dev", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/dev"))
   end
@@ -1198,9 +1200,10 @@ class Dev::Deps::ResolverTest < Minitest::Test
     xcodes.group == :editor
     xcodes.version == "2.2.1"
     xcodes.source == "homebrew/core@3a5de1d"
-    xcodes.metadata == XCODES.merge("environments" => { "host" => ["darwin"] }, "needed_by" => ["xcode"])
+    xcodes.metadata == XCODES.merge("environments" => { "host" => ["darwin"] })
+    xcodes.admissions == [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]
     xcodes.rule.nil?
-    result.find { |d| d.name == "Xcode" }.metadata.key?("needed_by") == false
+    result.find { |d| d.name == "Xcode" }.admissions == []
     brew_repo.finds == []
   end
 
@@ -1253,11 +1256,11 @@ class Dev::Deps::ResolverTest < Minitest::Test
     xcodes = result.find { |d| d.name == "xcodes" }
     xcodes.group == :build
     xcodes.version == "9.9.9"
-    xcodes.metadata["needed_by"] == ["xcode"]
+    xcodes.admissions == [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]
     brew_repo.finds.size == 1
   end
 
-  test "a need shared by two integrations is one pin with both in needed_by, sorted" do
+  test "a need shared by two integrations is one pin admitted by both, sorted" do
     Given "xcode and a custom integration both need the same formula, as dev carries it"
     xcodes = carried("xcodes", integration: :brew, version: "2.2.1")
     needs = { xcode: [xcodes], zz_tool: [xcodes] }
@@ -1280,7 +1283,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
 
     Then
     result.count { |d| d.name == "xcodes" } == 1
-    result.find { |d| d.name == "xcodes" }.metadata["needed_by"] == ["xcode", "zz_tool"]
+    result.find { |d| d.name == "xcodes" }.admissions == %i[xcode zz_tool].map { |integration| Dev::Deps::Admission::ByNeed.new(integration:) }
   end
 
   test "needs chain: a needed pin's own integration may itself have needs" do
@@ -1305,8 +1308,8 @@ class Dev::Deps::ResolverTest < Minitest::Test
     Then "all three pins exist, in the tools group, each need pointing at its user"
     result.map(&:name).sort == ["Xcode", "thing", "xcodes"]
     result.map(&:group).uniq == [:tools]
-    result.find { |d| d.name == "Xcode" }.metadata["needed_by"] == ["custom"]
-    result.find { |d| d.name == "xcodes" }.metadata["needed_by"] == ["xcode"]
+    result.find { |d| d.name == "Xcode" }.admissions == [Dev::Deps::Admission::ByNeed.new(integration: :custom)]
+    result.find { |d| d.name == "xcodes" }.admissions == [Dev::Deps::Admission::ByNeed.new(integration: :xcode)]
   end
 
   test "an integration nobody uses contributes no pins" do

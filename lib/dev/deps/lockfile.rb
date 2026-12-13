@@ -149,7 +149,7 @@ module Dev
       # @return [Array]
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        recorded = @pins.map { |pin| [pin.integration.to_s, pin.name, pin.group, pin.version, pin.hash, pin.source, pin.metadata] }
+        recorded = @pins.map { |pin| [pin.integration.to_s, pin.name, pin.group, pin.version, pin.hash, pin.source, pin.metadata, pin.admissions] }
         [recorded.sort_by { |integration, name, *_| [integration, name] }]
       end
 

@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require_relative "admission"
 require_relative "selection_rule"
 require_relative "declaration"
 require_relative "declarations"
@@ -42,8 +43,9 @@ module Dev
     # `xcodes` formula; IntegrationNeeds), and every declaration of that
     # integration pulls those pins into the project's lock as they are —
     # minted from the carried pin, no universe asked — in the using
-    # declaration's scope, with provenance (`needed_by`) the installer
-    # orders by. See docs/deps-architecture.md.
+    # declaration's scope, admitted by the needing integration
+    # (Admission::ByNeed) — the edge the installer orders by. See
+    # docs/deps-architecture.md.
     class Resolver
       extend T::Sig
 
@@ -95,9 +97,9 @@ module Dev
       Ask = T.type_alias { T::Hash[Symbol, T.untyped] }
 
       # The keys of a carried pin's metadata the project's own walk restates:
-      # placement, provenance, the env axis.
+      # placement and the env axis.
       RESTATED_METADATA = T.let(
-        [Environment::METADATA_KEY, Dependency::NEEDED_BY, "env"].freeze,
+        [Environment::METADATA_KEY, "env"].freeze,
         T::Array[String],
       )
 
@@ -137,10 +139,10 @@ module Dev
       # integration as parent: each pin of its tooling is queued under the
       # using declaration's scope (narrowed by where dev's lock holds the
       # pin, if anywhere in particular), minted from the carried pin when
-      # its turn comes, and records the integration under `needed_by`. A
-      # project declaring the same tool itself takes over: its row resolves
-      # as any other, and the pin keeps the provenance — the project locks
-      # what it declares, dev what it does not.
+      # its turn comes, and admitted by the integration (Admission::ByNeed).
+      # A project declaring the same tool itself takes over: its row
+      # resolves as any other, and the pin keeps the admission — the
+      # project locks what it declares, dev what it does not.
       #
       # @param declarations [Array<ScopedDeclaration>] declared dependencies to resolve
       # @return [Array<Dependency>] one pin per package identity
@@ -157,8 +159,7 @@ module Dev
         targets = declared_targets(declarations)
         pins = T.let({}, T::Hash[PackageId, Dependency])
         chosen = T.let({}, T::Hash[PackageId, PackageVersion])
-        needed_by = T.let({}, T::Hash[PackageId, T::Array[Symbol]])
-        admitted_by = T.let({}, T::Hash[PackageId, T::Array[PackageId]])
+        admissions = T.let({}, T::Hash[PackageId, T::Array[Admission]])
         held = Holdings.new
         carried = T.let({}, T::Hash[PackageId, PackageVersion])
         queue = declarations.dup
@@ -172,8 +173,8 @@ module Dev
             # this scope. Nothing new to hold, nothing to walk.
             next unless widened
 
-            queue.concat(universe_edges(chosen.fetch(id), decl, asks, carried, admitted_by))
-            queue.concat(needs_under(decl, asks, needed_by, carried))
+            queue.concat(universe_edges(chosen.fetch(id), decl, asks, carried, admissions))
+            queue.concat(needs_under(decl, asks, admissions, carried))
             next
           end
 
@@ -185,11 +186,11 @@ module Dev
             end
           pins[id] = mint(picked, decl, named)
           chosen[id] = picked.version
-          queue.concat(universe_edges(picked.version, decl, asks, carried, admitted_by))
-          queue.concat(needs_under(decl, asks, needed_by, carried))
+          queue.concat(universe_edges(picked.version, decl, asks, carried, admissions))
+          queue.concat(needs_under(decl, asks, admissions, carried))
         end
 
-        stamp_provenance(stamp_environments(pins, held), needed_by, admitted_by)
+        stamp_admissions(stamp_environments(pins, held), admissions)
       end
 
       # Bring the universes the declarations resolve against up to today,
@@ -218,16 +219,17 @@ module Dev
       # the package itself, in which case its own row resolves as any other
       # (the project locks what it declares; the upstream what it does not).
       #
-      # Each edge's package is recorded as admitted by the declaration's —
-      # recorded even when the package is already resolved, so the
-      # provenance is complete whichever path reached it first: the merge
-      # reads it as what still asks for a pin no row names.
+      # Each edge's package is recorded as admitted by the declaration's
+      # (Admission::ByEdge) — recorded even when the package is already
+      # resolved, so its admissions are complete whichever path reached it
+      # first: the merge reads them as what still asks for a pin no row
+      # names.
       #
       # @param chosen [PackageVersion] the version just pinned
       # @param decl [ScopedDeclaration] the declaration it satisfies
       # @param asks [Hash{PackageId => Ask}] the project's asks, by package
       # @param carried [Hash{PackageId => PackageVersion}] the versions edges are minted from; grown here
-      # @param admitted_by [Hash{PackageId => Array<PackageId>}] provenance under construction; grown here
+      # @param admissions [Hash{PackageId => Array<Admission>}] what admitted each package so far; grown here
       # @return [Array<ScopedDeclaration>] the edges to queue
       sig do
         params(
@@ -235,10 +237,10 @@ module Dev
           decl: ScopedDeclaration,
           asks: T::Hash[PackageId, Ask],
           carried: T::Hash[PackageId, PackageVersion],
-          admitted_by: T::Hash[PackageId, T::Array[PackageId]],
+          admissions: T::Hash[PackageId, T::Array[Admission]],
         ).returns(T::Array[ScopedDeclaration])
       end
-      def universe_edges(chosen, decl, asks, carried, admitted_by)
+      def universe_edges(chosen, decl, asks, carried, admissions)
         edges =
           case (claim = chosen.declarations)
           when Declarations::Resolved
@@ -257,7 +259,7 @@ module Dev
           else
             T.absurd(claim)
           end
-        edges.each { |edge| (admitted_by[edge.id] ||= []) << decl.id }
+        edges.each { |edge| (admissions[edge.id] ||= []) << Admission::ByEdge.new(admitter: decl.id) }
         edges
       end
 
@@ -266,33 +268,34 @@ module Dev
       # pin in (one universal, for a pin held everywhere). A need held
       # nowhere the parent is placed applies nowhere beneath it and is
       # skipped (a darwin-only tool under a linux-only use). Each is
-      # recorded as needed by this integration — recorded even when the
-      # package is already resolved, so the provenance is complete
-      # whichever path reached it first — and, unless the project asked
+      # recorded as needed by this integration (Admission::ByNeed) —
+      # recorded even when the package is already resolved, so its
+      # admissions are complete whichever path reached it first — and,
+      # unless the project asked
       # for the package itself, the version the pin is minted from is the
       # carried one.
       #
       # @param decl [ScopedDeclaration] the using declaration (the parent)
       # @param asks [Hash{PackageId => Ask}] the project's asks, by package
-      # @param needed_by [Hash{PackageId => Array<Symbol>}] provenance under construction; grown here
+      # @param admissions [Hash{PackageId => Array<Admission>}] what admitted each package so far; grown here
       # @param carried [Hash{PackageId => PackageVersion}] the versions needs are minted from; grown here
       # @return [Array<ScopedDeclaration>] the needs to queue
       sig do
         params(
           decl: ScopedDeclaration,
           asks: T::Hash[PackageId, Ask],
-          needed_by: T::Hash[PackageId, T::Array[Symbol]],
+          admissions: T::Hash[PackageId, T::Array[Admission]],
           carried: T::Hash[PackageId, PackageVersion],
         ).returns(T::Array[ScopedDeclaration])
       end
-      def needs_under(decl, asks, needed_by, carried)
+      def needs_under(decl, asks, admissions, carried)
         @needs.fetch(decl.integration, []).flat_map do |pin|
           declaration = need_declaration(pin)
           id = pin.id
           scopes = need_scopes(pin).filter_map { |scope| scope.under(decl.scope) }
           next [] if scopes.empty?
 
-          (needed_by[id] ||= []) << decl.integration
+          (admissions[id] ||= []) << Admission::ByNeed.new(integration: decl.integration)
           carried[id] = carried_version(pin) unless asks.key?(id)
           scopes.map { |scope| ScopedDeclaration.new(declaration:, scope:) }
         end
@@ -402,28 +405,23 @@ module Dev
         end
       end
 
-      # Write each pin's provenance: the integrations whose manifests need
-      # the package, and the packages whose declared edges admitted it,
-      # each sorted, so the lock reads the same whichever order the walk
-      # ran.
+      # Give each pin its admissions — the integrations whose manifests
+      # need the package, the packages whose declared edges admitted it —
+      # sorted, so the lock reads the same whichever order the walk ran.
       #
       # @param pins [Hash{PackageId => Dependency}] the walk's pins
-      # @param needed_by [Hash{PackageId => Array<Symbol>}] provenance per package
-      # @param admitted_by [Hash{PackageId => Array<PackageId>}] provenance per package
-      # @return [Array<Dependency>] the pins, provenance stamped
+      # @param admissions [Hash{PackageId => Array<Admission>}] what admitted each package
+      # @return [Array<Dependency>] the pins, each with its admissions, in their order
       sig do
         params(
           pins: T::Hash[PackageId, Dependency],
-          needed_by: T::Hash[PackageId, T::Array[Symbol]],
-          admitted_by: T::Hash[PackageId, T::Array[PackageId]],
+          admissions: T::Hash[PackageId, T::Array[Admission]],
         ).returns(T::Array[Dependency])
       end
-      def stamp_provenance(pins, needed_by, admitted_by)
+      def stamp_admissions(pins, admissions)
         pins.map do |id, pin|
-          provenance = {}
-          provenance[Dependency::NEEDED_BY] = needed_by.fetch(id).map(&:to_s).uniq.sort if needed_by.key?(id)
-          provenance[Dependency::ADMITTED_BY] = admitted_by.fetch(id).map(&:to_s).uniq.sort if admitted_by.key?(id)
-          provenance.empty? ? pin : pin.with(metadata: pin.metadata.merge(provenance))
+          found = admissions.fetch(id, [])
+          found.empty? ? pin : pin.with(admissions: found.uniq.sort)
         end
       end
 

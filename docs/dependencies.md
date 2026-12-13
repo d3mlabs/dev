@@ -467,11 +467,12 @@ An integration that needs a tool of its own (`xcode` needs `xcodes`,
 under a group of the integration's name owned by an `<integration>-integration`
 target of dev's `dev.yml`, and dev's own lock pins it. When your project
 uses the integration, `dev deps update` copies that pin into your lock as
-an ordinary pin marked `needed_by`, at the version dev locked — your
+an ordinary pin admitted by the integration (`needed_by: [xcode]` in the
+lock), at the version dev locked — your
 `dev deps update` moves it only when the dev you run moved its own lock
 — and `dev deps install` installs it first. Declaring the same tool
 yourself takes the version over: your row resolves as any other, and the
-pin keeps its `needed_by`.
+pin keeps its admission.
 
 ### Custom integrations
 

@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require "dev/version"
+require "dev/deps/admission"
 require "dev/deps/dependency"
 require "dev/deps/package_address"
 require_relative "target"
@@ -534,14 +535,16 @@ module Dev
           def pins
             @by_group.flat_map do |group, exports|
               exports.map do |export|
+                metadata = export.metadata || {}
                 Deps::Dependency.new(
                   name: export.address.name,
                   integration: export.address.integration,
                   group:,
                   version: export.version,
                   hash: export.digest,
-                  metadata: export.metadata || {},
+                  metadata: metadata.reject { |key, _| Deps::Admission::KEYS.include?(key) },
                   source: export.source,
+                  admissions: Deps::Admission.deserialize(metadata),
                 )
               end
             end

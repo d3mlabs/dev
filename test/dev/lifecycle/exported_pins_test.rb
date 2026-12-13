@@ -127,7 +127,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   end
 
   # Each export carries its pin: source, digest and the integration's facts,
-  # less what the consumer's walk restates (placement, needed_by).
+  # less what the consumer's walk restates (placement, admissions).
   AI_FLOW = EXPORT.new(
     address: ADDRESS.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")),
     version: "v1.1.2", targets: [],
@@ -166,6 +166,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     ai_flow.metadata == { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" }
     !ai_flow.metadata.key?("environments")
     !ai_flow.metadata.key?("needed_by")
+    !ai_flow.metadata.key?("admitted_by")
   end
 
   test "a target exporting nothing of its own still exports what the targets it builds on export: the artifact carries theirs" do
