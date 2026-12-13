@@ -42,6 +42,24 @@ class CannedStatusExecutor
   end
 end unless defined?(CannedStatusExecutor)
 
+# HostReach's own executor (RunnerSetup::Executor's [out, err, ok] shape):
+# answers `gh api <path>` from a set of reachable paths and records every
+# argv, so a test sees how the reach probes were run as the runner user.
+class RecordingReachExecutor
+  attr_reader :calls
+
+  def initialize(reachable:)
+    @reachable = reachable
+    @calls = []
+  end
+
+  def capture(*argv, chdir: nil)
+    @calls << argv
+    path = argv.fetch(argv.index("api") + 1)
+    @reachable.include?(path) ? ["{}", "", true] : ["", "gh: Not Found (HTTP 404)", false]
+  end
+end unless defined?(RecordingReachExecutor)
+
 # The sudo session seam (Dev::PrivilegedSteps#session!): counts the
 # sessions status opened; raises what it was built to, as a declined
 # prompt or a headless host would.
@@ -1389,25 +1407,52 @@ class Dev::RunnerStatusTest < Minitest::Test
     !out.string.include?("can read")
   end
 
-  test "the default reach factory is HostReach over the identity" do
-    Given "a status with no reach factory injected, HostReach intercepted at construction"
+  # The reach probes run as the runner user the way every other fact
+  # does: through `sudo -n` when the operator is someone else, bare with
+  # the job's token out of the environment when the operator is the
+  # runner user itself (a job). dev#1016: they went through plain `sudo`
+  # regardless, so a job read every target of its lock as unreadable.
+  test "the default reach factory is HostReach over the identity, probing as the runner user the way status does — through sudo -n for an operator" do
+    Given "a status with no reach factory injected, HostReach's own executor intercepted"
     out = StringIO.new
     pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     identity = host_identity("svc-runner")
-    reach = typed_mock(Dev::HostReach)
+    reach_executor = RecordingReachExecutor.new(reachable: ["repos/d3mlabs/unreal-engine"])
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "svc-runner"] => true, as_runner("true", user: "svc-runner") => true, as_runner("gh", "auth", "status", user: "svc-runner") => true },
       capture_results: { as_runner("gh", "api", "user", "--jq", ".login", user: "svc-runner") => "d3mlabs-buildhost\n" },
     )
-    status = build_status(out: out, executor: executor, host_identity: identity, pins: pins, reach_factory: :default)
+    status = build_status(out: out, executor: executor, host_identity: identity, pins: pins, reach_factory: :default, operator: "human")
 
     When
     status.report
 
     Then
-    1 * Dev::HostReach.new(identity: identity) >> reach
-    1 * reach.check(pins) >> []
+    1 * Dev::RunnerSetup::Executor.new >> reach_executor
+    reach_executor.calls == [as_runner("gh", "api", "repos/d3mlabs/unreal-engine", user: "svc-runner")]
     out.string.include?("✓ svc-runner can read d3mlabs/unreal-engine (this checkout's lock)")
+  end
+
+  test "a job on the runner user's own identity probes its lock's reach bare, with the job's token out of the environment (dev#1016)" do
+    Given "status run as the runner user, with a lock whose one target the stored login can read"
+    out = StringIO.new
+    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
+    reach_executor = RecordingReachExecutor.new(reachable: ["repos/d3mlabs/unreal-engine"])
+    executor = CannedStatusExecutor.new(
+      probe_results: { ["id", "-u", "runner"] => true, without_job_token("gh", "auth", "status") => true },
+      capture_results: { without_job_token("gh", "api", "user", "--jq", ".login") => "d3mlabs-buildhost\n" },
+    )
+    status = build_status(out: out, executor: executor, host_identity: host_identity("runner"), pins: pins, reach_factory: :default,
+      operator: "runner", host: "JPSFF", host_os: "linux")
+
+    When
+    status.report
+
+    Then "no sudo anywhere in the probe; the target reads as readable"
+    1 * Dev::RunnerSetup::Executor.new >> reach_executor
+    reach_executor.calls == [without_job_token("gh", "api", "repos/d3mlabs/unreal-engine")]
+    out.string.include?("✓ runner can read d3mlabs/unreal-engine (this checkout's lock)")
+    !out.string.include?("cannot read")
   end
 
   test "the default identity factory is JobIdentity.for_host over the runner user, the executor and the status's own Ui" do

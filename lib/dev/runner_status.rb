@@ -218,7 +218,7 @@ module Dev
                    brewfile_path: self.class.default_brewfile_path,
                    pins: [],
                    repo: nil,
-                   reach_factory: ->(identity) { HostReach.new(identity: identity) },
+                   reach_factory: ->(identity) { HostReach.new(identity: identity, gh_argv: ->(cmd) { gh_as_runner_user(*cmd) }) },
                    wsl_runner_host: WslRunnerHost.for_host,
                    steps: PrivilegedSteps.new(purpose: "read the runner user's facts"))
       @steps = steps

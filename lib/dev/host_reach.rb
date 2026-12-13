@@ -21,8 +21,20 @@ module Dev
   # grant: the collaborator PUT for a repo, the access-settings page for a
   # package (there is no API for package grants; a package also inherits
   # its source repo's access, which is the usual way).
+  #
+  # How gh runs as the runner user is the caller's to say (`gh_argv`):
+  # `register`, run by an operator holding a sudo session, lets the
+  # default `sudo -u <runner>` stand; `runner status` hands in its own
+  # rule — `sudo -n` for an operator, bare with the job's token out of the
+  # environment when the asker already is the runner user (a job).
   class HostReach
     extend T::Sig
+
+    # What stands in the grant for the identity's GitHub login when `gh
+    # api user` as the identity answers nothing. The grant is a GitHub
+    # API call, so the name in it is a GitHub login; the OS user's name
+    # (`runner`) is some other account there, or none.
+    UNRESOLVED_LOGIN = "<login>"
 
     # The host identity cannot read one or more targets; the message lists
     # each with its grant.
@@ -102,10 +114,22 @@ module Dev
 
     # @param identity [Dev::RunnerUser] the host identity to probe as
     # @param executor [#capture] CLI boundary (RunnerSetup::Executor's shape)
-    sig { params(identity: RunnerUser, executor: T.untyped).void }
-    def initialize(identity:, executor: RunnerSetup::Executor.new)
+    # @param gh_argv [Proc] the gh arguments → the argv that runs them as
+    #   the identity from where the caller stands; `sudo -u <identity>` by
+    #   default
+    sig do
+      params(
+        identity: RunnerUser,
+        executor: T.untyped,
+        gh_argv: T.proc.params(cmd: T::Array[String]).returns(T::Array[String]),
+      ).void
+    end
+    def initialize(identity:, executor: RunnerSetup::Executor.new, gh_argv: ->(cmd) { T.unsafe(identity).sudo_argv("gh", *cmd) })
       @identity = identity
       @exec = executor
+      @gh_argv = gh_argv
+      @login_name = T.let(nil, T.nilable(String))
+      @login_asked = T.let(false, T::Boolean)
     end
 
     # The targets the identity cannot read, each with its grant.
@@ -122,7 +146,9 @@ module Dev
 
       login = login_name
       unreachable.map do |target|
-        Verdict.new(target: target, grant: target.grant(login, owner_kind: owner_kind(target.owner)))
+        grant = target.grant(login || UNRESOLVED_LOGIN, owner_kind: owner_kind(target.owner))
+        grant = "#{grant} — #{UNRESOLVED_LOGIN} is the runner user's GitHub login, which `gh api user` as #{@identity.name} did not answer" unless login
+        Verdict.new(target: target, grant: grant)
       end
     end
 
@@ -138,8 +164,8 @@ module Dev
 
       lines = verdicts.map { |verdict| "  #{verdict.target} — #{verdict.grant}" }
       raise UnreachableError,
-        "#{@identity.name} (#{login_name}) cannot read what this repo's jobs fetch:\n#{lines.join("\n")}\n" \
-        "then re-run dev runner register."
+        "#{@identity.name} (#{login_name || "GitHub login unresolved"}) cannot read what this repo's jobs fetch:\n" \
+        "#{lines.join("\n")}\nthen re-run dev runner register."
     end
 
     private
@@ -148,26 +174,37 @@ module Dev
     # @return [Boolean]
     sig { params(path: String).returns(T::Boolean) }
     def reachable?(path)
-      _out, _err, ok = @exec.capture(*@identity.sudo_argv("gh", "api", path))
+      _out, _err, ok = gh("api", path)
       ok ? true : false
     end
 
-    # @return [String] the identity's GitHub login
-    sig { returns(String) }
+    # @return [String, nil] the identity's GitHub login; nil when `gh api
+    #   user` as the identity answers nothing (asked once)
+    sig { returns(T.nilable(String)) }
     def login_name
-      @login_name ||= T.let(nil, T.nilable(String))
-      @login_name ||= begin
-        out, _err, ok = @exec.capture(*@identity.sudo_argv("gh", "api", "user", "--jq", ".login"))
-        ok && !out.strip.empty? ? out.strip : @identity.name
-      end
+      return @login_name if @login_asked
+
+      @login_asked = true
+      out, _err, ok = gh("api", "user", "--jq", ".login")
+      @login_name = ok && !out.strip.empty? ? out.strip : nil
     end
 
     # @param owner [String]
     # @return [Symbol] :org or :user
     sig { params(owner: String).returns(Symbol) }
     def owner_kind(owner)
-      out, _err, ok = @exec.capture(*@identity.sudo_argv("gh", "api", "users/#{owner}", "--jq", ".type"))
+      out, _err, ok = gh("api", "users/#{owner}", "--jq", ".type")
       ok && out.strip == "User" ? :user : :org
+    end
+
+    # One gh command as the identity, through the caller's rule.
+    #
+    # @param cmd [Array<String>] the gh arguments
+    # @return [Array(String, String, Boolean)] stdout, stderr, success
+    sig { params(cmd: String).returns([String, String, T::Boolean]) }
+    def gh(*cmd)
+      out, err, ok = @exec.capture(*@gh_argv.call(cmd))
+      [out.to_s, err.to_s, ok ? true : false]
     end
   end
 end
