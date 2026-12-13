@@ -23,8 +23,6 @@ module Dev
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      IMAGE_INTEGRATION = Dependency::IMAGE_INTEGRATION
-
       # @param pins [Array<Dependency>] in lock order
       sig { params(pins: T::Array[Dependency]).void }
       def initialize(pins)
@@ -58,7 +56,7 @@ module Dev
       # @return [Array<Dependency>]
       sig { returns(T::Array[Dependency]) }
       def images
-        of(IMAGE_INTEGRATION)
+        of(Dependency::IMAGE_INTEGRATION)
       end
 
       # The groups the lock pins anything in, in first-pinned order — what a
@@ -112,8 +110,8 @@ module Dev
       # implementation of selection, shared by the Installer and by callers
       # that must know the selection before installing.
       #
-      # env: a pin without the axis in its metadata installs everywhere; a
-      # pin with it only where the detected value matches. No detected value
+      # env: a pin whose placement names no env installs everywhere; a
+      # pin with one only where the detected value matches. No detected value
       # (nil) disables the axis. The selection is the operator's ask on the
       # other axes — groups, integrations (Selection#covers?).
       #

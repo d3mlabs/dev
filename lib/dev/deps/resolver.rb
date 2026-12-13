@@ -379,10 +379,9 @@ module Dev
         end
       end
 
-      # Write each pin's environments: the set holding it, under
-      # Environment::METADATA_KEY, in the lock's spelling; nothing for a
-      # universal pin, so a lock of universal rows reads as it did before
-      # placement was recorded.
+      # Place each pin where the walk found it held: the set of
+      # environments holding it, none for a universal pin, so a lock of
+      # universal rows reads as it did before placement was recorded.
       #
       # @param pins [Hash{PackageId => Dependency}] the walk's pins
       # @param held [Holdings] where each package is held
@@ -703,13 +702,13 @@ module Dev
         }
       end
 
-      # Stamp the declaration's install-scoping axis (env) onto the resolved
-      # dependency's metadata so it serializes into the lockfile and the
-      # installer can filter on it. Done here, uniformly, so no
-      # repository has to know these axes exist — a repository resolves what a
-      # dep IS; where it installs is resolver/installer plumbing. The
-      # environment axis is stamped once the walk is complete
-      # (#stamp_environments): it is a union over rows, not one row's.
+      # Place the minted dependency under the declaration's env axis, so
+      # the lock records it and the installer can filter on it. Done here,
+      # uniformly, so no repository has to know these axes exist — a
+      # repository resolves what a dep IS; where it installs is
+      # resolver/installer plumbing. The environments holding it are
+      # stamped once the walk is complete (#stamp_environments): they are
+      # a union over rows, not one row's.
       #
       # @param dependency [Dependency] freshly minted
       # @param decl [ScopedDeclaration] the declaration it came from
