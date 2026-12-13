@@ -7,6 +7,7 @@ require_relative "admission"
 require_relative "brew_repository"
 require_relative "dependency"
 require_relative "integration"
+require_relative "integration_kind"
 require_relative "locker"
 require_relative "lockfile"
 require_relative "lockfile_store"
@@ -44,9 +45,6 @@ module Dev
     # integration's say in the lock (Integration#lock); the write.
     class LockfileService
       extend T::Sig
-
-      # The integrations whose pins are interpreters the lockers run under.
-      INTERPRETERS = T.let(%i[ruby python].freeze, T::Array[Symbol])
 
       # Metadata that records where a pin was resolved from rather than
       # what it is. It rides with the pin's source, and a re-resolved pin
@@ -132,6 +130,8 @@ module Dev
       # @param integrations [Hash{Symbol => Integration}] integration → its
       #   instance: installs the interpreter pins, and has its say in the
       #   lock (Integration#lock)
+      # @param kinds [Hash{Symbol => IntegrationKind}] integration → what
+      #   its pins are (Registry.kinds): the interpreters install first
       # @param ui [Dev::Ui] what the interpreter install says its work
       #   through, and where a refresh that failed is noted
       sig do
@@ -141,15 +141,17 @@ module Dev
           resolver: Resolver,
           lockers: T::Hash[Symbol, Locker],
           integrations: T::Hash[Symbol, Integration],
+          kinds: T::Hash[Symbol, IntegrationKind],
           ui: Dev::Ui,
         ).void
       end
-      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, ui:)
+      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, kinds:, ui:)
         @store = store
         @pin_service = pin_service
         @resolver = resolver
         @lockers = lockers
         @integrations = integrations
+        @kinds = kinds
         @ui = ui
       end
 
@@ -241,9 +243,9 @@ module Dev
           .returns(T::Array[Dependency])
       end
       def install_interpreters(declarations, within:, previous:)
-        named = declarations.select { |decl| INTERPRETERS.include?(decl.integration) }
+        named = declarations.select { |decl| interpreter?(decl.integration) }
         resolved = named.empty? ? [] : @resolver.resolve(named)
-        pins = merge(previous, resolved).select { |pin| INTERPRETERS.include?(pin.integration) && asked?(pin, within) }
+        pins = merge(previous, resolved).select { |pin| interpreter?(pin.integration) && asked?(pin, within) }
 
         pins.group_by { |pin| @integrations.fetch(pin.integration) }.each do |integration, batch|
           keys = batch.map(&:integration).uniq.join("+")
@@ -285,6 +287,18 @@ module Dev
           facts(pin) == facts(prior) ? with_provenance(pin, prior) : pin
         end
         kept + today.values
+      end
+
+      # @param integration [Symbol]
+      # @return [Boolean] whether the integration's pins are interpreters
+      #   the lockers run under
+      sig { params(integration: Symbol).returns(T::Boolean) }
+      def interpreter?(integration)
+        case kind = @kinds.fetch(integration, IntegrationKind::DEFAULT)
+        when IntegrationKind::Interpreter then true
+        when IntegrationKind::UnderInterpreter, IntegrationKind::Image, IntegrationKind::Package then false
+        else T.absurd(kind)
+        end
       end
 
       # Whether the declarations ask for a pin: one of them is the pin's,

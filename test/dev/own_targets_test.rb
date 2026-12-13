@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/cli/target_declaration_parser"
 require "dev/deps/brew_repository"
 require "dev/deps/bundler_repository"
@@ -76,9 +77,9 @@ class Dev::OwnTargetsTest < Minitest::Test
   test "dev-core carries the integrations' tooling as dev's own lock pins it — the xcode and wwise groups, whole — and exports none of it" do
     Given "the graph over dev's own dev.yml and lock"
     lock_store = Dev::Deps::LockfileStore.new(dir: DEV_ROOT)
-    closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group)
+    closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds)
     pins = Dev::Lifecycle::ExportedPins.new(
-      closure:, lock_store:, repositories: { brew: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new },
+      closure:, lock_store:, repositories: { brew: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new }, kinds: Dev::Deps::Registry.kinds,
     )
     core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
 
@@ -97,13 +98,14 @@ class Dev::OwnTargetsTest < Minitest::Test
   test "dev-core installs its runtime at a destination — the lock's runtime group and the project Ruby pin, whole — which the brew publisher renders as the formula's depends_on: the core three and the tap's ruby@X.Y.Z everywhere, never core's rolling ruby (dev#938), the container engine on macOS, the archivers on Linux (dev#917), and the two gems the tool runs on as resources with their sha256s (dev#942)" do
     Given "the graph over dev's own dev.yml and lock"
     lock_store = Dev::Deps::LockfileStore.new(dir: DEV_ROOT)
-    closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group)
+    closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds)
     pins = Dev::Lifecycle::ExportedPins.new(
       closure:, lock_store:,
       repositories: {
         brew: Dev::Deps::BrewRepository.new, ruby: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new,
         bundler: Dev::Deps::BundlerRepository.new(project_root: DEV_ROOT),
       },
+      kinds: Dev::Deps::Registry.kinds,
     )
     core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
 

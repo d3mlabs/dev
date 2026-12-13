@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/registry"
 require "dev/cli/flag_vocabulary"
 require "dev/cli/command"
 require "dev/cli/deploy_selector"
@@ -88,12 +89,13 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
   # at @root — and the repositories its pins need read back through.
   def select(channel, *words, state: CLEAN, declarations: all_declarations)
     exports = Dev::Lifecycle::ExportedPins.new(
-      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group),
+      closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds),
       lock_store:,
       repositories: {
         ficsit: Dev::Deps::FicsitRepository.new(ui: RecordingUi.new, client: FakeFicsitClient.new({})),
         brew: Dev::Deps::BrewRepository.new,
       },
+      kinds: Dev::Deps::Registry.kinds,
     )
     Dev::Cli::DeploySelector.new(channel:, store: store(declarations:), release_archives: release_archives(declarations:), exports:)
       .select(parsed_args(SelectingVerb.new, words), state:)

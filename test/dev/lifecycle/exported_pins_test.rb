@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/integration_kind"
+require "dev/deps/registry"
 require "dev/deps/brew_repository"
 require "dev/deps/bundler_repository"
 require "dev/deps/gh_repository"
@@ -22,6 +24,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   BUILDER = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
   EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
+  KINDS = Dev::Deps::Registry.kinds
 
   # A lock across the regimes: a gh pin and a versionless cask in the root
   # group, a ruby and a gem under it there too, a ficsit mod locking two
@@ -122,8 +125,17 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
     }
   end
 
-  def exported_pins(closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups:))
-    Dev::Lifecycle::ExportedPins.new(closure:, lock_store: Dev::Deps::LockfileStore.new(dir: @root), repositories:)
+  def exported_pins(closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups:, kinds: KINDS), kinds: KINDS)
+    Dev::Lifecycle::ExportedPins.new(closure:, lock_store: Dev::Deps::LockfileStore.new(dir: @root), repositories:, kinds:)
+  end
+
+  test "what exports is the integration's kind: packages do, interpreters, the tools under them and images never — the registry's table, so a table calling url an image keeps sdk in" do
+    Given "a kind table that calls url an image"
+    kinds = KINDS.merge(url: Dev::Deps::IntegrationKind::Image.new)
+
+    Expect
+    exported_pins.exports(target("tools")) == [SDK]
+    exported_pins(kinds:).exports(target("tools")) == []
   end
 
   # Each export carries its pin: source, digest and the integration's facts,

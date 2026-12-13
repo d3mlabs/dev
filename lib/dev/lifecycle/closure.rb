@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dev/deps/integration_kind"
 require "dev/deps/scope"
 require_relative "platform"
 require_relative "target"
@@ -79,10 +80,6 @@ module Dev
       # interpreter.
       class MissingInterpreterError < ArgumentError; end
 
-      # The pins that install under an interpreter, to the interpreter's
-      # integration.
-      INTERPRETER_OF = T.let({ pip: :python, bundler: :ruby }.freeze, T::Hash[Symbol, Symbol])
-
       # The groups every project may name whether or not its lock pins
       # anything in them: dev's own two names, which a builder's default
       # `deps` carries.
@@ -95,15 +92,24 @@ module Dev
       # @param declarations [Array<TargetDeclaration>] the project's, in declaration order
       # @param lock_groups [Hash{Symbol => Array<Symbol>}] the groups the lock pins anything in, each to the
       #   integrations of its pins (Deps::Lockfile#integrations_by_group)
+      # @param kinds [Hash{Symbol => Deps::IntegrationKind}] integration → what its pins are
+      #   (Deps::Registry.kinds): which install under an interpreter, and which one
       # @raise [UnknownGroupError]
       # @raise [InvalidDependencyError]
       # @raise [AmbiguousDependencyError]
       # @raise [DependencyCycleError]
       # @raise [MissingInterpreterError]
-      sig { params(declarations: T::Array[TargetDeclaration], lock_groups: T::Hash[Symbol, T::Array[Symbol]]).void }
-      def initialize(declarations:, lock_groups:)
+      sig do
+        params(
+          declarations: T::Array[TargetDeclaration],
+          lock_groups: T::Hash[Symbol, T::Array[Symbol]],
+          kinds: T::Hash[Symbol, Deps::IntegrationKind],
+        ).void
+      end
+      def initialize(declarations:, lock_groups:, kinds:)
         @declarations = T.let(declarations.freeze, T::Array[TargetDeclaration])
         @lock_groups = T.let(lock_groups.freeze, T::Hash[Symbol, T::Array[Symbol]])
+        @interpreter_of = T.let(interpreter_of(kinds).freeze, T::Hash[Symbol, Symbol])
         @admitted = T.let((NAMED_GROUPS + lock_groups.keys).uniq.freeze, T::Array[Symbol])
         @edges = T.let(resolve_edges("depends_on").freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
         @carries = T.let(resolve_edges("carries").freeze, T::Hash[TargetDeclaration, T::Hash[T.nilable(Platform), T::Array[Target]]])
@@ -381,7 +387,7 @@ module Dev
           declaration.edges.each_key do |platform|
             groups = groups_of(declaration, platform)
             kinds = groups.flat_map { |group| @lock_groups.fetch(group, []) }
-            INTERPRETER_OF.each do |tool, interpreter|
+            @interpreter_of.each do |tool, interpreter|
               next if !kinds.include?(tool) || kinds.include?(interpreter)
 
               tool_group = T.must(groups.find { |group| @lock_groups.fetch(group, []).include?(tool) })
@@ -406,6 +412,18 @@ module Dev
         return "targets.#{declaration}" if platform.nil? || declaration.shared_edges?
 
         "targets.#{declaration}.platforms.#{platform}"
+      end
+
+      # The tools that install under an interpreter, each to the
+      # interpreter's integration — the kind table's UnderInterpreter rows.
+      #
+      # @param kinds [Hash{Symbol => Deps::IntegrationKind}]
+      # @return [Hash{Symbol => Symbol}]
+      sig { params(kinds: T::Hash[Symbol, Deps::IntegrationKind]).returns(T::Hash[Symbol, Symbol]) }
+      def interpreter_of(kinds)
+        kinds.each_with_object({}) do |(tool, kind), table|
+          table[tool] = kind.interpreter if kind.is_a?(Deps::IntegrationKind::UnderInterpreter)
+        end
       end
 
       # @param interpreter [Symbol] the interpreter integration wanted

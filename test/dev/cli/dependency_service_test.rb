@@ -74,6 +74,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
       resolver: typed_mock(Dev::Deps::Resolver),
       lockers: {},
       integrations: {},
+      kinds: {},
     )
   end
 
@@ -222,6 +223,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
       resolver: typed_mock(Dev::Deps::Resolver),
       lockers: { bundler: StaleLocker.new(["rspock.gemspec", "gems/b/b.gemspec"]) },
       integrations: {},
+      kinds: {},
     )
 
     Expect

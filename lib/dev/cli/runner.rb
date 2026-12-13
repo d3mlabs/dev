@@ -366,6 +366,7 @@ module Dev
           ),
           lockers: registry.lockers(project_root:, gem_targets:),
           integrations: registry.integrations(project_root:, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:),
+          kinds: registry.kinds,
           ui:,
         )
       end
@@ -431,7 +432,7 @@ module Dev
         binder = PlacementBinder.new(images: project.project_images, host_os: @host_os)
         targets = binder.bind_targets(manifest.targets)
         lockfile = Deps::LockfileStore.new(dir: project.root).read
-        closure = Lifecycle::Closure.new(declarations: manifest.targets.values, lock_groups: lockfile.integrations_by_group)
+        closure = Lifecycle::Closure.new(declarations: manifest.targets.values, lock_groups: lockfile.integrations_by_group, kinds: Deps::Registry.kinds)
         CrossEdgeCheck.new(closure:, placements: targets).assert_executable!
         # After the closure: a group the lock does not pin at all is the
         # closure's refusal; this one is for a group it pins elsewhere.
@@ -727,6 +728,7 @@ module Dev
           closure: bindings.closure,
           lock_store:,
           repositories: Deps::Registry.repositories(project_root: project.root, ui:),
+          kinds: Deps::Registry.kinds,
         )
         # Where a peer goes is the registry's: each integration says where
         # its pins live in a runtime, and which pins are one.

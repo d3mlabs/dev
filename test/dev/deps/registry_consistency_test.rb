@@ -307,6 +307,30 @@ class Dev::Deps::RegistryConsistencyTest < Minitest::Test
     assert_empty missing, "declaration integrations missing from the registry: #{missing.join(", ")}"
   end
 
+  test "every entry states what its pins are to dev's policies — its kind — and `kinds` is that table by symbol: the interpreters, the tools under each, the image, and packages for every other (dev#1011)" do
+    Given "the table"
+    kinds = Dev::Deps::Registry.kinds
+    kind = Dev::Deps::IntegrationKind
+
+    Expect "the interpreters, the tools under them and the image are named; every other entry is a package"
+    kinds.select { |_, k| k == kind::Interpreter.new }.keys.sort == %i[python ruby]
+    kinds.fetch(:bundler) == kind::UnderInterpreter.new(interpreter: :ruby)
+    kinds.fetch(:pip) == kind::UnderInterpreter.new(interpreter: :python)
+    kinds.fetch(:image) == kind::Image.new
+    kinds.reject { |_, k| k.is_a?(kind::Package) }.keys.sort == %i[bundler image pip python ruby]
+    kinds.keys.sort == Dev::Deps::Registry::INTEGRATIONS.map(&:symbol).sort
+    Dev::Deps::Registry::INTEGRATIONS.all? { |entry| entry.kind == kinds.fetch(entry.symbol) }
+  end
+
+  test "a tool under an interpreter names an entry whose kind is Interpreter" do
+    Given "the entries under an interpreter"
+    under = Dev::Deps::Registry::INTEGRATIONS.map(&:kind).grep(Dev::Deps::IntegrationKind::UnderInterpreter)
+
+    Expect
+    under.size == 2
+    under.all? { |kind| Dev::Deps::Registry.kinds.fetch(kind.interpreter) == Dev::Deps::IntegrationKind::Interpreter.new }
+  end
+
   test "every host-scoped entry has both a repository and an integration" do
     Given "the host-scoped registry entries"
     host_entries = Dev::Deps::Registry::INTEGRATIONS.select(&:host?)
