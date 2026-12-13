@@ -8,9 +8,10 @@ module Dev
     module Builtins
       # `dev learnings init [--org | --gitignore]`: scaffold this repo's empty
       # learnings index and ensure its .gitignore carries dev's managed
-      # footprint; with --org the org knowledge-repo layout (index.md +
-      # skills/); with --gitignore only the .gitignore step. Write-once on the
-      # index: an existing one is left untouched.
+      # footprint without swallowing the committed paths; with --org the org
+      # knowledge-repo layout (index.md + skills/); with --gitignore only the
+      # .gitignore step. Write-once on the index: an existing one is left
+      # untouched.
       class LearningsInitCommand < LearningsVerbCommand
         extend T::Sig
 

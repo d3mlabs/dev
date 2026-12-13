@@ -48,7 +48,12 @@ directory and `git add -A` tries to add it.
 | `Gemfile`, `Gemfile.lock` | `dev deps update`, with `gem` declarations | The bundler view of the declared gems; `bundle install` reads them |
 | `deps.cmake`, `deps.targets.cmake` | `dev up`, with a `cmake` | The locked repo, sha, url, hash and targets of each CMake dependency, for the project's own CMake to read |
 | `.cursor/rules/learnings-index.mdc` | `dev learnings init` | The repo's always-on learnings index |
+| `.cursor/skills/learnings/<slug>/SKILL.md` | capture passes (the capture-learning skill, ai-flow's `/learn`) | One detail skill per index entry |
 | `.github/ISSUE_TEMPLATE/plan.md` | `dev plan init` | The plan template mirror, when the repo uses one |
+
+The two learnings paths are checked the other way round: `dev learnings
+status` and `dev learnings init` warn when a pattern of yours covers one
+(see below). The check never edits your line.
 
 ## The block
 
@@ -69,7 +74,7 @@ lua_modules/
 
 ```bash
 dev learnings init --gitignore   # write the lines git does not already ignore; commit the diff
-dev learnings status             # one warning per path git does not ignore
+dev learnings status             # one warning per path git does not ignore, one per committed path it does
 ```
 
 `dev learnings init --gitignore` asks git about each path and adds only
@@ -82,6 +87,26 @@ existing dev block takes the new lines at its end. Re-running is a no-op.
 status` and `dev plan status` each warn for the path they own. Every
 warning names the repair: `run \`dev learnings init --gitignore\``.
 
+Both commands also check the committed learnings paths —
+`.cursor/rules/learnings-index.mdc` and `.cursor/skills/learnings/**` —
+the other way: a pattern of yours that covers one (`.cursor/` as a whole
+is the usual case; it also covers `.cursor/plans/` and the invariants
+link, so the list above reads as complete) earns a warning naming the
+matching line, as `git check-ignore -v` reports it, and the repair:
+
+```
+✗ .cursor/skills/learnings/** is gitignored by .gitignore:2 (`.cursor/`) — dev commits it: remove or narrow that line, then run `dev learnings init --gitignore`.
+```
+
+`init` prints this in place of "already covers dev's managed footprint".
+It does not touch your line: a `!` negation cannot re-include a file
+under an excluded directory, so narrowing the pattern is the only fix.
+The skills tree is probed through a representative file
+(`.cursor/skills/learnings/probe/SKILL.md`, which need not exist), since
+a directory pattern is what swallows the next learning a capture pass
+writes; the probe ignores the index (`--no-index`), so a file you
+force-added under such a pattern is still reported.
+
 Why the activation state is one directory per side of the build container,
 and why the venv and the cmake sources live in the data root rather than
 the tree: [What the checkout carries, and gitignores](deps-channels.md#what-the-checkout-carries-and-gitignores)
@@ -91,8 +116,11 @@ and [Data root](data-root.md).
 
 The list above mirrors constants in dev; the page is not a second source.
 Each ignored path is a `GITIGNORE_FOOTPRINT` constant beside the path it
-covers, and `Dev::Footprint::MANAGED_PATHS` collects them. A rename of a
-constant is a change to this page.
+covers, and `Dev::Footprint::MANAGED_PATHS` collects them. The committed
+learnings paths are `Dev::Learnings::Layout::COMMITTED_FOOTPRINT` (each a
+`Dev::Footprint::CommittedPath`: the path as named, and the file git is
+asked about), collected as `Dev::Footprint::COMMITTED_PATHS`. A rename of
+a constant is a change to this page.
 
 | Path | Owner |
 |---|---|

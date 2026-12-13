@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "../footprint/committed_path"
 require_relative "../skills/layout"
 
 module Dev
@@ -88,6 +89,25 @@ module Dev
       # lands, as the repo-relative .gitignore line covering it — beside the
       # path it covers, collected by Dev::Footprint.
       GITIGNORE_FOOTPRINT = ".cursor/rules/org-invariants.mdc"
+
+      # The repo tier's committed files, as the paths git must not ignore —
+      # beside the layout they belong to, collected by Dev::Footprint. The
+      # index is probed by name; the detail skills tree through one
+      # representative skill file, since a directory pattern (`.cursor/`)
+      # is what ignores a learning a capture pass writes.
+      COMMITTED_FOOTPRINT = T.let(
+        [
+          Dev::Footprint::CommittedPath.new(
+            path: REPO_INDEX_SUBDIRS.join("/"),
+            probe: REPO_INDEX_SUBDIRS.join("/"),
+          ),
+          Dev::Footprint::CommittedPath.new(
+            path: "#{REPO_SKILLS_SUBDIRS.join("/")}/**",
+            probe: [*REPO_SKILLS_SUBDIRS, "probe", Dev::Skills::Layout::SKILL_FILE].join("/"),
+          ),
+        ].freeze,
+        T::Array[Dev::Footprint::CommittedPath],
+      )
 
       module_function
 

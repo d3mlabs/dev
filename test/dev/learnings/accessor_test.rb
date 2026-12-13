@@ -226,6 +226,32 @@ class Dev::Learnings::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "status warns for each committed path a user's line swallows, naming the line and their repair" do
+    Given "a synced project ignoring .cursor/ wholesale, with dev's footprint written over it"
+    dir = Dir.mktmpdir("dev-learnings-acc-test-")
+    ui = RecordingUi.new
+    accessor, _cache, project, = build_env(dir, ui: ui)
+    (project / ".gitignore").write("# mine\n.cursor/\n")
+    accessor.sync
+    accessor.init(gitignore_only: true)
+    ui.events.clear
+
+    When "running dev learnings status"
+    accessor.status
+
+    Then "no managed path is missing, and the project frame ends with one {{x}} per committed path"
+    ui.rows.none? { |_kind, text, _depth| text.include?("not gitignored") }
+    ui.rows.last(2) == [
+      [:note, "{{x}} .cursor/rules/learnings-index.mdc is gitignored by .gitignore:2 (`.cursor/`) — dev commits it: " \
+        "remove or narrow that line, then run `dev learnings init --gitignore`.", 1],
+      [:note, "{{x}} .cursor/skills/learnings/** is gitignored by .gitignore:2 (`.cursor/`) — dev commits it: " \
+        "remove or narrow that line, then run `dev learnings init --gitignore`.", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "status with a cloned but never-synced cache points both tiers at dev learnings sync" do
     Given "a cloned cache that has never been distributed"
     dir = Dir.mktmpdir("dev-learnings-acc-test-")
@@ -415,6 +441,55 @@ class Dev::Learnings::AccessorTest < Minitest::Test
     (project / ".gitignore").read.include?(Dev::Footprint::HEADER)
     !Dev::Learnings::Layout.repo_index_file(project).exist?
     !ui.out_text.include?("scaffolded")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "init --gitignore warns for a swallowed committed path instead of saying the footprint is covered, " \
+       "and leaves the user's line alone" do
+    Given "a project ignoring .cursor/ wholesale — which also covers the managed paths under it"
+    dir = Dir.mktmpdir("dev-learnings-acc-test-")
+    ui = RecordingUi.new
+    accessor, _cache, project, = build_env(dir, ui: ui)
+    (project / ".gitignore").write("# mine\n.cursor/\n")
+    accessor.init(gitignore_only: true)
+    ui.events.clear
+
+    When "running dev learnings init --gitignore again, with nothing left to add"
+    accessor.init(gitignore_only: true)
+
+    Then "the warning replaces the covered line; the user's .cursor/ line is still theirs to narrow"
+    ui.rows == [
+      [:frame, "Learnings scaffold (#{project})", 0],
+      [:note, "{{x}} .cursor/rules/learnings-index.mdc is gitignored by .gitignore:2 (`.cursor/`) — dev commits it: " \
+        "remove or narrow that line, then run `dev learnings init --gitignore`.", 1],
+      [:note, "{{x}} .cursor/skills/learnings/** is gitignored by .gitignore:2 (`.cursor/`) — dev commits it: " \
+        "remove or narrow that line, then run `dev learnings init --gitignore`.", 1],
+    ]
+    (project / ".gitignore").read.lines(chomp: true).first(2) == ["# mine", ".cursor/"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "init that scaffolds the index also warns when a user's line would swallow it" do
+    Given "a project ignoring .cursor/ wholesale and no index yet"
+    dir = Dir.mktmpdir("dev-learnings-acc-test-")
+    ui = RecordingUi.new
+    accessor, _cache, project, = build_env(dir, ui: ui)
+    (project / ".gitignore").write(".cursor/\n")
+
+    When "running dev learnings init"
+    accessor.init
+
+    Then "the index is scaffolded, the uncovered footprint is added, then both committed paths are warned for"
+    Dev::Learnings::Layout.repo_index_file(project).file?
+    ui.rows.size == 5
+    ui.rows[1][1].start_with?("{{v}} scaffolded ")
+    ui.rows[2][1].start_with?("{{v}} added ")
+    ui.rows[3][1].start_with?("{{x}} .cursor/rules/learnings-index.mdc is gitignored by .gitignore:1 (`.cursor/`)")
+    ui.rows[4][1].start_with?("{{x}} .cursor/skills/learnings/** is gitignored by .gitignore:1 (`.cursor/`)")
 
     Cleanup
     FileUtils.rm_rf(dir)
