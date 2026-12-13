@@ -263,6 +263,22 @@ class Dev::FootprintTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "excluded with no git on PATH behaves as outside a repo: nothing raised, nothing reported" do
+    Given "a repo ignoring .cursor/, and a PATH with no git on it"
+    dir = Dir.mktmpdir("dev-footprint-test-")
+    root = git_repo(dir)
+    (root / ".gitignore").write(".cursor/\n")
+    path_was = ENV.fetch("PATH")
+    ENV["PATH"] = File.join(dir, "empty-bin")
+
+    Expect "git could not be asked, so no committed path reads as excluded"
+    Dev::Footprint.excluded(root, Dev::Footprint::COMMITTED_PATHS) == []
+
+    Cleanup
+    ENV["PATH"] = path_was
+    FileUtils.rm_rf(dir)
+  end
+
   test "excluded sees a tracked committed file through the pattern that covers it" do
     Given "a repo whose index was force-added under a .cursor/ line"
     dir = Dir.mktmpdir("dev-footprint-test-")
