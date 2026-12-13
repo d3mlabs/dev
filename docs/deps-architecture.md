@@ -9,7 +9,9 @@ integrity works per ecosystem, and what to build when adding a new one.
 ## Ontology
 
 Six ideas, kept strictly apart. Each has one class, and no class plays
-two roles.
+two roles. The pin's own decomposition — fact, placement, admission, and
+the published pin as its serialisation at a release boundary — is
+[ADR-0016](DECISIONS.md#adr-0016--a-pin-is-a-model-fact-placement-admission-the-wire-is-a-serialisation-of-it).
 
 | Concept | Class | What it is |
 | --- | --- | --- |

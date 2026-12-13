@@ -39,7 +39,7 @@ module Dev
       sig { override.params(lockfile: Lockfile).returns(Lockfile) }
       def lock(lockfile)
         Lockfile.new(lockfile.pins.map do |pin|
-          next pin unless pin.integration == Lockfile::IMAGE_INTEGRATION
+          next pin unless pin.integration == Dependency::IMAGE_INTEGRATION
 
           recipe = pin.with(metadata: pin.metadata.except(Dev::EnvironmentImage::DIGEST_KEY, Dev::EnvironmentImage::PLATFORM_KEY))
           Dev::EnvironmentImage.from_pin(recipe).with_lock_facts(recipe)

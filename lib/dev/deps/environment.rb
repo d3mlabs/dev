@@ -77,11 +77,11 @@ module Dev
         # entry has none (a universal pin, and every pin of a lock written
         # before placement was recorded).
         #
-        # @param metadata [Hash{String => Object}] a pin's metadata
+        # @param entry [Hash{String => Object}] a pin's lock entry
         # @return [Set<Environment>, nil]
-        sig { params(metadata: T::Hash[String, T.untyped]).returns(T.nilable(T::Set[Environment])) }
-        def deserialize(metadata)
-          block = metadata[METADATA_KEY]
+        sig { params(entry: T::Hash[String, T.untyped]).returns(T.nilable(T::Set[Environment])) }
+        def deserialize(entry)
+          block = entry[METADATA_KEY]
           return nil unless block.is_a?(Hash)
 
           hosts = Array(block[HOST_KEY]).map { |os| Host.new(os: os.to_s.to_sym) }
