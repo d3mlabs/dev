@@ -36,7 +36,8 @@ module Dev
     #                  consumers (e.g. ai-flow's /learn) can call it
     #                  unconditionally before capturing. The repo tier also
     #                  ensures the repo's .gitignore carries dev's managed
-    #                  footprint (idempotent; --gitignore does only that)
+    #                  footprint and does not swallow the committed paths
+    #                  (idempotent; --gitignore does only that)
     #
     # One public method per verb; the `learnings` group in the command tree
     # routes `sync` / `status` / `invariants` / `init` to them, and the
@@ -240,16 +241,24 @@ module Dev
         @ui.note(e.message)
       end
 
+      # The managed footprint written, then the committed paths checked the
+      # other way: a line of the user's that swallows one (`.cursor/`) is
+      # named, never edited — a negation cannot re-include under an excluded
+      # directory, so the repair is theirs. "Already covers" is said only
+      # when both directions hold.
+      #
       # @param project_root [Pathname]
       # @return [void]
       sig { params(project_root: Pathname).void }
       def ensure_gitignore(project_root)
         added = @gitignore.apply(project_root)
-        @ui.note(if added.empty?
-          "{{v}} .gitignore already covers dev's managed footprint."
-        else
-          "{{v}} added #{added.join(", ")} to .gitignore (dev's managed footprint) — commit it."
-        end)
+        excluded = Dev::Footprint.excluded(project_root, Dev::Footprint::COMMITTED_PATHS)
+        if !added.empty?
+          @ui.note("{{v}} added #{added.join(", ")} to .gitignore (dev's managed footprint) — commit it.")
+        elsif excluded.empty?
+          @ui.note("{{v}} .gitignore already covers dev's managed footprint.")
+        end
+        excluded.each { |exclusion| @ui.note(exclusion.warning) }
       end
 
       # The org tier's rendered state: the machine-side invariants render.
@@ -267,8 +276,9 @@ module Dev
 
       # The project tier's linked state: a frame for the project with the
       # invariants link and dev's whole managed footprint — the list
-      # `init --gitignore` writes, checked by the verb beside it — or a
-      # pointer when there is no enclosing project.
+      # `init --gitignore` writes, checked by the verb beside it — and the
+      # committed paths checked the other way, or a pointer when there is
+      # no enclosing project.
       #
       # @return [void]
       sig { void }
@@ -282,6 +292,7 @@ module Dev
         @ui.frame("Project (#{project_root})") do
           @ui.note(invariants_link_fact(@synchronizer.project_rules_file(project_root)))
           Dev::Footprint.warn_missing(@ui, project_root, Dev::Footprint::MANAGED_PATHS)
+          Dev::Footprint.warn_excluded(@ui, project_root, Dev::Footprint::COMMITTED_PATHS)
         end
       end
 

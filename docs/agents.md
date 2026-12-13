@@ -88,8 +88,9 @@ dev learnings init [--org | --gitignore]
 ```
 
 `init` scaffolds an empty repo-tier index and writes dev's `.gitignore`
-lines ([the list](gitignore.md)), or with `--org` the knowledge-repo
-layout. An existing index is left untouched.
+lines ([the list](gitignore.md)), warning if a line of yours gitignores
+what dev commits, or with `--org` the knowledge-repo layout. An existing
+index is left untouched.
 
 An agent-runner workflow runs `dev learnings sync` explicitly before
 starting agent sessions, so they never start on stale invariants.
@@ -105,4 +106,6 @@ The full list, agent links and activation state together:
 [What dev writes into a checkout](gitignore.md).
 
 Tracked: `.cursor/rules/learnings-index.mdc`, `.cursor/skills/**`, and any
-repo-own `.agents/skills/<name>/`.
+repo-own `.agents/skills/<name>/`. `dev learnings status` and `dev
+learnings init` warn when a pattern of yours (`.cursor/` as a whole) covers
+the learnings index or skills, naming the line to narrow.

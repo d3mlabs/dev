@@ -33,6 +33,17 @@ class Dev::Learnings::LayoutTest < Minitest::Test
     Dev::Learnings::Layout.org_index_file("/some/knowledge") == Pathname("/some/knowledge/index.md")
   end
 
+  test "the repo tier's committed footprint names the index and the skills tree, probed where the layout puts them" do
+    Given "the committed footprint"
+    committed = Dev::Learnings::Layout::COMMITTED_FOOTPRINT
+
+    Expect "the index probes itself; the tree probes a representative skill file at repo_skill_file's shape"
+    committed.map(&:path) == [".cursor/rules/learnings-index.mdc", ".cursor/skills/learnings/**"]
+    committed.map(&:probe) ==
+      [".cursor/rules/learnings-index.mdc", ".cursor/skills/learnings/probe/SKILL.md"]
+    Dev::Learnings::Layout.repo_skill_file("/r", "probe") == Pathname("/r") / committed.last.probe
+  end
+
   test "the repo scaffold is a canonical always-on index with no entries" do
     Given "the repo-tier template"
     scaffold = Dev::Learnings::Layout::REPO_INDEX_SCAFFOLD
