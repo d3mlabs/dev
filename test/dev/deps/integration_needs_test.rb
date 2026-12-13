@@ -23,8 +23,8 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     end
   end
 
-  def pin(name, integration:, group:, version: "1.0.0", metadata: {})
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash: nil, metadata:)
+  def pin(name, integration:, group:, version: "1.0.0", environments: nil, metadata: {})
+    Dev::Deps::Dependency.new(name:, integration:, placement: Dev::Deps::Placement.new(group:, environments:), version:, hash: nil, metadata:)
   end
 
   def setup
@@ -40,8 +40,8 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     Given "dev's lock pinning a tool in each of two groups and one in the root, and three integrations"
     @store.write(Dev::Deps::Lockfile.new([
       pin("ruby", integration: :ruby, group: :project, version: "4.0.6"),
-      pin("tool-cli", integration: :brew, group: :tool, version: "2.2.1",
-        metadata: { "tap" => "acme/tools", "tap_commit" => "abc", "environments" => { "host" => ["darwin"] } }),
+      pin("tool-cli", integration: :brew, group: :tool, version: "2.2.1", environments: [Dev::Deps::Environment::Host.new(os: :darwin)],
+        metadata: { "tap" => "acme/tools", "tap_commit" => "abc" }),
       pin("other-cli", integration: :brew, group: :other, version: "0.1.0"),
     ]))
     with_group = integration(tooling_group: :tool)
@@ -55,7 +55,8 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     table[:tool].map(&:name) == ["tool-cli"]
     table[:tool][0].integration == :brew
     table[:tool][0].version == "2.2.1"
-    table[:tool][0].metadata == { "tap" => "acme/tools", "tap_commit" => "abc", "environments" => { "host" => ["darwin"] } }
+    table[:tool][0].metadata == { "tap" => "acme/tools", "tap_commit" => "abc" }
+    table[:tool][0].environments == Set[Dev::Deps::Environment::Host.new(os: :darwin)]
   end
 
   test "an installed dev reads its needs from the sidecar its install wrote — the pins dev-core carried, whole — before any lock beside it" do
@@ -81,7 +82,7 @@ class Dev::Deps::IntegrationNeedsTest < Minitest::Test
     table[:xcode][0].group == :xcode
     table[:xcode][0].version == "1.6.2"
     table[:xcode][0].source == "xcodesorg/made@def456"
-    table[:xcode][0].metadata == { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } }
+    table[:xcode][0].metadata == { "tap" => "xcodesorg/made", "tap_commit" => "def456" }
     table[:xcode][0].environments == Set[Dev::Deps::Environment::Host.new(os: :darwin)]
   end
 

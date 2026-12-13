@@ -90,19 +90,6 @@ module Dev
         Scope.new(group:, env:)
       end
 
-      # Install-scoping projection stamped onto minted pins, so env lands
-      # in the lockfile and the installer can filter on it. group is not
-      # projected — it is a first-class Dependency field — and neither is
-      # the environment: a pin's environments are the union over every row
-      # that declares it, which the Resolver stamps (Environment::METADATA_KEY).
-      #
-      # @return [Hash{String => String}] the env key, present only when pinned
-      sig { returns(T::Hash[String, String]) }
-      def to_metadata
-        e = env
-        e ? { "env" => e } : {}
-      end
-
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members

@@ -23,8 +23,9 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def dep(name, integration, group: :project, version: "1.0", hash: nil, source: nil, metadata: {}, admissions: [])
-    Dev::Deps::Dependency.new(name:, integration:, group:, version:, hash:, source:, metadata:, admissions:)
+  def dep(name, integration, group: :project, env: nil, version: "1.0", hash: nil, source: nil, metadata: {}, admissions: [])
+    placement = Dev::Deps::Placement.new(group:, env:)
+    Dev::Deps::Dependency.new(name:, integration:, placement:, version:, hash:, source:, metadata:, admissions:)
   end
 
   def lock_text
@@ -107,7 +108,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
       dep("zlib", :cmake, version: "1.3.1"),
       dep("zlib", :brew, version: "1.3"),
       dep("cmake", :brew, group: :build, version: "3.31.4"),
-      dep("powershell", :brew, group: :build, version: "7.4.0", metadata: { "env" => "ci", "tap" => "d3mlabs/d3mlabs" }),
+      dep("powershell", :brew, group: :build, env: "ci", version: "7.4.0", metadata: { "tap" => "d3mlabs/d3mlabs" }),
     ]))
     yaml = YAML.safe_load(lock_text)
 
@@ -118,7 +119,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     yaml["brew"]["zlib"]["version"] == "1.3"
     !yaml["cmake"]["zlib"].key?("integration")
     yaml["brew"]["cmake"]["group"] == "build"
-    yaml["brew"]["powershell"] == { "group" => "build", "version" => "7.4.0", "env" => "ci", "tap" => "d3mlabs/d3mlabs" }
+    yaml["brew"]["powershell"] == { "group" => "build", "version" => "7.4.0", "tap" => "d3mlabs/d3mlabs", "env" => "ci" }
     !yaml.key?("env")
   end
 

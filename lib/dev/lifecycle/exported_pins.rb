@@ -7,7 +7,6 @@ require "dev/deps/dependency"
 require "dev/deps/integration_kind"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
-require "dev/deps/resolver"
 require_relative "closure"
 require_relative "manifest"
 require_relative "target"
@@ -181,19 +180,15 @@ module Dev
       # @param pin [Deps::Dependency]
       # @param restate [Boolean] whether the consumer's own walk restates
       #   the pin's placement and admissions (an export: shed them) or the
-      #   pin travels whole (a carried pin: keep them, the admissions as
-      #   the lock spells them)
+      #   pin travels whole (a carried pin: keep them, as the lock spells
+      #   them)
       # @return [Deps::PublishedPin] the pin at its address, version
       #   and locked targets, carrying what the consumer mints it from:
       #   source, digest and the integration's facts
       sig { params(pin: Deps::Dependency, restate: T::Boolean).returns(Deps::PublishedPin) }
       def export_of(pin, restate: true)
         targets = pin.metadata[Deps::Dependency::TARGETS]
-        metadata = if restate
-          pin.metadata.reject { |key, _| Deps::Resolver::RESTATED_METADATA.include?(key) }
-        else
-          pin.metadata.merge(Deps::Admission.serialize(pin.admissions))
-        end
+        metadata = restate ? pin.metadata : pin.metadata.merge(pin.placement.serialize).merge(Deps::Admission.serialize(pin.admissions))
         Deps::PublishedPin.new(
           address: @repositories.fetch(pin.integration).address_of(pin),
           version: pin.version,

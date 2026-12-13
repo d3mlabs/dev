@@ -15,9 +15,10 @@ class Dev::Deps::LockfileTest < Minitest::Test
 
   LINUX_HOST = Dev::Deps::Environment::Host.new(os: :linux)
 
-  def pin(name, integration, group: :app, version: "1.0", source: "src", **metadata)
+  def pin(name, integration, group: :app, env: nil, environments: nil, version: "1.0", source: "src", **metadata)
+    placement = Dev::Deps::Placement.new(group:, env:, environments: environments && Dev::Deps::Environment.deserialize("environments" => environments))
     Dev::Deps::Dependency.new(
-      name:, integration:, group:, version:, hash: nil, source:, metadata: metadata.transform_keys(&:to_s),
+      name:, integration:, placement:, version:, hash: nil, source:, metadata: metadata.transform_keys(&:to_s),
     )
   end
 

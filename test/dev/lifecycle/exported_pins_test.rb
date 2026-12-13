@@ -38,7 +38,8 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
         repo: d3mlabs/ai-flow
         commit: 0b19a372029d4df04fe663b61bc436fc0178c43a
         environments:
-        - linux
+          host:
+          - linux
         needed_by:
         - ficsit
     cask:
@@ -220,7 +221,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
 
     Then "lib's default closure is build and project: the gh pin, the Ruby from its tap, the gem, the url pin; the cask has no version and the image is a place"
     deps.map { |export| [export.address.integration, export.address.name] } == [[:gh, "ai-flow"], [:ruby, "ruby"], [:bundler, "rspock"], [:url, "sdk"]]
-    deps.fetch(0).metadata == { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a", "environments" => ["linux"], "needed_by" => ["ficsit"] }
+    deps.fetch(0).metadata == { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a", "environments" => { "host" => ["linux"] }, "needed_by" => ["ficsit"] }
     deps.fetch(1).address.coordinate == Dev::Deps::TapName.new(name: "d3mlabs/d3mlabs")
     deps.fetch(1).version == "4.0.6"
   end

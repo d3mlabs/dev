@@ -8,6 +8,7 @@ require "dev/version"
 require "dev/deps/admission"
 require "dev/deps/dependency"
 require "dev/deps/package_address"
+require "dev/deps/placement"
 require "dev/deps/published_pin"
 require_relative "target"
 require_relative "build_id"
@@ -412,10 +413,10 @@ module Dev
                 Deps::Dependency.new(
                   name: export.address.name,
                   integration: export.address.integration,
-                  group:,
+                  placement: Deps::Placement.deserialize(group:, hash: metadata),
                   version: export.version,
                   hash: export.digest,
-                  metadata: metadata.reject { |key, _| Deps::Admission::KEYS.include?(key) },
+                  metadata: metadata.reject { |key, _| Deps::Placement::KEYS.include?(key) || Deps::Admission::KEYS.include?(key) },
                   source: export.source,
                   admissions: Deps::Admission.deserialize(metadata),
                 )

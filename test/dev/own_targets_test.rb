@@ -90,7 +90,7 @@ class Dev::OwnTargetsTest < Minitest::Test
     carried.by_group.keys == [:xcode, :wwise]
     carried.by_group.fetch(:xcode).map { |export| export.address.name } == ["xcodes"]
     carried.by_group.fetch(:wwise).map { |export| export.address.name } == ["wwise-cli"]
-    carried.pins.all? { |pin| pin.metadata.key?("environments") || pin.environments.nil? }
+    carried.pins.map(&:placement) == lock_store.read.pins.select { |pin| %i[xcode wwise].include?(pin.group) }.map(&:placement)
     pins.exports(core).none? { |export| %i[xcode wwise].include?(export.address.integration) }
     pins.exports(core).map { |export| export.address.name }.intersection(["xcodes", "wwise-cli"]) == []
   end

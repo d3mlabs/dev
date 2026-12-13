@@ -1198,7 +1198,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "when the operator cannot run as the runner user without a prompt, the gh login is unknown — not absent — and nothing downstream is probed" do
     Given "a runner user sudo -n refuses the operator for, and a lock to check reach over"
     out = StringIO.new
-    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: "build", version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
+    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     reach = typed_mock(Dev::HostReach)
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true, as_runner("true") => false, as_runner("gh", "auth", "status") => false })
     status = build_status(out: out, executor: executor, host_identity: host_identity("runner"), pins: pins, reach: reach, operator: "human")
@@ -1353,8 +1353,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     Given "two targets, one unreachable"
     ui = RecordingUi.new
     pins = [
-      Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: "build", version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" }),
-      Dev::Deps::Dependency.new(name: "x-linux", integration: :image, group: "app", version: "1", hash: nil,
+      Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" }),
+      Dev::Deps::Dependency.new(name: "x-linux", integration: :image, group: :app, version: "1", hash: nil,
         metadata: { "from" => "ghcr.io/d3mlabs/unreal-engine-build-base", "registry" => "ghcr.io/d3mlabs" }),
     ]
     reach = typed_mock(Dev::HostReach)
@@ -1376,7 +1376,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "no host reach lines without a lock to read (projectless) or without a gh login to probe with" do
     Given
     out = StringIO.new
-    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: "build", version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
+    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     reach = typed_mock(Dev::HostReach)
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true })
     status = build_status(out: out, executor: executor, host_identity: host_identity("runner"), pins: pins, reach: reach)
@@ -1392,7 +1392,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the default reach factory is HostReach over the identity" do
     Given "a status with no reach factory injected, HostReach intercepted at construction"
     out = StringIO.new
-    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: "build", version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
+    pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     identity = host_identity("svc-runner")
     reach = typed_mock(Dev::HostReach)
     executor = CannedStatusExecutor.new(

@@ -264,12 +264,10 @@ class Dev::Deps::InstallerTest < Minitest::Test
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=aaa", metadata: {}),
-      Dev::Deps::Dependency.new(name: "ruby", integration: :brew, group: :build,
-        version: "4.0", hash: "SHA256=bbb",
-        metadata: { "env" => "ci" }),
-      Dev::Deps::Dependency.new(name: "powershell", integration: :brew, group: :build,
-        version: "7.4", hash: "SHA256=ccc",
-        metadata: { "env" => "dev" }),
+      Dev::Deps::Dependency.new(name: "ruby", integration: :brew, placement: Dev::Deps::Placement.new(group: :build, env: "ci"),
+        version: "4.0", hash: "SHA256=bbb", metadata: {}),
+      Dev::Deps::Dependency.new(name: "powershell", integration: :brew, placement: Dev::Deps::Placement.new(group: :build, env: "dev"),
+        version: "7.4", hash: "SHA256=ccc", metadata: {}),
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new
@@ -294,12 +292,12 @@ class Dev::Deps::InstallerTest < Minitest::Test
     deps = [
       Dev::Deps::Dependency.new(name: "cmake", integration: :brew, group: :build,
         version: "3.31", hash: "SHA256=aaa", metadata: {}),
-      Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :game,
-        version: "5.8.0-wine-7", hash: nil,
-        metadata: { "environments" => { "host" => ["linux"] } }),
-      Dev::Deps::Dependency.new(name: "UnrealEngineMac", integration: :gh, group: :editor,
-        version: "5.8.0-mac-editor-1", hash: nil,
-        metadata: { "environments" => { "host" => ["darwin"] } }),
+      Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh,
+        placement: Dev::Deps::Placement.new(group: :game, environments: [Dev::Deps::Environment::Host.new(os: :linux)]),
+        version: "5.8.0-wine-7", hash: nil, metadata: {}),
+      Dev::Deps::Dependency.new(name: "UnrealEngineMac", integration: :gh,
+        placement: Dev::Deps::Placement.new(group: :editor, environments: [Dev::Deps::Environment::Host.new(os: :darwin)]),
+        version: "5.8.0-mac-editor-1", hash: nil, metadata: {}),
     ]
     lockfile = Dev::Deps::Lockfile.new(deps)
     brew_int = RecordingIntegration.new

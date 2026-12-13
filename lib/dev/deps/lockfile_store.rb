@@ -8,6 +8,7 @@ require "pathname"
 require_relative "admission"
 require_relative "dependency"
 require_relative "lockfile"
+require_relative "placement"
 
 module Dev
   module Deps
@@ -123,12 +124,12 @@ module Dev
         # @return [Dependency]
         sig { params(name: String, attrs: T::Hash[String, T.untyped], integration: Symbol).returns(Dependency) }
         def hash_to_dep(name, attrs, integration:)
-          metadata = attrs.reject { |k, _| ATTRIBUTE_KEYS.include?(k) || Admission::KEYS.include?(k) }
+          metadata = attrs.reject { |k, _| ATTRIBUTE_KEYS.include?(k) || Placement::KEYS.include?(k) || Admission::KEYS.include?(k) }
 
           Dependency.new(
             name: name,
             integration: integration,
-            group: attrs["group"].to_sym,
+            placement: Placement.deserialize(group: attrs["group"].to_sym, hash: attrs),
             version: attrs["version"],
             hash: attrs["hash"],
             source: attrs["source"],
@@ -163,8 +164,9 @@ module Dev
       end
 
       # A dep's value hash: group, version/hash/source when present, then
-      # metadata, then its admissions. The integration is not repeated here
-      # — it's the section key.
+      # metadata, then its placement (env, environments), then its
+      # admissions. The integration is not repeated here — it's the section
+      # key.
       #
       # @param dep [Dependency]
       # @return [Hash]
@@ -175,7 +177,7 @@ module Dev
         h["hash"] = dep.hash if dep.hash
         h["source"] = dep.source if dep.source
         dep.metadata&.each { |k, v| h[k.to_s] = v } unless dep.metadata.nil? || dep.metadata.empty?
-        h.merge(Admission.serialize(dep.admissions))
+        h.merge(dep.placement.serialize).merge(Admission.serialize(dep.admissions))
       end
     end
   end

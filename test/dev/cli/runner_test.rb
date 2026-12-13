@@ -1041,8 +1041,9 @@ class RunnerTest < Minitest::Test
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([
       Dev::Deps::Dependency.new(name: "ruby", integration: :ruby, group: :project, version: "4.0.6", hash: nil, metadata: {}),
       Dev::Deps::Dependency.new(
-        name: "UnrealEngineMac", integration: :gh, group: :editor, version: "5.8-mac-1", hash: nil,
-        metadata: { "repo" => "d3mlabs/ue", "environments" => { "host" => ["darwin"] } },
+        name: "UnrealEngineMac", integration: :gh, version: "5.8-mac-1", hash: nil,
+        placement: Dev::Deps::Placement.new(group: :editor, environments: [Dev::Deps::Environment::Host.new(os: :darwin)]),
+        metadata: { "repo" => "d3mlabs/ue" },
       ),
     ]))
     runner = build_runner(

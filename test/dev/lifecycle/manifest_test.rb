@@ -373,8 +373,9 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     Expect
     carried.pins == [
       Dev::Deps::Dependency.new(
-        name: "xcodes", integration: :brew, group: :xcode, version: "1.6.2", hash: nil, source: "xcodesorg/made@def456",
-        metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },
+        name: "xcodes", integration: :brew, version: "1.6.2", hash: nil, source: "xcodesorg/made@def456",
+        placement: Dev::Deps::Placement.new(group: :xcode, environments: [Dev::Deps::Environment::Host.new(os: :darwin)]),
+        metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456" },
         admissions: [Dev::Deps::Admission::ByNeed.new(integration: :xcode)],
       ),
       Dev::Deps::Dependency.new(

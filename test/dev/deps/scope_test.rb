@@ -39,22 +39,6 @@ class Dev::Deps::ScopeTest < Minitest::Test
     { a => 1 }.key?(b)
   end
 
-  test "projects env into install-scoping metadata" do
-    Given "a fully-pinned scope"
-    scope = Dev::Deps::Scope.new(group: :build, environment: MAC_HOST, env: "ci")
-
-    Expect "env serializes; group does not (it is a first-class pin field)"
-    scope.to_metadata == { "env" => "ci" }
-  end
-
-  test "projects nothing for the all-envs scope" do
-    Given "a default scope"
-    scope = Dev::Deps::Scope.new(group: :game)
-
-    Expect "the projection is empty — no absent keys smuggled in"
-    scope.to_metadata == {}
-  end
-
   test "under: a need's scope placed under its user's takes the user's group and narrows environment and env" do
     Given "a need in #{need_environment.inspect}/#{need_env.inspect} under a user scoped #{parent_environment.inspect}/#{parent_env.inspect}"
     need = Dev::Deps::Scope.new(group: :app, environment: need_environment, env: need_env)
@@ -98,14 +82,6 @@ class Dev::Deps::ScopeTest < Minitest::Test
     universal.environment.nil?
     placed != universal
     placed == Dev::Deps::Scope.new(group: :build, environment: LINUX_IMAGE)
-  end
-
-  test "to_metadata projects env only: a pin's environments are the union over its rows, stamped by the resolver" do
-    Given "a placed scope"
-    scope = Dev::Deps::Scope.new(group: :build, env: "ci", environment: LINUX_IMAGE)
-
-    Expect
-    scope.to_metadata == { "env" => "ci" }
   end
 
   test "universal: the scope with no environment, group and env kept" do
