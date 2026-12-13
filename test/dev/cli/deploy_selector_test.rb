@@ -140,7 +140,7 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
 
     Then "the shipment says what the archive was built against — what the publisher declares at the destination, the pin carried"
     selection.shipments.map(&:exports) == [[
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64"],
         metadata: { "targets" => { "SML-win64" => { "hash" => "SHA256=aa" } } },
       ),

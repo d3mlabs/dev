@@ -12,7 +12,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::PeerTest < Minitest::Test
   include ValueSemanticsAssertions
 
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
   TARGET = Dev::Deps::DependencyTarget
   PLATFORM = Dev::Lifecycle::Platform

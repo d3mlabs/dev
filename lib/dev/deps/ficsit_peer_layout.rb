@@ -3,7 +3,6 @@
 
 require "pathname"
 require "tmpdir"
-require "dev/lifecycle/manifest"
 require "dev/lifecycle/peer"
 require "dev/lifecycle/peer_destination"
 require "dev/lifecycle/peer_layout"
@@ -14,6 +13,7 @@ require_relative "dependency"
 require_relative "ficsit_integration"
 require_relative "ficsit_target"
 require_relative "lockfile_store"
+require_relative "published_pin"
 
 module Dev
   module Deps
@@ -77,7 +77,7 @@ module Dev
         @archive_targets = T.let({}, T::Hash[Pathname, FicsitTarget])
       end
 
-      # @param export [Lifecycle::Manifest::Release::Export] a ficsit pin the build exports
+      # @param export [PublishedPin] a ficsit pin the build exports
       # @param destination [Lifecycle::PeerDestination]
       # @return [Lifecycle::Peer] the mod's target for the destination, at `FactoryGame/Mods/<ModReference>`
       # @raise [UnpinnedPeerError]
@@ -86,7 +86,7 @@ module Dev
       # @raise [AmbiguousPeerTargetError]
       # @raise [UnhashedPeerTargetError]
       # @raise [LockfileStore::RetiredBuildLockError]
-      sig { override.params(export: Lifecycle::Manifest::Release::Export, destination: Lifecycle::PeerDestination).returns(Lifecycle::Peer) }
+      sig { override.params(export: PublishedPin, destination: Lifecycle::PeerDestination).returns(Lifecycle::Peer) }
       def peer_of(export, destination)
         pin = pin_of(export)
         locked = FicsitIntegration.locked_targets(pin)
@@ -117,11 +117,11 @@ module Dev
 
       # The lock's pin for the export, at the export's version.
       #
-      # @param export [Lifecycle::Manifest::Release::Export]
+      # @param export [PublishedPin]
       # @return [Dependency]
       # @raise [UnpinnedPeerError]
       # @raise [PeerVersionMismatchError]
-      sig { params(export: Lifecycle::Manifest::Release::Export).returns(Dependency) }
+      sig { params(export: PublishedPin).returns(Dependency) }
       def pin_of(export)
         pin = @lock_store.read.pin(export.address.id) ||
           raise(UnpinnedPeerError, "#{export.address.name} is exported but not pinned in this checkout's lock — the shipment was built against another lock")

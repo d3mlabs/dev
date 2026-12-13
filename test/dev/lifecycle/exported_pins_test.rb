@@ -20,7 +20,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   DECLARATION = Dev::Lifecycle::TargetDeclaration
   BUILDER = Dev::Lifecycle::BuilderSpec::Script.new(command: "./bin/build")
-  EXPORT = Dev::Lifecycle::Manifest::Release::Export
+  EXPORT = Dev::Deps::PublishedPin
   ADDRESS = Dev::Deps::PackageAddress
 
   # A lock across the regimes: a gh pin and a versionless cask in the root

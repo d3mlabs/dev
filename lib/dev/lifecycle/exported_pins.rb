@@ -14,7 +14,7 @@ require_relative "target"
 module Dev
   module Lifecycle
     # The pins a build's archive exports to a consumer of the release, as
-    # `release.json` records them (Manifest::Release::Export): the lock's
+    # `release.json` records them (Deps::PublishedPin): the lock's
     # pins in the groups the build's target exports across the release
     # boundary (Closure#exports — its declaration's `exports:` and those
     # of the targets it builds on), each at the address its repository
@@ -78,10 +78,10 @@ module Dev
       # name as the whole coordinate, as the cask's own universe does.
       #
       # @param target [Target]
-      # @return [Array<Manifest::Release::Export>]
+      # @return [Array<Deps::PublishedPin>]
       # @raise [UnresolvedGraphError]
       # @raise [Closure::ForeignTargetError]
-      sig { params(target: Target).returns(T::Array[Manifest::Release::Export]) }
+      sig { params(target: Target).returns(T::Array[Deps::PublishedPin]) }
       def exports(target)
         groups = closure!.exports(target)
         @lock_store.read.pins
@@ -118,11 +118,11 @@ module Dev
       # (Closure#groups), whole, in lock order.
       #
       # @param target [Target]
-      # @return [Array<Manifest::Release::Export>]
+      # @return [Array<Deps::PublishedPin>]
       # @raise [UnresolvedGraphError]
       # @raise [Deps::LockfileStore::RetiredBuildLockError]
       # @raise [Closure::ForeignTargetError]
-      sig { params(target: Target).returns(T::Array[Manifest::Release::Export]) }
+      sig { params(target: Target).returns(T::Array[Deps::PublishedPin]) }
       def deps(target)
         groups = closure!.groups(target)
         return [] if groups.empty?
@@ -147,10 +147,10 @@ module Dev
       #   the pin's placement and admissions (an export: shed them) or the
       #   pin travels whole (a carried pin: keep them, the admissions as
       #   the lock spells them)
-      # @return [Manifest::Release::Export] the pin at its address, version
+      # @return [Deps::PublishedPin] the pin at its address, version
       #   and locked targets, carrying what the consumer mints it from:
       #   source, digest and the integration's facts
-      sig { params(pin: Deps::Dependency, restate: T::Boolean).returns(Manifest::Release::Export) }
+      sig { params(pin: Deps::Dependency, restate: T::Boolean).returns(Deps::PublishedPin) }
       def export_of(pin, restate: true)
         targets = pin.metadata[Deps::Dependency::TARGETS]
         metadata = if restate
@@ -158,7 +158,7 @@ module Dev
         else
           pin.metadata.merge(Deps::Admission.serialize(pin.admissions))
         end
-        Manifest::Release::Export.new(
+        Deps::PublishedPin.new(
           address: @repositories.fetch(pin.integration).address_of(pin),
           version: pin.version,
           targets: targets ? targets.keys.map(&:to_s) : [],

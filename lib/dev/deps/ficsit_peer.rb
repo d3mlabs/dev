@@ -1,8 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "dev/lifecycle/manifest"
 require_relative "../value_equality"
+require_relative "published_pin"
 require_relative "requirement"
 
 module Dev
@@ -14,7 +14,7 @@ module Dev
     # those references as the version's `dependencies` — the edges
     # FicsitRepository#find reports back as declarations.
     #
-    # Derived from the pins a build exports (Manifest::Release::Export),
+    # Derived from the pins a build exports (Deps::PublishedPin),
     # never written by hand: the pin the lock holds is the version the
     # plugin was compiled against, so the requirement is the caret range
     # over it — that version and every later one compatible with it under
@@ -41,10 +41,10 @@ module Dev
 
         # The peer an exported ficsit pin stands for.
         #
-        # @param export [Lifecycle::Manifest::Release::Export] a ficsit pin an archive exports
+        # @param export [PublishedPin] a ficsit pin an archive exports
         # @return [FicsitPeer]
         # @raise [Requirement::ParseError] a version SMR would not have published: not semver
-        sig { params(export: Lifecycle::Manifest::Release::Export).returns(FicsitPeer) }
+        sig { params(export: PublishedPin).returns(FicsitPeer) }
         def of_export(export)
           # A ficsit pin always locks a version: SMR publishes nothing without one.
           new(mod_reference: export.address.name, requirement: Requirement::Caret.new(version: T.must(export.version)))
@@ -54,11 +54,11 @@ module Dev
         # ficsit-published pins, each mod once, in export order. Pins of
         # every other integration are not SMR's to install and stay out.
         #
-        # @param exports [Array<Lifecycle::Manifest::Release::Export>] every shipment's, concatenated
+        # @param exports [Array<PublishedPin>] every shipment's, concatenated
         # @return [Array<FicsitPeer>]
         # @raise [ConflictingVersionsError]
         # @raise [Requirement::ParseError]
-        sig { params(exports: T::Array[Lifecycle::Manifest::Release::Export]).returns(T::Array[FicsitPeer]) }
+        sig { params(exports: T::Array[PublishedPin]).returns(T::Array[FicsitPeer]) }
         def of_exports(exports)
           peers = exports.select { |export| export.address.integration == INTEGRATION }.map { |export| of_export(export) }.uniq
           conflicting = peers.group_by(&:mod_reference).values.find { |same_mod| same_mod.size > 1 }

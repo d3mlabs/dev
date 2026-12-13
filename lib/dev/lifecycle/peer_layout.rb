@@ -31,12 +31,12 @@ module Dev
 
       # The peer an exported pin stands for at a destination.
       #
-      # @param export [Manifest::Release::Export] a pin of this layout's integration
+      # @param export [Deps::PublishedPin] a pin of this layout's integration
       # @param destination [PeerDestination] where the peer is placed
       # @return [Peer]
       # @raise [StandardError] the layout's own refusal: the pin locks no
       #   target the destination takes, or the artifact is not this host's
-      sig { abstract.params(export: Manifest::Release::Export, destination: PeerDestination).returns(Peer) }
+      sig { abstract.params(export: Deps::PublishedPin, destination: PeerDestination).returns(Peer) }
       def peer_of(export, destination); end
 
       # Materialise the peer's artifact into its directory, which exists

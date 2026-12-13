@@ -88,7 +88,7 @@ module LifecycleFixtures
   # What dev-core carries under XCODES_LOCK: the pin whole, placement kept.
   XCODES_CARRIED = Dev::Lifecycle::Manifest::Release::CarriedExports.new({
     xcode: [
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
         version: "1.6.2", targets: [],
         source: "xcodesorg/made@def456", digest: nil,

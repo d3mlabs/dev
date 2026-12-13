@@ -87,7 +87,7 @@ module Dev
     # (read-only; a split set's `MANIFEST` with the parts beside it), the
     # build it is of, the id it was packaged under, its digest, its
     # Provenance, the pins its build exports across the release boundary
-    # (Manifest::Release::Export) — what the archive was built against
+    # (Deps::PublishedPin) — what the archive was built against
     # and a consumer gets beside it — and the ones it carries for the
     # integrations (Manifest::Release::CarriedExports), which a publisher
     # installing the archive writes beside the tree. A publisher ships a
@@ -105,9 +105,9 @@ module Dev
       const :build_id, BuildId
       const :archive_sha256, String
       const :provenance, Provenance
-      const :exports, T::Array[Manifest::Release::Export]
+      const :exports, T::Array[Deps::PublishedPin]
       const :carries, Manifest::Release::CarriedExports
-      const :deps, T::Array[Manifest::Release::Export], default: []
+      const :deps, T::Array[Deps::PublishedPin], default: []
 
       class << self
         extend T::Sig
@@ -115,20 +115,20 @@ module Dev
         # A working artifact from the store.
         #
         # @param artifact [Artifact]
-        # @param exports [Array<Manifest::Release::Export>] what its build
+        # @param exports [Array<Deps::PublishedPin>] what its build
         #   exports, read from this host's lock (ExportedPins) — the store's
         #   manifest does not carry them
         # @param carries [Manifest::Release::CarriedExports] what its build
         #   carries for the integrations, read the same way
-        # @param deps [Array<Manifest::Release::Export>] what its build
+        # @param deps [Array<Deps::PublishedPin>] what its build
         #   installs at a destination, read the same way
         # @return [Shipment]
         sig do
           params(
             artifact: Artifact,
-            exports: T::Array[Manifest::Release::Export],
+            exports: T::Array[Deps::PublishedPin],
             carries: Manifest::Release::CarriedExports,
-            deps: T::Array[Manifest::Release::Export],
+            deps: T::Array[Deps::PublishedPin],
           ).returns(Shipment)
         end
         def of_artifact(artifact, exports:, carries: Manifest::Release::CarriedExports.none, deps: [])

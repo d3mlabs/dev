@@ -48,7 +48,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   end
 
   # What the lock exports with every build: SML, as the build was compiled against it.
-  SML_EXPORT = Dev::Lifecycle::Manifest::Release::Export.new(
+  SML_EXPORT = Dev::Deps::PublishedPin.new(
     address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"), version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
   )
 
@@ -415,12 +415,12 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   test "publish derives the descriptor's Plugins from the ficsit pins the shipments export — the other integrations' pins are no peer (dev#847)" do
     Given "shipments exporting the build's SML source tree from GitHub, SML's zips from ficsit and another mod, with a descriptor referencing SML for the engine"
     exports = [
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :gh, name: "SML", coordinate: Dev::Deps::RepoSlug.new(slug: "satisfactorymodding/SatisfactoryModLoader")),
         version: "v3.11.1", targets: [],
       ),
       SML_EXPORT,
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "AreaActions"), version: "2.5.0", targets: ["AreaActions-win64"],
       ),
     ]
@@ -448,7 +448,7 @@ class Dev::Deps::FicsitRepositoryTest < Minitest::Test
   test "publish refuses shipments exporting one mod at two versions before merging or calling the API" do
     Given
     client = FakeFicsitClient.new(upload_answers)
-    moved_on = Dev::Lifecycle::Manifest::Release::Export.new(address: SML_EXPORT.address, version: "3.12.0", targets: SML_EXPORT.targets)
+    moved_on = Dev::Deps::PublishedPin.new(address: SML_EXPORT.address, version: "3.12.0", targets: SML_EXPORT.targets)
     shipments = [
       shipment("cellbound-3d-win64-release", alpakit_zip(@root, "win", mod_reference: "Snappy", target: "Windows")),
       shipment("cellbound-3d-server-linux64-release", alpakit_zip(@root, "server", mod_reference: "Snappy", target: "LinuxServer"), exports: [moved_on]),

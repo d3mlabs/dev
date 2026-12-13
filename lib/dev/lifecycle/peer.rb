@@ -19,7 +19,7 @@ module Dev
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      const :export, Manifest::Release::Export
+      const :export, Deps::PublishedPin
       const :target, Deps::DependencyTarget
       # Relative to the destination's root.
       const :path, Pathname

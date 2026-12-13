@@ -157,7 +157,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   # A pin as the release entry's `deps` records it: whole, placement kept.
   def export(integration, name, version: "1.0", digest: nil, metadata: {})
-    Dev::Lifecycle::Manifest::Release::Export.new(
+    Dev::Deps::PublishedPin.new(
       address: Dev::Deps::PackageAddress.new(integration:, name:), version:, targets: [], digest:, metadata:,
     )
   end
@@ -245,7 +245,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
   # What dev-core carries for the xcode integration: the xcodes pin, whole.
   XCODES_CARRIED = Dev::Lifecycle::Manifest::Release::CarriedExports.new({
     xcode: [
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
         version: "1.6.2", targets: [], source: "xcodesorg/made@def456",
         metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] } },

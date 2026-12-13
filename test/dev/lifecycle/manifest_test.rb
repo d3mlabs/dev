@@ -158,19 +158,19 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
   # facts), so a consumer mints it without asking the universe.
   def exports
     [
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :gh, name: "ai-flow", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/ai-flow")),
         version: "v1.1.2", targets: [],
         source: "0b19a372029d4df04fe663b61bc436fc0178c43a", digest: nil,
         metadata: { "repo" => "d3mlabs/ai-flow", "commit" => "0b19a372029d4df04fe663b61bc436fc0178c43a" },
       ),
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :brew, name: "jq", coordinate: Dev::Deps::TapName.new(name: "homebrew/core")),
         version: "1.7.1", targets: [],
         source: "homebrew/core@abc123", digest: nil,
         metadata: { "tap" => "homebrew/core", "tap_commit" => "abc123", "format" => "bottle", "platforms" => { "arm64_tahoe" => { "hash" => "SHA256=64e1" } } },
       ),
-      Dev::Lifecycle::Manifest::Release::Export.new(
+      Dev::Deps::PublishedPin.new(
         address: Dev::Deps::PackageAddress.new(integration: :ficsit, name: "SML"),
         version: "3.11.1", targets: ["SML-win64", "SML-server-linux64"],
         source: nil, digest: "SHA256=aa",
@@ -233,7 +233,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     export = Dev::Lifecycle::Manifest::Release.read(dir, targets: all_declarations).archives.first.exports.first
 
     Then "a coordinate export: a consumer resolves it against the universe as before"
-    export == Dev::Lifecycle::Manifest::Release::Export.new(
+    export == Dev::Deps::PublishedPin.new(
       address: Dev::Deps::PackageAddress.new(integration: :brew, name: "jq", coordinate: Dev::Deps::TapName.new(name: "homebrew/core")),
       version: "1.7.1", targets: [],
     )
@@ -247,7 +247,7 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
   test "a cask exports without a version — Homebrew names none — and reads back as the versionless pin it is; its entry has no version key" do
     Given
     dir = Pathname(Dir.mktmpdir("manifest-"))
-    cask = Dev::Lifecycle::Manifest::Release::Export.new(
+    cask = Dev::Deps::PublishedPin.new(
       address: Dev::Deps::PackageAddress.new(integration: :cask, name: "cursor-cli"),
       version: nil, targets: [], metadata: { "cask" => true },
     )
@@ -279,13 +279,13 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
   # What an archive carries for the integrations (dev#916): the pins of a
   # carried target's exported group, placement kept — a tool held on one
   # host installs on that host alone.
-  XCODES = Dev::Lifecycle::Manifest::Release::Export.new(
+  XCODES = Dev::Deps::PublishedPin.new(
     address: Dev::Deps::PackageAddress.new(integration: :brew, name: "xcodes", coordinate: Dev::Deps::TapName.new(name: "xcodesorg/made")),
     version: "1.6.2", targets: [],
     source: "xcodesorg/made@def456", digest: nil,
     metadata: { "tap" => "xcodesorg/made", "tap_commit" => "def456", "environments" => { "host" => ["darwin"] }, "needed_by" => ["xcode"] },
   )
-  WWISE_CLI = Dev::Lifecycle::Manifest::Release::Export.new(
+  WWISE_CLI = Dev::Deps::PublishedPin.new(
     address: Dev::Deps::PackageAddress.new(integration: :gh, name: "wwise-cli", coordinate: Dev::Deps::RepoSlug.new(slug: "d3mlabs/wwise-cli")),
     version: "v0.3.0", targets: [],
     source: "9a8b", digest: nil, metadata: { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" },
