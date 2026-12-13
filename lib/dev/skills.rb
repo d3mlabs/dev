@@ -13,7 +13,7 @@ require "dev/skills/accessor"
 module Dev
   # Skill materialization: the one place dev places agent skills into their
   # discovery roots. Producers — dev's own shipped set, the org knowledge
-  # corpus (Learnings), the locked gem set (Deps) — describe what they have
+  # corpus (Learnings), the lock's packages (Deps) — describe what they have
   # as a Channel; the Materializer links each channel into its root, prunes
   # what the channel stopped declaring (exactly, against the root's
   # Manifest of what it placed last time), and records provenance. The
