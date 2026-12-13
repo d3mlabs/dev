@@ -592,6 +592,14 @@ it is named or the bare verb runs. A name `dependencies.rb` does not
 declare is refused, naming the declarations it has. A pin no declaration
 asks for any more is dropped by either verb.
 
+The verb writes `deps.lock` and, when gems are declared, the files
+bundler's solve goes through: `Gemfile` and `Gemfile.lock`
+([gem](#gem)), and in [gem mode](#gem-mode) the gemspec's `# dev:`
+regions. Undoing a run you did not mean to keep restores all of them,
+not `deps.lock` alone; dev ships that rule as the `deps-update-outputs`
+skill (`share/cursor-skills/deps-update-outputs/`), linked machine-wide
+with dev's other skills ([agents.md](agents.md#skills)).
+
 A pin that re-resolves to the version, hash and facts the lock already
 has keeps the lock's `source` and `tap_commit`, so an update that moves
 nothing changes no line. A steam pin never has a `source` (SteamCMD
