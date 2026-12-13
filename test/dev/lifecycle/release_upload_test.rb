@@ -57,7 +57,7 @@ class Dev::Lifecycle::ReleaseUploadTest < Minitest::Test
   def upload(declarations: all_declarations)
     exports = Dev::Lifecycle::ExportedPins.new(
       closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds),
-      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new, brew: Dev::Deps::BrewRepository.new }, kinds: Dev::Deps::Registry.kinds,
+      lock_store:, repositories: { gh: Dev::Deps::GhRepository.new, brew: Dev::Deps::BrewRepository.new }, kinds: Dev::Deps::Registry.kinds, entries: Dev::Deps::LockEntry.new,
     )
     Dev::Lifecycle::ReleaseUpload.new(releases:, facts: facts(declarations:), store: @store, exports:)
   end

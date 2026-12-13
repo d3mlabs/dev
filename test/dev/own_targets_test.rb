@@ -78,8 +78,9 @@ class Dev::OwnTargetsTest < Minitest::Test
     Given "the graph over dev's own dev.yml and lock"
     lock_store = Dev::Deps::LockfileStore.new(dir: DEV_ROOT)
     closure = Dev::Lifecycle::Closure.new(declarations: @targets.values, lock_groups: lock_store.read.integrations_by_group, kinds: Dev::Deps::Registry.kinds)
+    entries = Dev::Deps::LockEntry.new
     pins = Dev::Lifecycle::ExportedPins.new(
-      closure:, lock_store:, repositories: { brew: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new }, kinds: Dev::Deps::Registry.kinds,
+      closure:, lock_store:, repositories: { brew: Dev::Deps::BrewRepository.new, gh: Dev::Deps::GhRepository.new }, kinds: Dev::Deps::Registry.kinds, entries:,
     )
     core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
 
@@ -90,7 +91,7 @@ class Dev::OwnTargetsTest < Minitest::Test
     carried.by_group.keys == [:xcode, :wwise]
     carried.by_group.fetch(:xcode).map { |export| export.address.name } == ["xcodes"]
     carried.by_group.fetch(:wwise).map { |export| export.address.name } == ["wwise-cli"]
-    carried.pins.map(&:placement) == lock_store.read.pins.select { |pin| %i[xcode wwise].include?(pin.group) }.map(&:placement)
+    carried.by_group.flat_map { |group, held| held.map { |pin| entries.carried(group:, pin:) } } == lock_store.read.pins.select { |pin| %i[xcode wwise].include?(pin.group) }
     pins.exports(core).none? { |export| %i[xcode wwise].include?(export.address.integration) }
     pins.exports(core).map { |export| export.address.name }.intersection(["xcodes", "wwise-cli"]) == []
   end
@@ -106,6 +107,7 @@ class Dev::OwnTargetsTest < Minitest::Test
         bundler: Dev::Deps::BundlerRepository.new(project_root: DEV_ROOT),
       },
       kinds: Dev::Deps::Registry.kinds,
+      entries: Dev::Deps::LockEntry.new,
     )
     core = Dev::Lifecycle::Target.parse("dev-core", @targets.values)
 

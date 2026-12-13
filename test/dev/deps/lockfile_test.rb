@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/deps/package_id"
 require "support/value_semantics_assertions"
+require "dev/deps/lock_entry"
 require "dev/deps/lockfile"
 require "dev/deps/dependency"
 require "dev/deps/selection"
@@ -16,7 +17,7 @@ class Dev::Deps::LockfileTest < Minitest::Test
   LINUX_HOST = Dev::Deps::Environment::Host.new(os: :linux)
 
   def pin(name, integration, group: :app, env: nil, environments: nil, version: "1.0", source: "src", **metadata)
-    placement = Dev::Deps::Placement.new(group:, env:, environments: environments && Dev::Deps::Environment.deserialize("environments" => environments))
+    placement = Dev::Deps::Placement.new(group:, env:, environments: environments && Dev::Deps::LockEntry.new.environments("environments" => environments))
     Dev::Deps::Dependency.new(
       name:, integration:, placement:, version:, hash: nil, source:, metadata: metadata.transform_keys(&:to_s),
     )

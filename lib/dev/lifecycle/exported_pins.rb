@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
-require "dev/deps/admission"
 require "dev/deps/dependency"
 require "dev/deps/integration_kind"
+require "dev/deps/lock_entry"
 require "dev/deps/lockfile_store"
 require "dev/deps/repository"
 require_relative "closure"
@@ -55,19 +55,22 @@ module Dev
       # @param repositories [Hash{Symbol => Deps::Repository}] by integration, each reading a pin's address back
       # @param kinds [Hash{Symbol => Deps::IntegrationKind}] integration → what its pins are
       #   (Deps::Registry.kinds): packages export, nothing else does; images never install
+      # @param entries [Deps::LockEntry] how the lock spells a pin — what a carried pin crosses with
       sig do
         params(
           closure: T.nilable(Closure),
           lock_store: Deps::LockfileStore,
           repositories: T::Hash[Symbol, Deps::Repository],
           kinds: T::Hash[Symbol, Deps::IntegrationKind],
+          entries: Deps::LockEntry,
         ).void
       end
-      def initialize(closure:, lock_store:, repositories:, kinds:)
+      def initialize(closure:, lock_store:, repositories:, kinds:, entries:)
         @closure = closure
         @lock_store = lock_store
         @repositories = repositories
         @kinds = kinds
+        @entries = entries
       end
 
       # What +target+'s archive exports, in lock order. A cask exports
@@ -188,7 +191,7 @@ module Dev
       sig { params(pin: Deps::Dependency, restate: T::Boolean).returns(Deps::PublishedPin) }
       def export_of(pin, restate: true)
         targets = pin.metadata[Deps::Dependency::TARGETS]
-        metadata = restate ? pin.metadata : pin.metadata.merge(pin.placement.serialize).merge(Deps::Admission.serialize(pin.admissions))
+        metadata = restate ? pin.metadata : @entries.lines(pin)
         Deps::PublishedPin.new(
           address: @repositories.fetch(pin.integration).address_of(pin),
           version: pin.version,

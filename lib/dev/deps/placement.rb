@@ -20,20 +20,9 @@ module Dev
     # consumer's own walk restates when a pin crosses a release boundary
     # (so an export sheds it, a carried pin keeps it), and what the needs
     # table reads to narrow a use (Resolver#need_scopes).
-    #
-    # The lock spells it as the pin's `env` and `environments` lines, after
-    # the integration's facts; `serialize` and `deserialize` are the only
-    # readers and writers of that spelling.
     class Placement
       extend T::Sig
       include Dev::ValueEquality::Derived
-
-      # The lock's key for the env axis.
-      ENV_KEY = "env"
-
-      # The lock's keys, in the order written: what a pin's value hash holds
-      # between its metadata and its admissions.
-      KEYS = T.let([ENV_KEY, Environment::METADATA_KEY].freeze, T::Array[String])
 
       # @return [Symbol] the group the pin was declared in
       sig { returns(Symbol) }
@@ -94,39 +83,10 @@ module Dev
         Placement.new(group:, environments:, env:)
       end
 
-      # The lock's spelling: `env` where the pin has one, then
-      # `environments` (Environment.serialize) where it is held.
-      #
-      # @return [Hash{String => Object}]
-      sig { returns(T::Hash[String, T.untyped]) }
-      def serialize
-        lines = T.let({}, T::Hash[String, T.untyped])
-        lines[ENV_KEY] = env if env
-        held = environments
-        lines[Environment::METADATA_KEY] = Environment.serialize(held) if held
-        lines
-      end
-
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
         [group, environments, env]
-      end
-
-      class << self
-        extend T::Sig
-
-        # The placement a lock entry's `env` and `environments` lines name,
-        # under +group+.
-        #
-        # @param group [Symbol] the entry's group
-        # @param hash [Hash{String => Object}] the entry's value hash
-        # @return [Placement]
-        sig { params(group: Symbol, hash: T::Hash[String, T.untyped]).returns(Placement) }
-        def deserialize(group:, hash:)
-          env = hash[ENV_KEY]
-          new(group:, environments: Environment.deserialize(hash), env: env&.to_s)
-        end
       end
     end
   end

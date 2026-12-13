@@ -35,25 +35,4 @@ class Dev::Deps::EnvironmentTest < Minitest::Test
     Environment.current(image: nil, host_os: "darwin") == Environment::Host.new(os: :darwin)
     Environment.current(image: nil, host_os: "linux") == Environment::Host.new(os: :linux)
   end
-
-  test "the lock's spelling: hosts and images each sorted, each key only when held; nil reads back as universal" do
-    Given "a set of environments"
-    environments = [
-      Environment::Image.new(name: "b-linux"),
-      Environment::Host.new(os: :linux),
-      Environment::Image.new(name: "a-linux"),
-      Environment::Host.new(os: :darwin),
-    ]
-
-    When "serialized and read back"
-    serialized = Environment.serialize(environments)
-    read = Environment.deserialize(Environment::METADATA_KEY => serialized)
-
-    Then
-    serialized == { "host" => %w[darwin linux], "image" => %w[a-linux b-linux] }
-    read == Set.new(environments)
-    Environment.serialize([Environment::Host.new(os: :darwin)]) == { "host" => ["darwin"] }
-    Environment.deserialize({}).nil?
-    Environment.deserialize("environments" => { "image" => ["x"] }) == Set[Environment::Image.new(name: "x")]
-  end
 end

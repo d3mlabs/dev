@@ -48,10 +48,12 @@ module Dev
 
       # @param root [Pathname] the checkout whose remote names the repository
       # @param executor [Executor]
-      sig { params(root: Pathname, executor: Executor).void }
-      def initialize(root:, executor: Executor.new)
+      # @param store [LockfileStore] what reads a deps.lock's text into a lock
+      sig { params(root: Pathname, executor: Executor, store: LockfileStore).void }
+      def initialize(root:, executor: Executor.new, store: LockfileStore.new(dir: root))
         @root = root
         @executor = executor
+        @store = store
       end
 
       # @return [Lockfile] the default branch's lock; empty when it has none
@@ -59,7 +61,7 @@ module Dev
       sig { returns(Lockfile) }
       def read
         out, err, ok = @executor.capture("gh", "api", "-H", RAW_MEDIA_TYPE, API_PATH, chdir: @root)
-        return LockfileStore.parse(out) if ok
+        return @store.parse(out) if ok
         return Lockfile::EMPTY if err.include?("HTTP 404")
 
         raise UnavailableError, "gh CLI not found" if err.include?("No such file")

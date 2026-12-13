@@ -31,13 +31,6 @@ module Dev
       # A `host` block naming an OS dev never runs on as a host.
       class UnknownHostError < ManifestError; end
 
-      # The lock's key for the set of environments holding a pin.
-      METADATA_KEY = "environments"
-
-      # The lock's keys under METADATA_KEY, one per kind.
-      HOST_KEY = "host"
-      IMAGE_KEY = "image"
-
       class << self
         extend T::Sig
 
@@ -56,37 +49,6 @@ module Dev
           return Image.new(name: image) if image
 
           Host.new(os: host_os.to_sym)
-        end
-
-        # The lock's spelling of a set of environments: the host OSes and
-        # the image names, each sorted, each key only when non-empty.
-        #
-        # @param environments [Enumerable<Environment>]
-        # @return [Hash{String => Array<String>}]
-        sig { params(environments: T::Enumerable[Environment]).returns(T::Hash[String, T::Array[String]]) }
-        def serialize(environments)
-          hosts = environments.grep(Host).map { |host| host.os.to_s }.sort
-          images = environments.grep(Image).map(&:name).sort
-          serialized = {}
-          serialized[HOST_KEY] = hosts unless hosts.empty?
-          serialized[IMAGE_KEY] = images unless images.empty?
-          serialized
-        end
-
-        # The set a lock entry's `environments` block names; nil when the
-        # entry has none (a universal pin, and every pin of a lock written
-        # before placement was recorded).
-        #
-        # @param entry [Hash{String => Object}] a pin's lock entry
-        # @return [Set<Environment>, nil]
-        sig { params(entry: T::Hash[String, T.untyped]).returns(T.nilable(T::Set[Environment])) }
-        def deserialize(entry)
-          block = entry[METADATA_KEY]
-          return nil unless block.is_a?(Hash)
-
-          hosts = Array(block[HOST_KEY]).map { |os| Host.new(os: os.to_s.to_sym) }
-          images = Array(block[IMAGE_KEY]).map { |name| Image.new(name: name.to_s) }
-          Set.new(hosts + images)
         end
       end
 

@@ -96,6 +96,7 @@ class Dev::Cli::DeploySelectorTest < Minitest::Test
         brew: Dev::Deps::BrewRepository.new,
       },
       kinds: Dev::Deps::Registry.kinds,
+      entries: Dev::Deps::LockEntry.new,
     )
     Dev::Cli::DeploySelector.new(channel:, store: store(declarations:), release_archives: release_archives(declarations:), exports:)
       .select(parsed_args(SelectingVerb.new, words), state:)

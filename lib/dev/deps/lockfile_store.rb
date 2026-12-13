@@ -5,10 +5,9 @@ require "sorbet-runtime"
 require "yaml"
 require "fileutils"
 require "pathname"
-require_relative "admission"
 require_relative "dependency"
+require_relative "lock_entry"
 require_relative "lockfile"
-require_relative "placement"
 
 module Dev
   module Deps
@@ -42,16 +41,14 @@ module Dev
 
       COMMENT
 
-      # The pin attributes with a slot of their own; everything else in an
-      # entry is metadata.
-      ATTRIBUTE_KEYS = T.let(%w[group version hash source].freeze, T::Array[String])
-
       DEPS_LOCK_FILE = "deps.lock"
 
       # @param dir [Pathname] directory containing the lockfile
-      sig { params(dir: T.any(Pathname, String)).void }
-      def initialize(dir:)
+      # @param entries [LockEntry] how one pin's entry is written and read
+      sig { params(dir: T.any(Pathname, String), entries: LockEntry).void }
+      def initialize(dir:, entries: LockEntry.new)
         @dir = T.let(Pathname(dir), Pathname)
+        @entries = entries
       end
 
       # @return [Boolean] whether the directory carries a deps.lock
@@ -82,64 +79,38 @@ module Dev
       def read
         return Lockfile::EMPTY unless exists?
 
-        self.class.parse(File.read(path))
+        parse(File.read(path))
       end
 
-      class << self
-        extend T::Sig
+      # A lock from the text of a deps.lock, wherever it was read: the
+      # file here, or the same file at another ref.
+      #
+      # @param text [String] deps.lock contents
+      # @return [Lockfile] empty for an empty document
+      sig { params(text: String).returns(Lockfile) }
+      def parse(text)
+        yaml = YAML.safe_load(text, permitted_classes: [Symbol])
+        return Lockfile::EMPTY if yaml.nil?
 
-        # A lock from the text of a deps.lock, wherever it was read: the
-        # file here, or the same file at another ref.
-        #
-        # @param text [String] deps.lock contents
-        # @return [Lockfile] empty for an empty document
-        sig { params(text: String).returns(Lockfile) }
-        def parse(text)
-          yaml = YAML.safe_load(text, permitted_classes: [Symbol])
-          return Lockfile::EMPTY if yaml.nil?
-
-          Lockfile.new(yaml_hash_to_deps(yaml))
-        end
-
-        private
-
-        # @param yaml [Hash] a parsed lockfile
-        # @return [Array<Dependency>]
-        sig { params(yaml: T::Hash[String, T.untyped]).returns(T::Array[Dependency]) }
-        def yaml_hash_to_deps(yaml)
-          deps = T.let([], T::Array[Dependency])
-
-          yaml.each do |integration, section|
-            next unless section.is_a?(Hash)
-
-            section.each { |name, attrs| deps << hash_to_dep(name, attrs, integration: integration.to_sym) }
-          end
-
-          deps
-        end
-
-        # @param name [String] the dep's name
-        # @param attrs [Hash] the dep's value hash
-        # @param integration [Symbol] the section key
-        # @return [Dependency]
-        sig { params(name: String, attrs: T::Hash[String, T.untyped], integration: Symbol).returns(Dependency) }
-        def hash_to_dep(name, attrs, integration:)
-          metadata = attrs.reject { |k, _| ATTRIBUTE_KEYS.include?(k) || Placement::KEYS.include?(k) || Admission::KEYS.include?(k) }
-
-          Dependency.new(
-            name: name,
-            integration: integration,
-            placement: Placement.deserialize(group: attrs["group"].to_sym, hash: attrs),
-            version: attrs["version"],
-            hash: attrs["hash"],
-            source: attrs["source"],
-            metadata: metadata.empty? ? {} : metadata,
-            admissions: Admission.deserialize(attrs),
-          )
-        end
+        Lockfile.new(yaml_hash_to_deps(yaml))
       end
 
       private
+
+      # @param yaml [Hash] a parsed lockfile
+      # @return [Array<Dependency>]
+      sig { params(yaml: T::Hash[String, T.untyped]).returns(T::Array[Dependency]) }
+      def yaml_hash_to_deps(yaml)
+        deps = T.let([], T::Array[Dependency])
+
+        yaml.each do |integration, section|
+          next unless section.is_a?(Hash)
+
+          section.each { |name, attrs| deps << @entries.read(name: name.to_s, integration: integration.to_sym, attrs:) }
+        end
+
+        deps
+      end
 
       # @return [Pathname]
       sig { returns(Pathname) }
@@ -147,9 +118,10 @@ module Dev
         @dir / DEPS_LOCK_FILE
       end
 
-      # Serialize deps as integration → name → attrs, one section per
+      # Serialize deps as integration → name → entry, one section per
       # integration, so identity (integration + name) survives the trip to
-      # disk without a composite key.
+      # disk without a composite key; the integration is not repeated in
+      # the entry.
       #
       # @param deps [Array<Dependency>]
       # @return [Hash]
@@ -158,26 +130,9 @@ module Dev
         result = T.let({}, T::Hash[String, T.untyped])
         deps.each do |dep|
           section = result[dep.integration.to_s] ||= {}
-          section[dep.name] = dep_to_hash(dep)
+          section[dep.name] = @entries.write(dep)
         end
         result
-      end
-
-      # A dep's value hash: group, version/hash/source when present, then
-      # metadata, then its placement (env, environments), then its
-      # admissions. The integration is not repeated here — it's the section
-      # key.
-      #
-      # @param dep [Dependency]
-      # @return [Hash]
-      sig { params(dep: Dependency).returns(T::Hash[String, T.untyped]) }
-      def dep_to_hash(dep)
-        h = T.let({ "group" => dep.group.to_s }, T::Hash[String, T.untyped])
-        h["version"] = dep.version if dep.version
-        h["hash"] = dep.hash if dep.hash
-        h["source"] = dep.source if dep.source
-        dep.metadata&.each { |k, v| h[k.to_s] = v } unless dep.metadata.nil? || dep.metadata.empty?
-        h.merge(dep.placement.serialize).merge(Admission.serialize(dep.admissions))
       end
     end
   end
