@@ -7,6 +7,7 @@ require "dev/lifecycle/manifest"
 require_relative "published_pin"
 require_relative "environment"
 require_relative "formula_file"
+require_relative "lock_entry"
 require_relative "tap_name"
 
 module Dev
@@ -49,6 +50,12 @@ module Dev
       # The pointer the install region writes beside the tree, to the pinned
       # Ruby's executable; bin/dev's sh half execs it when it is there.
       RUBY_POINTER = "ruby"
+
+      # @param entries [LockEntry] what reads where a carried pin is held off its lines
+      sig { params(entries: LockEntry).void }
+      def initialize(entries: LockEntry.new)
+        @entries = entries
+      end
 
       class << self
         extend T::Sig
@@ -239,7 +246,7 @@ module Dev
       # @return [Array<Symbol>, nil]
       sig { params(export: PublishedPin).returns(T.nilable(T::Array[Symbol])) }
       def hosts_of(export)
-        held = Environment.deserialize(export.metadata || {})
+        held = @entries.environments(export.metadata || {})
         return nil if held.nil?
 
         hosts = held.grep(Environment::Host).map(&:os).sort

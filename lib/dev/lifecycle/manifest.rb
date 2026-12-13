@@ -5,10 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require "dev/version"
-require "dev/deps/admission"
-require "dev/deps/dependency"
 require "dev/deps/package_address"
-require "dev/deps/placement"
 require "dev/deps/published_pin"
 require_relative "target"
 require_relative "build_id"
@@ -334,7 +331,9 @@ module Dev
         # FILE_NAME, and the installed dev builds its needs table from
         # the sidecar (Deps::IntegrationNeeds) — the install is the
         # carrier, and the tool a project's integration shells to is the
-        # one dev locked. Placement stays in each export's metadata: a
+        # one dev locked. Each carried pin crosses with its lock entry's
+        # lines as its metadata (Deps::LockEntry#lines), so the installed
+        # dev reads back the pin dev's lock held, placement and all: a
         # tool held on one host installs on that host alone.
         class CarriedExports
           extend T::Sig
@@ -399,29 +398,6 @@ module Dev
           sig { returns(T::Boolean) }
           def empty?
             @by_group.values.all?(&:empty?)
-          end
-
-          # The carried pins as a lock holds them, each in its group — the
-          # needs table's input.
-          #
-          # @return [Array<Deps::Dependency>] in carry order
-          sig { returns(T::Array[Deps::Dependency]) }
-          def pins
-            @by_group.flat_map do |group, exports|
-              exports.map do |export|
-                metadata = export.metadata || {}
-                Deps::Dependency.new(
-                  name: export.address.name,
-                  integration: export.address.integration,
-                  placement: Deps::Placement.deserialize(group:, hash: metadata),
-                  version: export.version,
-                  hash: export.digest,
-                  metadata: metadata.reject { |key, _| Deps::Placement::KEYS.include?(key) || Deps::Admission::KEYS.include?(key) },
-                  source: export.source,
-                  admissions: Deps::Admission.deserialize(metadata),
-                )
-              end
-            end
           end
 
           # @return [Hash] the JSON shape: group → its exports

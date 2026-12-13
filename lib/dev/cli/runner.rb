@@ -723,12 +723,14 @@ module Dev
         # with each store artifact, as `release.json` does for a release's;
         # `run` and a script publisher place the ones a bare destination
         # takes (the peers).
-        lock_store = Deps::LockfileStore.new(dir: project.root)
+        entries = Deps::LockEntry.new
+        lock_store = Deps::LockfileStore.new(dir: project.root, entries:)
         exports = Lifecycle::ExportedPins.new(
           closure: bindings.closure,
           lock_store:,
           repositories: Deps::Registry.repositories(project_root: project.root, ui:),
           kinds: Deps::Registry.kinds,
+          entries:,
         )
         # Where a peer goes is the registry's: each integration says where
         # its pins live in a runtime, and which pins are one.

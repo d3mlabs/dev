@@ -127,7 +127,7 @@ class Dev::Lifecycle::ExportedPinsTest < Minitest::Test
   end
 
   def exported_pins(closure: Dev::Lifecycle::Closure.new(declarations:, lock_groups:, kinds: KINDS), kinds: KINDS)
-    Dev::Lifecycle::ExportedPins.new(closure:, lock_store: Dev::Deps::LockfileStore.new(dir: @root), repositories:, kinds:)
+    Dev::Lifecycle::ExportedPins.new(closure:, lock_store: Dev::Deps::LockfileStore.new(dir: @root), repositories:, kinds:, entries: Dev::Deps::LockEntry.new)
   end
 
   test "what exports is the integration's kind: packages do, interpreters, the tools under them and images never — the registry's table, so a table calling url an image keeps sdk in" do

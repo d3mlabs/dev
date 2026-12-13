@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "dev/lifecycle/manifest"
 require_relative "dependency"
 require_relative "integration"
+require_relative "lock_entry"
 require_relative "lockfile_store"
 
 module Dev
@@ -51,10 +52,12 @@ module Dev
       #   when there is no sidecar; the running dev's root by default
       # @param sidecar [Pathname] where the install wrote the carried pins;
       #   the running dev's root by default
-      sig { params(lock_store: LockfileStore, sidecar: Pathname).void }
-      def initialize(lock_store: LockfileStore.new(dir: DEV_DIR), sidecar: DEV_DIR / Lifecycle::Manifest::Release::CarriedExports::FILE_NAME)
+      # @param entries [LockEntry] what reads a carried pin back as the pin dev's lock held
+      sig { params(lock_store: LockfileStore, sidecar: Pathname, entries: LockEntry).void }
+      def initialize(lock_store: LockfileStore.new(dir: DEV_DIR), sidecar: DEV_DIR / Lifecycle::Manifest::Release::CarriedExports::FILE_NAME, entries: LockEntry.new)
         @lock_store = lock_store
         @sidecar = sidecar
+        @entries = entries
       end
 
       # The needs table for these integrations. Integrations declaring no
@@ -88,9 +91,20 @@ module Dev
       # @return [Array<Dependency>]
       sig { returns(T::Array[Dependency]) }
       def carried_pins
-        return Lifecycle::Manifest::Release::CarriedExports.read(@sidecar).pins if @sidecar.file?
+        return sidecar_pins if @sidecar.file?
 
         @lock_store.exists? ? @lock_store.read.pins : []
+      end
+
+      # The sidecar's carried pins, each read back under its group as the
+      # pin dev's lock held.
+      #
+      # @return [Array<Dependency>] in carry order
+      sig { returns(T::Array[Dependency]) }
+      def sidecar_pins
+        Lifecycle::Manifest::Release::CarriedExports.read(@sidecar).by_group.flat_map do |group, pins|
+          pins.map { |pin| @entries.carried(group:, pin:) }
+        end
       end
 
       # @param pins [Array<Dependency>] the pins dev carries

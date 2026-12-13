@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/admission"
+require "dev/deps/lock_entry"
 require "dev/lifecycle"
 require "support/lifecycle_fixtures"
 require "fileutils"
@@ -369,9 +370,12 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "carried exports read back as the pins dev locked, each in its group, a `needed_by` line as the pin's admission — what the installed dev's needs table is built from" do
+  test "carried exports read back through the lock's spelling as the pins dev locked, each in its group, a `needed_by` line as the pin's admission — what the installed dev's needs table is built from" do
+    Given
+    entries = Dev::Deps::LockEntry.new
+
     Expect
-    carried.pins == [
+    carried.by_group.flat_map { |group, pins| pins.map { |pin| entries.carried(group:, pin:) } } == [
       Dev::Deps::Dependency.new(
         name: "xcodes", integration: :brew, version: "1.6.2", hash: nil, source: "xcodesorg/made@def456",
         placement: Dev::Deps::Placement.new(group: :xcode, environments: [Dev::Deps::Environment::Host.new(os: :darwin)]),
@@ -383,7 +387,6 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
         metadata: { "repo" => "d3mlabs/wwise-cli", "commit" => "9a8b" },
       ),
     ]
-    carried.pins.first.environments == Set[Dev::Deps::Environment::Host.new(os: :darwin)]
   end
 
   test "carried exports render to a sidecar document and read back from it whole" do
@@ -399,7 +402,6 @@ class Dev::Lifecycle::ManifestTest < Minitest::Test
     carried.render.end_with?("\n")
     Dev::Lifecycle::Manifest::Release::CarriedExports.read(path) == carried
     Dev::Lifecycle::Manifest::Release::CarriedExports.none.empty?
-    Dev::Lifecycle::Manifest::Release::CarriedExports.none.pins == []
 
     Cleanup
     FileUtils.rm_rf(dir)

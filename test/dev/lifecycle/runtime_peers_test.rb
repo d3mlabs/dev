@@ -127,7 +127,7 @@ class Dev::Lifecycle::RuntimePeersTest < Minitest::Test
       closure:,
       lock_store:,
       runtimes: { steam: FakeRuntime.new(@root / "data") },
-      exports: Dev::Lifecycle::ExportedPins.new(closure:, lock_store:, repositories: { ficsit: Dev::Deps::Repository.new, steam: Dev::Deps::Repository.new }, kinds: Dev::Deps::Registry.kinds),
+      exports: Dev::Lifecycle::ExportedPins.new(closure:, lock_store:, repositories: { ficsit: Dev::Deps::Repository.new, steam: Dev::Deps::Repository.new }, kinds: Dev::Deps::Registry.kinds, entries: Dev::Deps::LockEntry.new),
       placement: Dev::Lifecycle::PeerPlacement.new(layouts: { ficsit: FakeLayout.new }),
       executes:,
     )

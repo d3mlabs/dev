@@ -111,6 +111,7 @@ module LifecycleFixtures
       lock_store: Dev::Deps::LockfileStore.new(dir:),
       repositories: {},
       kinds: Dev::Deps::Registry.kinds,
+      entries: Dev::Deps::LockEntry.new,
     )
   end
 

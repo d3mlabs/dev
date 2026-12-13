@@ -35,27 +35,6 @@ class Dev::Deps::PlacementTest < Minitest::Test
     PLACEMENT.new(group: :build, environments: Set[DARWIN], env: "ci").scope == Dev::Deps::Scope.new(group: :build, env: "ci")
   end
 
-  test "the lock's spelling: `env` then `environments`, each only when held — #{what}" do
-    Expect
-    placement.serialize == lines
-    PLACEMENT.deserialize(group: placement.group, hash: lines) == placement
-
-    Where
-    what                 | placement                                                        | lines
-    "universal"          | PLACEMENT.new(group: :build)                                     | {}
-    "held on a host"     | PLACEMENT.new(group: :build, environments: Set[DARWIN])          | { "environments" => { "host" => ["darwin"] } }
-    "held in an image"   | PLACEMENT.new(group: :build, environments: Set[IMAGE, LINUX])    | { "environments" => { "host" => ["linux"], "image" => ["app-linux"] } }
-    "an env"             | PLACEMENT.new(group: :build, env: "ci")                          | { "env" => "ci" }
-    "an env, held"       | PLACEMENT.new(group: :build, environments: Set[DARWIN], env: "ci") | { "env" => "ci", "environments" => { "host" => ["darwin"] } }
-  end
-
-  test "reading a lock entry takes its placement and leaves the rest: the keys are the placement's, nothing else is" do
-    Expect
-    PLACEMENT.deserialize(group: :build, hash: { "tap" => "homebrew/core", "env" => "ci", "environments" => { "host" => ["darwin"] } }) ==
-      PLACEMENT.new(group: :build, environments: Set[DARWIN], env: "ci")
-    PLACEMENT::KEYS == %w[env environments]
-  end
-
   test "placing on an env, and holding in environments, each return a new placement" do
     Given
     universal = PLACEMENT.new(group: :build)

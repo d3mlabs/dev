@@ -1333,8 +1333,7 @@ class Dev::Deps::ResolverTest < Minitest::Test
     When
     pin = resolver_for(:brew, repo).resolve(declarations).fetch(0)
 
-    Then "the lock's environments block is the union, absent for a universal pin"
-    pin.placement.serialize == (recorded ? { "environments" => recorded } : {})
+    Then "the pin is held in the union, universal when any row is"
     pin.environments == (recorded && Set.new(rows.compact))
 
     Where
