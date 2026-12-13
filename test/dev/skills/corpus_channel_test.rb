@@ -52,11 +52,11 @@ class Dev::Skills::CorpusChannelTest < Minitest::Test
     Given "the default own-skills channel"
     channel = Dev::Skills::OwnSkills.new
 
-    Expect "it is named dev, user-global, reads from the shipped dir, and declares the shipped ai-flow skill"
+    Expect "it is named dev, user-global, reads from the shipped dir, and declares the shipped dev-plan skill"
     channel.name == "dev"
     !channel.project_scoped?
     channel.root == Dev::Skills::Layout.user_global_root
     channel.corpus_root == Dev::Skills::Layout::SHIPPED_SKILLS_DIR
-    channel.entries.map(&:link_name).include?("ai-flow")
+    channel.entries.map(&:link_name).include?("dev-plan")
   end
 end

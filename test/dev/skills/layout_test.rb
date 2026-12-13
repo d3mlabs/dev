@@ -10,8 +10,8 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Skills::LayoutTest < Minitest::Test
   test "SHIPPED_SKILLS_DIR points at dev's packaged skills" do
-    Expect "the shipped ai-flow skill resolves under it"
-    (Dev::Skills::Layout::SHIPPED_SKILLS_DIR / "ai-flow" / "SKILL.md").file?
+    Expect "the shipped dev-plan skill resolves under it"
+    (Dev::Skills::Layout::SHIPPED_SKILLS_DIR / "dev-plan" / "SKILL.md").file?
   end
 
   test "the user-global root is ~/.cursor/skills" do
