@@ -209,26 +209,30 @@ not its number.
 ### A new or changed decision
 
 A decision recorded in a plan's Key decisions can rework issues that were
-planned under the old one. Before pushing it, read a bounded set and flag what
-it touches:
+planned under the old one. Before pushing it, walk the issues it reaches and
+flag what it touches. The walk starts from:
 
 - the plan itself: table, Out list, Related, sub-issue render;
 - each ancestor's lines that name this plan or its theme, and the issues
   those lines point at;
-- one hop out from any link in the above, and one hop in: the issue
-  timeline's `cross-referenced` events (`gh api repos/<o>/<r>/issues/<n>/timeline`)
-  list every issue that mentions the plan, in one call.
+- every issue that mentions the plan: the issue timeline's
+  `cross-referenced` events (`gh api repos/<o>/<r>/issues/<n>/timeline`)
+  list them in one call.
 
-The set is enumerated, then read in full, then judged — in that order. Every
-issue it names is opened before any is ruled out: a title rarely says whether
-the body uses the decision's concepts, and the enumeration exists to surface
-the issue judgement would not have guessed. Once read, the decision's own
-nouns pick what is affected: an issue that does not use the decision's
-concepts is not touched by it.
+Each issue reached is opened and read before it is judged; a title rarely
+says whether the body uses the decision's concepts. The passages that use
+them — a paragraph, a table row, a list item — are what the decision
+affects; an issue with none is a leaf and nothing is collected from it.
 
-An issue found affected is a new source: its own links and cross-references
-join the set for one more pass, and a pass that finds nothing affected ends
-the walk. The walk is bounded by the decision's reach, not by a hop count.
+A link is followed only from a passage the decision changes, never from
+the rest of the issue, so a hub contributes the one row about this theme
+and not its forty other links. Closed issues are read, never expanded.
+Inbound references (the timeline query, on that issue) are walked only
+for an issue the decision closes or re-scopes, since those make every
+pointer at it stale; a note added invalidates nothing. The walk ends when
+no passage adds an unvisited open issue. It is bounded by where the prose
+stops using the decision's concepts, not by a hop count.
+
 The set is the floor, not the method: anything the conversation shows is
 affected is flagged whether or not a link reaches it.
 
