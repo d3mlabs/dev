@@ -219,9 +219,17 @@ it touches:
   timeline's `cross-referenced` events (`gh api repos/<o>/<r>/issues/<n>/timeline`)
   list every issue that mentions the plan, in one call.
 
-Never transitive. Within the set, the decision's own nouns pick what is
-affected (an issue that does not use the decision's concepts is not touched by
-it). The set is the floor, not the method: anything the conversation shows is
+The set is enumerated, then read in full, then judged — in that order. Every
+issue it names is opened before any is ruled out: a title rarely says whether
+the body uses the decision's concepts, and the enumeration exists to surface
+the issue judgement would not have guessed. Once read, the decision's own
+nouns pick what is affected: an issue that does not use the decision's
+concepts is not touched by it.
+
+An issue found affected is a new source: its own links and cross-references
+join the set for one more pass, and a pass that finds nothing affected ends
+the walk. The walk is bounded by the decision's reach, not by a hop count.
+The set is the floor, not the method: anything the conversation shows is
 affected is flagged whether or not a link reaches it.
 
 The output is a list — issue, what changes (re-scope, a new edge, close, a
