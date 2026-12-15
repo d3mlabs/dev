@@ -113,8 +113,8 @@ ai-flow is not part of dev's deployment. The d3mlabs Brewfile lists no
 agent CLI; ai-flow declares `cursor-cli` in its own `dependencies.rb`,
 and its runner roles — the labels, the runner group, the pinned
 workflows, the `ai-agent` job identity — in its own `dev.yml`. A host
-becomes an agent host by `dev runner register --org --role agent` from
-an ai-flow checkout; which ai-flow its jobs run is the adopting
+becomes an agent host by `dev runner register --role agent` from an
+ai-flow checkout (or `--role d3mlabs/ai-flow:agent` from anywhere); which ai-flow its jobs run is the adopting
 project's lock to say, installed by the job's own `dev up`
 ([Runners](runners.md#what-a-slot-runs)). No setting, Brewfile line or
 builtin role in dev names ai-flow; the build host is dev's one builtin

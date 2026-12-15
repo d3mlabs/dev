@@ -765,11 +765,12 @@ module Dev
     # The register run that converges the family's reach. A family that
     # keeps its registration record names that run, as typed and from
     # where (SlotRegistration#remedy). Without one, the run is inferred:
-    # `--org` from a checkout at the org for a pinned role's org family,
-    # the repo's checkout for everything else — a build host found at the
-    # org included, since the role's reach is the repo registration's. A
-    # family known by its pool alone is the declaring checkout's to
-    # converge, whichever that is.
+    # the role by name from the checkout that declares or references it
+    # — its scope is the declaration's, so no `--org` — the repo's
+    # checkout for a build host, a build host found at the org included,
+    # since the role's reach is the repo registration's. A family known
+    # by its pool alone is the declaring checkout's to converge,
+    # whichever that is.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
@@ -780,11 +781,10 @@ module Dev
 
       role = family.role
       if role.pooled?
-        return "re-run `dev runner register --org --role <role>` from the checkout whose dev.yml declares the role in group `#{role.name}`"
+        return "re-run `dev runner register --role <role>` from the checkout whose dev.yml declares the role in group `#{role.name}`"
       end
 
       flags = []
-      flags << "--org" if family.org_scoped? && role.org_scoped?
       flags << "--role #{role.name}" unless role.build_host?
       argv = (["dev runner register"] + flags).join(" ")
       # A declared role is re-registered from the checkout that declares
