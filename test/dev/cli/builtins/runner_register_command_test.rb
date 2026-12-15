@@ -205,7 +205,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     command.flags.all? { |flag| !flag.desc.empty? }
     command.flags.map(&:name) == [
       "--org", "--role", "--labels", "--slots", "--group",
-      "--dir", "--name", "--repo", "--as", "--yes"
+      "--dir", "--name", "--repo", "--yes"
     ]
   end
 
@@ -294,7 +294,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     error.message.include?("gh auth refresh -h github.com -s admin:org")
     harness.events == []
     harness.wirings == []
-    harness.as_names == []
+    harness.factory_uis == []
   end
 
   test "at a terminal the refusal offers the refresh; granted, the registration goes on as if nothing happened" do
@@ -2037,10 +2037,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When "registering a role with a job identity in the checkout"
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "cellbound3d", runner_roles: { "ue-farm" => FARM }))
 
-    Then "the runner user's work precedes the job identity and the enrollment; the setup is wired for the runner user; no --as was named; the user speaks on the context's Ui"
+    Then "the runner user's work precedes the job identity and the enrollment; the setup is wired for the runner user; the user speaks on the context's Ui"
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.wirings.fetch(0).fetch(3) == runner_user
-    harness.as_names == [nil]
     harness.factory_uis == [harness.ui]
     # The runner user's work is framed as the host rule, the identity's as the job identity — in that order, before the enrollment's.
     harness.ui.rows.select { |row| row.fetch(0) == :frame }.first(2) == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ue-builder)", 0]]
@@ -2082,17 +2081,17 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     mac.reach_roots == []
   end
 
-  test "--as names the runner user the host rule converges" do
+  test "the runner user the host rule resolves (a host handed to ci) is the one the enrollment is wired for" do
     Given
     runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
     harness = build_harness(runner_user: runner_user)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--as", "ci"]), context: harness.build_context(name: "cellbound3d"))
+    harness.command.call(args: no_args, context: harness.build_context(name: "cellbound3d"))
 
     Then
-    harness.as_names == ["ci"]
     harness.wirings.fetch(0).fetch(3) == runner_user
+    harness.ui.rows.select { |row| row.fetch(0) == :frame }.first == [:frame, "Host rule (ci)", 0]
   end
 
   test "a runner user with no gh login stops register before any contract or enrollment: the error carries the login command" do
@@ -2227,14 +2226,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     desc.include?("installs the service unit")
     desc.include?("runner user")
     desc.include?("register's first step is `dev runner up`")
-    desc.include?("the Linux runner user (`runner` here; --as names")
+    desc.include?("the Linux runner user (`runner` here)")
+    !desc.include?("--as")
     desc.include?("dev runner register --org --role agent")
     desc.include?("GITHUB_TOKEN")
-  end
-
-  test "--as carries a description, like every register flag" do
-    Expect
-    usage_command.flags.map(&:name).include?("--as")
   end
 
   # dev#613: the usage's by-hand commands are the ones to type on *this*
@@ -2242,11 +2237,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # after a hand-over), not the rule's default; the default stands in off
   # Linux, where the text describes the Linux rule.
   test "register's usage spells its by-hand commands with the runner user this host resolves — #{what}" do
-    Given "a command whose host rule answers #{what}, asked for its usage without --as"
-    as_names = []
+    Given "a command whose host rule answers #{what}, asked for its usage"
+    factory_uis = []
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(
-      runner_user_factory: ->(name, _ui) {
-        as_names << name
+      runner_user_factory: ->(user_ui) {
+        factory_uis << user_ui
         runner_user
       },
     )
@@ -2254,9 +2249,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     desc = command.desc
 
-    Then "every by-hand command carries the name; the rule's default is still named as the rule"
-    as_names == [nil]
-    desc.include?("the Linux runner user (`#{spelled}` here; --as names")
+    Then "every by-hand command carries the name; the rule's default is still named as the rule; the user was named on the usage's own sink"
+    factory_uis.map(&:class) == [Dev::NoUi]
+    desc.include?("the Linux runner user (`#{spelled}` here)")
     desc.include?("`dev runner up --help`'s to tell")
 
     Where
@@ -2273,8 +2268,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     desc = command.desc
 
     Then "no runner user resolved (a Mac): the rule's default stands in"
-    1 * Dev::RunnerUser.for_host(name: nil, ui: instance_of(Dev::NoUi)) >> nil
-    desc.include?("the Linux runner user (`runner` here; --as names")
+    1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
+    desc.include?("the Linux runner user (`runner` here)")
   end
 
   # --- plumbing ---------------------------------------------------------
@@ -2296,13 +2291,13 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # The WSL runner host is answered at its platform seam too, so the run never converges Windows-side on a WSL host.
     # No runner user: the jobs' credential is JobGhToken's, stubbed at its seam here (its own default is tested below).
 
-    When "a command with default wiring runs register with --as, the host rule's one input"
+    When "a command with default wiring runs register"
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
-    command.call(args: parsed_args(command, ["--labels", "ue-engine", "--as", "ci"]), context: context)
+    command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
-    Then "the expectations on the construction boundary hold"
+    Then "the expectations on the construction boundary hold: the host rule is asked over the context's Ui"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: "ci", ui: context.ui) >> nil
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2324,14 +2319,14 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     setup = typed_mock(Dev::RunnerSetup)
     context = projectless_context
 
-    When "a command with default wiring runs register with --as, the one input the host convergence takes from it"
+    When "a command with default wiring runs register"
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
-    command.call(args: parsed_args(command, ["--labels", "ue-engine", "--as", "ci"]), context: context)
+    command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
-    Then "the host was built once, over the Ui and the discovery register reads enrollments from, and converged with --as, no checkout and no identity"
+    Then "the host was built once, over the Ui and the discovery register reads enrollments from, and converged with no checkout and no identity"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerHost.new(ui: context.ui, runner_user_factory: instance_of(Proc), discovery: empty_discovery) >> host
-    1 * host.converge!(as: "ci", checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    1 * host.converge!(checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2388,7 +2383,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
     Then "the lock was read from the checkout and checked as the runner user"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: nil, ui: context.ui) >> runner_user
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> runner_user
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
@@ -2449,7 +2444,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
     Then "the identity for_host built was the one converged and told of the slot"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: nil, ui: context.ui) >> nil
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
@@ -2475,7 +2470,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   private
 
-  Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :as_names, :factory_uis, :reach_roots, :identities,
+  Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :factory_uis, :reach_roots, :identities,
     :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, :registrations, :registration_users,
     keyword_init: true) do
     # A project context carrying this harness's Ui — the terminal the
@@ -2523,7 +2518,6 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     wirings = []
     events = []
     torn_down = []
-    as_names = []
     factory_uis = []
     reach_roots = []
     identities = []
@@ -2547,10 +2541,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     teardown.define_singleton_method(:teardown!) { |enrollment, ui:| torn_down << enrollment }
     ui = RecordingUi.new(out: out)
     # The host rule's seam: nil is a Mac (no runner user); a test on the
-    # Linux rule injects one and sees what --as named and which Ui the
-    # user was handed to speak on.
-    runner_user_factory = ->(name, user_ui) {
-      as_names << name
+    # Linux rule injects one and sees which Ui the user was handed to
+    # speak on.
+    runner_user_factory = ->(user_ui) {
       factory_uis << user_ui
       runner_user
     }
@@ -2618,7 +2611,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       },
     )
     Harness.new(command: command, wirings: wirings, events: events, out: out,
-      torn_down: torn_down, ui: ui, as_names: as_names, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
+      torn_down: torn_down, ui: ui, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
       hook_removals: hook_removals, hook_users: hook_users, token_ensured: token_ensured, token_uis: token_uis, slot_order: slot_order,
       references: role_address_loader, registrations: registrations, registration_users: registration_users)
   end
@@ -2765,7 +2758,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # Mac with no runner user): usage and flags do not depend on the host,
   # and the host-probe guard refuses the default that would read it.
   def usage_command
-    Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_name, _ui) { nil })
+    Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_ui) { nil })
   end
 
   # `dev runner up`'s implementation with its default wiring but the two
@@ -2776,7 +2769,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   def platform_free_runner_host(runner_user: :host_rule)
     ->(ui) {
       seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil }
-      seams[:runner_user_factory] = ->(_name, _ui) { runner_user } unless runner_user == :host_rule
+      seams[:runner_user_factory] = ->(_ui) { runner_user } unless runner_user == :host_rule
       Dev::RunnerHost.new(**seams)
     }
   end

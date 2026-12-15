@@ -2099,7 +2099,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     "the prefix the operator's own (not handed over)"   | "runner" | "jpduchesne" | "jpduchesne" | "run `dev up`"
   end
 
-  # dev#613: on a host registered `--as ci`, status used to build its host
+  # dev#613: on a host handed to ci, status used to build its host
   # identity on the rule's default and report `runner user runner missing`
   # while probing the wrong user's login. The identity's name now comes
   # from the prefix's owner (RunnerUser.for_host), and every host fact and

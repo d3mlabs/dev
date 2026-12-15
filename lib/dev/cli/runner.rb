@@ -819,13 +819,13 @@ module Dev
         Dev::WslRunnerHost.for_host(host: Dev::WslHost.new(host_os: @host_os))
       end
 
-      # The host rule for a runner's identity: on Linux the runner user named
-      # (or the one this host resolves), elsewhere nil.
+      # The host rule for a runner's identity: on Linux the runner user as
+      # this host resolves it, elsewhere nil.
       #
       # @return [Dev::RunnerHost::RunnerUserFactory]
       sig { returns(Dev::RunnerHost::RunnerUserFactory) }
       def runner_user_factory
-        ->(name, ui) { Dev::RunnerUser.for_host(name: name, ui: ui, host_os: @host_os) }
+        ->(ui) { Dev::RunnerUser.for_host(ui: ui, host_os: @host_os) }
       end
 
       # The host convergence `dev runner up` runs and `dev runner register`

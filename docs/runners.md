@@ -8,7 +8,6 @@ each kind of build host — workstation, box, hosted runner — gets warm.
 
 ```bash
 dev runner up                             # converge the host: engine, runner user, WSL side, job identities (register's first step)
-dev runner up --as ci                     # Linux: the runner user named ci
 dev runner register                       # this repo's build host: repo scope, label = the repo name
 dev runner register --labels ue-engine    # a build host with custom labels
 dev runner register --role ue-farm        # a role this repo's dev.yml declares, at the repo
@@ -337,9 +336,9 @@ host state and rewrites none of it. In order:
 What `up` must ask for — the runner user's gh token, a WSL restart — stops
 it with the command to run instead. It touches no slot: no service is
 bounced, and a job running on the host runs on. Nothing is recorded; `dev
-runner status` reads the same facts back.
-
-Flags: `--as` (the Linux runner user's name).
+runner status` reads the same facts back. `up` takes no flags: what it
+converges is the checkout's and the enrollments' to say, and the runner
+user is the rule's.
 
 ### What register does
 
@@ -378,24 +377,22 @@ unregister <dir>` lines are printed): more than one local enrollment for
 the scope, or GitHub listing the runner offline.
 
 Flags: `--role`, `--org`, `--repo`, `--slots`, `--group`, `--yes`,
-`--labels`, `--dir`, `--name`, `--as` (the Linux runner user's name).
+`--labels`, `--dir`, `--name`.
 `--org` with `--labels` needs no checkout; bare register and `--role` do.
 
 ### Linux: the runner user
 
-On Linux the enrollment belongs to a dedicated user, `runner` by default
-(`--as <user>` renames it), with no sudo, no password and no access to
-your home. The runner user owns the enrollment directory, the service's
-identity, and the `gh` login jobs fetch private dependencies with; you
-mint the registration token and install the service unit. A job never runs
-with your credentials.
+On Linux the enrollment belongs to a dedicated user, `runner` by rule,
+with no sudo, no password and no access to your home. The runner user
+owns the enrollment directory, the service's identity, and the `gh` login
+jobs fetch private dependencies with; you mint the registration token and
+install the service unit. A job never runs with your credentials.
 
 Nothing records the name. `dev runner up` hands brew's prefix to the
 runner user, so a host whose prefix belongs to a user other than you is a
-host whose runner user is that user: up, register, `dev runner status`
-and `up --help` read the name from the prefix's owner, and every by-hand
-command they print spells it. The examples below say `runner`; on a host
-converged `--as ci` they read `ci`.
+host already handed over, and its runner user is that user: up, register,
+`dev runner status` and `up --help` read the name from the prefix's
+owner, and every by-hand command they print spells it.
 
 `dev runner up` converges in one sudo session: the shared
 [data root](data-root.md#the-linux-root-is-shared), the runner user (in

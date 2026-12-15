@@ -42,14 +42,14 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: nil)
 
     When
-    converged = harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+    converged = harness.host.converge!(checkout: nil, job_identities: [])
 
     Then
     converged.runner_user.nil?
     converged.identities == {}
     harness.events == []
     harness.ui.rows == []
-    harness.as_names == [nil]
+    harness.factory_uis == [harness.ui]
   end
 
   test "the order the facts depend on each other: engine, host rule, WSL side, then each job identity in its own frame" do
@@ -60,7 +60,7 @@ class Dev::RunnerHostTest < Minitest::Test
     the_checkout = checkout(containerized: true, engine: HINT)
 
     When
-    converged = harness.host.converge!(as: nil, checkout: the_checkout, job_identities: %w[ai-agent ue-builder])
+    converged = harness.host.converge!(checkout: the_checkout, job_identities: %w[ai-agent ue-builder])
 
     Then "the engine first, the host rule's four steps framed, the WSL side with the hint, then the identities — each converged and given its engine"
     1 * reach.check!([])
@@ -83,23 +83,23 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: nil)
 
     When
-    harness.host.converge!(as: nil, checkout: checkout(engine: HINT), job_identities: ["ue-builder"])
+    harness.host.converge!(checkout: checkout(engine: HINT), job_identities: ["ue-builder"])
 
     Then
     harness.events == [[:converge, "ue-builder"]]
     harness.identities == [["ue-builder", nil, harness.ui, false]]
   end
 
-  test "--as names the runner user the host rule converges, and the identity is spawned from it" do
+  test "the runner user the host rule resolves (a host handed to ci) frames the rule and is what the identity is spawned from" do
     Given
     runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
     harness = build_harness(runner_user: runner_user)
 
     When
-    harness.host.converge!(as: "ci", checkout: nil, job_identities: ["ai-agent"])
+    harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
 
     Then
-    harness.as_names == ["ci"]
+    harness.factory_uis == [harness.ui]
     harness.identities == [["ai-agent", "ci", harness.ui, false]]
     harness.ui.rows == [[:frame, "Host rule (ci)", 0], [:frame, "Job identity (ai-agent)", 0]]
   end
@@ -110,7 +110,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: runner_user)
 
     When
-    harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+    harness.host.converge!(checkout: nil, job_identities: [])
 
     Then
     harness.events == [[:user_converge], [:gh_auth]]
@@ -128,7 +128,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: runner_user, home: home)
 
     When
-    converged = harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+    converged = harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
 
     Then "each identity once, the declared ones first"
     harness.identities.map(&:first) == %w[ai-agent ue-builder]
@@ -142,7 +142,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: nil, home: home)
 
     When
-    harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+    harness.host.converge!(checkout: nil, job_identities: [])
 
     Then
     harness.identities == []
@@ -155,7 +155,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: runner_user, wsl: true)
 
     When
-    harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+    harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
 
     Then
     raises Dev::RunnerUser::GhLoginRequiredError
@@ -170,7 +170,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: runner_user, reach: reach, pins: [gh_pin])
 
     When
-    harness.host.converge!(as: nil, checkout: checkout, job_identities: ["ai-agent"])
+    harness.host.converge!(checkout: checkout, job_identities: ["ai-agent"])
 
     Then
     1 * reach.check!([gh_pin]) >> raises(Dev::HostReach::UnreachableError, "cannot read")
@@ -184,7 +184,7 @@ class Dev::RunnerHostTest < Minitest::Test
     harness = build_harness(runner_user: nil, wsl: restart)
 
     When
-    harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+    harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
 
     Then
     error = raises Dev::WslRunnerHost::RestartRequiredError
@@ -221,10 +221,10 @@ class Dev::RunnerHostTest < Minitest::Test
     host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir))
 
     When
-    converged = host.converge!(as: "svc-runner", checkout: checkout(root: root), job_identities: ["ue-builder"])
+    converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder"])
 
     Then
-    1 * Dev::RunnerUser.for_host(name: "svc-runner", ui: ui) >> runner_user
+    1 * Dev::RunnerUser.for_host(ui: ui) >> runner_user
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * reach.check!(the_lock)
     1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: "svc-runner", ui: ui, containerized: false) >> identity
@@ -235,25 +235,25 @@ class Dev::RunnerHostTest < Minitest::Test
 
   private
 
-  Harness = Struct.new(:host, :ui, :events, :as_names, :identities, :reach_roots, keyword_init: true)
+  Harness = Struct.new(:host, :ui, :events, :factory_uis, :identities, :reach_roots, keyword_init: true)
 
   # A RunnerHost over recording seams: the engine step, the data root
   # step (`data_root: true`), the WSL side (`wsl: true`, or the error it
   # raises), the runner user's steps and each identity record into
-  # `events`; the runner user factory records what --as named; the
+  # `events`; the runner user factory records the Ui it was handed; the
   # identity factory records who it was asked for; discovery reads a
   # real (tmp) home.
   def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [])
     events = []
-    as_names = []
+    factory_uis = []
     identities = []
     reach_roots = []
     ui = RecordingUi.new
     recording_user = runner_user && recording_runner_user(runner_user, events)
     host = Dev::RunnerHost.new(
       ui: ui,
-      runner_user_factory: ->(name, _ui) {
-        as_names << name
+      runner_user_factory: ->(user_ui) {
+        factory_uis << user_ui
         recording_user
       },
       identity_factory: ->(user, runner_user_name, identity_ui, container) {
@@ -273,7 +273,7 @@ class Dev::RunnerHostTest < Minitest::Test
         reach || Dev::HostReach.new(identity: runner_user, executor: nil)
       },
     )
-    Harness.new(host: host, ui: ui, events: events, as_names: as_names, identities: identities, reach_roots: reach_roots)
+    Harness.new(host: host, ui: ui, events: events, factory_uis: factory_uis, identities: identities, reach_roots: reach_roots)
   end
 
   class RecordingEngineProvisioner < Dev::EngineProvisioner

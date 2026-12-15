@@ -73,9 +73,9 @@ module Dev
       const :identities, T::Hash[String, JobIdentity]
     end
 
-    # The host rule: the runner user for this host (nil off Linux), given
-    # what `--as` named, speaking on the Ui.
-    RunnerUserFactory = T.type_alias { T.proc.params(name: T.nilable(String), ui: Ui).returns(T.nilable(RunnerUser)) }
+    # The host rule: the runner user for this host (nil off Linux), as the
+    # host resolves it, speaking on the Ui.
+    RunnerUserFactory = T.type_alias { T.proc.params(ui: Ui).returns(T.nilable(RunnerUser)) }
 
     # Builds the job identity for a user on this host: spawned from the
     # host rule's runner user (nil on a Mac, where the operator is),
@@ -131,7 +131,7 @@ module Dev
     end
     def initialize(
       ui:,
-      runner_user_factory: ->(name, user_ui) { RunnerUser.for_host(name: name, ui: user_ui) },
+      runner_user_factory: ->(user_ui) { RunnerUser.for_host(ui: user_ui) },
       identity_factory: ->(user, runner_user, identity_ui, container) {
         JobIdentity.for_host(user: user, runner_user: runner_user, ui: identity_ui, containerized: container)
       },
@@ -160,7 +160,6 @@ module Dev
     # converge identities on); then each job identity, spawned from the
     # runner user's service.
     #
-    # @param as [String, nil] `--as`: the runner user's name, when not the host's own
     # @param checkout [Checkout, nil] the enclosing checkout; nil outside one
     # @param job_identities [Array<String>] the users the roles at hand declare; the
     #   enrolled slots' records add theirs
@@ -169,13 +168,13 @@ module Dev
     # @raise [HostReach::UnreachableError] the runner user cannot read the checkout's lock
     # @raise [WslRunnerHost::InteropRequiredError, WslRunnerHost::RestartRequiredError] the Windows side
     # @raise [JobIdentity::StepFailedError] an identity's admin step failed
-    sig { params(as: T.nilable(String), checkout: T.nilable(Checkout), job_identities: T::Array[String]).returns(Converged) }
-    def converge!(as:, checkout:, job_identities:)
+    sig { params(checkout: T.nilable(Checkout), job_identities: T::Array[String]).returns(Converged) }
+    def converge!(checkout:, job_identities:)
       container = checkout&.containerized || false
       engine = checkout&.engine
       @engine_provisioner.provision!(resources: engine) if container
 
-      runner_user = @runner_user_factory.call(as, @ui)
+      runner_user = @runner_user_factory.call(@ui)
       converge_host_rule!(runner_user, checkout) if runner_user
       @wsl_runner_host&.converge!(resources: engine)
 

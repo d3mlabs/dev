@@ -18,8 +18,8 @@ require "support/recording_ui"
 require "tmpdir"
 
 # `dev runner up` — the operator's host convergence, as a builtin: what it
-# hands the RunnerHost (the checkout, the identities at hand, `--as`), and
-# that a refusal of the host's bubbles out as the exit status. The
+# hands the RunnerHost (the checkout, the identities at hand), and that a
+# refusal of the host's bubbles out as the exit status. The
 # convergence itself is Dev::RunnerHost's (runner_host_test).
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
@@ -42,16 +42,29 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     end
   end
 
-  test "outside a checkout: the host is converged for what the enrollments record alone, with --as" do
+  test "outside a checkout: the host is converged for what the enrollments record alone" do
     Given
     harness = build_harness
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--as", "ci"]), context: Dev::Cli::ExecutionContext.new(ui: harness.ui))
+    harness.command.call(args: no_args, context: Dev::Cli::ExecutionContext.new(ui: harness.ui))
 
     Then
-    harness.calls == [{ as: "ci", checkout: nil, job_identities: [] }]
+    harness.calls == [{ checkout: nil, job_identities: [] }]
     harness.host_uis == [harness.ui]
+  end
+
+  test "up takes no flags: the runner user is the rule's, and a flag naming one is refused as unknown" do
+    Given
+    harness = build_harness
+
+    When
+    parsed_args(harness.command, ["--as", "ci"])
+
+    Then
+    error = raises Dev::Cli::FlagVocabulary::UnknownFlagError
+    error.message.include?("--as")
+    harness.command.flags == []
   end
 
   test "in a checkout: its root, its hint and whether its lock pins an image reach the host, with every declared identity once" do
@@ -66,7 +79,6 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
     Then
     harness.calls.length == 1
-    harness.calls.first.fetch(:as).nil?
     harness.calls.first.fetch(:checkout).serialize == { "root" => Pathname.new(root), "engine" => HINT, "containerized" => false }
     harness.calls.first.fetch(:job_identities) == %w[ai-agent ue-builder]
     harness.loads == []
@@ -128,7 +140,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
   test "the usage carries the summary, the four facts, the runner-user rule spelled for this host, the login line, the restart sequence and the no-bounce promise — #{what}" do
     Given
-    command = Dev::Cli::Builtins::RunnerUpCommand.new(runner_user_factory: ->(_name, _ui) { runner_user })
+    command = Dev::Cli::Builtins::RunnerUpCommand.new(runner_user_factory: ->(_ui) { runner_user })
 
     When
     desc = command.desc
@@ -140,11 +152,12 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     desc.include?("sudo -iu #{spelled} gh auth login --with-token")
     desc.include?("`sudo -iu #{spelled} brew ...`")
     desc.include?("(here: #{spelled})")
-    desc.include?("the runner user is `runner` by rule (--as renames it)")
+    desc.include?("the runner user is `runner` by rule:")
+    !desc.include?("--as")
     desc.include?("`wsl --shutdown` from Windows, `Start-ScheduledTask -TaskName")
     desc.include?("then `dev runner up` again")
     desc.include?("Up touches no slot: no service is bounced")
-    command.flags.map(&:name) == ["--as"]
+    command.flags == []
 
     Where
     what                     | runner_user | spelled
@@ -168,7 +181,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
     Then "the host was built over the context's Ui and asked for the declared and the referenced identity; the lock the reference was resolved over is the file's"
     1 * Dev::RunnerHost.new(ui: context.ui) >> host
-    1 * host.converge!(as: nil, checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent ai-lane]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    1 * host.converge!(checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent ai-lane]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     loader.loads == [[LANE, the_lock]]
     the_lock.map(&:name) == ["ai-flow"]
   end
@@ -181,7 +194,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     desc = command.desc
 
     Then "no runner user resolved (a Mac): the rule's default stands in"
-    1 * Dev::RunnerUser.for_host(name: nil, ui: instance_of(Dev::NoUi)) >> nil
+    1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
     desc.include?("(here: runner)")
   end
 
@@ -228,8 +241,8 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
       @failing = failing
     end
 
-    def converge!(as:, checkout:, job_identities:)
-      @calls << { as: as, checkout: checkout, job_identities: job_identities }
+    def converge!(checkout:, job_identities:)
+      @calls << { checkout: checkout, job_identities: job_identities }
       raise @failing if @failing
 
       Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})

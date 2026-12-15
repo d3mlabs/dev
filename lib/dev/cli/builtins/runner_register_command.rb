@@ -106,7 +106,6 @@ module Dev
         DIR_FLAG = "--dir"
         NAME_FLAG = "--name"
         REPO_FLAG = "--repo"
-        AS_FLAG = "--as"
         YES_FLAG = "--yes"
 
         # The host's enrollments at a scope by slot: the dirs enrolled under
@@ -127,9 +126,9 @@ module Dev
           ).returns(Dev::RunnerSetup)
         end
 
-        # The host rule: the runner user for this host (nil off Linux), given
-        # what `--as` named — read here only to spell the by-hand commands
-        # in the usage; the convergence is the RunnerHost's.
+        # The host rule: the runner user for this host (nil off Linux), as
+        # the host resolves it — read here only to spell the by-hand
+        # commands in the usage; the convergence is the RunnerHost's.
         RunnerUserFactory = T.type_alias { Dev::RunnerHost::RunnerUserFactory }
 
         # Builds the host convergence `dev runner up` runs, speaking on the
@@ -189,7 +188,7 @@ module Dev
           # `dev runner unregister`'s implementation, for superseded enrollments.
           teardown: Dev::RunnerTeardown.new(discovery: discovery),
           # The host rule (Linux: a runner user; elsewhere nil), for the usage.
-          runner_user_factory: ->(name, ui) { Dev::RunnerUser.for_host(name: name, ui: ui) },
+          runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
           # `dev runner up`'s implementation, this host's seams at their defaults.
           runner_host_factory: ->(ui) { Dev::RunnerHost.new(ui: ui, runner_user_factory: runner_user_factory, discovery: discovery) },
           pins_reader: ->(root) { Dev::Deps::LockfileStore.new(dir: root).read.pins },
@@ -231,15 +230,15 @@ module Dev
         # does what in a registration, the Linux runner-user rule, the one
         # login command, the examples. The by-hand commands spell the
         # runner user as this host resolves it (RunnerUser.for_host: the
-        # prefix's owner after a hand-over), so what `--help` prints on a
-        # host registered `--as ci` is what to type there; off Linux the
-        # rule's default stands in, since the text describes the Linux rule.
-        # The user is named here, never converged: its Ui is spoken to by
-        # nothing, and is the usage's own sink, stdout.
+        # prefix's owner after a hand-over), so what `--help` prints is
+        # what to type on *this* host; off Linux the rule's default stands
+        # in, since the text describes the Linux rule. The user is named
+        # here, never converged: its Ui is spoken to by nothing, and is the
+        # usage's own sink, stdout.
         sig { override.returns(String) }
         def desc
           usage_ui = NoUi.new(out: $stdout)
-          runner_user = @runner_user_factory.call(nil, usage_ui) ||
+          runner_user = @runner_user_factory.call(usage_ui) ||
             Dev::RunnerUser.new(name: Dev::RunnerUser::DEFAULT_NAME, ui: usage_ui)
           <<~DESC
             Enroll this host as a self-hosted runner in a role, converging its contracts
@@ -360,9 +359,9 @@ module Dev
             terminal, and stops otherwise.
 
             The host comes first: register's first step is `dev runner up` — the engine
-            the checkout pins, the Linux runner user (`#{runner_user.name}` here; --as names
-            another), the WSL side inside a WSL2 distro, and every job identity a role at
-            hand declares — so a host `dev runner up` already converged has nothing left
+            the checkout pins, the Linux runner user (`#{runner_user.name}` here), the WSL
+            side inside a WSL2 distro, and every job identity a role at hand declares —
+            so a host `dev runner up` already converged has nothing left
             for register to refuse. What that step converges, and what it asks for (the
             runner user's gh login, a WSL restart), is `dev runner up --help`'s to tell;
             `dev runner status --check` names it as the remedy when a host fact drifts.
@@ -413,7 +412,6 @@ module Dev
             Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot"),
             Cli::Flag.new(NAME_FLAG, takes_value: true, desc: "the runner's name on GitHub (slot 1; further slots are <name>-<n>); default: <hostname>-<role>, the bare hostname for a build host. A name another family holds at the scope is refused, never replaced"),
             Cli::Flag.new(REPO_FLAG, takes_value: true, desc: "enroll for owner/repo instead of the enclosing checkout"),
-            Cli::Flag.new(AS_FLAG, takes_value: true, desc: "Linux: the OS user the runner service runs as; default: the owner of brew's prefix once a register handed it over, #{Dev::RunnerUser::DEFAULT_NAME} before"),
             Cli::Flag.new(YES_FLAG, desc: "answer yes without asking: unregister superseded enrollments and surplus slots, leave the org's pool"),
           ]
         end
@@ -465,7 +463,6 @@ module Dev
           # converged host has nothing left for register to refuse. The
           # role's identity is what the per-slot steps below need.
           converged = @runner_host_factory.call(context.ui).converge!(
-            as: args.value(AS_FLAG),
             checkout: checkout_at_hand(context),
             job_identities: job_identities_at_hand(context, role),
           )

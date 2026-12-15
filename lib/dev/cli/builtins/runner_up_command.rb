@@ -16,8 +16,8 @@ require "dev/wsl_keepalive_task"
 module Dev
   module Cli
     module Builtins
-      # `dev runner up [--as <user>]` — converge this machine as a runner
-      # host (Dev::RunnerHost): the engine the checkout pins, the Linux host
+      # `dev runner up` — converge this machine as a runner host
+      # (Dev::RunnerHost): the engine the checkout pins, the Linux host
       # rule, the WSL side, and every job identity a role at hand declares.
       # The operator's verb, root-owned and rare: `dev runner register` runs
       # it as its first step, and `dev runner status --check`, red on a host
@@ -29,11 +29,11 @@ module Dev
       # the roles it references (read from their declaring repos at the
       # versions the lock pins), and the identity each enrolled slot's record
       # names — so `up` from any directory re-converges what `--check` holds
-      # the host against. A leaf of the `runner` group.
+      # the host against. A leaf of the `runner` group, with no flags: the
+      # host's facts are the checkout's and the enrollments', and the
+      # runner user is the rule's (RunnerUser).
       class RunnerUpCommand < BuiltinCommand
         extend T::Sig
-
-        AS_FLAG = "--as"
 
         # Builds the host convergence, speaking on the Ui; injected for tests.
         RunnerHostFactory = T.type_alias { T.proc.params(ui: Ui).returns(Dev::RunnerHost) }
@@ -55,7 +55,7 @@ module Dev
         end
         def initialize(
           runner_host_factory: ->(ui) { Dev::RunnerHost.new(ui: ui) },
-          runner_user_factory: ->(name, ui) { Dev::RunnerUser.for_host(name: name, ui: ui) },
+          runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
           referenced_role_loader: ReferencedRoleLoader.new,
           pins_reader: ->(root) { Dev::Deps::LockfileStore.new(dir: root).read.pins }
         )
@@ -74,7 +74,7 @@ module Dev
         sig { override.returns(String) }
         def desc
           usage_ui = NoUi.new(out: $stdout)
-          runner_user = @runner_user_factory.call(nil, usage_ui) ||
+          runner_user = @runner_user_factory.call(usage_ui) ||
             Dev::RunnerUser.new(name: Dev::RunnerUser::DEFAULT_NAME, ui: usage_ui)
           <<~DESC
             Converge this machine as a runner host: engine, host rule, WSL side, job identities
@@ -99,7 +99,7 @@ module Dev
                               identity each enrolled slot's record names, so `up` from any
                               directory converges what --check holds the host against.
 
-            On Linux the runner user is `#{Dev::RunnerUser::DEFAULT_NAME}` by rule (--as renames it): created if absent, in
+            On Linux the runner user is `#{Dev::RunnerUser::DEFAULT_NAME}` by rule: created if absent, in
             docker and #{DataRoot::GROUP}, no password, no sudo; its commands and every job run on the
             host PATH (brew's bin and sbin, then the system's — nothing of yours), and
             Homebrew's shellenv lands in #{Dev::RunnerUser::PROFILE_D} so `sudo -iu` shells
@@ -107,8 +107,8 @@ module Dev
             brew's prefix is the runner user's: up hands it over (one chown, announced)
             when someone else owns it; a package by hand on the host is then
             `sudo -iu #{runner_user.name} brew ...`. Nothing records the name: a host whose prefix
-            belongs to a user other than you has that user as its runner user, and
-            up, register, status and this text read it from the prefix (here: #{runner_user.name}).
+            belongs to a user other than you is a host already handed over, and up,
+            register, status and this text read its runner user from the prefix (here: #{runner_user.name}).
             Your own `dev up` in a checkout there skips the host half (dev's self-update,
             the org Brewfile — the jobs converge it; by hand, `#{runner_user.host_up_command}`
             outside any checkout) and converges the checkout's pins through the runner
@@ -169,20 +169,12 @@ module Dev
 
             Examples:
               dev runner up            # this host, as the checkout and its enrollments ask
-              dev runner up --as ci    # Linux: the runner user named ci, before a first register --as ci
           DESC
         end
 
         sig { override.returns(Command::Category) }
         def category
           Command::Category::Environment
-        end
-
-        sig { override.returns(T::Array[Cli::Flag]) }
-        def flags
-          [
-            Cli::Flag.new(AS_FLAG, takes_value: true, desc: "Linux: the OS user the runner service runs as; default: the owner of brew's prefix once a register handed it over, #{Dev::RunnerUser::DEFAULT_NAME} before"),
-          ]
         end
 
         # Converge the host for the checkout at hand — or outside one, for
@@ -201,7 +193,6 @@ module Dev
             containerized: project.project_images.containerized?,
           )
           @runner_host_factory.call(context.ui).converge!(
-            as: args.value(AS_FLAG),
             checkout: checkout,
             job_identities: project ? job_identities_at_hand(project) : [],
           )
