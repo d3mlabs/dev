@@ -97,6 +97,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  that user): dev converges no edge out of the agent identity — a missing
  resource is a `WANTED:`, never an escalation.
  → .cursor/skills/learnings/edge-is-as-wide-as-its-target/
+- [architecture/identity-name-is-the-rules-not-the-hosts] An OS user dev
+ converges is named by the rule's constant or the role's declaration and
+ read back from host state (the prefix's owner), never by a per-host flag
+ (`--as`, `--agent-user`): recorded nowhere, inert after the first
+ converge, and a name the jobs' other side never sees.
+ → .cursor/skills/learnings/identity-name-is-the-rules-not-the-hosts/
 - [architecture/state-kind-before-identity-rule] Before a rule keyed on
  who owns a prefix (skip, escalate, refuse), name the kind of state: host
  state is the owner's (the jobs converge it; a non-owner's `dev up`
