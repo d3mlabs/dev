@@ -251,7 +251,8 @@ class Dev::EngineProvisionerTest < Minitest::Test
     1 * wsl.provision! >> raises(Dev::WslProvisioner::RestartRequiredError, "restart pending")
     0 * check.check!
     error = raises Dev::WslProvisioner::RestartRequiredError
-    error.message == "restart pending"
+    error.shortfall == "restart pending"
+    error.message == "restart pending #{Dev::WslProvisioner::RESTART_HINT}"
 
     Cleanup
     FileUtils.rm_rf(dir)

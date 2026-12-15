@@ -48,8 +48,10 @@ module Dev
     # can neither be read nor registered.
     class InteropRequiredError < RuntimeError; end
 
-    # systemd is enabled in `/etc/wsl.conf` but not running: the distro has
-    # to be restarted before a runner service can be installed.
+    # What is written is not what is in effect — systemd enabled in
+    # `/etc/wsl.conf` but not PID 1, `.wslconfig` ahead of the running VM —
+    # and only a restart of the distro, the operator's from Windows, closes
+    # the gap. The message carries every shortfall and the sequence.
     class RestartRequiredError < RuntimeError; end
 
     # A PowerShell step exited nonzero.
@@ -138,13 +140,17 @@ module Dev
     # Converge the host: the keepalive first (it needs no restart, and a
     # restart the later steps ask for should bring the distro back under
     # it), then systemd in wsl.conf, then `.wslconfig` for the checkout's
-    # hint. Re-running changes nothing on a converged host.
+    # hint. The files are written first, every one; then what is in effect
+    # is read against them — systemd running, the VM at its written size —
+    # and every shortfall stops the converge in one refusal naming the
+    # restart, which is the operator's: dev never runs `wsl --shutdown`.
+    # Re-running changes nothing on a converged host.
     #
     # @param resources [EngineResources::Hint, nil] the checkout's engine hint, if any
     # @return [void]
     # @raise [InteropRequiredError] when this session cannot reach Windows
     # @raise [StepFailedError] when registering or starting the task fails
-    # @raise [RestartRequiredError] when systemd was enabled but is not running yet, or `.wslconfig` is ahead of the VM
+    # @raise [RestartRequiredError] when systemd is enabled but not running, or `.wslconfig` is ahead of the VM
     # @raise [PrivilegedSteps::StepFailedError, PrivilegedSteps::SudoRequiredError] from the wsl.conf write
     # @raise [WslProvisioner::UnsatisfiableHintError, WslProvisioner::EngineBusyError]
     # @raise [WslHost::InteropError] when a Windows-side probe answers nothing
@@ -155,14 +161,16 @@ module Dev
         raise InteropRequiredError,
           "the logon keepalive for #{@host.distro} cannot be converged from this session: Windows is not reachable " \
           "(no WSL interop — a service, an ssh login, or interop disabled), and a runner enrolled without it goes " \
-          "down with the distro at the next reboot. Run `dev runner register` from a shell opened in the distro " \
+          "down with the distro at the next reboot. Run `dev runner up` from a shell opened in the distro " \
           "on the Windows desktop (Windows Terminal)."
       end
 
       ensure_keepalive!
       systemd_written = ensure_systemd_configured!
-      ratchet_wslconfig!(resources)
-      ensure_systemd_running!(written: systemd_written)
+      shortfalls = [ratchet_wslconfig!(resources), systemd_shortfall(written: systemd_written)].compact
+      return if shortfalls.empty?
+
+      raise RestartRequiredError, "#{shortfalls.join(" ")} #{restart_sequence}"
     end
 
     # Read every fact, mutating nothing. Without interop the keepalive is
@@ -227,45 +235,45 @@ module Dev
     end
 
     # Step 3: `.wslconfig` for the checkout's hint — the engine step's
-    # ratchet, run here for every WSL registration. A pending resize is a
-    # restart, and on a runner host a restart has one more step: the
-    # keepalive's session died with the VM, and only it holds the distro up.
+    # ratchet, run here for every WSL runner host. The ratchet's own
+    # restart refusal is read as a shortfall here, not re-raised: a runner
+    # host reads systemd too before it names the one restart.
     #
     # @param resources [EngineResources::Hint, nil]
-    # @raise [RestartRequiredError] when `.wslconfig` is ahead of the running VM
-    sig { params(resources: T.nilable(EngineResources::Hint)).void }
+    # @return [String, nil] the VM's shortfall against the written `.wslconfig`; nil when it runs at what is written
+    sig { params(resources: T.nilable(EngineResources::Hint)).returns(T.nilable(String)) }
     def ratchet_wslconfig!(resources)
       @wsl.provision!(cpus: resources&.cpus, memory_gib: resources&.memory_gib)
+      nil
     rescue WslProvisioner::RestartRequiredError => e
-      raise RestartRequiredError, "#{e.message} #{keepalive_after_restart}"
+      e.shortfall
     end
 
-    # Step 4: systemd actually running — a configured-but-not-running
-    # systemd is a restart the operator performs.
+    # Step 4's readback: systemd actually running. A configured-but-not-
+    # running systemd is the restart the operator performs.
     #
     # @param written [Boolean] whether this run wrote wsl.conf
-    # @raise [RestartRequiredError]
-    sig { params(written: T::Boolean).void }
-    def ensure_systemd_running!(written:)
-      return if systemd_active?
+    # @return [String, nil] the shortfall; nil when systemd is PID 1
+    sig { params(written: T::Boolean).returns(T.nilable(String)) }
+    def systemd_shortfall(written:)
+      return nil if systemd_active?
 
       lead = written ? "systemd was enabled in #{@wsl_conf_path}" : "#{@wsl_conf_path} enables systemd but it is not running"
-      raise RestartRequiredError,
-        "#{lead}; the runner service is a systemd unit and cannot be installed until the distro restarts. " \
-        "From Windows run `wsl --shutdown` (this stops every WSL distro and the runner services in them), " \
-        "then `dev runner register` again. #{keepalive_after_restart}"
+      "#{lead}; the runner service is a systemd unit and cannot be installed until the distro restarts."
     end
 
-    # What a restart means on a runner host: the shutdown ends the
-    # keepalive's held session too, and a shell opened by hand holds the
-    # distro only while it is open.
+    # The restart, as the operator runs it from Windows: the shutdown ends
+    # the keepalive's held session too, and a shell opened by hand holds
+    # the distro only while it is open, so the task is started by name;
+    # then `dev runner up` again, which reads the facts back.
     #
     # @return [String]
     sig { returns(String) }
-    def keepalive_after_restart
-      "After the shutdown, `Start-ScheduledTask -TaskName '#{task.name}'` in PowerShell (or log off and on) " \
-        "brings #{task.distro} back up under the keepalive's held session — a shell you open instead holds it " \
-        "only while it is open."
+    def restart_sequence
+      "The restart is yours, never dev's (it lives in the VM it would stop). From Windows run `wsl --shutdown` " \
+        "(this stops every WSL distro and the runner services in them), then `Start-ScheduledTask -TaskName " \
+        "'#{task.name}'` in PowerShell (or log off and on) — it brings #{task.distro} back up under the keepalive's " \
+        "held session; a shell you open instead holds it only while it is open — then `dev runner up` again."
     end
 
     # @return [Boolean] whether systemd is PID 1 in this distro

@@ -14,7 +14,7 @@ require "dev/ui"
 
 module Dev
   # The OS user a Linux host's runner services run as — the
-  # host rule `dev runner register` applies by default, not a flag the
+  # host rule `dev runner up` applies by default, not a flag the
   # operator has to remember.
   #
   # Three identities meet in a registration, with three different
@@ -430,7 +430,7 @@ module Dev
 
       raise GhLoginRequiredError,
         "gh did not accept the token for #{@name}: #{err.strip}\n" \
-        "It needs #{self.class.token_hint}. Re-run dev runner register with one, or log #{@name} in by hand — " \
+        "It needs #{self.class.token_hint}. Re-run dev runner up with one, or log #{@name} in by hand — " \
         "the token on stdin, then Ctrl-D:\n  #{login_command}"
     end
 
@@ -478,7 +478,7 @@ module Dev
     def headless_message
       "#{@name} has no GitHub login, and every job on this host fetches as #{@name}. Log it in once — " \
         "paste the machine user's token (#{self.class.token_hint}), then Ctrl-D:\n  " \
-        "#{login_command}\nthen re-run dev runner register."
+        "#{login_command}\nthen re-run dev runner up."
     end
 
     # Run a command as the runner user, in its own home, on the host's

@@ -1,0 +1,372 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/deps/dependency"
+require "dev/deps/lockfile_store"
+require "dev/engine_provisioner"
+require "dev/engine_resources"
+require "dev/host_reach"
+require "dev/job_identity"
+require "dev/linux_data_root_provisioner"
+require "dev/runner_discovery"
+require "dev/runner_host"
+require "dev/runner_role"
+require "dev/runner_user"
+require "dev/slot_registration"
+require "dev/wsl_runner_host"
+require "fileutils"
+require "json"
+require "pathname"
+require "support/recording_ui"
+require "tmpdir"
+
+# Dev::RunnerHost — the host convergence behind `dev runner up` and
+# register's first step: the engine, the Linux host rule, the WSL side,
+# every job identity at hand. Every collaborator is a recording seam; the
+# order of events and the frames opened are the shape under test.
+transform!(RSpock::AST::Transformation)
+class Dev::RunnerHostTest < Minitest::Test
+  include SorbetHelper
+
+  HINT = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24, disk_gib: 100)
+
+  # The checkout as a test hands it in: a real tmp root, so the lock the
+  # reach check reads is a file.
+  def checkout(containerized: false, engine: nil, root: Dir.mktmpdir("runner-host-checkout"))
+    Dev::RunnerHost::Checkout.new(root: Pathname.new(root), engine: engine, containerized: containerized)
+  end
+
+  test "off Linux with no checkout and nothing at hand: nothing converges and nothing is framed" do
+    Given "a Mac: no runner user, no data root step, no WSL side"
+    harness = build_harness(runner_user: nil)
+
+    When
+    converged = harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+
+    Then
+    converged.runner_user.nil?
+    converged.identities == {}
+    harness.events == []
+    harness.ui.rows == []
+    harness.as_names == [nil]
+  end
+
+  test "the order the facts depend on each other: engine, host rule, WSL side, then each job identity in its own frame" do
+    Given "a Linux host in a WSL2 distro, a checkout pinning an image with a hint, two identities at hand"
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    reach = typed_mock(Dev::HostReach)
+    harness = build_harness(runner_user: runner_user, data_root: true, wsl: true, reach: reach)
+    the_checkout = checkout(containerized: true, engine: HINT)
+
+    When
+    converged = harness.host.converge!(as: nil, checkout: the_checkout, job_identities: %w[ai-agent ue-builder])
+
+    Then "the engine first, the host rule's four steps framed, the WSL side with the hint, then the identities — each converged and given its engine"
+    1 * reach.check!([])
+    harness.events == [
+      [:engine, 8, 24],
+      [:data_root, harness.ui], [:user_converge], [:gh_auth], [:reach],
+      [:wsl, HINT],
+      [:converge, "ai-agent"], [:engine_up, "ai-agent", 8, 24, 100],
+      [:converge, "ue-builder"], [:engine_up, "ue-builder", 8, 24, 100],
+    ]
+    harness.ui.rows == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ai-agent)", 0], [:frame, "Job identity (ue-builder)", 0]]
+    harness.reach_roots == [the_checkout.root]
+    harness.identities == [["ai-agent", "runner", harness.ui, true], ["ue-builder", "runner", harness.ui, true]]
+    converged.runner_user == runner_user
+    converged.identities.keys == %w[ai-agent ue-builder]
+  end
+
+  test "a checkout whose lock pins no image: no engine step, and no identity engine either" do
+    Given
+    harness = build_harness(runner_user: nil)
+
+    When
+    harness.host.converge!(as: nil, checkout: checkout(engine: HINT), job_identities: ["ue-builder"])
+
+    Then
+    harness.events == [[:converge, "ue-builder"]]
+    harness.identities == [["ue-builder", nil, harness.ui, false]]
+  end
+
+  test "--as names the runner user the host rule converges, and the identity is spawned from it" do
+    Given
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    harness = build_harness(runner_user: runner_user)
+
+    When
+    harness.host.converge!(as: "ci", checkout: nil, job_identities: ["ai-agent"])
+
+    Then
+    harness.as_names == ["ci"]
+    harness.identities == [["ai-agent", "ci", harness.ui, false]]
+    harness.ui.rows == [[:frame, "Host rule (ci)", 0], [:frame, "Job identity (ai-agent)", 0]]
+  end
+
+  test "without a checkout the host rule converges the user and its login but checks no reach: there is no lock to read" do
+    Given
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    harness = build_harness(runner_user: runner_user)
+
+    When
+    harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+
+    Then
+    harness.events == [[:user_converge], [:gh_auth]]
+    harness.reach_roots == []
+  end
+
+  test "the identities the enrolled slots record are converged too — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
+    Given "a slot under the operator's home recording ai-agent, one under the runner user's recording ue-builder, one recording no identity, and ai-agent at hand too"
+    home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    write_registration(write_runner(home, "actions-runner-agent"), job_identity: "ai-agent")
+    write_registration(write_runner(runner_home, "actions-runner-farm"), job_identity: "ue-builder")
+    write_registration(write_runner(home, "actions-runner-build"), job_identity: nil)
+    runner_user = fake_runner_user(name: "runner", home: runner_home)
+    harness = build_harness(runner_user: runner_user, home: home)
+
+    When
+    converged = harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+
+    Then "each identity once, the declared ones first"
+    harness.identities.map(&:first) == %w[ai-agent ue-builder]
+    converged.identities.keys == %w[ai-agent ue-builder]
+  end
+
+  test "a slot with no registration record (enrolled by an older dev) contributes no identity" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-old")
+    harness = build_harness(runner_user: nil, home: home)
+
+    When
+    harness.host.converge!(as: nil, checkout: nil, job_identities: [])
+
+    Then
+    harness.identities == []
+  end
+
+  test "the host rule refusing — the runner user has no gh login — stops before the WSL side or any identity" do
+    Given
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user.define_singleton_method(:ensure_gh_authenticated!) { raise Dev::RunnerUser::GhLoginRequiredError, "no login" }
+    harness = build_harness(runner_user: runner_user, wsl: true)
+
+    When
+    harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+
+    Then
+    raises Dev::RunnerUser::GhLoginRequiredError
+    harness.events == [[:user_converge], [:gh_auth]]
+    harness.identities == []
+  end
+
+  test "the runner user unable to read the lock (HostReach) stops the same way" do
+    Given
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    reach = typed_mock(Dev::HostReach)
+    harness = build_harness(runner_user: runner_user, reach: reach, pins: [gh_pin])
+
+    When
+    harness.host.converge!(as: nil, checkout: checkout, job_identities: ["ai-agent"])
+
+    Then
+    1 * reach.check!([gh_pin]) >> raises(Dev::HostReach::UnreachableError, "cannot read")
+    raises Dev::HostReach::UnreachableError
+    harness.identities == []
+  end
+
+  test "the WSL side refusing (a restart due) stops before any identity: a host that goes down at the next reboot is not one to converge identities on" do
+    Given
+    restart = Dev::WslRunnerHost::RestartRequiredError.new("wsl --shutdown, then `dev runner up` again")
+    harness = build_harness(runner_user: nil, wsl: restart)
+
+    When
+    harness.host.converge!(as: nil, checkout: nil, job_identities: ["ai-agent"])
+
+    Then
+    error = raises Dev::WslRunnerHost::RestartRequiredError
+    error.equal?(restart)
+    harness.events == [[:wsl, nil]]
+    harness.identities == []
+  end
+
+  test "declared_identities reads the declarations' users, once each, and nothing from a reference (its declaring repo's to say)" do
+    Given
+    entries = {
+      "agent" => Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-agent"], job_identity: "ai-agent"),
+      "farm" => Dev::RunnerRole::Declaration.new(name: "farm", labels: ["ue"], job_identity: "ue-builder"),
+      "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], job_identity: "ai-agent"),
+      "build" => Dev::RunnerRole::Declaration.new(name: "build", labels: ["build"]),
+      "lane" => Dev::RunnerRole::Reference.new(name: "lane", declaring_repo: "d3mlabs/ai-flow"),
+    }
+
+    Expect
+    Dev::RunnerHost.declared_identities(entries) == %w[ai-agent ue-builder]
+    Dev::RunnerHost.declared_identities({}) == []
+  end
+
+  test "the default seams are the real collaborators: the lock read from the checkout, HostReach over the runner user, JobIdentity.for_host over the user, the runner user and the Ui" do
+    Given "a checkout with one gh pin in its lock, the host rule answering a runner user, the construction boundaries intercepted"
+    root = Dir.mktmpdir
+    File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    ui = RecordingUi.new
+    reach = typed_mock(Dev::HostReach)
+    identity = typed_mock(Dev::JobIdentity)
+    the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
+    # The two platform seams the host-probe guard refuses are answered off; the rest is the defaults.
+    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir))
+
+    When
+    converged = host.converge!(as: "svc-runner", checkout: checkout(root: root), job_identities: ["ue-builder"])
+
+    Then
+    1 * Dev::RunnerUser.for_host(name: "svc-runner", ui: ui) >> runner_user
+    1 * Dev::HostReach.new(identity: runner_user) >> reach
+    1 * reach.check!(the_lock)
+    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: "svc-runner", ui: ui, containerized: false) >> identity
+    1 * identity.converge!
+    the_lock.map(&:name) == ["UnrealEngine"]
+    converged.identities == { "ue-builder" => identity }
+  end
+
+  private
+
+  Harness = Struct.new(:host, :ui, :events, :as_names, :identities, :reach_roots, keyword_init: true)
+
+  # A RunnerHost over recording seams: the engine step, the data root
+  # step (`data_root: true`), the WSL side (`wsl: true`, or the error it
+  # raises), the runner user's steps and each identity record into
+  # `events`; the runner user factory records what --as named; the
+  # identity factory records who it was asked for; discovery reads a
+  # real (tmp) home.
+  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [])
+    events = []
+    as_names = []
+    identities = []
+    reach_roots = []
+    ui = RecordingUi.new
+    recording_user = runner_user && recording_runner_user(runner_user, events)
+    host = Dev::RunnerHost.new(
+      ui: ui,
+      runner_user_factory: ->(name, _ui) {
+        as_names << name
+        recording_user
+      },
+      identity_factory: ->(user, runner_user_name, identity_ui, container) {
+        identities << [user, runner_user_name, identity_ui, container]
+        recorded_identity(user, events)
+      },
+      engine_provisioner: RecordingEngineProvisioner.new(events: events),
+      data_root_provisioner: data_root ? RecordingDataRootProvisioner.new(events: events) : nil,
+      wsl_runner_host: wsl ? RecordingWslRunnerHost.new(events: events, failing: wsl.is_a?(Exception) ? wsl : nil) : nil,
+      discovery: Dev::RunnerDiscovery.new(home: home),
+      pins_reader: ->(root) {
+        reach_roots << root
+        pins
+      },
+      reach_factory: ->(_identity) {
+        events << [:reach]
+        reach || Dev::HostReach.new(identity: runner_user, executor: nil)
+      },
+    )
+    Harness.new(host: host, ui: ui, events: events, as_names: as_names, identities: identities, reach_roots: reach_roots)
+  end
+
+  class RecordingEngineProvisioner < Dev::EngineProvisioner
+    def initialize(events:)
+      @events = events
+    end
+
+    def provision!(resources:)
+      @events << [:engine, resources&.cpus, resources&.memory_gib]
+    end
+  end
+
+  # The runner user's two steps, recorded in order around the test's own
+  # fake (which may raise from one of them).
+  def recording_runner_user(runner_user, events)
+    converge = runner_user.method(:converge!)
+    auth = runner_user.method(:ensure_gh_authenticated!)
+    runner_user.define_singleton_method(:converge!) do
+      events << [:user_converge]
+      converge.call
+    end
+    runner_user.define_singleton_method(:ensure_gh_authenticated!) do
+      events << [:gh_auth]
+      auth.call
+    end
+    runner_user
+  end
+
+  class RecordingDataRootProvisioner < Dev::LinuxDataRootProvisioner
+    def initialize(events:)
+      @events = events
+    end
+
+    def provision!(ui:)
+      @events << [:data_root, ui]
+    end
+  end
+
+  # The WSL side: records the hint it was handed, and raises what a test
+  # says it refuses with.
+  class RecordingWslRunnerHost < Dev::WslRunnerHost
+    def initialize(events:, failing:)
+      @events = events
+      @failing = failing
+    end
+
+    def converge!(resources: nil)
+      @events << [:wsl, resources]
+      raise @failing if @failing
+    end
+  end
+
+  # A job identity recording its converge and engine step under its user.
+  def recorded_identity(user, events)
+    identity = typed_mock(Dev::JobIdentity)
+    identity.define_singleton_method(:converge!) { events << [:converge, user] }
+    identity.define_singleton_method(:ensure_engine!) do |cpus: nil, memory_gib: nil, disk_gib: nil|
+      events << [:engine_up, user, cpus, memory_gib, disk_gib]
+    end
+    identity
+  end
+
+  class FakeRunnerUser < Dev::RunnerUser
+    def initialize(name:, home:)
+      super(name: name, home_of: ->(_user) { home }, brew: nil, path: "/opt/brew/bin:/usr/bin", tap: nil, operator: "human", ui: RecordingUi.new)
+    end
+
+    def converge!; end
+
+    def ensure_gh_authenticated!; end
+  end
+
+  def fake_runner_user(name:, home:)
+    FakeRunnerUser.new(name: name, home: home)
+  end
+
+  def gh_pin
+    Dev::Deps::Dependency.new(name: "UnrealEngine", integration: :gh, group: :build, version: "5.6.1-css-83", hash: nil, metadata: { "repo" => "satisfactorymodding/UnrealEngine" })
+  end
+
+  # A .runner record the way config.sh writes it (UTF-8 BOM + JSON).
+  def write_runner(home, dir_name, scope: "d3mlabs")
+    dir = File.join(home, dir_name)
+    FileUtils.mkdir_p(dir)
+    record = { "agentId" => 1, "agentName" => dir_name, "poolName" => "Default", "gitHubUrl" => "https://github.com/#{scope}" }
+    File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
+    dir
+  end
+
+  def write_registration(dir, job_identity:)
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, job_identity: job_identity, dev_version: Dev::Version.current,
+    )
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
+  end
+end

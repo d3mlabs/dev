@@ -194,7 +194,7 @@ Each builtin runs in one of three scopes:
 | `dev engine up\|down [--force]\|status` | The per-user container engine. |
 | `dev container up\|down\|reset\|status` | This checkout's images and containers. |
 | `dev container exec [--preserve-env=<name>,…] [--image <name>] -- <command> [<arg>…]` | Replace this process with the command inside the checkout's running persistent container, the named variables passed valueless (`-e NAME`); refused when no image persists one, this host is the image, or the container is not up. |
-| `dev runner register\|status\|unregister [<scope>\|<dir>] [--yes]` | Self-hosted runner enrollment. |
+| `dev runner up\|register\|status\|unregister [<scope>\|<dir>] [--yes]` | Runner host convergence and self-hosted runner enrollment. |
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |

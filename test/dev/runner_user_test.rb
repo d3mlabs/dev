@@ -387,7 +387,7 @@ class Dev::RunnerUserTest < Minitest::Test
     error.message.include?("runner has no GitHub login")
     error.message.include?("sudo -iu runner gh auth login --with-token")
     error.message.include?("paste the machine user's token")
-    error.message.include?("re-run dev runner register")
+    error.message.include?("re-run dev runner up")
     Dev::RunnerUser::TOKEN_SCOPES.all? { |scope| error.message.include?(scope) }
     user.login_command == "sudo -iu runner gh auth login --with-token"
     gh.calls.none?(&logs_in)

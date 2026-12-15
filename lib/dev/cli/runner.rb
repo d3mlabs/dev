@@ -55,6 +55,7 @@ require "dev/cli/project_manifest_loader"
 require "dev/cli/project_publishers"
 require "dev/cli/remote_dispatches"
 require "dev/cli/transport"
+require "dev/runner_host"
 require "dev/runner_registry"
 require "dev/runner_setup"
 require "dev/runner_user"
@@ -821,10 +822,20 @@ module Dev
       # The host rule for a runner's identity: on Linux the runner user named
       # (or the one this host resolves), elsewhere nil.
       #
-      # @return [Builtins::RunnerRegisterCommand::RunnerUserFactory]
-      sig { returns(Builtins::RunnerRegisterCommand::RunnerUserFactory) }
+      # @return [Dev::RunnerHost::RunnerUserFactory]
+      sig { returns(Dev::RunnerHost::RunnerUserFactory) }
       def runner_user_factory
         ->(name, ui) { Dev::RunnerUser.for_host(name: name, ui: ui, host_os: @host_os) }
+      end
+
+      # The host convergence `dev runner up` runs and `dev runner register`
+      # runs first, with this host's OS deciding each side (the data root,
+      # the WSL side, the host rule); built per call over the call's Ui.
+      #
+      # @return [Builtins::RunnerUpCommand::RunnerHostFactory]
+      sig { returns(Builtins::RunnerUpCommand::RunnerHostFactory) }
+      def runner_host_factory
+        ->(ui) { Dev::RunnerHost.new(ui:, runner_user_factory:, data_root_provisioner:, wsl_runner_host:) }
       end
 
       # `runner` is ungated: enrollment is a machine concern (register derives
@@ -838,10 +849,11 @@ module Dev
         {
           "runner" => CommandGroup.new(
             path: ["runner"],
-            desc: "Enroll, inspect or unenroll this host as a self-hosted runner",
+            desc: "Converge, enroll, inspect or unenroll this host as a self-hosted runner",
             category: Command::Category::Environment,
             children: {
-              "register" => Builtins::RunnerRegisterCommand.new(data_root_provisioner:, wsl_runner_host:, runner_user_factory:),
+              "up" => Builtins::RunnerUpCommand.new(runner_host_factory:, runner_user_factory:),
+              "register" => Builtins::RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:),
               "status" => Builtins::RunnerStatusCommand.new,
               "unregister" => Builtins::RunnerUnregisterCommand.new,
             },

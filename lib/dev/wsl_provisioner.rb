@@ -41,8 +41,23 @@ module Dev
     extend T::Sig
 
     # `.wslconfig` asks for more than the VM currently runs; the user must
-    # `wsl --shutdown` from Windows and come back.
-    class RestartRequiredError < RuntimeError; end
+    # `wsl --shutdown` from Windows and come back. The shortfall — what the
+    # file asks for against what the VM runs at — is kept apart from the
+    # hint (RESTART_HINT), so a host with more to restart for (a runner
+    # host: systemd too) can say the shortfall under its own sequence.
+    class RestartRequiredError < RuntimeError
+      extend T::Sig
+
+      sig { returns(String) }
+      attr_reader :shortfall
+
+      # @param shortfall [String] what is written but not in effect
+      sig { params(shortfall: String).void }
+      def initialize(shortfall)
+        @shortfall = shortfall
+        super("#{shortfall} #{RESTART_HINT}")
+      end
+    end
 
     # The VM is undersized but containers are running in it; the restart a
     # resize needs would kill them.
@@ -169,8 +184,7 @@ module Dev
     sig { params(target: EngineResources, observed: EngineResources, pending: T::Boolean).void }
     def raise_restart_required(target, observed, pending:)
       lead = pending ? ".wslconfig already asks for" : ".wslconfig now asks for"
-      raise RestartRequiredError,
-        "#{lead} #{target} but this VM is running at #{observed} — restart pending. #{RESTART_HINT}"
+      raise RestartRequiredError, "#{lead} #{target} but this VM is running at #{observed} — restart pending."
     end
 
     # @param cpus [Integer, nil]

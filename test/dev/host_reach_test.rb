@@ -96,7 +96,7 @@ class Dev::HostReachTest < Minitest::Test
     error.message.include?("runner (d3mlabs-buildhost) cannot read what this repo's jobs fetch:")
     error.message.include?("  satisfactorymodding/UnrealEngine — gh api -X PUT repos/satisfactorymodding/UnrealEngine/collaborators/d3mlabs-buildhost -f permission=pull")
     error.message.include?("  package ghcr.io/d3mlabs/unreal-engine-build-base — grant d3mlabs-buildhost read on https://github.com/orgs/d3mlabs/packages/container/unreal-engine-build-base/settings")
-    error.message.include?("then re-run dev runner register")
+    error.message.include?("then re-run dev runner up")
   end
 
   # dev#1016: a job already runs as the runner user, where a `sudo -u
