@@ -6,10 +6,12 @@ require "dev/cli/builtins/runner_up_command"
 require "dev/cli/execution_context"
 require "dev/cli/referenced_role_loader"
 require "dev/deps/dependency"
+require "dev/deps/lockfile_store"
 require "dev/engine_resources"
 require "dev/runner_host"
 require "dev/runner_role"
 require "dev/runner_user"
+require "dev/ui"
 require "dev/wsl_runner_host"
 require "pathname"
 require "support/recording_ui"
@@ -148,6 +150,39 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     what                     | runner_user | spelled
     "a host handed to ci"    | ci_identity | "ci"
     "no runner user (a Mac)" | nil         | "runner"
+  end
+
+  # --- plumbing ---------------------------------------------------------
+
+  test "the default seams are the real collaborators: RunnerHost built over the Ui, the lock read from the checkout for a reference" do
+    Given "a checkout whose lock pins ai-flow and references a role from it; the host intercepted at its construction (its own defaults probe the platform), the reference's read answered off gh"
+    root = Dir.mktmpdir
+    File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
+    the_lock = Dev::Deps::LockfileStore.new(dir: Pathname.new(root)).read.pins
+    loader = FakeReferencedRoleLoader.new(LANE => LANE_ROLE)
+    host = typed_mock(Dev::RunnerHost)
+    context = checkout_context(RecordingUi.new, root: root, runner_roles: { "agent" => AGENT, "lane" => LANE })
+
+    When
+    Dev::Cli::Builtins::RunnerUpCommand.new(referenced_role_loader: loader).call(args: no_args, context: context)
+
+    Then "the host was built over the context's Ui and asked for the declared and the referenced identity; the lock the reference was resolved over is the file's"
+    1 * Dev::RunnerHost.new(ui: context.ui) >> host
+    1 * host.converge!(as: nil, checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent ai-lane]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    loader.loads == [[LANE, the_lock]]
+    the_lock.map(&:name) == ["ai-flow"]
+  end
+
+  test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the usage is spelled" do
+    Given "up with every default, the host rule intercepted at its platform seam"
+    command = Dev::Cli::Builtins::RunnerUpCommand.new
+
+    When
+    desc = command.desc
+
+    Then "no runner user resolved (a Mac): the rule's default stands in"
+    1 * Dev::RunnerUser.for_host(name: nil, ui: instance_of(Dev::NoUi)) >> nil
+    desc.include?("(here: runner)")
   end
 
   private

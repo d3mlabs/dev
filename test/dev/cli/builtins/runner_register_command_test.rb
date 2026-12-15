@@ -2265,6 +2265,18 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     "no runner user (a Mac)" | nil         | "runner"
   end
 
+  test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the usage is spelled" do
+    Given "register with every default, the host rule intercepted at its platform seam"
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new
+
+    When
+    desc = command.desc
+
+    Then "no runner user resolved (a Mac): the rule's default stands in"
+    1 * Dev::RunnerUser.for_host(name: nil, ui: instance_of(Dev::NoUi)) >> nil
+    desc.include?("the Linux runner user (`runner` here; --as names")
+  end
+
   # --- plumbing ---------------------------------------------------------
 
   test "the default factories build the real collaborators" do
@@ -2302,6 +2314,60 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * setup.resolve_dir >> "/tmp/runner-dir"
     _ * setup.resolve_name >> "box"
     _ * setup.resolve_scope >> "owner/repo"
+  end
+
+  test "the default host convergence is `dev runner up`'s RunnerHost, built over the Ui, register's host rule and its discovery" do
+    Given "a bare register with default wiring, RunnerHost intercepted where the default factory builds it (its own defaults probe the platform), gh answered at its seams"
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    host = typed_mock(Dev::RunnerHost)
+    registry = typed_mock(Dev::RunnerRegistry)
+    setup = typed_mock(Dev::RunnerSetup)
+    context = projectless_context
+
+    When "a command with default wiring runs register with --as, the one input the host convergence takes from it"
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command.call(args: parsed_args(command, ["--labels", "ue-engine", "--as", "ci"]), context: context)
+
+    Then "the host was built once, over the Ui and the discovery register reads enrollments from, and converged with --as, no checkout and no identity"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerHost.new(ui: context.ui, runner_user_factory: instance_of(Proc), discovery: empty_discovery) >> host
+    1 * host.converge!(as: "ci", checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    1 * Dev::RunnerSetup.current_repo >> "owner/repo"
+    1 * Dev::RunnerRegistry.new >> registry
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
+    1 * registry.find(scope: "owner/repo", name: "") >> nil
+    1 * registry.find(scope: "owner/repo", name: "box") >> nil
+    1 * setup.run
+    _ * setup.resolve_dir >> "/tmp/runner-dir"
+    _ * setup.resolve_name >> "box"
+    _ * setup.resolve_scope >> "owner/repo"
+  end
+
+  test "the default lock reader is the checkout's deps.lock: a referenced role is read from its repo at the version pinned there" do
+    Given "a checkout whose lock pins ai-flow at 2.0.0 and references agent from it; a default-wired register over a gh that records the one query and answers 404"
+    root = Dir.mktmpdir
+    File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
+    queries = []
+    gh = Class.new do
+      define_method(:capture) do |*argv, chdir: nil, stdin: nil|
+        queries << argv
+        ["", "gh: Not Found (HTTP 404)", false]
+      end
+    end.new
+    loader = Dev::Cli::ReferencedRoleLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
+    context = build_context(name: "Cellbound3D", root: root, runner_roles: { "agent" => AGENT_REFERENCE })
+
+    When
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(referenced_role_loader: loader)
+    command.call(args: parsed_args(command, ["--role", "agent"]), context: context)
+
+    Then "the declaring repo was asked at the version the lock on disk pins, and the answer's refusal is the verb's"
+    error = raises Dev::Cli::ReferencedRoleLoader::QueryError
+    error.message.include?("at 2.0.0")
+    queries.length == 1
+    queries.first.include?("ref=2.0.0")
+    queries.first.last == "repos/d3mlabs/ai-flow/contents/dev.yml"
   end
 
   test "register's first step is the host convergence: the checkout's lock is checked as the runner user, who then owns the enrollment" do
