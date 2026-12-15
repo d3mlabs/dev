@@ -4,9 +4,8 @@
 require "pathname"
 require "yaml"
 
-require "dev/cli/referenced_role_loader"
+require "dev/cli/role_address_loader"
 require "dev/cli/runner_role_parser"
-require "dev/deps/lockfile_store"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
 require "dev/runner_status"
@@ -19,10 +18,10 @@ module Dev
     # RecordedRoles): `dev.yml` read at the path the registration record
     # keeps, its declarations bound to the record's repo — gh is not asked;
     # the record spells the repo — at the checkout's series, and its
-    # references read from their declaring repos at the versions the
-    # checkout's lock pins, when asked to. A record from outside any
-    # checkout, or one whose checkout is gone or unreadable, declares no
-    # roles; such a slot is known by its pool.
+    # references read at the addresses they alias (RoleAddressLoader: the
+    # declaring project's series tag), when asked to. A record from
+    # outside any checkout, or one whose checkout is gone or unreadable,
+    # declares no roles; such a slot is known by its pool.
     class RecordedRoleLoader
       extend T::Sig
       include Dev::RunnerStatus::RecordedRoles
@@ -30,17 +29,17 @@ module Dev
 
       DEV_YML = "dev.yml"
 
-      # @param referenced_role_loader [ReferencedRoleLoader] reads a referenced role's declaration from its repo
+      # @param role_address_loader [RoleAddressLoader] reads a referenced role's declaration at its address
       # @param parser [RunnerRoleParser] the `runner_roles:` grammar
-      sig { params(referenced_role_loader: T.untyped, parser: RunnerRoleParser).void }
-      def initialize(referenced_role_loader: ReferencedRoleLoader.new, parser: RunnerRoleParser.new)
-        @referenced_role_loader = referenced_role_loader
+      sig { params(role_address_loader: T.untyped, parser: RunnerRoleParser).void }
+      def initialize(role_address_loader: RoleAddressLoader.new, parser: RunnerRoleParser.new)
+        @role_address_loader = role_address_loader
         @parser = parser
       end
 
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@referenced_role_loader, @parser]
+        [@role_address_loader, @parser]
       end
 
       # @param registration [Dev::SlotRegistration] the slot's record
@@ -60,16 +59,12 @@ module Dev
         yaml = YAML.load_file(dev_yml)
         entries = @parser.parse_all(yaml.is_a?(Hash) ? yaml["runner_roles"] : nil)
         version = Lifecycle::ProjectVersion.declared(root)
-        pins = T.let(nil, T.nilable(T::Array[Deps::Dependency]))
         entries.each_with_object({}) do |(name, entry), roles|
           case entry
           when RunnerRole::Declaration
             roles[name] = entry.bind(repo: registration.repo, version: version)
           when RunnerRole::Reference
-            next unless references
-
-            pins ||= Deps::LockfileStore.new(dir: root).read.pins
-            roles[name] = @referenced_role_loader.load(entry, pins)
+            roles[name] = @role_address_loader.load(entry.address).as_referenced if references
           end
         end
       end

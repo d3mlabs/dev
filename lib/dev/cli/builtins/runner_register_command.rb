@@ -15,7 +15,7 @@ require "dev/lifecycle/project_version"
 require "dev/linux_data_root_provisioner"
 require "dev/operator_access"
 require "dev/cli/project_manifest"
-require "dev/cli/referenced_role_loader"
+require "dev/cli/role_resolver"
 require "dev/runner_discovery"
 require "dev/runner_slots"
 require "dev/runner_group_contract"
@@ -47,14 +47,19 @@ module Dev
       #   dev runner register --role ue-farm     # a role dev.yml declares under runner_roles:
       #   dev runner register --org --role agent # a declared role with a group, at the org
       #   dev runner register --role agent       # a role dev.yml references (from: another project), this repo's lane
+      #   dev runner register --org --role d3mlabs/ai-flow:agent   # a role by address, from any directory
       #
-      # Scope is the checkout's: a registration is the repo's unless
-      # `--org` puts it at the repo's org, where a declared role with a
-      # group joins it — pinned to the project's own workflows at its
-      # series. A referenced role is always the repo's: its declaration is
-      # read from the declaring repo at the version this checkout's lock
-      # pins (ReferencedRoleLoader), and the org pool it may name there is
-      # its owner's to register. A repo owned by a user account has no org
+      # A role is what `--role` names (RoleResolver): an address,
+      # `owner/repo:name[@ref]`, read from that project's dev.yml at its
+      # series tag and bound as the project's own role; or a name in the
+      # checkout's `runner_roles:` — its own declaration, or a `from:`
+      # reference, an alias for the address. Scope is the checkout's: a
+      # registration is the repo's unless `--org` puts it at the repo's
+      # org, where a declared role with a group joins it — pinned to the
+      # project's own workflows at its series. Outside a checkout, an
+      # address's repo is the repo the registration is for. A referenced
+      # role is always the repo's: the org pool it may name is its owner's
+      # to register. A repo owned by a user account has no org
       # and `--org` is refused there. Any role at a public repo at repo scope is refused
       # (Reach::ExposedError). `--slots N` enrolls N runners with the same
       # labels; re-running keeps the count it finds, a smaller N retires the
@@ -78,7 +83,9 @@ module Dev
       #
       # Enrollment state is inspected, never recorded: the labels live on
       # GitHub, the scope and pool in the runner dir's own `.runner` record.
-      # The operator's view is docs/runners.md.
+      # The run itself is (SlotRegistration): the flags, the checkout, the
+      # role's address and the ref it was read at. The operator's view is
+      # docs/runners.md.
       class RunnerRegisterCommand < BuiltinCommand
         extend T::Sig
 
@@ -193,7 +200,7 @@ module Dev
             refresher: Dev::OperatorAccess::Refresher,
             retired_hook_factory: RetiredHookFactory,
             job_token_factory: JobTokenFactory,
-            referenced_role_loader: ReferencedRoleLoader,
+            role_resolver: RoleResolver,
             registration_writer_factory: RegistrationWriterFactory,
           ).void
         end
@@ -226,9 +233,9 @@ module Dev
           refresher: Dev::OperatorAccess::DEFAULT_REFRESHER,
           retired_hook_factory: ->(runner_user, ui) { Dev::RetiredJobHook.new(as_user: runner_user&.name, ui: ui) },
           job_token_factory: ->(ui) { Dev::JobGhToken.new(ui: ui) },
-          # Reads a referenced role's declaration from the declaring repo at
-          # the version this checkout's lock pins.
-          referenced_role_loader: ReferencedRoleLoader.new,
+          # What `--role` names: an address read at its series tag, or a
+          # name the checkout declares or references.
+          role_resolver: RoleResolver.new,
           registration_writer_factory: ->(runner_user) { Dev::SlotRegistration::Writer.new(as_user: runner_user&.name) }
         )
           super()
@@ -252,7 +259,7 @@ module Dev
           @reach_factory = reach_factory
           @retired_hook_factory = retired_hook_factory
           @job_token_factory = job_token_factory
-          @referenced_role_loader = referenced_role_loader
+          @role_resolver = role_resolver
           @registration_writer_factory = registration_writer_factory
         end
 
@@ -287,16 +294,26 @@ module Dev
                             to this project's own `workflows:` at the project's series
                             (v<major>, read from VERSION — never typed), and a
                             `job_identity:` — the OS user its jobs run as.
+              <address>     any project's declared role, from any directory, enrolled
+                            with --role owner/repo:<name> (d3mlabs/ai-flow:agent). The
+                            declaration is read from that repo's dev.yml at its series
+                            tag — v<major> of the VERSION on its default branch, the ref
+                            the role's group pins its workflows at — so the slots are
+                            held against the released contract; @<ref> on the address
+                            reads an unreleased one (d3mlabs/ai-flow:agent@main). Outside
+                            a checkout the address's repo is the repo this registration
+                            is for; --repo names another.
               <reference>   a role this repo's runner_roles: references from another
                             project (`agent: { from: d3mlabs/ai-flow }`), enrolled with
-                            --role <name> as this repo's own lane. The labels and
-                            job_identity are read from the declaring repo's dev.yml at
-                            the version this checkout's lock pins for it (a gh pin), so
-                            the role and the tool the jobs run agree; a checkout whose
-                            lock pins nothing from that repo is refused. No group — a
-                            repo has none, and the org pool the declaration may name
+                            --role <name> as this repo's own lane: an alias for the
+                            address d3mlabs/ai-flow:agent, read the same way. No group —
+                            a repo has none, and the org pool the declaration may name
                             is its owner's: --org with a referenced role is refused.
                             The slots run this checkout, which installs the tool.
+
+            Each slot's record (.dev-registration) keeps the role's address and the ref
+            it was read at, beside the run as typed, so `dev runner status` holds the
+            slot against the same declaration wherever it runs.
 
             A slot's jobs run the checkout they are given, whatever the role; a tool
             the checkout depends on (a `gh` pin in its dependencies.rb) is installed
@@ -458,6 +475,7 @@ module Dev
               dev runner register --role agent         # a role this repo's dev.yml references (agent: { from: d3mlabs/ai-flow }): this repo's lane
               dev runner register --org --role agent   # a declared role with a group, at the org, named <hostname>-agent
               dev runner register --org --role agent --slots 3 # three jobs at once; this repo may use them
+              dev runner register --org --role d3mlabs/ai-flow:agent --slots 3   # the same, from any directory, the role read at ai-flow's series tag
               dev runner register --role agent --slots 2       # this repo's own slots of the role, no group
               dev runner register --org --labels ue-engine --group ue-hosted   # a human's pool
           DESC
@@ -472,7 +490,7 @@ module Dev
         def flags
           [
             Cli::Flag.new(ORG_FLAG, desc: "enroll at the repo's org (needs admin:org): a declared role with a group joins it there; with --labels, an org pool instead of this repo's runner. Without it the slots are this repo's"),
-            Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>); default: this repo's build host"),
+            Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role by address, owner/repo:<name>[@ref] (read from that project's dev.yml at its series tag), or a name this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>); default: this repo's build host"),
             Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host; default: the repo's name"),
             Cli::Flag.new(SLOTS_FLAG, takes_value: true, desc: "how many jobs this host runs at once at this scope: N runners, <name>, <name>-2 .. <name>-N; default: what is enrolled, else 1"),
             Cli::Flag.new(GROUP_FLAG, takes_value: true, desc: "--org: the runner group a build host's slots join (made once in the org's settings); a declared role's group is its own; default: #{DEFAULT_GROUP}"),
@@ -488,16 +506,19 @@ module Dev
         # enrollment enables.
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
-          # The one repo derivation (`--repo`, else the checkout's): the
+          # The one repo derivation (`--repo`, else the checkout's, else —
+          # outside a checkout — the repo a `--role` address names): the
           # build host's label, the operator pre-flight, the reach and the
           # group's access all read it — after the usage checks, so a bare
           # --org is told what it is missing rather than what gh could not
           # resolve.
-          resolve_repo = memoized { @repo_resolver.call(args.value(REPO_FLAG)) }
+          address = role_address(args)
+          resolve_repo = memoized { @repo_resolver.call(args.value(REPO_FLAG) || (context.project.nil? ? address&.repo : nil)) }
           # The declaring checkout's repo: the same answer without --repo,
           # the checkout's own under it.
           declaring_repo = args.value(REPO_FLAG) ? memoized { @repo_resolver.call(nil) } : resolve_repo
-          role = resolve_role(args, context, resolve_repo, declaring_repo)
+          selection = select_role(args, context, resolve_repo, declaring_repo)
+          role = scoped(selection.role, args)
           repo = resolve_repo.call
           repository = @registry.repository(repo)
           org = resolve_org(args, repository)
@@ -616,10 +637,12 @@ module Dev
           # on the Linux rule the runner user's own login is it.
           job_token = runner_user ? nil : @job_token_factory.call(context.ui)
           # What this run is, for every slot it touches: the remedy `dev
-          # runner status` names when one drifts (SlotRegistration).
+          # runner status` names when one drifts, and the declaration the
+          # slot was enrolled against (SlotRegistration).
           registration = Dev::SlotRegistration.new(
-            checkout: context.project&.root&.to_s, repo: repo, org: org, role: role.build_host? ? nil : role.name,
+            checkout: context.project&.root&.to_s, repo: repo, org: org, role: args.value(ROLE_FLAG),
             repo_given: !args.value(REPO_FLAG).nil?, job_identity: role.job_identity, dev_version: Dev::Version.current,
+            role_address: selection.address&.without_ref, role_ref: selection.ref,
           )
           registration_writer = @registration_writer_factory.call(runner_user)
           (1..count).each do |slot|
@@ -1127,49 +1150,70 @@ module Dev
             "#{owner} is a user account: it has no runner groups, so the registration is #{repository.full_name}'s — drop #{ORG_FLAG}"
         end
 
-        # The role this registration declares, by precedence: `--role` (one
-        # the checkout's dev.yml declares under `runner_roles:`, bound to
-        # the repo and its series; anything else is refused pointing at
-        # dev.yml), `--labels` (a build host with those capabilities, in a
-        # human's `--group` at the org), else the repo's build host with the repo's GitHub name, lowercased, as
-        # label (Dev::EnrolledRunner). Bare --org is a usage error: org
-        # scope has nothing to derive a role from. So is bare register
-        # outside a project. `--role x --labels y`, `--org` with a declared
-        # role that has no group, and `--group` with a role that has its
-        # own are refused.
+        # The address `--role` spells, when it spells one rather than a
+        # name — parsed first, since outside a checkout its repo is the
+        # repo the registration is for.
+        #
+        # @param args [Cli::ParsedArgs]
+        # @return [Dev::RunnerRole::Address, nil] nil without `--role`, or with a bare name
+        # @raise [Dev::RunnerRole::Address::MalformedAddressError] a spelling that names a repo but is not an address
+        sig { params(args: Cli::ParsedArgs).returns(T.nilable(RunnerRole::Address)) }
+        def role_address(args)
+          text = args.value(ROLE_FLAG)
+          return nil unless text && RunnerRole::Address.spelled?(text)
+
+          RunnerRole::Address.parse(text)
+        end
+
+        # The role this registration declares, by precedence: `--role` (an
+        # address, or a name the checkout's dev.yml declares or references
+        # under `runner_roles:` — RoleResolver; anything else is refused
+        # naming the three spellings), `--labels` (a build host with those
+        # capabilities, in a human's `--group` at the org), else the repo's
+        # build host with the repo's GitHub name, lowercased, as label
+        # (Dev::EnrolledRunner). Bare --org is a usage error: org scope has
+        # nothing to derive a role from. So is bare register outside a
+        # project. `--role x --labels y` and `--org` with a role that has no
+        # group of its own at the org are refused.
         #
         # @param args [Cli::ParsedArgs]
         # @param context [Dev::Cli::ExecutionContext]
         # @param resolve_repo [Proc] derives the repo this registration is for, asked only when the role derives from it
         # @param declaring_repo [Proc] derives the enclosing checkout's repo — the one a declared role binds to
-        # @return [Dev::RunnerRole]
+        # @return [RoleResolver::Resolution] the role as declared, with its address and the ref read; a build host with neither
         # @raise [ArgumentError] on an underivable or contradictory request
         # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo (`--repo`) is not an owner/repo
         # @raise [Dev::RunnerSetup::Error] when gh cannot resolve the checkout
-        # @raise [Dev::RunnerRole::DeclarationError] when a declared role pins workflows and the checkout keeps no semver VERSION
+        # @raise [Dev::RunnerRole::DeclarationError] when a declared role pins workflows and its project keeps no semver VERSION
+        # @raise [RoleAddressLoader::NoSeriesError] an address of a project with no series tag to read at
+        # @raise [RoleAddressLoader::QueryError] an address or reference whose declaration cannot be read
+        # @raise [RoleAddressLoader::NotDeclaredError] an address or reference the declaring project does not declare
         sig do
           params(
             args: Cli::ParsedArgs, context: ExecutionContext, resolve_repo: T.proc.returns(String), declaring_repo: T.proc.returns(String),
-          ).returns(RunnerRole)
+          ).returns(RoleResolver::Resolution)
         end
-        def resolve_role(args, context, resolve_repo, declaring_repo)
+        def select_role(args, context, resolve_repo, declaring_repo)
           org = args.flag?(ORG_FLAG)
           named_role = args.value(ROLE_FLAG)
           explicit = args.value(LABELS_FLAG)
           group = args.value(GROUP_FLAG)
           raise ArgumentError, "runner groups partition an org's runners — #{GROUP_FLAG} goes with #{ORG_FLAG}" if group && !org
 
-          role = if named_role
+          if named_role
             raise ArgumentError, "#{ROLE_FLAG} #{named_role} declares the labels — drop #{LABELS_FLAG}" if explicit
 
-            declared_role(named_role, context, org, declaring_repo)
-          elsif explicit
+            return named_role_selection(named_role, context, org, declaring_repo)
+          end
+
+          role = if explicit
             labels = explicit.split(",").map(&:strip)
             RunnerRole.build_host(labels: labels, group: group && RunnerGroupContract.new(name: group))
           else
             if org
               raise ArgumentError,
-                "an org runner's role is not derivable — pass #{ROLE_FLAG} <name> (a role this checkout's dev.yml declares) or --labels"
+                "an org runner's role is not derivable — pass #{ROLE_FLAG} <name> (a role this checkout's dev.yml declares), " \
+                  "#{ROLE_FLAG} owner/repo:<name> (a role by address) or --labels"
             end
             if context.project.nil?
               raise ArgumentError,
@@ -1178,85 +1222,72 @@ module Dev
             end
             RunnerRole.build_host(labels: [Dev::EnrolledRunner.for(resolve_repo.call).label])
           end
+          RoleResolver::Resolution.new(role: role, address: nil, ref: nil)
+        end
 
+        # The role as it registers: `--group` must be the role's own when
+        # the role has one, and without --org the slots are this repo's,
+        # for every role — a declared role's group is its org-scope reach,
+        # and a repo has no runner groups for config.sh to name
+        # (RunnerRole#at_repo_scope).
+        #
+        # @param role [Dev::RunnerRole] the role as declared
+        # @param args [Cli::ParsedArgs]
+        # @return [Dev::RunnerRole]
+        # @raise [ArgumentError] `--group` naming another group than the role's own
+        sig { params(role: RunnerRole, args: Cli::ParsedArgs).returns(RunnerRole) }
+        def scoped(role, args)
+          group = args.value(GROUP_FLAG)
           if group && role.org_scoped? && group != T.must(role.group).name
             raise ArgumentError,
               "the #{role.name} role sits in the '#{T.must(role.group).name}' runner group (pinned to its project's workflows) — drop #{GROUP_FLAG} #{group}"
           end
-          # Without --org the slots are this repo's, for every role: a
-          # declared role's group is its org-scope reach, and a repo has no
-          # runner groups for config.sh to name (RunnerRole#at_repo_scope).
-          org ? role : role.at_repo_scope
+
+          args.flag?(ORG_FLAG) ? role : role.at_repo_scope
         end
 
-        # The role `--role` names, as the checkout's dev.yml states it. A
-        # declaration is bound to the declaring checkout's own repo and
-        # series — its workflow pins are the project's, whichever repo the
-        # registration serves (`--repo` enrolls this project's role for
-        # another repo's lane). A declared role without a group is its
-        # repo's — org scope needs a group to fix the slots' reach — and
-        # `--org` is refused for it.
+        # The role `--role` names (RoleResolver), under register's scope
+        # rules. A declaration — the checkout's, or the one at an address —
+        # is bound to its own project's repo and series: its workflow pins
+        # are the project's, whichever repo the registration serves
+        # (`--repo` enrolls this project's role for another repo's lane). A
+        # declared role without a group is its repo's — org scope needs a
+        # group to fix the slots' reach — and `--org` is refused for it.
         #
-        # A reference is read from the declaring repo at the version this
-        # checkout's lock pins for it (ReferencedRoleLoader), as this repo's
-        # own lane: `--org` is refused, since the org pool the declaration
-        # may name is its owner's to register from its checkout.
+        # A reference is this repo's own lane, read at the address it
+        # aliases: `--org` is refused before anything is read, since the
+        # org pool the declaration may name is its owner's to register —
+        # by address, from anywhere.
         #
-        # @param name [String]
+        # @param text [String] the `--role` value
         # @param context [Dev::Cli::ExecutionContext]
         # @param org [Boolean] `--org`
         # @param declaring_repo [Proc] the enclosing checkout's repo
-        # @return [Dev::RunnerRole]
+        # @return [RoleResolver::Resolution]
         # @raise [ArgumentError]
         # @raise [Dev::RunnerRole::DeclarationError]
-        # @raise [Dev::RunnerRole::Reference::NotDependedOnError] a reference whose declaring repo the lock does not pin
-        # @raise [ReferencedRoleLoader::QueryError] a reference whose declaration cannot be read
-        # @raise [ReferencedRoleLoader::NotDeclaredError] a reference the declaring project does not declare
-        sig { params(name: String, context: ExecutionContext, org: T::Boolean, declaring_repo: T.proc.returns(String)).returns(RunnerRole) }
-        def declared_role(name, context, org, declaring_repo)
+        # @raise [RoleAddressLoader::NoSeriesError]
+        # @raise [RoleAddressLoader::QueryError]
+        # @raise [RoleAddressLoader::NotDeclaredError]
+        sig { params(text: String, context: ExecutionContext, org: T::Boolean, declaring_repo: T.proc.returns(String)).returns(RoleResolver::Resolution) }
+        def named_role_selection(text, context, org, declaring_repo)
           project = context.project
-          entry = project&.runner_roles&.fetch(name, nil)
-          unless entry
+          entry = RunnerRole::Address.spelled?(text) ? nil : project&.runner_roles&.fetch(text, nil)
+          if org && entry.is_a?(RunnerRole::Reference)
             raise ArgumentError,
-              "runner role '#{name}' is not declared in #{project ? "this checkout's" : "a"} dev.yml — declare it once: " \
-                "runner_roles: { #{name}: { labels: [...] } }"
+              "runner role '#{text}' is referenced from #{entry.declaring_repo} — an org pool is declared and registered by " \
+                "its owner (`dev runner register #{ORG_FLAG} #{ROLE_FLAG} #{entry.address}`, from any directory); a referenced " \
+                "role is this repo's own lane — drop #{ORG_FLAG}"
           end
 
-          return referenced_role(entry, T.must(project), org) if entry.is_a?(RunnerRole::Reference)
-
-          role = entry.bind(repo: declaring_repo.call, version: Lifecycle::ProjectVersion.declared(T.must(project).root))
-          if org && !role.org_scoped?
+          selection = @role_resolver.resolve(text, project: project, checkout_repo: declaring_repo)
+          if org && !selection.role.org_scoped?
             raise ArgumentError,
-              "runner role '#{name}' is this repo's — a role enrolls at the org only in a group pinned to this project's " \
-                "workflows (group: + workflows: in dev.yml) — drop #{ORG_FLAG}"
+              "runner role '#{selection.role.name}' is its repo's — a role enrolls at the org only in a group pinned to its " \
+                "project's workflows (group: + workflows: in dev.yml) — drop #{ORG_FLAG}"
           end
 
-          role
-        end
-
-        # The role a reference names, read from the declaring repo at the
-        # version this checkout's lock pins (ReferencedRoleLoader), at repo
-        # scope. `--org` is refused first: an org pool is declared and
-        # registered by its owner.
-        #
-        # @param reference [Dev::RunnerRole::Reference]
-        # @param project [Dev::Cli::ProjectContext] the referencing checkout
-        # @param org [Boolean] `--org`
-        # @return [Dev::RunnerRole]
-        # @raise [ArgumentError] `--org`
-        # @raise [Dev::RunnerRole::Reference::NotDependedOnError]
-        # @raise [ReferencedRoleLoader::QueryError]
-        # @raise [ReferencedRoleLoader::NotDeclaredError]
-        sig { params(reference: RunnerRole::Reference, project: ProjectContext, org: T::Boolean).returns(RunnerRole) }
-        def referenced_role(reference, project, org)
-          if org
-            raise ArgumentError,
-              "runner role '#{reference.name}' is referenced from #{reference.declaring_repo} — an org pool is declared and " \
-                "registered by its owner (`dev runner register #{ORG_FLAG} #{ROLE_FLAG} #{reference.name}` from a " \
-                "#{reference.declaring_repo} checkout); a referenced role is this repo's own lane — drop #{ORG_FLAG}"
-          end
-
-          @referenced_role_loader.load(reference, @pins_reader.call(project.root))
+          selection
         end
 
         # A thunk that computes once and answers the same thereafter.

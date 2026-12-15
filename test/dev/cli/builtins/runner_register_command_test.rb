@@ -165,16 +165,21 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # A dev.yml role of a checkout's own, with a job identity but no group:
   # repo-scoped, its jobs run as `ue-builder`.
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
-  # A checkout's reference to ai-flow's agent role (dev#701), the lock pin
-  # it is read at, and the role as the declaring repo's dev.yml at that
-  # version gives it, at repo scope.
+  # A checkout's reference to ai-flow's agent role (dev#701) — an alias
+  # for the address `d3mlabs/ai-flow:agent` — the lock pin of ai-flow
+  # (what the reach check reads), ai-flow's declaration as read at its
+  # series tag v2 of a 2.4.1 (ADDRESSED_AGENT), and the role as a lane
+  # borrows it, at repo scope.
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
+  AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   AI_FLOW_PIN = Dev::Deps::Dependency.new(
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" },
   )
-  REFERENCED_AGENT = Dev::RunnerRole::Declaration.new(
+  AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
-  ).as_referenced
+  )
+  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
 
   # Class methods, defined ahead of the tests: Where tables are evaluated
   # in class scope as the file loads.
@@ -1254,19 +1259,19 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # --- a role referenced from another project (dev#701) -------------------------
 
-  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read from the declaring repo at the lock's version, repo-scoped, no group, its identity converged" do
-    Given "cellbound-3d references ai-flow's agent role and pins ai-flow at 2.4.1; the org probe would be refused if made"
+  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read at the address the reference aliases, repo-scoped, no group, its identity converged, the record naming the address and the tag read" do
+    Given "cellbound-3d references ai-flow's agent role; the org probe would be refused if made"
     registry = FakeRegistry.new(refused: ["d3mlabs"])
-    loader = FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT)
-    harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d", pins: [AI_FLOW_PIN], referenced_role_loader: loader)
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d", pins: [AI_FLOW_PIN], role_address_loader: loader)
     root = declaring_checkout(version: "0.1.0")
     context = harness.build_context(name: "Cellbound3D", root: root, runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
 
-    Then "the reference was read against this checkout's lock; the slot is this repo's, in the referenced shape (no group converged); the retired hook is cleaned as for any role; the declaring project's job identity is converged here"
-    loader.loads == [[AGENT_REFERENCE, [AI_FLOW_PIN]]]
+    Then "the reference was read at ai-flow's series tag; the slot is this repo's, in the referenced shape (no group converged); the retired hook is cleaned as for any role; the declaring project's job identity is converged here"
+    loader.loads == [AGENT_ADDRESS]
     config, _repo, org, _as, _ui = harness.wirings.last
     org == false
     config.role == REFERENCED_AGENT
@@ -1275,12 +1280,16 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.hook_removals == ["/tmp/runner-dir"]
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
+    harness.registrations == [["/tmp/runner-dir", Dev::SlotRegistration.new(
+      checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
+      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+    )]]
   end
 
   test "a referenced role's slots are named from the role, <host>-agent then -<n>, as a declared one's are" do
     Given
-    loader = FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT)
-    harness = build_harness(pins: [AI_FLOW_PIN], referenced_role_loader: loader, hostname: "mac1")
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(pins: [AI_FLOW_PIN], role_address_loader: loader, hostname: "mac1")
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
@@ -1293,10 +1302,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     ]
   end
 
-  test "--org with a referenced role is refused before anything is read or enrolled: an org pool is declared and registered by its owner" do
+  test "--org with a referenced role is refused before anything is read or enrolled: an org pool is declared and registered by its owner, by address from anywhere" do
     Given
-    loader = FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT)
-    harness = build_harness(scope: "d3mlabs", pins: [AI_FLOW_PIN], referenced_role_loader: loader)
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(scope: "d3mlabs", pins: [AI_FLOW_PIN], role_address_loader: loader)
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
@@ -1306,30 +1315,171 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     error = raises ArgumentError
     error.message.include?("runner role 'agent' is referenced from d3mlabs/ai-flow")
     error.message.include?("an org pool is declared and registered by its owner")
-    error.message.include?("dev runner register --org --role agent` from a d3mlabs/ai-flow checkout")
+    error.message.include?("dev runner register --org --role d3mlabs/ai-flow:agent`, from any directory")
     error.message.include?("drop --org")
     loader.loads == []
     harness.events == []
   end
 
-  test "a referenced role in a checkout whose lock pins nothing from the declaring repo is refused with the reason, nothing enrolled" do
-    Given "the real loader over a gh that must not be asked, and a lock without ai-flow"
+  test "a referenced role the declaring project does not declare at its series tag is refused with the loader's reason, nothing enrolled" do
+    Given "the real loader over a gh answering ai-flow's VERSION and a dev.yml without the role"
     gh = Class.new do
       def capture(*argv, chdir: nil, stdin: nil)
-        raise "gh asked: #{argv.inspect}"
+        argv.last.end_with?("/VERSION") ? ["2.4.1\n", "", true] : ["runner_roles:\n  farm:\n    labels: [ue]\n", "", true]
       end
     end.new
-    loader = Dev::Cli::ReferencedRoleLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
-    harness = build_harness(pins: [], referenced_role_loader: loader)
+    loader = Dev::Cli::RoleAddressLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
+    harness = build_harness(pins: [AI_FLOW_PIN], role_address_loader: loader)
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
 
     Then
-    error = raises Dev::RunnerRole::Reference::NotDependedOnError
-    error.message.include?("this checkout's lock pins nothing from it")
+    error = raises Dev::Cli::RoleAddressLoader::NotDeclaredError
+    error.message.include?("d3mlabs/ai-flow's dev.yml at v2 declares no runner role 'agent'")
     harness.events == []
+  end
+
+  # --- a role by address (plans#95) -------------------------------------------
+
+  test "--org --role owner/repo:name outside any checkout: the role read at its series tag, bound to the address's repo, enrolled at that repo's org in its group; the record names the address and the tag" do
+    Given "no checkout; a gh that must not be asked for one; ai-flow's agent read at v2"
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent", "--slots", "2"]), context: harness.projectless_context)
+
+    Then "the address's repo is the registration's; the role is ai-flow's own, pins at ai-flow's v2; two slots named from the role; ai-flow admitted to its group"
+    loader.loads == [AGENT_ADDRESS]
+    expected_role = AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
+    harness.wirings.first.first.role == expected_role
+    harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]
+    harness.wirings.map { |wiring| wiring[2] }.uniq == [true]
+    harness.wirings.drop(1).map { |wiring| wiring.first.name } == ["mac1-agent", "mac1-agent-2"]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/ai-flow".sum]]]
+    harness.registrations.map(&:last).uniq == [Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
+      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+    )]
+  end
+
+  test "--role owner/repo:name@ref reads the declaration at that ref; the record keeps the address as typed and the ref read apart" do
+    Given "ai-flow's agent read at main, a 3.0.0 not yet released"
+    at_main = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@main")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, ref: "main", version: "3.0.0", declaration: AI_FLOW_AGENT_DECLARATION)
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]) })
+    loader = FakeRoleAddressLoader.new(at_main => read)
+    harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent@main"]), context: harness.projectless_context)
+
+    Then
+    loader.loads == [at_main]
+    harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
+    harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent@main", repo_given: false,
+      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main",
+    )]
+  end
+
+  test "--role <address> inside a checkout without --org enrolls the checkout's repo-scoped slots in that shape — the checkout's repo, the role's labels and identity, no group" do
+    Given "cellbound-3d's checkout, declaring nothing; the org probe would be refused if made"
+    registry = FakeRegistry.new(refused: ["d3mlabs"])
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d", role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent"]), context: harness.build_context(name: "Cellbound3D"))
+
+    Then "the checkout's repo, not the address's; the pinned role at repo scope"
+    config, _repo, org, _as, _ui = harness.wirings.last
+    org == false
+    config.role == AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1").at_repo_scope
+    config.name == "mac1-agent"
+    registry.group_writes == []
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
+      checkout: "/tmp/runner-test", repo: "d3mlabs/cellbound-3d", org: false, role: "d3mlabs/ai-flow:agent", repo_given: false,
+      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+    )]
+  end
+
+  test "--repo beside an address names the repo the registration is for; the role stays the address's project's" do
+    Given
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(scope: "d3mlabs/snappy", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/snappy"]), context: harness.projectless_context)
+
+    Then
+    harness.wirings.last[1] == "d3mlabs/snappy"
+    harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/snappy", org: false, role: "d3mlabs/ai-flow:agent", repo_given: true,
+      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+    )]
+  end
+
+  test "--org with an address whose role has no group is refused like a checkout's: org scope needs the role's group" do
+    Given
+    farm_address = Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, ref: "v2", version: "2.3.0", declaration: FARM)
+    harness = build_harness(scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: FakeRoleAddressLoader.new(farm_address => read))
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/cellbound-3d:ue-farm"]), context: harness.projectless_context)
+
+    Then
+    error = raises ArgumentError
+    error.message.include?("runner role 'ue-farm' is its repo's")
+    error.message.include?("drop --org")
+    harness.events == []
+  end
+
+  test "a --role that names a repo but is not an address is refused naming the grammar, before gh or the loader is asked — #{text.inspect}" do
+    Given
+    harness = build_harness(repo_resolver: ->(_override) { raise "gh asked" })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", text]), context: harness.projectless_context)
+
+    Then
+    error = raises Dev::RunnerRole::Address::MalformedAddressError
+    error.message.include?("is not a role address — owner/repo:name, optionally @ref")
+    harness.references.loads == []
+    harness.events == []
+
+    Where
+    text                    | _
+    "d3mlabs/ai-flow"       | nil
+    "ai-flow:agent"         | nil
+    "d3mlabs/ai-flow:"      | nil
+  end
+
+  test "the loader's refusals of an address — #{what} — reach the boundary, nothing enrolled" do
+    Given
+    loader = FakeRoleAddressLoader.new({})
+    loader.define_singleton_method(:load) { |_address| raise error_class, "refused" }
+    harness = build_harness(scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent"]), context: harness.projectless_context)
+
+    Then
+    raises error_class
+    harness.events == []
+    harness.wirings == []
+
+    Where
+    what                        | error_class
+    "no series tag to read at"  | Dev::Cli::RoleAddressLoader::NoSeriesError
+    "dev.yml unreadable"        | Dev::Cli::RoleAddressLoader::QueryError
+    "the role not declared"     | Dev::Cli::RoleAddressLoader::NotDeclaredError
   end
 
   test "a pinned role at a public repo at repo scope is refused like a build host, and the refusal names the scope rules" do
@@ -1618,11 +1768,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm", "--slots", "2"]), context: context)
 
-    Then "one writer served the family, built for the enrollments' owner; each dir got the same record, after its hook and token"
+    Then "one writer served the family, built for the enrollments' owner; each dir got the same record — the role's address at this checkout, read from the tree (no ref) — after its hook and token"
     fresh = File.join(home, "actions-runner-ue-farm-2")
     expected = Dev::SlotRegistration.new(
       checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
       job_identity: "ue-builder", dev_version: Dev::Version.current,
+      role_address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), role_ref: nil,
     )
     harness.registrations == [[existing, expected], [fresh, expected]]
     harness.registration_users == [nil]
@@ -1845,7 +1996,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     runner_user = host_rule.call
     # The runner user's reach over the lock (the Linux rule's check) is another test's.
     reach = typed_mock(Dev::HostReach)
-    harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], referenced_role_loader: FakeReferencedRoleLoader.new(AGENT_REFERENCE => REFERENCED_AGENT))
+    harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], role_address_loader: FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT))
     context = harness.build_context(name: "snappy", root: image_checkout, runner_roles: { "agent" => AGENT_REFERENCE })
 
     When "registering the lane"
@@ -2249,7 +2400,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * identity.after_enroll!(runner_dir: "/tmp/runner-dir", slot: 1)
     1 * token.ensure!(runner_dir: "/tmp/runner-dir")
     1 * Dev::SlotRegistration::Writer.new(as_user: nil) >> writer
-    1 * writer.write!(Dev::SlotRegistration.new(checkout: "/tmp/runner-test", repo: "owner/repo", org: false, role: "ue-farm", repo_given: false, job_identity: "ue-builder", dev_version: Dev::Version.current), runner_dir: "/tmp/runner-dir")
+    1 * writer.write!(Dev::SlotRegistration.new(checkout: "/tmp/runner-test", repo: "owner/repo", org: false, role: "ue-farm", repo_given: false, job_identity: "ue-builder", dev_version: Dev::Version.current, role_address: Dev::RunnerRole::Address.parse("owner/repo:ue-farm")), runner_dir: "/tmp/runner-dir")
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     1 * registry.find(scope: "owner/repo", name: "box-ue-farm") >> nil
@@ -2308,7 +2459,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
                     scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d",
                     repo_resolver: nil, runner_user: nil, data_root_provisioner: nil, wsl_runner_host: nil, reach: nil,
                     pins: [], hostname: "mac1", refresher: ->(_scope) { raise "no refresh expected" },
-                    referenced_role_loader: FakeReferencedRoleLoader.new({}))
+                    role_address_loader: FakeRoleAddressLoader.new({}))
     wirings = []
     events = []
     torn_down = []
@@ -2382,9 +2533,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
         token_uis << ui
         RecordingJobGhToken.new(ensured: token_ensured, slot_order: slot_order)
       },
-      # What a referenced role (dev#701) resolves to; the default answers
-      # nothing, so a test about a reference says what it reads.
-      referenced_role_loader: referenced_role_loader,
+      # What `--role` names, over the loader a reference or an address is
+      # read through; the default answers nothing, so a test about either
+      # says what it reads.
+      role_resolver: Dev::Cli::RoleResolver.new(loader: role_address_loader),
       # The registration record (dev#959): built once per run for the
       # enrollments' owner; which slot dirs it was written to, with what.
       registration_writer_factory: ->(writer_user) {
@@ -2395,13 +2547,13 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Harness.new(command: command, wirings: wirings, events: events, out: out,
       torn_down: torn_down, ui: ui, as_names: as_names, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
       hook_removals: hook_removals, hook_users: hook_users, token_ensured: token_ensured, token_uis: token_uis, slot_order: slot_order,
-      references: referenced_role_loader, registrations: registrations, registration_users: registration_users)
+      references: role_address_loader, registrations: registrations, registration_users: registration_users)
   end
 
-  # The referenced-role loader's seam: answers each reference with the
-  # role a test canned for it and records what it was asked — the
-  # reference and the lock it was handed. gh is never reached.
-  class FakeReferencedRoleLoader < Dev::Cli::ReferencedRoleLoader
+  # The role address loader's seam: answers each address with the
+  # addressed declaration a test canned for it and records what it was
+  # asked. gh is never reached.
+  class FakeRoleAddressLoader < Dev::Cli::RoleAddressLoader
     attr_reader :loads
 
     def initialize(answers)
@@ -2410,9 +2562,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       @loads = []
     end
 
-    def load(reference, pins)
-      @loads << [reference, pins]
-      @answers.fetch(reference)
+    def load(address)
+      @loads << address
+      @answers.fetch(address)
     end
   end
 

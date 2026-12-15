@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "dev/runner_role"
 require "dev/runner_setup"
 require "dev/value_equality"
 require "dev/version"
@@ -9,10 +10,10 @@ require "dev/version"
 module Dev
   # The `dev runner register` run that enrolled a slot: the checkout it
   # ran from, the repo it resolved, the flags that select the family
-  # (`--org`, `--role`, `--repo`), the role's job identity, and the dev
-  # it ran under. Written by register into each slot dir it enrolls or
-  # amends (FILE, beside config.sh's `.runner`), read by `dev runner
-  # status` (dev#959).
+  # (`--org`, `--role`, `--repo`), where the role is declared and the ref
+  # it was read at, the role's job identity, and the dev it ran under.
+  # Written by register into each slot dir it enrolls or amends (FILE,
+  # beside config.sh's `.runner`), read by `dev runner status` (dev#959).
   #
   # Enrollment state stays inspected, never recorded (RunnerDiscovery):
   # a slot's scope, name and pool are config.sh's record, its role is
@@ -20,10 +21,13 @@ module Dev
   # thing nothing on the host or at GitHub can re-derive — which checkout
   # declared the role, under which flags — and it is exactly what a
   # remedy needs to name: `re-run \`dev runner register --org --role
-  # agent\` from /home/jp/src/ai-flow`. The job identity rides along so a
-  # job's `--check`, which holds no declaration, still knows whose host
-  # facts to read; the dev version so a red fact after a dev release says
-  # which register made the host.
+  # agent\` from /home/jp/src/ai-flow`. The role's address and the ref
+  # read (RunnerRole::Address) name the declaration the slot was enrolled
+  # against — the released contract at the project's series tag — so a
+  # host is held against it wherever status runs. The job identity rides
+  # along so a job's `--check`, which holds no declaration, still knows
+  # whose host facts to read; the dev version so a red fact after a dev
+  # release says which register made the host.
   class SlotRegistration < T::Struct
     extend T::Sig
     include Dev::ValueEquality::Derived
@@ -40,7 +44,7 @@ module Dev
     # Whether the family is enrolled at the repo's org (`--org`).
     const :org, T::Boolean
 
-    # The role's name (`--role`); nil for a build host.
+    # `--role` as typed — a name, or an address; nil for a build host.
     const :role, T.nilable(String)
 
     # Whether `--repo` named the repo (the remedy must repeat it).
@@ -52,12 +56,21 @@ module Dev
     # The dev that made the registration.
     const :dev_version, String
 
+    # Where the role is declared, `owner/repo:name` (no ref: the ref read
+    # is `role_ref`); nil for a build host, declared nowhere.
+    const :role_address, T.nilable(RunnerRole::Address), default: nil
+
+    # The ref the declaration was read at (the project's series tag, or
+    # the `@ref` typed); nil when it was read from the checkout's tree.
+    const :role_ref, T.nilable(String), default: nil
+
     class << self
       extend T::Sig
 
       # The registration a slot dir records; nil when the dir has none, or
       # what is there is not one (a slot enrolled before the record, or a
-      # file something else wrote).
+      # file something else wrote). A record from before the role address
+      # was kept reads with none.
       #
       # @param runner_dir [String]
       # @return [SlotRegistration, nil]
@@ -66,6 +79,7 @@ module Dev
         record = JSON.parse(File.read(File.join(runner_dir, FILE)))
         return nil unless record.is_a?(Hash) && record["repo"].is_a?(String) && record["dev_version"].is_a?(String)
 
+        address = record["role_address"]
         new(
           checkout: record["checkout"]&.to_s,
           repo: record.fetch("repo"),
@@ -74,8 +88,10 @@ module Dev
           repo_given: record["repo_given"] == true,
           job_identity: record["job_identity"]&.to_s,
           dev_version: record.fetch("dev_version"),
+          role_address: address.is_a?(String) ? RunnerRole::Address.parse(address) : nil,
+          role_ref: record["role_ref"]&.to_s,
         )
-      rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES
+      rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES, RunnerRole::Address::MalformedAddressError
         nil
       end
     end
@@ -121,13 +137,14 @@ module Dev
       JSON.pretty_generate(
         "checkout" => checkout, "repo" => repo, "org" => org, "role" => role, "repo_given" => repo_given,
         "job_identity" => job_identity, "dev_version" => dev_version,
+        "role_address" => role_address&.to_s, "role_ref" => role_ref,
       ) + "\n"
     end
 
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [checkout, repo, org, role, repo_given, job_identity, dev_version]
+      [checkout, repo, org, role, repo_given, job_identity, dev_version, role_address, role_ref]
     end
 
     # Writes a registration into a slot dir: with the operator's own

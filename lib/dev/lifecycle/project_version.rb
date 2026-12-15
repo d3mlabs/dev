@@ -124,7 +124,17 @@ module Dev
           file = root / FILE_NAME
           return nil unless file.file?
 
-          version = file.read.lines.first.to_s.strip
+          parse(file.read)
+        end
+
+        # The version a `VERSION` file's bytes declare, wherever the file
+        # was read from (this checkout, or another repo through gh).
+        #
+        # @param text [String] the file's bytes
+        # @return [String, nil] the first line, trimmed; nil when blank
+        sig { params(text: String).returns(T.nilable(String)) }
+        def parse(text)
+          version = text.lines.first.to_s.strip
           version.empty? ? nil : version
         end
 

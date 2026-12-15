@@ -83,7 +83,7 @@ map has its own section and table.
 | `engine` | map, see [engine](#engine) | no | none | The smallest container engine this project's builds were tuned for. dev sizes the engine up to it and refuses to run a containerized command on a smaller one. See [Containers](containers.md#engine-resources). |
 | `commands` | map of name → [command](#commands) | no | none | The project's commands. |
 | `targets` | map of name → [target](#targets) | no | none | What the project builds. Declaring any makes `dev build` and `dev package` exist. |
-| `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo: a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `job_identity:` for jobs that run as another user) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
+| `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `job_identity:` for jobs that run as another user) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
 
 ### engine
 
@@ -1040,7 +1040,7 @@ A reference:
 
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
-| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. Its `labels` and `job_identity` are read from that repo's `dev.yml` at the version this checkout's lock pins for it (a `gh` dependency); a checkout that does not depend on it is refused. The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner. |
+| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `job_identity` are read from that repo's `dev.yml` at its series tag (`v<major>` of the `VERSION` on its default branch). The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --org --role <from>:<name>`, from any directory). |
 
 `from:` beside `labels`, `group`, `workflows` or `job_identity` is refused
 naming the key: a referenced role borrows its shape as declared, so a key

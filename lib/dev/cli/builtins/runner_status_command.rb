@@ -3,7 +3,7 @@
 
 require "dev/cli/command"
 require "dev/cli/recorded_role_loader"
-require "dev/cli/referenced_role_loader"
+require "dev/cli/role_address_loader"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
@@ -19,8 +19,8 @@ module Dev
       # project (the machine view), but reports the container contract when
       # run inside a project that declares a build container, and holds the
       # slots of the roles that project's dev.yml declares — or references
-      # from another project, read there at the version the lock pins —
-      # against those roles. Each slot's registration record names the
+      # from another project, read at the address the reference aliases, at
+      # that project's series tag — against those roles. Each slot's registration record names the
       # checkout it was registered from, and that checkout's roles are read
       # too (RecordedRoleLoader), so the directory status runs from stops
       # mattering. `--check` is
@@ -42,24 +42,25 @@ module Dev
           ).returns(Dev::RunnerStatus)
         end
 
-        # Resolves a reference to the role it names (over the checkout's lock, closed in).
+        # Resolves a reference to the role it names (the loader closed in).
         ReferenceResolver = T.type_alias { T.proc.params(reference: Dev::RunnerRole::Reference).returns(Dev::RunnerRole) }
 
-        # @param referenced_role_loader [ReferencedRoleLoader] reads a referenced role's declaration from its repo
+        # @param role_address_loader [RoleAddressLoader] reads a referenced role's declaration at its address
         # @param recorded_role_loader [Dev::RunnerStatus::RecordedRoles] reads the roles a slot's recorded checkout declares
         # @param runner_status_factory [StatusFactory]
-        sig { params(referenced_role_loader: ReferencedRoleLoader, recorded_role_loader: Dev::RunnerStatus::RecordedRoles, runner_status_factory: StatusFactory).void }
-        def initialize(referenced_role_loader: ReferencedRoleLoader.new,
-                       recorded_role_loader: RecordedRoleLoader.new(referenced_role_loader: referenced_role_loader),
+        sig { params(role_address_loader: RoleAddressLoader, recorded_role_loader: Dev::RunnerStatus::RecordedRoles, runner_status_factory: StatusFactory).void }
+        def initialize(role_address_loader: RoleAddressLoader.new,
+                       recorded_role_loader: RecordedRoleLoader.new(role_address_loader: role_address_loader),
                        runner_status_factory: ->(container_required, project_root, entries, ui) {
-          # The lock is what the host identity's reach is checked over, what a
-          # referenced role is read at, and the checkout's repo is whose access
-          # to each org scope's slots is reported and what its declared roles
-          # bind to; none of it outside a checkout (an unresolvable checkout is
-          # no repo).
+          # The lock is what the host identity's reach is checked over, and
+          # the checkout's repo is whose access to each org scope's slots is
+          # reported and what its declared roles bind to; none of it outside
+          # a checkout (an unresolvable checkout is no repo). A reference is
+          # read at the address it aliases, the same loader serving the
+          # recorded checkouts' references, so one address is one read.
           pins = project_root ? Dev::Deps::LockfileStore.new(dir: project_root).read.pins : []
           repo = project_root ? self.class.current_repo : nil
-          resolve = ->(reference) { referenced_role_loader.load(reference, pins) }
+          resolve = ->(reference) { role_address_loader.load(reference.address).as_referenced }
           roles = self.class.roles_at_hand(entries, project_root: project_root, repo: repo, resolve: resolve)
           Dev::RunnerStatus.new(container_required:, pins:, repo:, roles:, recorded_roles: recorded_role_loader, ui:)
         })
@@ -83,8 +84,8 @@ module Dev
 
           # The roles the enclosing checkout lends: its declarations bound to
           # its repo and its series, and the roles its references name,
-          # resolved as the caller says (read from their declaring repos at
-          # the lock's versions); only when the checkout resolves to a repo,
+          # resolved as the caller says (read at the addresses they alias);
+          # only when the checkout resolves to a repo,
           # since a declared role's pins are spelled with it — none outside
           # one. The slots' recorded checkouts lend theirs beneath these
           # (RecordedRoleLoader).
@@ -136,8 +137,9 @@ module Dev
             (runner_roles:), wherever status runs. In a checkout, the roles its own
             dev.yml declares are held against too — and the roles it references
             from another project (`agent: { from: d3mlabs/ai-flow }`), read from
-            that project's dev.yml at the version this checkout's lock pins, so
-            this repo's lane is reported under the referenced role. A slot of a
+            that project's dev.yml at its series tag (the address
+            d3mlabs/ai-flow:agent the reference aliases), so this repo's lane is
+            reported under the referenced role. A slot of a
             role declared elsewhere and referenced nowhere, registered before dev
             kept the record, is known by its runner group, its reach shown but not
             judged.
