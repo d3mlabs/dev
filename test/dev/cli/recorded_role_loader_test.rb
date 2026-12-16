@@ -3,6 +3,10 @@
 
 require "test_helper"
 require "dev/cli/recorded_role_loader"
+require "dev/cli/role_address_loader"
+require "dev/deps/dependency"
+require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
 require "dev/runner_role"
 require "dev/slot_registration"
 
@@ -10,10 +14,11 @@ transform!(RSpock::AST::Transformation)
 class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   # A role address reader that answers from a table and records what it
   # was asked (the GitHub read RoleAddressLoader makes).
-  class CannedAddresses
+  class CannedAddresses < Dev::Cli::RoleAddressLoader
     attr_reader :asked
 
     def initialize(answers)
+      super()
       @answers = answers
       @asked = []
     end
@@ -30,6 +35,10 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION,
   )
   REFERENCED_AGENT = AGENT_DECLARATION.as_referenced
+  # The checkout's lock pinning ai-flow at a 1.x release.
+  AI_FLOW_AT_1X = Dev::Deps::Dependency.new(
+    name: "ai-flow", integration: :gh, group: :app, version: "v1.9.3", hash: "SHA256=#{"b" * 64}", source: "c0ffee", metadata: { "repo" => "d3mlabs/ai-flow" },
+  )
   DEV_YML = <<~YAML
     name: cellbound-3d
     runner_roles:
@@ -43,30 +52,50 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   YAML
 
   class << self
-    # A checkout on disk: its dev.yml, its VERSION when given.
-    def checkout(dev_yml, version:)
+    # A checkout on disk: its dev.yml, its VERSION when given, its lock
+    # when given pins.
+    def checkout(dev_yml, version:, pins: nil)
       root = Pathname.new(Dir.mktmpdir)
       root.join("dev.yml").write(dev_yml)
       root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("#{version}\n") if version
+      Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins)) if pins
       root
     end
   end
 
-  test "the roles a recorded checkout declares bind to the record's repo at the checkout's series; its references are read at the addresses they alias" do
-    Given "a checkout at 3.4.1 declaring ue-farm and referencing agent; a record of a register run from it"
-    root = checkout(DEV_YML, version: "3.4.1")
+  test "the roles a recorded checkout declares bind to the record's repo at the checkout's series; its references are read at the addresses they alias, at the series its lock pins each project at" do
+    Given "a checkout at 3.4.1 declaring ue-farm and referencing agent, locked on ai-flow 1.x; a record of a register run from it"
+    root = checkout(DEV_YML, version: "3.4.1", pins: [AI_FLOW_AT_1X])
     registration = registration(checkout: root.to_s, repo: "d3mlabs/cellbound-3d")
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
 
     When
     roles = Dev::Cli::RecordedRoleLoader.new(role_address_loader: references).roles_of(registration, references: true)
 
-    Then "the declaration is bound as the record's repo spells it — gh not asked — and the reference as the lane's shape, read at d3mlabs/ai-flow:agent"
+    Then "the declaration is bound as the record's repo spells it — gh not asked — and the reference as the lane's shape, read at d3mlabs/ai-flow:agent@v1"
     roles.keys == %w[ue-farm agent]
     roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
     roles.fetch("ue-farm").job_identity == "ue-builder"
     roles.fetch("agent") == REFERENCED_AGENT
+    references.asked == ["d3mlabs/ai-flow:agent@v1"]
+  end
+
+  test "a recorded checkout #{what} reads its references at the declaring projects' own series tags" do
+    Given
+    root = checkout(DEV_YML, version: "3.4.1", pins: pins)
+    references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
+
+    When
+    roles = Dev::Cli::RecordedRoleLoader.new(role_address_loader: references).roles_of(registration(checkout: root.to_s, repo: "d3mlabs/cellbound-3d"), references: true)
+
+    Then
+    roles.fetch("agent") == REFERENCED_AGENT
     references.asked == ["d3mlabs/ai-flow:agent"]
+
+    Where
+    what                                  | pins
+    "with no lock"                        | nil
+    "whose lock pins nothing from ai-flow" | []
   end
 
   test "with references: false the references are left out and GitHub is not read — the declarations alone (what --check holds slots against)" do
@@ -96,8 +125,8 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
   private
 
-  def checkout(dev_yml, version:)
-    self.class.checkout(dev_yml, version: version)
+  def checkout(dev_yml, version:, pins: nil)
+    self.class.checkout(dev_yml, version: version, pins: pins)
   end
 
   def registration(checkout:, repo:)

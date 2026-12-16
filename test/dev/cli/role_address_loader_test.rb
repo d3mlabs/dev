@@ -4,14 +4,17 @@
 require "test_helper"
 require "dev/cli/role_address_loader"
 require "dev/runner_role"
+require "dev/runner_setup"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
-  # A gh that answers each argv from a table and records what it was asked.
-  class CannedGh
+  # A gh that answers each argv from a table and records what it was asked:
+  # the Executor seam, nothing spawned.
+  class CannedGh < Dev::RunnerSetup::Executor
     attr_reader :calls
 
     def initialize(answers)
+      super()
       @answers = answers
       @calls = []
     end
@@ -194,11 +197,12 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     farm = loader.load(Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:farm@main"))
     agent = loader.load(AGENT_AT_MAIN)
 
-    Then
+    Then "the VERSION's absence is remembered like a read: two roles cost two gh reads"
     farm.version.nil?
     farm.bind.labels == ["ue"]
     error = assert_raises(Dev::RunnerRole::DeclarationError) { agent.bind }
     error.message.include?("keeps no VERSION")
+    gh.calls == [VERSION_AT_MAIN, DEV_YML_AT_MAIN]
   end
 
   test "any other gh failure — #{what} — is refused with gh's reason" do
@@ -259,6 +263,26 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     Then
     error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
     error.message.include?("`agent` needs a `labels:` list")
+  end
+
+  # --- the file a read is of ------------------------------------------------
+
+  test "a repo file is a value — repo, path, ref — keyed as one and spelled as a refusal names it: #{spelled}" do
+    Given
+    file = Dev::Cli::RoleAddressLoader::RepoFile.new(repo: "d3mlabs/ai-flow", path: path, ref: ref)
+
+    Expect
+    file == Dev::Cli::RoleAddressLoader::RepoFile.new(repo: "d3mlabs/ai-flow", path: path, ref: ref)
+    file != Dev::Cli::RoleAddressLoader::RepoFile.new(repo: "d3mlabs/dev", path: path, ref: ref)
+    file != Dev::Cli::RoleAddressLoader::RepoFile.new(repo: "d3mlabs/ai-flow", path: path, ref: "other")
+    { file => 1 }.key?(Dev::Cli::RoleAddressLoader::RepoFile.new(repo: "d3mlabs/ai-flow", path: path, ref: ref))
+    file.to_s == spelled
+    file.api_args == api_args
+
+    Where
+    path      | ref   | spelled                                            | api_args
+    "VERSION" | nil   | "d3mlabs/ai-flow's VERSION at its default branch"  | ["repos/d3mlabs/ai-flow/contents/VERSION"]
+    "dev.yml" | "v2"  | "d3mlabs/ai-flow's dev.yml at v2"                  | ["-f", "ref=v2", "repos/d3mlabs/ai-flow/contents/dev.yml"]
   end
 
   private

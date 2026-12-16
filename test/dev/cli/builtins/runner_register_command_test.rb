@@ -166,12 +166,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # repo-scoped, its jobs run as `ue-builder`.
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
   # A checkout's reference to ai-flow's agent role (dev#701) — an alias
-  # for the address `d3mlabs/ai-flow:agent` — the lock pin of ai-flow
-  # (what the reach check reads), ai-flow's declaration as read at its
-  # series tag v2 of a 2.4.1 (ADDRESSED_AGENT), and the role as a lane
-  # borrows it, at repo scope.
+  # for the address `d3mlabs/ai-flow:agent` — the lock pin of ai-flow at
+  # 2.4.1 (what the reach check reads, and whose major names the series
+  # the reference reads at: `@v2`, AGENT_AT_V2), ai-flow's declaration as
+  # read at its series tag v2 by address (ADDRESSED_AGENT) and through the
+  # reference (ADDRESSED_AGENT_AT_V2), and the role as a lane borrows it,
+  # at repo scope.
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+  AGENT_AT_V2 = AGENT_ADDRESS.at("v2")
   AI_FLOW_PIN = Dev::Deps::Dependency.new(
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" },
   )
@@ -179,6 +182,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
 
   # Class methods, defined ahead of the tests: Where tables are evaluated
@@ -1259,10 +1263,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # --- a role referenced from another project (dev#701) -------------------------
 
-  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read at the address the reference aliases, repo-scoped, no group, its identity converged, the record naming the address and the tag read" do
-    Given "cellbound-3d references ai-flow's agent role; the org probe would be refused if made"
+  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read at the address the reference aliases at the series the lock pins ai-flow at, repo-scoped, no group, its identity converged, the record naming the address and the tag read" do
+    Given "cellbound-3d references ai-flow's agent role and its lock pins ai-flow 2.4.1; the org probe would be refused if made"
     registry = FakeRegistry.new(refused: ["d3mlabs"])
-    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
     harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d", pins: [AI_FLOW_PIN], role_address_loader: loader)
     root = declaring_checkout(version: "0.1.0")
     context = harness.build_context(name: "Cellbound3D", root: root, runner_roles: { "agent" => AGENT_REFERENCE })
@@ -1270,8 +1274,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
 
-    Then "the reference was read at ai-flow's series tag; the slot is this repo's, in the referenced shape (no group converged); the retired hook is cleaned as for any role; the declaring project's job identity is converged here"
-    loader.loads == [AGENT_ADDRESS]
+    Then "the reference was read at v2, the lock's series; the slot is this repo's, in the referenced shape (no group converged); the retired hook is cleaned as for any role; the declaring project's job identity is converged here"
+    loader.loads == [AGENT_AT_V2]
     config, _repo, org, _as, _ui = harness.wirings.last
     org == false
     config.role == REFERENCED_AGENT
@@ -1288,7 +1292,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a referenced role's slots are named from the role, <host>-agent then -<n>, as a declared one's are" do
     Given
-    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
     harness = build_harness(pins: [AI_FLOW_PIN], role_address_loader: loader, hostname: "mac1")
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
 
@@ -1304,7 +1308,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--org with a referenced role is refused before anything is read or enrolled: an org pool is declared and registered by its owner, by address from anywhere" do
     Given
-    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
     harness = build_harness(scope: "d3mlabs", pins: [AI_FLOW_PIN], role_address_loader: loader)
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
 
@@ -1321,10 +1325,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events == []
   end
 
-  test "a referenced role the declaring project does not declare at its series tag is refused with the loader's reason, nothing enrolled" do
+  test "a referenced role the declaring project does not declare at the lock's series tag is refused with the loader's reason, nothing enrolled" do
     Given "the real loader over a gh answering ai-flow's VERSION and a dev.yml without the role"
-    gh = Class.new do
-      def capture(*argv, chdir: nil, stdin: nil)
+    gh = Class.new(Dev::RunnerSetup::Executor) do
+      def capture(*argv, chdir: nil, stdin: nil, env: {})
         argv.last.end_with?("/VERSION") ? ["2.4.1\n", "", true] : ["runner_roles:\n  farm:\n    labels: [ue]\n", "", true]
       end
     end.new
@@ -1996,7 +2000,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     runner_user = host_rule.call
     # The runner user's reach over the lock (the Linux rule's check) is another test's.
     reach = typed_mock(Dev::HostReach)
-    harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], role_address_loader: FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT))
+    harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], role_address_loader: FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2))
     context = harness.build_context(name: "snappy", root: image_checkout, runner_roles: { "agent" => AGENT_REFERENCE })
 
     When "registering the lane"
@@ -2534,9 +2538,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
         RecordingJobGhToken.new(ensured: token_ensured, slot_order: slot_order)
       },
       # What `--role` names, over the loader a reference or an address is
-      # read through; the default answers nothing, so a test about either
-      # says what it reads.
-      role_resolver: Dev::Cli::RoleResolver.new(loader: role_address_loader),
+      # read through (the default answers nothing, so a test about either
+      # says what it reads) and the same lock the reach check reads, whose
+      # pin of the declaring project names the series a reference reads at.
+      role_resolver: Dev::Cli::RoleResolver.new(loader: role_address_loader, lock_reader: ->(_root) { pins }),
       # The registration record (dev#959): built once per run for the
       # enrollments' owner; which slot dirs it was written to, with what.
       registration_writer_factory: ->(writer_user) {
@@ -2557,7 +2562,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     attr_reader :loads
 
     def initialize(answers)
-      super(executor: nil)
+      super()
       @answers = answers
       @loads = []
     end

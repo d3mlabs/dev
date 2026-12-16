@@ -20,7 +20,8 @@ module Dev
       # run inside a project that declares a build container, and holds the
       # slots of the roles that project's dev.yml declares — or references
       # from another project, read at the address the reference aliases, at
-      # that project's series tag — against those roles. Each slot's registration record names the
+      # the series the checkout's lock pins that project at — against those
+      # roles. Each slot's registration record names the
       # checkout it was registered from, and that checkout's roles are read
       # too (RecordedRoleLoader), so the directory status runs from stops
       # mattering. `--check` is
@@ -52,7 +53,8 @@ module Dev
         def initialize(role_address_loader: RoleAddressLoader.new,
                        recorded_role_loader: RecordedRoleLoader.new(role_address_loader: role_address_loader),
                        runner_status_factory: ->(container_required, project_root, entries, ui) {
-          # The lock is what the host identity's reach is checked over, and
+          # The lock is what the host identity's reach is checked over and
+          # what names the series each referenced project is read at, and
           # the checkout's repo is whose access to each org scope's slots is
           # reported and what its declared roles bind to; none of it outside
           # a checkout (an unresolvable checkout is no repo). A reference is
@@ -60,7 +62,7 @@ module Dev
           # recorded checkouts' references, so one address is one read.
           pins = project_root ? Dev::Deps::LockfileStore.new(dir: project_root).read.pins : []
           repo = project_root ? self.class.current_repo : nil
-          resolve = ->(reference) { role_address_loader.load(reference.address).as_referenced }
+          resolve = ->(reference) { role_address_loader.load(reference.address_for(pins)).as_referenced }
           roles = self.class.roles_at_hand(entries, project_root: project_root, repo: repo, resolve: resolve)
           Dev::RunnerStatus.new(container_required:, pins:, repo:, roles:, recorded_roles: recorded_role_loader, ui:)
         })
@@ -137,9 +139,10 @@ module Dev
             (runner_roles:), wherever status runs. In a checkout, the roles its own
             dev.yml declares are held against too — and the roles it references
             from another project (`agent: { from: d3mlabs/ai-flow }`), read from
-            that project's dev.yml at its series tag (the address
-            d3mlabs/ai-flow:agent the reference aliases), so this repo's lane is
-            reported under the referenced role. A slot of a
+            that project's dev.yml at the series this checkout's lock pins it at
+            (the address d3mlabs/ai-flow:agent@v1 for a lock at 1.x; the project's
+            own series when the lock pins nothing from it), so this repo's lane is
+            reported under the role its workflows actually call. A slot of a
             role declared elsewhere and referenced nowhere, registered before dev
             kept the record, is known by its runner group, its reach shown but not
             judged.

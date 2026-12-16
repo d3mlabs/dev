@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/runner_role"
 
 transform!(RSpock::AST::Transformation)
@@ -152,6 +153,19 @@ class Dev::RunnerRoleTest < Minitest::Test
   )
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
 
+  class << self
+    # A gh pin as the lock holds one: the release's tag as its version, the
+    # repo it came from in its metadata. A class method: Where tables are
+    # evaluated in class scope as the file loads.
+    def gh_pin(name, version:, repo:)
+      Dev::Deps::Dependency.new(name: name, integration: :gh, group: :app, version: version, hash: nil, metadata: { "repo" => repo })
+    end
+  end
+
+  def gh_pin(name, version:, repo:)
+    self.class.gh_pin(name, version: version, repo: repo)
+  end
+
   test "a reference names the role and the project that declares it, and is a value" do
     Expect
     AGENT_REFERENCE.name == "agent"
@@ -176,11 +190,59 @@ class Dev::RunnerRoleTest < Minitest::Test
     "https://github.com/d3mlabs/ai-flow" | nil
   end
 
-  test "a reference is an alias for the declaring repo's role at its series tag: its address names no ref" do
+  test "a reference is an alias for the declaring repo's role: its address names no ref" do
     Expect
     AGENT_REFERENCE.address == Dev::RunnerRole::Address.new(repo: "d3mlabs/ai-flow", name: "agent")
     AGENT_REFERENCE.address.ref.nil?
     AGENT_REFERENCE.address.to_s == "d3mlabs/ai-flow:agent"
+  end
+
+  test "from a checkout whose lock pins the declaring project at #{version.inspect}, a reference reads at the series the pin is on: #{expected}" do
+    Given "a lock pinning ai-flow (the repo spelled as GitHub may: case is not identity) beside an unrelated gh pin"
+    pins = [
+      gh_pin("UnrealEngine", version: "5.6.1-css-83", repo: "satisfactorymodding/UnrealEngine"),
+      gh_pin("ai-flow", version: version, repo: "D3MLabs/AI-Flow"),
+    ]
+
+    Expect "the pin's major names the tag; its minor is drift within the series and does not enter"
+    AGENT_REFERENCE.address_for(pins) == Dev::RunnerRole::Address.parse(expected)
+
+    Where
+    version          | expected
+    "v1.4.2"         | "d3mlabs/ai-flow:agent@v1"
+    "1.4.2"          | "d3mlabs/ai-flow:agent@v1"
+    "v2.0.0"         | "d3mlabs/ai-flow:agent@v2"
+    "v10.3.0-rc.1"   | "d3mlabs/ai-flow:agent@v10"
+  end
+
+  test "from a checkout whose lock pins nothing from the declaring project — #{what} — a reference reads at the project's own series: the bare address" do
+    Expect
+    AGENT_REFERENCE.address_for(pins) == AGENT_REFERENCE.address
+    AGENT_REFERENCE.address_for(pins).ref.nil?
+
+    Where
+    what                                            | pins
+    "an empty lock"                                 | []
+    "gh pins from other repos only"                 | [gh_pin("UnrealEngine", version: "5.6.1-css-83", repo: "satisfactorymodding/UnrealEngine")]
+    "a pin of the same name through another forge"  | [Dev::Deps::Dependency.new(name: "ai-flow", integration: :brew, group: :app, version: "1.4.2", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })]
+  end
+
+  test "a lock pinning the declaring project at a version of no series (#{version.inspect}) is refused naming the pin and the two ways out" do
+    When
+    AGENT_REFERENCE.address_for([gh_pin("ai-flow", version: version, repo: "d3mlabs/ai-flow")])
+
+    Then
+    error = raises Dev::RunnerRole::Reference::PinNamesNoSeriesError
+    error.message.include?("runner role 'agent' is referenced from d3mlabs/ai-flow, which this checkout's lock pins at #{version.inspect}")
+    error.message.include?("a version of no series (v<major>)")
+    error.message.include?("pin a release of the project (`gh \"d3mlabs/ai-flow\", \"^1\"` in dependencies.rb)")
+    error.message.include?("address the role at a ref (--role d3mlabs/ai-flow:agent@<ref>)")
+
+    Where
+    version    | _
+    "latest"   | nil
+    "c0ffee1"  | nil
+    "main"     | nil
   end
 
   # --- the address --------------------------------------------------------

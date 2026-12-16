@@ -1040,7 +1040,7 @@ A reference:
 
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
-| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `job_identity` are read from that repo's `dev.yml` at its series tag (`v<major>` of the `VERSION` on its default branch). The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --org --role <from>:<name>`, from any directory). |
+| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `job_identity` are read from that repo's `dev.yml` at the series this repo's lock pins it at (`@v1` for a `gh` pin at 1.x — the tag this repo's workflows call), or at the project's own series tag (`v<major>` of the `VERSION` on its default branch) when the lock pins nothing from it. The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --org --role <from>:<name>`, from any directory). |
 
 `from:` beside `labels`, `group`, `workflows` or `job_identity` is refused
 naming the key: a referenced role borrows its shape as declared, so a key

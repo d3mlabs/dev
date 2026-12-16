@@ -234,8 +234,10 @@ module Dev
           retired_hook_factory: ->(runner_user, ui) { Dev::RetiredJobHook.new(as_user: runner_user&.name, ui: ui) },
           job_token_factory: ->(ui) { Dev::JobGhToken.new(ui: ui) },
           # What `--role` names: an address read at its series tag, or a
-          # name the checkout declares or references.
-          role_resolver: RoleResolver.new,
+          # name the checkout declares or references (a reference at the
+          # series the lock pins the declaring project at: the same lock
+          # the reach check reads).
+          role_resolver: RoleResolver.new(lock_reader: pins_reader),
           registration_writer_factory: ->(runner_user) { Dev::SlotRegistration::Writer.new(as_user: runner_user&.name) }
         )
           super()
@@ -306,10 +308,13 @@ module Dev
               <reference>   a role this repo's runner_roles: references from another
                             project (`agent: { from: d3mlabs/ai-flow }`), enrolled with
                             --role <name> as this repo's own lane: an alias for the
-                            address d3mlabs/ai-flow:agent, read the same way. No group —
-                            a repo has none, and the org pool the declaration may name
-                            is its owner's: --org with a referenced role is refused.
-                            The slots run this checkout, which installs the tool.
+                            address d3mlabs/ai-flow:agent, read at the series this
+                            checkout's lock pins the project at (@v1 for a lock at 1.x —
+                            the tag this repo's workflows call), at the project's own
+                            series when the lock pins nothing from it. No group — a repo
+                            has none, and the org pool the declaration may name is its
+                            owner's: --org with a referenced role is refused. The slots
+                            run this checkout, which installs the tool.
 
             Each slot's record (.dev-registration) keeps the role's address and the ref
             it was read at, beside the run as typed, so `dev runner status` holds the
@@ -1185,6 +1190,7 @@ module Dev
         # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo (`--repo`) is not an owner/repo
         # @raise [Dev::RunnerSetup::Error] when gh cannot resolve the checkout
         # @raise [Dev::RunnerRole::DeclarationError] when a declared role pins workflows and its project keeps no semver VERSION
+        # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError] a reference whose project the lock pins at a version of no series
         # @raise [RoleAddressLoader::NoSeriesError] an address of a project with no series tag to read at
         # @raise [RoleAddressLoader::QueryError] an address or reference whose declaration cannot be read
         # @raise [RoleAddressLoader::NotDeclaredError] an address or reference the declaring project does not declare
@@ -1255,9 +1261,10 @@ module Dev
         # group to fix the slots' reach — and `--org` is refused for it.
         #
         # A reference is this repo's own lane, read at the address it
-        # aliases: `--org` is refused before anything is read, since the
-        # org pool the declaration may name is its owner's to register —
-        # by address, from anywhere.
+        # aliases at the series the checkout's lock pins the project at:
+        # `--org` is refused before anything is read, since the org pool
+        # the declaration may name is its owner's to register — by
+        # address, from anywhere.
         #
         # @param text [String] the `--role` value
         # @param context [Dev::Cli::ExecutionContext]
@@ -1266,6 +1273,7 @@ module Dev
         # @return [RoleResolver::Resolution]
         # @raise [ArgumentError]
         # @raise [Dev::RunnerRole::DeclarationError]
+        # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError]
         # @raise [RoleAddressLoader::NoSeriesError]
         # @raise [RoleAddressLoader::QueryError]
         # @raise [RoleAddressLoader::NotDeclaredError]

@@ -2,8 +2,11 @@
 # frozen_string_literal: true
 
 require "set"
+require "dev/deps/dependency"
 require "dev/enrolled_runner"
 require "dev/lifecycle/project_version"
+require "dev/lifecycle/release_tag"
+require "dev/lifecycle/series"
 require "dev/reach"
 require "dev/runner_group_contract"
 require_relative "value_equality"
@@ -31,10 +34,13 @@ module Dev
   # at — and the declaration bound there (AddressedDeclaration). A
   # project may instead **reference** a role another project declares
   # (`runner_roles: agent: { from: d3mlabs/ai-flow }`, Reference), an
-  # alias for the address `d3mlabs/ai-flow:agent`: a lane belongs to the
-  # project whose jobs run on it, and the shape it borrows — labels, job
-  # identity — is read at the address, never retyped. A referenced role
-  # binds at repo scope only (Declaration#as_referenced).
+  # alias for the address `d3mlabs/ai-flow:agent` read at the series the
+  # referencing checkout's lock pins the project at (`@v1` for a lock at
+  # 1.x; the project's own series when the lock pins nothing from it): a
+  # lane belongs to the project whose jobs run on it, and the shape it
+  # borrows — labels, job identity — is read at the address, never
+  # retyped. A referenced role binds at repo scope only
+  # (Declaration#as_referenced).
   #
   # A role says nothing about what its jobs run: every slot's jobs run
   # the checkout they are given, and what that checkout needs — a
@@ -389,19 +395,39 @@ module Dev
     #     agent:
     #       from: d3mlabs/ai-flow
     #
-    # An alias for the role's address (`d3mlabs/ai-flow:agent`, #address):
-    # the declaration is read there, at the declaring project's series
-    # tag, so the role a lane plays is the released contract the lane's
-    # workflows pin at the same series. What is borrowed is the
-    # declaration's shape at repo scope (Declaration#as_referenced); an org
-    # pool is declared and registered by its owner, never through a
+    # An alias for the role's address (`d3mlabs/ai-flow:agent`, #address),
+    # read at the **series the referencing checkout is on**: when its lock
+    # pins the declaring project (a `gh` pin from that repo), the pin's
+    # major names the series tag the declaration is read at
+    # (`d3mlabs/ai-flow:agent@v1` for a lock at 1.x, #address_for) — the
+    # tag the checkout's workflows call — so the lane's labels, group and
+    # identity are the contract its jobs actually run on, however far the
+    # declaring project's `main` has moved. The pin's minor is drift
+    # within the series, not a different contract, and does not enter the
+    # address. A checkout pinning nothing from the project reads at the
+    # project's own series tag, as a typed address does. What is borrowed
+    # is the declaration's shape at repo scope (Declaration#as_referenced);
+    # an org pool is declared and registered by its owner, never through a
     # reference.
     class Reference
       extend T::Sig
       include Dev::ValueEquality::Derived
 
+      # The referencing checkout's lock pins the declaring project at a
+      # version that belongs to no series — a tag or commit that is not a
+      # release — so there is no series tag to read the role at.
+      class PinNamesNoSeriesError < RuntimeError; end
+
+      # The integration of the pin a reference reads its series from: the
+      # declaring project installed as a gh tree or release.
+      PIN_INTEGRATION = :gh
+
+      # The pin metadata key naming the gh repo it came from.
+      PIN_REPO_KEY = "repo"
+
       # The address the reference is an alias for: the declaring repo's
-      # role of this name, at its series tag.
+      # role of this name, at no ref — the role's identity, and the
+      # spelling its owner registers the pool by.
       sig { returns(Address) }
       attr_reader :address
 
@@ -422,6 +448,33 @@ module Dev
       sig { returns(String) }
       def declaring_repo
         @address.repo
+      end
+
+      # The address the reference reads at from a checkout whose lock is
+      # +pins+: the role at the series tag of the version the lock pins
+      # from the declaring project (`@v1` for a pin at `v1.4.2` or
+      # `1.4.2`), or the bare address — the project's own series — when the
+      # lock pins nothing from it.
+      #
+      # @param pins [Array<Dev::Deps::Dependency>] the referencing checkout's lock
+      # @return [Address]
+      # @raise [PinNamesNoSeriesError] when the lock pins the project at a version of no series
+      sig { params(pins: T::Array[Deps::Dependency]).returns(Address) }
+      def address_for(pins)
+        pin = pins.find do |candidate|
+          candidate.integration == PIN_INTEGRATION && candidate.metadata[PIN_REPO_KEY].to_s.casecmp?(declaring_repo)
+        end
+        return @address if pin.nil?
+
+        # A gh pin's version is the release's tag, `v1.4.2` or `1.4.2`.
+        word = pin.version.to_s.delete_prefix(Lifecycle::ReleaseTag::PREFIX)
+        @address.at(Lifecycle::Series.of(word).to_s)
+      rescue Lifecycle::Series::NotAVersionError
+        raise PinNamesNoSeriesError,
+          "runner role '#{name}' is referenced from #{declaring_repo}, which this checkout's lock pins at " \
+            "#{T.must(pin).version.to_s.inspect} — a version of no series (v<major>), so there is no series tag to read the " \
+            "role at: pin a release of the project (`gh \"#{declaring_repo}\", \"^1\"` in dependencies.rb), or address the " \
+            "role at a ref (--role #{@address}@<ref>)"
       end
 
       # @return [Array] the members that constitute identity

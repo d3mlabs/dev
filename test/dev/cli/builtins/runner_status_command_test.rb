@@ -25,18 +25,20 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder",
   )
   # A checkout's reference to ai-flow's agent role (dev#701) — an alias
-  # for the address d3mlabs/ai-flow:agent — the lock pin of ai-flow (what
-  # the reach check reads), ai-flow's declaration as read at its series
-  # tag, and the role as a lane borrows it.
+  # for the address d3mlabs/ai-flow:agent — the lock pin of ai-flow at
+  # 2.4.1 (what the reach check reads, and whose major names the series
+  # the reference reads at: `@v2`), ai-flow's declaration as read there,
+  # and the role as a lane borrows it.
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+  AGENT_AT_V2 = AGENT_ADDRESS.at("v2")
   AI_FLOW_PIN = Dev::Deps::Dependency.new(
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: "SHA256=#{"b" * 64}", source: "c0ffee", metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
   )
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
   # roles_at_hand's resolver where no reference is at hand.
   NO_REFERENCES = ->(reference) { raise "no reference expected, got #{reference.name}" }
@@ -48,7 +50,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     attr_reader :loads
 
     def initialize(answers)
-      super(executor: nil)
+      super()
       @answers = answers
       @loads = []
     end
@@ -243,13 +245,13 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     roles.fetch("ue-farm") == FARM.bind(repo: "d3mlabs/cellbound-3d", version: "0.1.0")
   end
 
-  test "in a checkout referencing a role, the default factory reads it through the loader at the address the reference aliases; the lock stays what the reach check reads" do
+  test "in a checkout referencing a role, the default factory reads it through the loader at the address the reference aliases, at the series the lock pins ai-flow at; the same lock is what the reach check reads" do
     Given "a checkout pinning ai-flow at 2.4.1 and referencing its agent role"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
     pins = Dev::Deps::LockfileStore.new(dir: root).read.pins
-    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
     command = Dev::Cli::Builtins::RunnerStatusCommand.new(role_address_loader: loader)
@@ -257,7 +259,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     When
     command.call(args: no_args, context: build_context(root: root.to_s, ui: ui, runner_roles: { "agent" => AGENT_REFERENCE }))
 
-    Then "the lane is reported under the referenced role; the loader saw the address, not the lock"
+    Then "the lane is reported under the referenced role; the loader saw the address at v2, the lock's series"
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/cellbound-3d"
     1 * Dev::RunnerStatus.new(
       container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: { "agent" => REFERENCED_AGENT },
@@ -265,7 +267,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     ) >> status
     1 * status.report
     pins.length == 1
-    loader.loads == [AGENT_ADDRESS]
+    loader.loads == [AGENT_AT_V2]
   end
 
   test "--check leaves a referenced role out: GitHub is not asked, so the declaring repo is not read" do

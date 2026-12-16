@@ -60,7 +60,8 @@ module Dev
     # is `role_ref`); nil for a build host, declared nowhere.
     const :role_address, T.nilable(RunnerRole::Address), default: nil
 
-    # The ref the declaration was read at (the project's series tag, or
+    # The ref the declaration was read at (the project's series tag; for
+    # a reference, the series the checkout's lock pins the project at; or
     # the `@ref` typed); nil when it was read from the checkout's tree.
     const :role_ref, T.nilable(String), default: nil
 

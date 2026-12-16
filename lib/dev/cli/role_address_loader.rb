@@ -5,6 +5,7 @@ require "yaml"
 require "dev/lifecycle/project_version"
 require "dev/runner_role"
 require "dev/runner_setup"
+require "dev/value_equality"
 require_relative "runner_role_parser"
 
 module Dev
@@ -25,10 +26,10 @@ module Dev
     # declaration. A reference to a reference is refused — a declaration
     # is where a shape is stated once.
     #
-    # Two gh reads per address (VERSION, dev.yml), each file read once per
-    # loader however many addresses or callers ask for it (#fetch), over
-    # the same Executor seam every runner-side gh read rides
-    # (RunnerSetup::Executor), so tests hand a fake.
+    # Two gh reads per address (VERSION, dev.yml), each file (RepoFile)
+    # read once per loader however many addresses or callers ask for it
+    # (#fetch), over the same Executor seam every runner-side gh read
+    # rides (RunnerSetup::Executor), so tests hand a fake.
     class RoleAddressLoader
       extend T::Sig
 
@@ -43,6 +44,60 @@ module Dev
       # The declaring project's dev.yml at the ref states no declaration
       # of the role's name: none, or a reference in its turn.
       class NotDeclaredError < RuntimeError; end
+
+      # One file of one repo at one ref — what a gh contents read is of,
+      # and the key each read is remembered under. A nil ref is gh's
+      # default: the repo's default branch (unlike an Address's nil ref,
+      # which the loader resolves to the series tag before it reads).
+      class RepoFile
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        # The repo, "owner/repo".
+        sig { returns(String) }
+        attr_reader :repo
+
+        # The file's path in the repo.
+        sig { returns(String) }
+        attr_reader :path
+
+        # The ref read at; nil for the default branch.
+        sig { returns(T.nilable(String)) }
+        attr_reader :ref
+
+        # @param repo [String] "owner/repo"
+        # @param path [String] the file's path in the repo
+        # @param ref [String, nil] the ref; nil for the default branch
+        sig { params(repo: String, path: String, ref: T.nilable(String)).void }
+        def initialize(repo:, path:, ref:)
+          @repo = repo
+          @path = path
+          @ref = ref
+          freeze
+        end
+
+        # The contents API's path for the file; the ref rides the query
+        # string (`-f ref=`), so it needs no encoding here.
+        #
+        # @return [Array<String>] the `gh api` arguments naming the file
+        sig { returns(T::Array[String]) }
+        def api_args
+          at = ref ? ["-f", "ref=#{ref}"] : []
+          [*at, "repos/#{@repo}/contents/#{@path}"]
+        end
+
+        # @return [String] "owner/repo's path at ref", the file as a refusal names it
+        sig { returns(String) }
+        def to_s
+          "#{@repo}'s #{@path} at #{@ref || "its default branch"}"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [@repo, @path, @ref]
+        end
+      end
 
       # The declaring project's file the role is read from.
       DEV_YML = "dev.yml"
@@ -59,19 +114,17 @@ module Dev
       # What gh says of a file or ref that is not there.
       NOT_FOUND = "HTTP 404"
 
-      # A gh read's answer: stdout, stderr, success.
-      Read = T.type_alias { [String, String, T::Boolean] }
-
-      # @param executor [#capture] the gh CLI boundary (injectable for tests)
+      # @param executor [Dev::RunnerSetup::Executor] the gh CLI boundary (a fake in tests)
       # @param parser [RunnerRoleParser] the `runner_roles:` grammar
-      sig { params(executor: T.untyped, parser: RunnerRoleParser).void }
+      sig { params(executor: Dev::RunnerSetup::Executor, parser: RunnerRoleParser).void }
       def initialize(executor: Dev::RunnerSetup::Executor.new, parser: RunnerRoleParser.new)
         @exec = executor
         @parser = parser
-        # Each file of each repo at each ref, read once per loader: one
-        # declaration fetch per role address per run, wherever it is asked
-        # from (register, status's roles at hand and its recorded roles).
-        @reads = T.let({}, T::Hash[[String, String, T.nilable(String)], Read])
+        # Each file read once per loader — its bytes, or nil when the repo
+        # has none there: one declaration fetch per role address per run,
+        # wherever it is asked from (register, status's roles at hand and
+        # its recorded roles).
+        @reads = T.let({}, T::Hash[RepoFile, T.nilable(String)])
       end
 
       # The declaration at the address, with the ref it was read at.
@@ -138,11 +191,8 @@ module Dev
       # @raise [QueryError] on any failure but the file's absence
       sig { params(repo: String, ref: T.nilable(String)).returns(T.nilable(String)) }
       def read_version(repo, ref)
-        out, err, ok = fetch(repo, VERSION_FILE, ref)
-        return Lifecycle::ProjectVersion.parse(out) if ok
-        return nil if err.include?(NOT_FOUND)
-
-        raise QueryError, "could not read #{repo}'s #{VERSION_FILE} at #{ref || "its default branch"}: #{err.strip}"
+        text = fetch(RepoFile.new(repo: repo, path: VERSION_FILE, ref: ref))
+        text && Lifecycle::ProjectVersion.parse(text)
       end
 
       # @param address [Dev::RunnerRole::Address]
@@ -152,35 +202,32 @@ module Dev
       sig { params(address: Dev::RunnerRole::Address, ref: String).returns(String) }
       def read_dev_yml(address, ref)
         repo = address.repo
-        out, err, ok = fetch(repo, DEV_YML, ref)
-        return out if ok
+        text = fetch(RepoFile.new(repo: repo, path: DEV_YML, ref: ref))
+        return text if text
 
-        if err.include?(NOT_FOUND)
-          if address.ref
-            raise QueryError, "#{repo} has no #{DEV_YML} at #{ref}, or the repo is not visible to this gh login"
-          end
-
-          raise QueryError,
-            "#{repo} has no #{DEV_YML} at its series tag #{ref} — the tag follows the series' first release; an unreleased " \
-              "declaration is read by ref (#{address}@main)"
+        if address.ref
+          raise QueryError, "#{repo} has no #{DEV_YML} at #{ref}, or the repo is not visible to this gh login"
         end
 
-        raise QueryError, "could not read #{repo}'s #{DEV_YML} at #{ref}: #{err.strip}"
+        raise QueryError,
+          "#{repo} has no #{DEV_YML} at its series tag #{ref} — the tag follows the series' first release; an unreleased " \
+            "declaration is read by ref (#{address}@main)"
       end
 
-      # One gh read of a file at a ref, remembered for the loader's life.
+      # One gh read of a file, remembered for the loader's life — absence
+      # included, so a file the repo has not got is asked for once too.
       #
-      # @param repo [String]
-      # @param path [String] the file in the repo
-      # @param ref [String, nil] nil for the default branch
-      # @return [Read]
-      sig { params(repo: String, path: String, ref: T.nilable(String)).returns(Read) }
-      def fetch(repo, path, ref)
-        @reads[[repo, path, ref]] ||= begin
-          # `-f` on a GET rides the query string, so the ref needs no encoding here.
-          at = ref ? ["-f", "ref=#{ref}"] : []
-          out, err, ok = @exec.capture("gh", "api", "-X", "GET", "-H", RAW_CONTENT, *at, "repos/#{repo}/contents/#{path}")
-          [out, err, ok]
+      # @param file [RepoFile]
+      # @return [String, nil] the file's bytes; nil when the repo has no such file at the ref (or is not visible)
+      # @raise [QueryError] on any other failure, with gh's reason
+      sig { params(file: RepoFile).returns(T.nilable(String)) }
+      def fetch(file)
+        @reads.fetch(file) do
+          # T.unsafe: the splat's size is the file's to know (a ref or none).
+          out, err, ok = @exec.capture(*T.unsafe(["gh", "api", "-X", "GET", "-H", RAW_CONTENT, *file.api_args]))
+          raise QueryError, "could not read #{file}: #{err.strip}" if !ok && !err.include?(NOT_FOUND)
+
+          @reads[file] = ok ? out : nil
         end
       end
 

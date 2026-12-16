@@ -39,7 +39,7 @@ any directory, or referenced by from another project's `dev.yml`.
 |---|---|---|---|---|---|
 | build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or `--group` | the enrolling user | the checkout | repo; `--org` with `--labels` makes an org pool |
 | a dev.yml role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | `job_identity:` when declared, else the enrolling user | the checkout | repo; `--org` when the role declares a group |
-| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at its series tag | none | the declaring project's `job_identity:`, else the enrolling user | the checkout (whose lock installs the tool) | repo only |
+| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | the declaring project's `job_identity:`, else the enrolling user | the checkout (whose lock installs the tool) | repo only |
 
 A repo declares its roles in `dev.yml`:
 
@@ -115,9 +115,18 @@ runner_roles:
 beside it (`labels`, `group`, `workflows`, `job_identity`) is refused
 naming the key, since a reference borrows the role's shape as declared.
 A reference is an alias for the [address](#role-addresses)
-`<from>:<name>` — `d3mlabs/ai-flow:agent` here — and is read the same
-way: the declaring project's `dev.yml` at its series tag. A reference to
-a project that references the role in its turn is refused naming the
+`<from>:<name>` — `d3mlabs/ai-flow:agent` here — read at the **series
+this repo is on**: when the repo's lock pins the declaring project (a
+`gh` pin from that repo), the pin's major names the series tag the
+declaration is read at — `d3mlabs/ai-flow:agent@v1` for a lock at 1.x,
+the tag this repo's workflows call — so the lane's labels and
+`job_identity` are the contract its jobs actually run on, however far
+the declaring project's `main` has moved. The pin's minor is drift
+within the series, not a different contract. A lock pinning nothing from
+the project reads at the project's own series tag, as a typed address
+does; one pinning it at a version of no series (a tag that is not a
+release, a commit) is refused naming the `@ref` form. A reference to a
+project that references the role in its turn is refused naming the
 address of the project that declares it: a reference names the project
 that declares the role.
 
@@ -128,7 +137,9 @@ on the host like a declared role's), no runner group, the slot named
 role is refused: an org pool is declared and registered by its owner —
 `dev runner register --org --role d3mlabs/ai-flow:agent`, from any
 directory. `dev runner status` from the referencing checkout
-reports the lane under the referenced role, read the same way; `--check`
+reports the lane under the referenced role, read the same way — the
+record's `role_ref` names the tag read, so the slot is held against the
+series its workflows call; `--check`
 leaves referenced roles out, since it asks GitHub nothing. When the host
 also holds the declaring project's org family (its slots share the role's
 labels), that family's reach reads `?` from the referencing checkout: a
@@ -549,7 +560,8 @@ names the checkout it was registered from, and that checkout's `dev.yml`
 is read: its declarations bound to the recorded repo (gh is not asked —
 the record spells it) at the checkout's series, and the roles it
 [references](#referenced-roles) read at the [addresses](#role-addresses)
-they alias — the declaring projects' series tags. So the directory status runs from
+they alias — at the series that checkout's lock pins each declaring
+project at. So the directory status runs from
 does not decide what a slot is held against. In a checkout, the roles
 its own `dev.yml` declares and references are held against too, on top.
 A slot registered before dev kept the record, of a role no checkout at
