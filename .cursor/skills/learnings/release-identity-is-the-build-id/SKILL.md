@@ -33,8 +33,10 @@ Right — the build id, and the asset's presence:
 
     fact.archive.build_id == artifact.manifest.build_id && asset_names.include?(fact.archive.name)
 
-In a test, never assert two packagings have equal digests; assert the destination's bytes equal the gathered link's.
+In a test, never assert two packagings have equal bytes or digests (`binread ==` passes only while both land in the
+same second); assert the content (the unzipped tree) and the build id, or that the destination's bytes equal the
+gathered link's.
 
 learned-from: dev#748 (a retry test flaked on a re-archived zip's digest → probe by build id), dev#763 (a release
-is never revised in place)
+is never revised in place), dev#1046 (the "current artifact re-archived" seam test compared bytes and flaked in CI)
 date: 2026-11-29
