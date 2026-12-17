@@ -219,10 +219,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When "running register with no flags"
     harness.command.call(args: no_args, context: context)
 
-    Then "the label is the repo's name as GitHub spells it, repo-scoped, dir/name defaulted; the setup speaks on the context's Ui"
-    config, repo_override, org, _as_user, ui = harness.wirings.fetch(0)
+    Then "the label is the repo's name as GitHub spells it, repo-scoped, dir/name defaulted; the setup is told the repo and speaks on the context's Ui"
+    config, setup_repo, org, _as_user, ui = harness.wirings.fetch(0)
     config == Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: [label]))
-    repo_override.nil?
+    setup_repo == repo
     org == false
     ui.equal?(harness.ui)
 
@@ -249,9 +249,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--repo", "d3mlabs/unreal-engine"]), context: harness.build_context(name: "Cellbound3D"))
 
     Then "the label follows the override, which is also what the setup is wired with"
-    config, repo_override, _org = harness.wirings.fetch(0)
+    config, setup_repo, _org = harness.wirings.fetch(0)
     config.labels == "unreal-engine"
-    repo_override == "d3mlabs/unreal-engine"
+    setup_repo == "d3mlabs/unreal-engine"
     asked == ["d3mlabs/unreal-engine"]
   end
 
@@ -320,12 +320,14 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # orchestrator roles are a checkout's declarations like any other,
   # registered with `--role` from that checkout (the one-release aliases
   # `--ai-flow` and `--labels ai-orchestrator` of dev#657 are gone).
-  test "--org --role agent from the declaring checkout: the full label set, the ai-flow group, the ai-agent identity, bound to the checkout's repo and series" do
+  # plans#95: the scope is the declaration's — a grouped role is the
+  # org's pool without `--org`.
+  test "--role agent from the declaring checkout: the full label set, the ai-flow group, the ai-agent identity, bound to the checkout's repo and series, at the org — no --org needed" do
     Given "a harness"
     harness = build_harness
 
     When "registering the org agent host"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "the declared role, enrolled at the org; its job identity converged; nothing warned"
     config, _repo, org = harness.wirings.fetch(0)
@@ -334,16 +336,55 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     !config.labels.include?("ai-orchestrator")
     org == true
     harness.identities == [["ai-agent", nil, harness.ui, false]]
-    harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") || text.include?("implied") }
   end
 
-  test "--org --role orchestrator --slots 2: a thin pool in its own open group — created when missing, nothing admitted — with no job identity (plans#53, dev#495)" do
+  # plans#95, one release: the old spelling still registers the same
+  # family, and says the flag is implied.
+  test "--org beside a grouped role is accepted this release with a notice that it is implied: the same org registration, #{what}" do
+    Given
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || "d3mlabs/cellbound-3d" }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", role]), context: context.call(harness))
+
+    Then "at the org, in the group, the notice said once; the record keeps the run as typed"
+    harness.wirings.map { |wiring| wiring[2] }.uniq == [true]
+    harness.wirings.first.first.group == "ai-flow"
+    harness.ui.rows.count { |kind, text, _depth| kind == :note && text.include?("--org is implied") } == 1
+    harness.ui.rows.any? { |_kind, text, _depth| text.include?("from the next dev release --org goes with --labels alone") }
+    harness.registrations.map(&:last).map(&:org).uniq == [true]
+
+    Where
+    what                                     | role                     | context
+    "a name from the declaring checkout"     | "agent"                  | ->(harness) { harness.agent_context }
+    "an address from no checkout"            | "d3mlabs/ai-flow:agent"  | ->(harness) { harness.projectless_context }
+  end
+
+  test "--org beside --repo and a grouped role is this release's access spelling, not an implied flag: the org pool with that repo admitted, no notice" do
+    Given
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
+    harness = build_harness(registry: registry, scope: "d3mlabs")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--repo", "d3mlabs/homebrew-d3mlabs"]), context: harness.agent_context)
+
+    Then
+    harness.wirings.first[2] == true
+    registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/homebrew-d3mlabs".sum]]]
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
+    harness.registrations.map(&:last).uniq.map(&:command) == ["dev runner register --org --role agent --repo d3mlabs/homebrew-d3mlabs"]
+  end
+
+  test "--role orchestrator --slots 2: a thin pool in its own open group — created when missing, nothing admitted — with no job identity (plans#53, dev#495)" do
     Given "an org with the pinned ai-flow group and no orchestrator group yet"
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
     harness = build_harness(registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "orchestrator", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "orchestrator", "--slots", "2"]), context: harness.agent_context)
 
     Then "two slots named <host>-orchestrator[-n] carrying the label, in the ai-orchestrator group, which was created open to every repo and pinned; no selection written; the only identity converged is the checkout's agent declaration's (the host step), none the orchestrator's — no slot is told of one"
     harness.wirings.drop(1).map { |config, _repo, _org| config.labels } == ["ai-orchestrator", "ai-orchestrator"]
@@ -382,7 +423,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.wirings.fetch(0).fetch(0).labels == "macos,ue-editor"
   end
 
-  test "--org without a role raises: an org runner's labels are not derivable" do
+  test "--org without a role or labels raises: a human's pool has no labels to derive, and a role needs no flag" do
     Given "a harness"
     harness = build_harness
 
@@ -461,7 +502,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When "registering the agent host"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "one label amend; the service and dir stay put; the identity still converges"
     registry.amends == [["d3mlabs", 42, AGENT_LABELS]]
@@ -631,7 +672,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(scope: "d3mlabs", hostname: "mac1")
 
     When "registering the agent host with three slots"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "3"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "3"]), context: harness.agent_context)
 
     Then "one converge, then three enrollments, each followed by its after_enroll; every slot is named from <host>-agent and placed from slot 1's dir"
     harness.events == [
@@ -657,7 +698,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When "growing to three"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "3"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "3"]), context: harness.agent_context)
 
     Then "slot 1 is amended, not re-enrolled; the new slots take slot 1's base (the enrollment's name) and sit beside its dir"
     0 * harness.ui.confirm
@@ -689,7 +730,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When "re-running register"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     0 * harness.ui.confirm
@@ -711,7 +752,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When "shrinking"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "1"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "1"]), context: harness.agent_context)
 
     Then "slots 2 and 3 are torn down; slot 1 stays, labels current"
     1 * harness.ui.confirm("Unregister them?") >> true
@@ -737,7 +778,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "1"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "1"]), context: harness.agent_context)
 
     Then
     1 * harness.ui.confirm("Unregister it?") >> false
@@ -762,7 +803,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     harness.enrollments == [[:run]]
@@ -780,7 +821,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     0 * harness.ui.confirm
@@ -798,7 +839,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When "registering the agent host with three slots"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "3"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "3"]), context: harness.agent_context)
 
     Then "three fresh slots named <hostname>-agent[-n], the pool untouched"
     0 * harness.ui.confirm
@@ -830,7 +871,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When "re-running without --slots"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "three after_enrolls, nothing run, nothing torn down, no surplus"
     0 * harness.ui.confirm
@@ -855,7 +896,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "mac1")
 
     When "enrolling a one-slot pool"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "orchestrator", "--slots", "1"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "orchestrator", "--slots", "1"]), context: harness.agent_context)
 
     Then
     0 * harness.ui.confirm
@@ -874,7 +915,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "one fresh agent slot under its role's name; nothing retired"
     0 * harness.ui.confirm
@@ -897,7 +938,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "mac1")
 
     When "registering as mac1 with two slots"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--name", "mac1", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--name", "mac1", "--slots", "2"]), context: harness.agent_context)
 
     Then
     1 * harness.ui.confirm("Unregister these and enroll fresh?") >> true
@@ -914,7 +955,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: Dir.mktmpdir, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When "registering the agent host"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "refused with the holder's labels and status and the way beside it; nothing enrolled, amended or torn down"
     0 * harness.ui.confirm
@@ -932,7 +973,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--name", "JPSFF", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--name", "JPSFF", "--slots", "2"]), context: harness.agent_context)
 
     Then "the refusal names the pool's registration; the contract converged (host facts, not enrollment) but neither slot ran"
     0 * harness.ui.confirm
@@ -972,7 +1013,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "mac1")
 
     When "re-registering here (GitHub lists the name offline, so the family looks like its own superseded slot)"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--yes"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--yes"]), context: harness.agent_context)
 
     Then "refused before anything is torn down or enrolled; the message says the local record is stale and how to clear it"
     0 * harness.ui.confirm
@@ -1024,7 +1065,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(scope: "d3mlabs", hostname: "mac1")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "2"]), context: harness.agent_context)
 
     Then
     harness.enrollments == [[:run], [:run]]
@@ -1036,7 +1077,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(scope: "d3mlabs", hostname: "mac1")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--name", "agents", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--name", "agents", "--slots", "2"]), context: harness.agent_context)
 
     Then "slot 1 is the plain config under the name; slot 2 is named and placed from it"
     labels = AGENT_LABELS.join(",")
@@ -1051,7 +1092,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", raw]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", raw]), context: harness.agent_context)
 
     Then
     error = raises ArgumentError
@@ -1071,7 +1112,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "2", "--dir", "~/x"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "2", "--dir", "~/x"]), context: harness.agent_context)
 
     Then
     error = raises ArgumentError
@@ -1089,7 +1130,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/cellbound")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "created before the enrollment, the slot's config names it, the repo is selected into it (private: no public flag)"
     registry.group_writes == [
@@ -1125,8 +1166,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     drifted_harness = build_harness(registry: drifted, scope: "d3mlabs")
 
     When
-    sound_harness.command.call(args: parsed_args(sound_harness.command, ["--org", "--role", "agent"]), context: sound_harness.agent_context)
-    drifted_harness.command.call(args: parsed_args(drifted_harness.command, ["--org", "--role", "agent"]), context: drifted_harness.agent_context)
+    sound_harness.command.call(args: parsed_args(sound_harness.command, ["--role", "agent"]), context: sound_harness.agent_context)
+    drifted_harness.command.call(args: parsed_args(drifted_harness.command, ["--role", "agent"]), context: drifted_harness.agent_context)
 
     Then "the sound group needs no write at all; the drifted one is re-pinned and re-selected, then the repo admitted"
     sound.group_writes == []
@@ -1150,7 +1191,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--slots", "2"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--slots", "2"]), context: harness.agent_context)
 
     Then "slot 1 moved; slot 2's config carries the group for config.sh --runnergroup"
     registry.group_writes == [[:place, "d3mlabs", 7, 1]]
@@ -1158,7 +1199,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.out.string.include?("Moving runner 1 into group 'ai-flow' from 'Default'")
   end
 
-  test "the repo this registration is for is derived like the org and the label: --repo carries it, and a repo already selected is a no-op" do
+  test "the repo this registration is for is derived like the org and the label: --org --repo carries it (this release's access spelling), and a repo already selected is a no-op" do
     Given
     ai_flow = FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: self.class.pins_at("d3mlabs/cellbound"))
     registry = FakeRegistry.new(
@@ -1167,7 +1208,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     )
     harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/cellbound")
 
-    When "registering for dev from the cellbound checkout, via --repo"
+    When "registering for dev from the cellbound checkout, via --org --repo"
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--repo", "d3mlabs/dev"]), context: harness.agent_context)
 
     Then
@@ -1185,7 +1226,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/dev")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     registry.group_writes == [[:update, "d3mlabs", 7, nil, true, self.class.pins_at("d3mlabs/dev")], [:select, "d3mlabs", 7, [100]]]
@@ -1209,22 +1250,42 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events == []
   end
 
-  test "--role agent from a user-account repo's checkout registers the agent role at the repo: no org pre-flight, no group, the setup wired repo-scoped" do
-    Given "snappy, owned by a user; any org-level probe at that owner would be refused"
+  test "a role without a group from a user-account repo's checkout registers at the repo: no org pre-flight, no group, the setup wired repo-scoped" do
+    Given "snappy, owned by a user, declaring an ungrouped ue-farm; any org-level probe at that owner would be refused"
     snappy = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "JPDuchesne/snappy", visibility: "private", owner_type: "User")
     registry = FakeRegistry.new(repositories: { "JPDuchesne/snappy" => snappy }, refused: ["JPDuchesne"])
     harness = build_harness(registry: registry, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy")
+    context = harness.build_context(name: "snappy", runner_roles: { "ue-farm" => FARM })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
+
+    Then "repo scope, the role's labels and identity, no group for config.sh, nothing written to any group"
+    config, _repo, org, _as, _ui = harness.wirings.last
+    org == false
+    config.role == FARM.bind(repo: "JPDuchesne/snappy", version: nil)
+    config.group.nil?
+    registry.group_writes == []
+    harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
+  end
+
+  test "a grouped role declared by a user-account repo is refused before anything converges: the declaration names a group no user account can hold, and the scope is the declaration's" do
+    Given "snappy, owned by a user, declaring ai-flow's grouped agent as its own"
+    snappy = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "JPDuchesne/snappy", visibility: "private", owner_type: "User")
+    registry = FakeRegistry.new(repositories: { "JPDuchesne/snappy" => snappy }, refused: ["JPDuchesne"])
+    harness = build_harness(registry: registry, scope: "JPDuchesne", repo: "JPDuchesne/snappy")
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
-    Then "repo scope, the agent labels, the agent host contract converged, no group for config.sh, nothing written to any group"
-    config, _repo, org, _as, _ui = harness.wirings.last
-    org == false
-    config.role == AGENT.at_repo_scope
-    config.group.nil?
+    Then
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::UserAccountGroupError
+    error.message.include?("JPDuchesne is a user account: it has no runner groups to hold 'ai-flow'")
+    error.message.include?("declare the role without group: and workflows:")
+    error.message.include?("move the repo into an organization")
     registry.group_writes == []
-    harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
+    harness.events == []
+    harness.wirings == []
   end
 
   test "--org on a user-account repo is refused before anything converges: a user has no runner groups, so the registration can only be the repo's" do
@@ -1236,7 +1297,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--org", "--labels", "ai-orchestrator"]), context: harness.projectless_context)
 
     Then
-    error = raises ArgumentError
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::ScopeContradictionError
     error.message.include?("JPDuchesne is a user account")
     error.message.include?("drop --org")
     harness.events == []
@@ -1306,7 +1367,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     ]
   end
 
-  test "--org with a referenced role is refused before anything is read or enrolled: an org pool is declared and registered by its owner, by address from anywhere" do
+  test "--org with a referenced role is refused before anything converges: a reference is this repo's lane (the bare form), the org pool is its owner's by address, and access to it is grant's" do
     Given
     loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
     harness = build_harness(scope: "d3mlabs", pins: [AI_FLOW_PIN], role_address_loader: loader)
@@ -1316,12 +1377,29 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: context)
 
     Then
-    error = raises ArgumentError
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::ScopeContradictionError
     error.message.include?("runner role 'agent' is referenced from d3mlabs/ai-flow")
-    error.message.include?("an org pool is declared and registered by its owner")
-    error.message.include?("dev runner register --org --role d3mlabs/ai-flow:agent`, from any directory")
+    error.message.include?("this repo's own lane (`dev runner register --role agent`)")
+    error.message.include?("registered by address (`dev runner register --role d3mlabs/ai-flow:agent`, from any directory)")
+    error.message.include?("`dev runner grant <owner/repo> --role d3mlabs/ai-flow:agent`")
     error.message.include?("drop --org")
-    loader.loads == []
+    harness.events == []
+    harness.wirings == []
+  end
+
+  test "--group beside a referenced role is refused: a lane joins no runner group" do
+    Given
+    loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
+    harness = build_harness(pins: [AI_FLOW_PIN], role_address_loader: loader)
+    context = harness.build_context(name: "Cellbound3D", runner_roles: { "agent" => AGENT_REFERENCE })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--group", "ai-flow"]), context: context)
+
+    Then
+    error = raises ArgumentError
+    error.message.include?("the agent role sits in no runner group")
+    error.message.include?("drop --group ai-flow")
     harness.events == []
   end
 
@@ -1347,14 +1425,14 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # --- a role by address (plans#95) -------------------------------------------
 
-  test "--org --role owner/repo:name outside any checkout: the role read at its series tag, bound to the address's repo, enrolled at that repo's org in its group; the record names the address and the tag" do
+  test "--role owner/repo:name outside any checkout: the role read at its series tag, bound to the address's repo, enrolled at that repo's org in its group — the scope the declaration fixes; the record names the address and the tag" do
     Given "no checkout; a gh that must not be asked for one; ai-flow's agent read at v2"
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
     loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
     harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent", "--slots", "2"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent", "--slots", "2"]), context: harness.projectless_context)
 
     Then "the address's repo is the registration's; the role is ai-flow's own, pins at ai-flow's v2; two slots named from the role; ai-flow admitted to its group"
     loader.loads == [AGENT_ADDRESS]
@@ -1380,7 +1458,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent@main"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent@main"]), context: harness.projectless_context)
 
     Then
     loader.loads == [at_main]
@@ -1391,42 +1469,73 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     )]
   end
 
-  test "--role <address> inside a checkout without --org enrolls the checkout's repo-scoped slots in that shape — the checkout's repo, the role's labels and identity, no group" do
-    Given "cellbound-3d's checkout, declaring nothing; the org probe would be refused if made"
-    registry = FakeRegistry.new(refused: ["d3mlabs"])
+  test "--role <address> inside a checkout that declares nothing registers the same org pool: the scope is the declaration's, the checkout is only where the command ran, the declaring repo is the registration's" do
+    Given "cellbound-3d's checkout, declaring nothing; a gh that answers only the checkout's own repo"
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
     loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
-    harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d", role_address_loader: loader)
+    asked = []
+    harness = build_harness(registry: registry, scope: "d3mlabs", role_address_loader: loader, repo_resolver: ->(override) {
+      asked << override
+      override || "d3mlabs/cellbound-3d"
+    })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent"]), context: harness.build_context(name: "Cellbound3D"))
 
-    Then "the checkout's repo, not the address's; the pinned role at repo scope"
+    Then "at the org, in the group, the role bound to ai-flow; ai-flow admitted, not the checkout's repo; gh asked nothing of the checkout; the record keeps the checkout"
     config, _repo, org, _as, _ui = harness.wirings.last
-    org == false
-    config.role == AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1").at_repo_scope
+    org == true
+    config.role == AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
+    config.group == "ai-flow"
     config.name == "mac1-agent"
-    registry.group_writes == []
+    registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/ai-flow".sum]]]
+    asked == ["d3mlabs/ai-flow"]
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
-      checkout: "/tmp/runner-test", repo: "d3mlabs/cellbound-3d", org: false, role: "d3mlabs/ai-flow:agent", repo_given: false,
+      checkout: "/tmp/runner-test", repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
       job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]
   end
 
-  test "--repo beside an address names the repo the registration is for; the role stays the address's project's" do
-    Given
+  test "--role <address> --repo a/b is a/b's own lane in the role's shape: repo-scoped, no group, the role still the address's project's — the fallback for a repo that declares nothing" do
+    Given "the org probe would be refused if made"
+    registry = FakeRegistry.new(refused: ["d3mlabs"])
     loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
-    harness = build_harness(scope: "d3mlabs/snappy", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+    harness = build_harness(registry: registry, scope: "d3mlabs/snappy", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/snappy"]), context: harness.projectless_context)
 
     Then
-    harness.wirings.last[1] == "d3mlabs/snappy"
+    config, repo, org, _as, _ui = harness.wirings.last
+    repo == "d3mlabs/snappy"
+    org == false
+    config.role == AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1").at_repo_scope
+    registry.group_writes == []
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/snappy", org: false, role: "d3mlabs/ai-flow:agent", repo_given: true,
       job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]
+  end
+
+  test "an address whose role has no group registers at the address's repo from outside a checkout: nothing fixes an org slot's reach" do
+    Given "the org probe would be refused if made"
+    farm_address = Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, ref: "v2", version: "2.3.0", declaration: FARM)
+    registry = FakeRegistry.new(refused: ["d3mlabs"])
+    harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: FakeRoleAddressLoader.new(farm_address => read))
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/cellbound-3d:ue-farm"]), context: harness.projectless_context)
+
+    Then "repo-scoped at the address's repo — the setup is told it, gh is asked for no checkout — the role bound at the address"
+    config, setup_repo, org, _as, _ui = harness.wirings.last
+    setup_repo == "d3mlabs/cellbound-3d"
+    org == false
+    config.role == FARM.bind(repo: "d3mlabs/cellbound-3d", version: "2.3.0")
+    registry.group_writes == []
+    harness.registrations.map(&:last).map(&:repo) == ["d3mlabs/cellbound-3d"]
   end
 
   test "--org with an address whose role has no group is refused like a checkout's: org scope needs the role's group" do
@@ -1439,7 +1548,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/cellbound-3d:ue-farm"]), context: harness.projectless_context)
 
     Then
-    error = raises ArgumentError
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::ScopeContradictionError
     error.message.include?("runner role 'ue-farm' is its repo's")
     error.message.include?("drop --org")
     harness.events == []
@@ -1472,7 +1581,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "d3mlabs/ai-flow:agent"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent"]), context: harness.projectless_context)
 
     Then
     raises error_class
@@ -1486,19 +1595,36 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     "the role not declared"     | Dev::Cli::RoleAddressLoader::NotDeclaredError
   end
 
-  test "a pinned role at a public repo at repo scope is refused like a build host, and the refusal names the scope rules" do
-    Given
+  test "a referenced role from a public repo's checkout is refused like a build host — the lane is repo-scoped — and the refusal names the scope rules" do
+    Given "dev, public, referencing ai-flow's agent"
     dev = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "d3mlabs/dev", visibility: "public")
-    harness = build_harness(registry: FakeRegistry.new(repositories: { "d3mlabs/dev" => dev }), scope: "d3mlabs/dev", repo: "d3mlabs/dev")
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: FakeRegistry.new(repositories: { "d3mlabs/dev" => dev }), scope: "d3mlabs/dev", repo: "d3mlabs/dev", role_address_loader: loader)
+    context = harness.build_context(name: "dev", runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
 
     Then
     error = raises Dev::Reach::ExposedError
     error.message.include?("d3mlabs/dev is public")
     error.message.include?("docs/runners.md#scope")
     harness.events == []
+  end
+
+  test "a grouped role declared by a public repo registers at the org in its pinned group: the declaration's scope is what makes a public repo's role safe" do
+    Given "dev, public, declaring the grouped agent role itself"
+    dev = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "d3mlabs/dev", visibility: "public")
+    registry = FakeRegistry.new(repositories: { "d3mlabs/dev" => dev }, groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: self.class.pins_at("d3mlabs/dev"), allows_public: true) })
+    harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/dev")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
+
+    Then
+    harness.wirings.first[2] == true
+    harness.wirings.first.first.role == self.class.agent_at("d3mlabs/dev")
+    harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
   end
 
   test "a public repo's own build host is refused the same way: bare register in a public checkout enrolls nothing" do
@@ -1559,17 +1685,19 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness
 
     When
-    context = words.include?("--org") ? harness.agent_context : harness.build_context(name: "Cellbound3D")
+    context = words.include?("agent") ? harness.agent_context : harness.build_context(name: "Cellbound3D")
     harness.command.call(args: parsed_args(harness.command, words), context: context)
 
     Then
-    raises ArgumentError
+    error = raises ArgumentError
+    error.message.include?(hint)
     harness.wirings == []
 
     Where
-    words                                                                  | why
-    ["--labels", "x", "--group", "Default"]                                | "groups partition an org's runners"
-    ["--org", "--role", "agent", "--group", "agents"]                      | "the agent role names its group"
+    words                                      | why                                                       | hint
+    ["--labels", "x", "--group", "Default"]    | "groups partition an org's runners"                       | "--group goes with --org --labels"
+    ["--role", "agent", "--group", "agents"]   | "the agent role names its group"                          | "drop --group agents"
+    ["--org"]                                  | "a human's pool has no labels to derive"                  | "registers a grouped role at the org without --org"
   end
 
   test "--role agent --group ai-flow is the role's own group spelled out, not a contradiction" do
@@ -1578,7 +1706,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--group", "ai-flow"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent", "--group", "ai-flow"]), context: harness.agent_context)
 
     Then
     harness.wirings.first.first.group == "ai-flow"
@@ -1599,7 +1727,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # --- roles: declare the role, derive the labels and the scope ---
 
-  test "--org --role agent is the agent role at the org: enrolled there, in the pinned group, no exclusivity question for a repo the group already selects" do
+  test "--role agent is the agent role at the org: enrolled there, in the pinned group, no exclusivity question for a repo the group already selects" do
     Given "a checkout whose repo is among the ai-flow group's repos"
     registry = FakeRegistry.new(
       groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) },
@@ -1608,7 +1736,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(registry: registry, scope: "d3mlabs")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then "the setup was wired at the org; the repo stays in the group"
     0 * harness.ui.confirm
@@ -1618,11 +1746,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     !harness.out.string.include?("may also use")
   end
 
-  # dev#657: a role is what a project's dev.yml declares — `--org --role
-  # <name>` from the declaring checkout converges all of it: the group,
-  # pinned to the project's own workflows at its series, the labels, the
-  # job identity.
-  test "--org --role <grouped> from the declaring checkout enrolls at the org in the role's group, pinned to the project's workflows at v<major>, with its job identity" do
+  # dev#657: a role is what a project's dev.yml declares — `--role <name>`
+  # from the declaring checkout converges all of it: the group, pinned to
+  # the project's own workflows at its series, the labels, the job
+  # identity. plans#95: the group is what puts it at the org.
+  test "--role <grouped> from the declaring checkout enrolls at the org in the role's group, pinned to the project's workflows at v<major>, with its job identity" do
     Given "a checkout at 2.3.0 declaring a grouped ue-farm with its own workflow and identity; an org with no such group yet"
     farm = Dev::RunnerRole::Declaration.new(
       name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder",
@@ -1632,7 +1760,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = harness.build_context(name: "Cellbound3D", root: declaring_checkout(version: "2.3.0"), runner_roles: { "ue-farm" => farm })
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "ue-farm"]), context: context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
     Then "the role bound to this repo's series; the group created selected and pinned there; the repo admitted; the identity converged; no alias warning"
     config, _repo, org = harness.wirings.fetch(0)
@@ -1648,7 +1776,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
 
-  test "--role <grouped> without --org enrolls at the repo with no runner group — a repo has none for config.sh to find — keeping the role's labels and identity" do
+  test "--role <grouped> --repo a/b enrolls a/b's own lane at the repo with no runner group — a repo has none for config.sh to find — keeping the role's labels and identity" do
     Given "ai-flow's grouped agent role, registered for another repo's own lane (--repo), from the ai-flow checkout"
     agent = Dev::RunnerRole::Declaration.new(
       name: "agent", labels: %w[ai-ask ai-build], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
@@ -1820,7 +1948,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = harness.build_context(name: "Cellbound3D", root: Dir.mktmpdir, runner_roles: { "ue-farm" => farm })
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "ue-farm"]), context: context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
     Then
     error = raises Dev::RunnerRole::DeclarationError
@@ -1829,12 +1957,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.wirings == []
   end
 
-  test "--org --role #{name} outside a project is refused: agent and orchestrator are no longer builtins, a role is a dev.yml declaration" do
+  test "--role #{name} outside a project is refused: agent and orchestrator are no longer builtins, a role is a dev.yml declaration" do
     Given
     harness = build_harness(scope: "d3mlabs", hostname: "mac1")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", name]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", name]), context: harness.projectless_context)
 
     Then
     error = raises ArgumentError
@@ -1883,7 +2011,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     words                                  | why                                                             | hint
     ["--role", "gpu-farm"]                 | "an undeclared role is the drift path, pointed at dev.yml"      | "runner_roles: { gpu-farm: { labels: [...] } }"
     ["--role", "ue-farm", "--labels", "x"] | "a role's labels are its declaration"                           | "--role ue-farm declares the labels"
-    ["--role", "ue-farm", "--org"]         | "org scope needs a group pinned to the project's workflows"     | "drop --org"
+    ["--role", "ue-farm", "--org"]         | "an ungrouped role is its repo's; org scope needs a group"      | "drop --org"
   end
 
   test "--role outside a project is refused: there is no dev.yml to declare it" do
@@ -1988,7 +2116,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir))
 
     When "registering"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     harness.identities == [["ai-agent", "runner", harness.ui, false]]
@@ -2207,7 +2335,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent"]), context: harness.agent_context)
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
@@ -2228,7 +2356,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     desc.include?("register's first step is `dev runner up`")
     desc.include?("the Linux runner user (`runner` here)")
     !desc.include?("--as")
-    desc.include?("dev runner register --org --role agent")
+    desc.include?("dev runner register --role d3mlabs/ai-flow:agent --slots 3")
+    desc.include?("Scope is the declaration's, not the directory's")
+    desc.include?("dev runner register --org --labels ue-engine --group ue-hosted")
     desc.include?("GITHUB_TOKEN")
   end
 
@@ -2300,7 +2430,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     # The rule's lookup (dev#565): the fresh slot's name, held by nobody.
@@ -2329,7 +2459,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * host.converge!(checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     1 * registry.find(scope: "owner/repo", name: "box") >> nil
@@ -2388,7 +2518,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: "svc-runner", home: runner_user.home, path: "/opt/brew/bin:/usr/bin", ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: "svc-runner", home: runner_user.home, path: "/opt/brew/bin:/usr/bin", ui: context.ui) >> setup
     the_lock.map(&:name) == ["UnrealEngine"]
     1 * reach.check!(the_lock)
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
@@ -2415,7 +2545,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/Cellbound-3D"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["cellbound-3d"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["cellbound-3d"])), repo: "d3mlabs/Cellbound-3D", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "d3mlabs/Cellbound-3D", visibility: "private")
     1 * registry.find(scope: "d3mlabs/Cellbound-3D", name: "") >> nil
     1 * registry.find(scope: "d3mlabs/Cellbound-3D", name: "box") >> nil
@@ -2450,8 +2580,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role, dir: "/tmp/runner-dir", name: "box-ue-farm", replace: false), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role, dir: "/tmp/runner-dir", name: "box-ue-farm", replace: false), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
     1 * identity.converge!
     1 * identity.after_enroll!(runner_dir: "/tmp/runner-dir", slot: 1)
     1 * token.ensure!(runner_dir: "/tmp/runner-dir")
@@ -2502,7 +2632,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   end
 
   # A command over recording seams: the setup factory records each
-  # (config, repo, org) wiring and answers with a setup recording its run;
+  # (config, repo, org) wiring — the repo as register derived it — and
+  # answers with a setup recording its run;
   # the engine step records its provision in `events`; the identity
   # factory records who it was asked for (user, runner user, Ui) and
   # answers a job identity recording its lifecycle in `events`;
@@ -2554,8 +2685,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       pins
     }
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(
-      runner_setup_factory: ->(config, repo_override, org, as_user, ui) {
-        wirings << [config, repo_override, org, as_user, ui]
+      runner_setup_factory: ->(config, repo, org, as_user, ui) {
+        wirings << [config, repo, org, as_user, ui]
         setups[config.dir]
       },
       runner_user_factory: runner_user_factory,

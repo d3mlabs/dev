@@ -642,11 +642,11 @@ module Dev
       @kind == Kind::Pooled
     end
 
-    # The role as it enrolls at a repo: the same labels and identity, no
-    # runner group. Runner groups partition an org's runners
-    # and a repo has none — config.sh refuses a group name there — so a
-    # declared role's group is its org-scope reach (`--org`) and nothing
-    # else; a repo-scoped slot's reach is the repo's workflows.
+    # The role as it enrolls at a repo (a lane, `--repo`): the same labels
+    # and identity, no runner group. Runner groups partition an org's
+    # runners and a repo has none — config.sh refuses a group name there —
+    # so a declared role's group is its org-scope reach and nothing else; a
+    # repo-scoped slot's reach is the repo's workflows.
     #
     # @return [Dev::RunnerRole] self when the role already has no group
     sig { returns(RunnerRole) }
@@ -656,10 +656,11 @@ module Dev
       self.class.new(name: @name, labels: @labels, group: nil, job_identity: @job_identity, kind: @kind)
     end
 
-    # Whether the role has a pinned runner group of its own: registered at
-    # the org (`--org`), its runners join that group and the group's pin
-    # fixes which workflows reach them. Registered at a repo, the role is
-    # that repo's like any other.
+    # Whether the role has a pinned runner group of its own — the scope a
+    # declaration fixes: such a role registers at its project's org, its
+    # runners join that group and the group's pin fixes which workflows
+    # reach them. Registered at a repo (a lane), the role is that repo's
+    # like any other.
     sig { returns(T::Boolean) }
     def org_scoped?
       group = @group

@@ -10,10 +10,11 @@ each kind of build host — workstation, box, hosted runner — gets warm.
 dev runner up                             # converge the host: engine, runner user, WSL side, job identities (register's first step)
 dev runner register                       # this repo's build host: repo scope, label = the repo name
 dev runner register --labels ue-engine    # a build host with custom labels
-dev runner register --role ue-farm        # a role this repo's dev.yml declares, at the repo
-dev runner register --org --role agent    # a role this dev.yml declares with a group, at the org
-dev runner register --org --role agent --slots 3        # three jobs at once
-dev runner register --org --labels ue-engine --group ue-hosted # org pool in a human-made group
+dev runner register --role ue-farm        # a role this repo's dev.yml declares (no group): at the repo
+dev runner register --role agent          # a role this dev.yml declares with a group: at the org, in it
+dev runner register --role d3mlabs/ai-flow:agent --slots 3      # the same by address, from anywhere; three jobs at once
+dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/snappy  # a repo's own lane in that role
+dev runner register --org --labels ue-engine --group ue-hosted # a human's pool at the org, in a human-made group
 dev runner status                         # this machine's enrollments and host facts
 dev runner status --check                 # the host's posture alone, no GitHub; exit 1 on drift, `dev runner up` the remedy (every job runs it)
 dev runner unregister d3mlabs             # by scope (the last part of a family's title in status) …
@@ -37,9 +38,9 @@ any directory, or referenced by from another project's `dev.yml`.
 
 | Role | Labels | Group | Jobs run as | Jobs run | Scope |
 |---|---|---|---|---|---|
-| build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or `--group` | the enrolling user | the checkout | repo; `--org` with `--labels` makes an org pool |
-| a dev.yml role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | `job_identity:` when declared, else the enrolling user | the checkout | repo; `--org` when the role declares a group |
-| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | the declaring project's `job_identity:`, else the enrolling user | the checkout (whose lock installs the tool) | repo only |
+| build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or `--group` | the enrolling user | the checkout | the repo; `--org --labels` makes a human's pool at the org |
+| a dev.yml role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | `job_identity:` when declared, else the enrolling user | the checkout | the declaring project's org, in the group, when the role declares one; the repo otherwise |
+| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | the declaring project's `job_identity:`, else the enrolling user | the checkout (whose lock installs the tool) | the repo |
 
 A repo declares its roles in `dev.yml`:
 
@@ -63,9 +64,10 @@ runner_roles:
 
 `--role x` that nothing declares is refused naming the three ways to
 state a role (declare it, reference it, address it), as is `--role x
---labels y` (the role's labels are its declaration) and `--org` with a
-role that declares no group (org scope needs a group to fix the slots'
-reach).
+--labels y` (the role's labels are its declaration). The scope is the
+declaration's too ([Scope](#scope)): `--org` beside a role that declares
+no group is refused, and beside a grouped role it is implied — accepted
+with a notice this release, refused from the next.
 
 #### Role addresses
 
@@ -74,19 +76,19 @@ project and the key under its `runner_roles:`. `--role` takes one from
 any directory:
 
 ```sh
-dev runner register --org --role d3mlabs/ai-flow:agent --slots 3
+dev runner register --role d3mlabs/ai-flow:agent --slots 3
 ```
 
 The declaration is read from that project's `dev.yml` at its **series
 tag** — `v<major>` of the `VERSION` on its default branch — through `gh`,
 and bound as the project's own role: its pins at the project's repo and
-series, its group, its `job_identity`. `--org` registers the org pool the
-role declares, from wherever the command runs; without `--org` (or with
-`--repo a/b`) the slots are repo-scoped at the registration's repo — the
-checkout's when run inside one, else the address's, or `--repo`'s — in
-the role's shape without a group. A project whose default branch keeps
-no `VERSION`, or whose series tag has no `dev.yml` yet (the tag follows
-the series' first release), is refused naming the `@ref` form.
+series, its group, its `job_identity`. A grouped role registers the org
+pool it declares, from wherever the command runs; a role without a group
+registers at the address's repo. `--repo a/b` makes either a/b's own
+lane: repo-scoped at `a/b`, in the role's shape without a group. A
+project whose default branch keeps no `VERSION`, or whose series tag has
+no `dev.yml` yet (the tag follows the series' first release), is refused
+naming the `@ref` form.
 
 `owner/repo:name@ref` reads the declaration at that ref instead — a
 branch, a tag, a commit — for a declaration not yet released
@@ -134,9 +136,12 @@ that declares the role.
 the lane at the repo: the referenced labels and `job_identity` (converged
 on the host like a declared role's), no runner group, the slot named
 `<host>-agent`, its jobs running the checkout. `--org` with a referenced
-role is refused: an org pool is declared and registered by its owner —
-`dev runner register --org --role d3mlabs/ai-flow:agent`, from any
-directory. `dev runner status` from the referencing checkout
+role is refused, naming the two things it could have meant: the org pool
+is declared and registered by its owner — `dev runner register --role
+d3mlabs/ai-flow:agent`, from any directory — and this repo's access to
+that pool is `dev runner grant <owner/repo> --role d3mlabs/ai-flow:agent`
+(this release: `dev runner register --org --role d3mlabs/ai-flow:agent
+--repo <owner/repo>`). `dev runner status` from the referencing checkout
 reports the lane under the referenced role, read the same way — the
 record's `role_ref` names the tag read, so the slot is held against the
 series its workflows call; `--check`
@@ -169,19 +174,34 @@ finding until then. Nothing else in a slot's directory is dev's.
 
 ### Scope
 
-Scope is the checkout's. Without `--org`, the slots are the repo's:
-only that repo's jobs land on them, for every role — a build host, or a
-repo that wants agent slots of its own. `--org` registers at the repo's
-org: a grouped role joins its runner group there, and every repo the
-group admits may send jobs; `--org --labels <set>` makes a custom set an
-org pool. A **build host** is the repo-scoped default: use
-one when a repo needs its own hardware or its own concurrency cap — a
-repo whose jobs hold the one Unreal editor enrolls one build host and has
-concurrency 1 by construction.
+Scope is the declaration's, never the directory's. A role that declares
+a `group:` registers at its project's org, in that group — the group
+carries the workflow pin that makes an org pool safe — whether named in
+the declaring checkout (`--role agent`) or by address from anywhere
+(`--role d3mlabs/ai-flow:agent`). A role without a group, and a
+[referenced role](#referenced-roles), register at the repo: only that
+repo's jobs land on the slots, through any of its workflows, in no runner
+group (a repo has none). A **build host** — bare `register`, or
+`--labels` — is the repo's too: use one when a repo needs its own
+hardware or its own concurrency cap — a repo whose jobs hold the one
+Unreal editor enrolls one build host and has concurrency 1 by
+construction. `--repo a/b` makes any role `a/b`'s own lane, at the repo.
 
-A repo owned by a **user account** is registered at the repo whatever the
-role. A user account has no runner groups, so there is no org to register
-at; `--org` is refused there.
+`--org` is a human's flag, for the one registration with no declaration
+to derive from: `--org --labels <set>` makes a custom set a pool at the
+checkout's org, in `--group <name>` (`Default` without it). Beside a
+grouped role the flag says nothing — this release accepts it with a
+notice that it is implied; the next refuses it. Beside a reference or an
+ungrouped role it contradicts the declaration and is refused, naming what
+was meant: the bare form for the repo's lane, the address for the org
+pool, [grant](#runner-groups) for access to it.
+
+A repo owned by a **user account** has no runner groups, so there is no
+org to register at: a build host and an ungrouped role register at the
+repo; `--org` is refused, and so is a grouped role declared there — the
+declaration names an org that does not exist. Declare the role without
+`group:` and `workflows:` for the repo's own slots, or move the repo
+into an organization.
 
 Scope fixes the first clause of a family's reach. A registration at the
 org lets a group fix which repos and which workflows reach the slots; a
@@ -198,8 +218,8 @@ What a registration gets, by the repo's owner and visibility:
 
 | | Private repo | Public repo |
 |---|---|---|
-| **Organization** | Any role at the repo (the default); a grouped role at the org, in its group (`--org`) | A grouped role at the org, in its group (`--org`). Repo scope refused |
-| **User account** | Any role at the repo | Refused: no runner groups exist to pin with. Move the repo into an organization, or run its jobs on GitHub-hosted runners (ai-flow's hosted-runner mode, [ai-flow#142](https://github.com/d3mlabs/ai-flow/issues/142)) |
+| **Organization** | A grouped role at the org, in its group; a build host, an ungrouped role, a reference or a `--repo` lane at the repo; `--org --labels` a human's pool | A grouped role at the org, in its group. Repo scope refused |
+| **User account** | A build host, an ungrouped role or a reference at the repo; a grouped role refused | Refused: no runner groups exist to pin with. Move the repo into an organization, or run its jobs on GitHub-hosted runners (ai-flow's hosted-runner mode, [ai-flow#142](https://github.com/d3mlabs/ai-flow/issues/142)) |
 
 ai-flow adopters: its README's *Choosing your runner setup* says which
 runners ai-flow needs in each case and what else the public case requires.
@@ -215,10 +235,10 @@ supply them. Three vocabularies:
 
 - **A repo's own label**: its name as GitHub spells it, lowercased
   (`d3mlabs/cellbound-3d` → `cellbound-3d`). Bare `dev runner register`
-  uses it; `--repo a/b` moves it. With `--role`, `--repo a/b` enrolls the
-  checkout's declared role for `a/b` — the role's labels and identity
-  stay the declaring project's, the scope is `a/b`, and no runner
-  group: a repo has none. A repo that runs on another project's role
+  uses it; `--repo a/b` moves it. With `--role`, `--repo a/b` enrolls
+  `a/b`'s own lane in that role — the role's labels and identity stay
+  the declaring project's, the scope is `a/b`, and no runner group: a
+  repo has none. A repo that runs on another project's role
   declares the lane itself instead, as a [referenced role](#referenced-roles),
   and registers from its own checkout; `--repo a/b --role owner/repo:<name>`
   ([address](#role-addresses)) is for a repo that declares nothing.
@@ -288,9 +308,12 @@ send them.
 - `--group <name>` is for human-made pools of build hosts; the group must
   already exist.
 
-Admission is derived from the checkout: `dev runner register --org …` run
-in a repo (or with `--repo a/b`) admits that repo to the slots' group. Run
-it once per adopting repo.
+Admission is derived from the registration: a grouped role registered
+from its declaring checkout, or by address, admits the declaring project
+to its group. Another repo's access to the pool is its own act, `dev
+runner grant <owner/repo> --role <address>`; until that verb lands, `dev
+runner register --org --role <address> --repo <owner/repo>` admits the
+repo (and re-converges the pool). Run it once per adopting repo.
 
 **A public repository may only use a group restricted to workflows**; a
 fork's pull request could otherwise run arbitrary code on the host.
@@ -348,8 +371,8 @@ user is the rule's.
    amended in place on GitHub; re-running is the no-op and the drift
    repair. Only a scope nothing serves gets the full ceremony: download,
    registration token through your `gh` auth, `config.sh --unattended`,
-   service install. A repo-scoped runner re-registered `--org`
-   deregisters at its old scope first.
+   service install. A repo-scoped runner whose role now registers at
+   the org deregisters at its old scope first.
 3. **The job identity's per-slot facts**, when the role declares one: the
    `_work` tree as a group space and the runner service environment
    ([Job identities](#job-identities)). The one service bounce register
@@ -358,7 +381,7 @@ user is the rule's.
    carries one from dev 0.9.x ([What a slot runs](#what-a-slot-runs)).
 5. **The registration record**, per slot: `.dev-registration` beside the
    slot's `.runner`, written as the enrollments' owner — the checkout
-   register ran from, the repo, `--org`, `--role` as typed, whether
+   register ran from, the repo, the scope, `--role` as typed, whether
    `--repo` was given, the role's job identity, the dev that wrote it,
    and the role's [address](#role-addresses) with the ref it was read at
    (`role_address: d3mlabs/ai-flow:agent`, `role_ref: v2`; no ref for a
@@ -378,7 +401,8 @@ the scope, or GitHub listing the runner offline.
 
 Flags: `--role`, `--org`, `--repo`, `--slots`, `--group`, `--yes`,
 `--labels`, `--dir`, `--name`.
-`--org` with `--labels` needs no checkout; bare register and `--role` do.
+`--org --labels` and `--role <address>` need no checkout; bare register
+and `--role <name>` do.
 
 ### Linux: the runner user
 
@@ -606,10 +630,10 @@ whose `dev.yml` declares it. An org family whose role is at hand only as
 a [reference](#referenced-roles) reads the same `?`: the reference has
 no group contract to hold an org pool against.
 
-Every remedy names the recorded run: `re-run dev runner register --org
---role agent from /Users/me/src/plans` — the command as it was typed and
-the checkout to run it from (`from any directory` for a slot registered
-`--repo` outside one). When the record was written by another dev, the
+Every remedy names the recorded run: `re-run dev runner register
+--role agent from /Users/me/src/plans` — the command as it was typed,
+less a flag the role implies, and the checkout to run it from (`from any
+directory` for a slot registered by address or `--repo` outside one). When the record was written by another dev, the
 red line adds `registered under dev 0.9.35 (this is 0.9.37)`, which tells
 a posture change in a dev release from a host that drifted on its own.
 
@@ -635,7 +659,7 @@ out the same way, with `jobs have no gh credential`; register writes it.
 The mechanism behind the reach — the group's name, its visibility, its
 workflow pins, a repo registration — is not a fact of its own: it is
 printed only under a ✗, as the `cause:` line, with the remedy when a
-clause drifted (`re-run dev runner register --org --role agent from
+clause drifted (`re-run dev runner register --role agent from
 /Users/me/src/plans`, or, for a slot without a record, `from the checkout
 whose dev.yml declares agent`). A build host sitting in the
 unpinned `Default` group and a grouped role whose group lost its workflow
@@ -646,7 +670,7 @@ service installed, who it runs as, no leftover hook, the jobs' token on a
 Mac, the `_work` grant for agents) fold into
 one line while uniform, and a deviating slot breaks out on its own ✗ line
 with its directory and the findings. A red slot's remedy names both ways
-out — `re-run dev runner register --org --role agent from
+out — `re-run dev runner register --role agent from
 /Users/me/src/plans to repair, or dev runner unregister <dir> to retire
 it` — since a slot offline on GitHub is as likely one
 nobody wants anymore as one to repair; when every slot of a family is

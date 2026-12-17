@@ -45,11 +45,14 @@ class Dev::SlotRegistrationTest < Minitest::Test
     registration.remedy == remedy
 
     Where
-    what                                | checkout                 | org   | role      | repo_given | command                                                        | remedy
-    "an org role from its checkout"     | "/home/jp/src/ai-flow"   | true  | "agent"   | false      | "dev runner register --org --role agent"                       | "re-run `dev runner register --org --role agent` from /home/jp/src/ai-flow"
-    "a build host from its repo"        | "/home/jp/src/snappy"    | false | nil       | false      | "dev runner register"                                          | "re-run `dev runner register` from /home/jp/src/snappy"
-    "a build host for another repo"     | "/home/jp"               | false | nil       | true       | "dev runner register --repo d3mlabs/ai-flow"                   | "re-run `dev runner register --repo d3mlabs/ai-flow` from /home/jp"
-    "a repo-scoped role, no checkout"   | nil                      | false | "ue-farm" | true       | "dev runner register --role ue-farm --repo d3mlabs/ai-flow"    | "re-run `dev runner register --role ue-farm --repo d3mlabs/ai-flow` from any directory"
+    what                                                                          | checkout               | org   | role                    | repo_given | command                                                         | remedy
+    "an org role from its checkout (no --org: the group is the scope)"            | "/home/jp/src/ai-flow" | true  | "agent"                 | false      | "dev runner register --role agent"                              | "re-run `dev runner register --role agent` from /home/jp/src/ai-flow"
+    "an org role by address, no checkout"                                         | nil                    | true  | "d3mlabs/ai-flow:agent" | false      | "dev runner register --role d3mlabs/ai-flow:agent"              | "re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory"
+    "an org role admitting a repo (--org --repo, this release's access spelling)" | "/home/jp/src/ai-flow" | true  | "agent"                 | true       | "dev runner register --org --role agent --repo d3mlabs/ai-flow" | "re-run `dev runner register --org --role agent --repo d3mlabs/ai-flow` from /home/jp/src/ai-flow"
+    "a human's pool (--org --labels)"                                             | nil                    | true  | nil                     | false      | "dev runner register --org"                                     | "re-run `dev runner register --org` from any directory"
+    "a build host from its repo"                                                  | "/home/jp/src/snappy"  | false | nil                     | false      | "dev runner register"                                           | "re-run `dev runner register` from /home/jp/src/snappy"
+    "a build host for another repo"                                               | "/home/jp"             | false | nil                     | true       | "dev runner register --repo d3mlabs/ai-flow"                    | "re-run `dev runner register --repo d3mlabs/ai-flow` from /home/jp"
+    "a repo-scoped role, no checkout"                                             | nil                    | false | "ue-farm"               | true       | "dev runner register --role ue-farm --repo d3mlabs/ai-flow"     | "re-run `dev runner register --role ue-farm --repo d3mlabs/ai-flow` from any directory"
   end
 
   test "the registration names the dev it was made under, and whether this dev is another" do

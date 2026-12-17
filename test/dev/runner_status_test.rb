@@ -451,7 +451,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow — the agent role expects #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
-      [:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility selected, not restricted to workflows) — re-run `dev runner register --org --role agent` from the checkout whose dev.yml declares agent", 1],
+      [:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility selected, not restricted to workflows) — re-run `dev runner register --role agent` from the checkout whose dev.yml declares agent", 1],
     ]
   end
 
@@ -721,7 +721,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.include?([:note, "{{x}} reach: jobs from every d3mlabs repo — the agent role expects a selection", 1])
-    ui.rows.include?([:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility all, restricted to 2 workflows) — re-run `dev runner register --org --role agent` from the checkout whose dev.yml declares agent", 1])
+    ui.rows.include?([:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility all, restricted to 2 workflows) — re-run `dev runner register --role agent` from the checkout whose dev.yml declares agent", 1])
   end
 
   test "a build host found in an org group that pins workflows (dev#471): the via clause drifts and the group is named as the cause" do
@@ -881,7 +881,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists box-ue-farm (re-run `dev runner register --org --role <role>` " \
+    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists box-ue-farm (re-run `dev runner register --role <role>` " \
                              "from the checkout whose dev.yml declares the role in group `ue-farm`)", 1])
   end
 
@@ -919,7 +919,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   end
 
   test "a slot that keeps its registration record names the exact register run on every remedy: the command as typed, and the checkout to run it from" do
-    Given "a family GitHub has lost, registered `--org --role agent` from the plans checkout"
+    Given "a family GitHub has lost, registered `--role agent` at the org from the plans checkout (the record says org: true; the remedy spells no --org, the group is the scope)"
     ui = RecordingUi.new
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
@@ -933,8 +933,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the reach line and the slot line both say where and what to re-run"
     rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
       [:frame, "agent · 1 slot · d3mlabs", 0],
-      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --org --role agent` from /Users/me/src/plans)", 1],
-      [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (re-run `dev runner register --org --role agent` from /Users/me/src/plans to repair, " \
+      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans)", 1],
+      [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
               "or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
     ]
   end
@@ -952,7 +952,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --org --role agent` from /Users/me/src/plans; " \
+    ui.rows.include?([:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans; " \
                              "registered under dev 0.9.0 (this is #{Dev::Version.current}))", 1])
   end
 

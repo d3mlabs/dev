@@ -20,8 +20,8 @@ module Dev
   # read from that pool and GitHub's labels. The registration is the one
   # thing nothing on the host or at GitHub can re-derive — which checkout
   # declared the role, under which flags — and it is exactly what a
-  # remedy needs to name: `re-run \`dev runner register --org --role
-  # agent\` from /home/jp/src/ai-flow`. The role's address and the ref
+  # remedy needs to name: `re-run \`dev runner register --role agent\`
+  # from /home/jp/src/ai-flow`. The role's address and the ref
   # read (RunnerRole::Address) name the declaration the slot was enrolled
   # against — the released contract at the project's series tag — so a
   # host is held against it wherever status runs. The job identity rides
@@ -41,7 +41,8 @@ module Dev
     # "owner/repo" register resolved: the checkout's, or `--repo`'s.
     const :repo, String
 
-    # Whether the family is enrolled at the repo's org (`--org`).
+    # Whether the family is enrolled at the repo's org: derived from the
+    # role's declaration (a grouped role is), or `--org` for a build host.
     const :org, T::Boolean
 
     # `--role` as typed — a name, or an address; nil for a build host.
@@ -97,14 +98,17 @@ module Dev
       end
     end
 
-    # The register run, as typed: the flags that select the family and
-    # nothing that defaults from what is enrolled (`--slots`, names, dirs).
+    # The register run that makes the family: the flags that select it
+    # and nothing that defaults from what is enrolled (`--slots`, names,
+    # dirs). A role's scope is its declaration's, so `--org` is spelled
+    # only where it decides something: a build host's pool, or a role's
+    # pool with `--repo` admitted to it (the spelling before `grant`).
     #
     # @return [String]
     sig { returns(String) }
     def command
       flags = []
-      flags << "--org" if org
+      flags << "--org" if org && (role.nil? || repo_given)
       flags << "--role #{role}" if role
       flags << "--repo #{repo}" if repo_given
       (["dev runner register"] + flags).join(" ")
