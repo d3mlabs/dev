@@ -1337,10 +1337,11 @@ class RunnerTest < Minitest::Test
     runner.run([])
     runner.run(["runner"])
 
-    Then "the runner group is listed once (the runner-setup alias is retired, #184), with register and status beneath"
-    out.string.include?("  runner …     Enroll, inspect or unenroll this host as a self-hosted runner")
+    Then "the runner group is listed once (the runner-setup alias is retired, #184), with up, register and status beneath"
+    out.string.include?("  runner …     Converge, enroll, inspect or unenroll this host as a self-hosted runner")
     !out.string.include?("runner-setup")
     out.string.include?("Usage: dev runner <command> [args...]")
+    out.string.include?("  up           Converge this machine as a runner host")
     out.string.include?("  register     Enroll this host")
     out.string.include?("  status       Inspect this host's runner enrollments")
   end
@@ -1357,7 +1358,7 @@ class RunnerTest < Minitest::Test
 
     Then "the run proceeds with a retirement warning"
     $stderr.string.include?("`runner:` is retired")
-    out.string.include?("  runner …     Enroll, inspect or unenroll this host as a self-hosted runner")
+    out.string.include?("  runner …     Converge, enroll, inspect or unenroll this host as a self-hosted runner")
 
     Cleanup
     $stderr = old_stderr
@@ -1486,7 +1487,7 @@ class RunnerTest < Minitest::Test
     out.string.include?("  learnings …  The learnings read path: org knowledge cache, skill links, invariants")
     out.string.include?("  plan …       Sync Cursor plans with GitHub issues")
     out.string.include?("  skills …     Skill materialization: every channel dev links into an agent's discovery roots")
-    out.string.include?("  runner …     Enroll, inspect or unenroll this host as a self-hosted runner")
+    out.string.include?("  runner …     Converge, enroll, inspect or unenroll this host as a self-hosted runner")
     out.string.include?("Environment:")
     out.string.lines.last == "#{Dev::Cli::Runner::PROJECTLESS_EPILOGUE}\n"
   end

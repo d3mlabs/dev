@@ -26,8 +26,9 @@ module Dev
       # too (RecordedRoleLoader), so the directory status runs from stops
       # mattering. `--check` is
       # the host's posture alone, GitHub not asked, exiting 1 on any red
-      # fact — what a job runs after `dev up`. A leaf of the `runner` group
-      # (RunnerRegisterCommand and RunnerUnregisterCommand are the others).
+      # fact — what a job runs after `dev up`, naming `dev runner up` as the
+      # remedy. A leaf of the `runner` group (RunnerUpCommand,
+      # RunnerRegisterCommand and RunnerUnregisterCommand are the others).
       class RunnerStatusCommand < BuiltinCommand
         extend T::Sig
 
@@ -127,10 +128,11 @@ module Dev
             family — each slot's reach, online state and labels against what its role
             expects — then the posture line. Nothing is recorded; every fact is
             re-derived from the host and GitHub each time, and the remedy is named
-            on each red line: the `dev runner register` run that enrolled the slot,
-            as it was typed and the checkout to run it from, read from the record
-            register keeps beside each slot — and which dev wrote that record, when
-            it is not the one reading it. On the Linux rule the runner user's facts
+            on each red line: `dev runner up` for a host fact; for a slot's, the
+            `dev runner register` run that enrolled it, as it was typed and the
+            checkout to run it from, read from the record register keeps beside
+            each slot — and which dev wrote that record, when it is not the one
+            reading it. On the Linux rule the runner user's facts
             are read as the runner user, so status asks your password once (sudo)
             at a terminal; declined, those facts read `?` with the command that can
             tell.
@@ -160,7 +162,8 @@ module Dev
             enrollment's own records — the job identity register recorded, and the
             recorded checkout's declarations — so it runs in every job on the job's identity;
             a host whose posture is behind the running dev's contract goes red in the
-            job's log. Posture stays register's to converge: a job inspects it.
+            job's log, naming `dev runner up` — the operator's converge — as the remedy:
+            a job inspects posture and rewrites none of it.
           DESC
         end
 

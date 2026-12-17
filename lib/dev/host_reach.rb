@@ -12,8 +12,8 @@ module Dev
   # lock's `gh` pins (`gh api repos/<repo>/tarball`, `gh release download`)
   # and the image floor it pulls (`ghcr.io/<owner>/<name>`, through
   # RegistryLogin with that same token). A grant the machine user lacks is
-  # a red run an hour in; here it is a message from `dev runner register`
-  # (which refuses to enroll) and a line in `dev runner status`.
+  # a red run an hour in; here it is a message from `dev runner up`
+  # (which stops, so register never enrolls) and a line in `dev runner status`.
   #
   # Each target is probed as the runner user: `gh api repos/<repo>` for a
   # repo; for a package, the org path then the user path (the owner's kind
@@ -165,7 +165,7 @@ module Dev
       lines = verdicts.map { |verdict| "  #{verdict.target} — #{verdict.grant}" }
       raise UnreachableError,
         "#{@identity.name} (#{login_name || "GitHub login unresolved"}) cannot read what this repo's jobs fetch:\n" \
-        "#{lines.join("\n")}\nthen re-run dev runner register."
+        "#{lines.join("\n")}\nthen re-run dev runner up."
     end
 
     private

@@ -14,7 +14,7 @@ require "dev/wsl_host"
 require "dev/wsl_provisioner"
 
 module Dev
-  # The engine step shared by `dev up` and `dev runner register`: bring the
+  # The engine step shared by `dev up` and `dev runner up`: bring the
   # resolved container engine to a state where `docker build` works for this
   # project, sized to its `engine:` hint.
   #

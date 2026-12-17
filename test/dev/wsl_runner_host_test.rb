@@ -333,7 +333,8 @@ class Dev::WslRunnerHostTest < Minitest::Test
     # The message says what to run, and that the keepalive brings the distro back.
     error.message.include?("systemd was enabled in #{@wsl_conf_path}")
     error.message.include?("wsl --shutdown")
-    error.message.include?("dev runner register")
+    error.message.include?("then `dev runner up` again")
+    !error.message.include?("dev runner register")
     error.message.include?("Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'")
     @out.string.include?("Enabling systemd in #{@wsl_conf_path}")
   end
@@ -354,7 +355,7 @@ class Dev::WslRunnerHostTest < Minitest::Test
     error.message.include?("wsl --shutdown")
   end
 
-  test "a `.wslconfig` resize pending is the ratchet's restart, with the keepalive step appended" do
+  test "a `.wslconfig` resize pending is the ratchet's shortfall under the runner host's restart sequence" do
     Given
     executor = RecordedRunnerHostExecutor.new(task: CONVERGED_TASK)
     wsl = typed_mock(Dev::WslProvisioner)
@@ -363,10 +364,32 @@ class Dev::WslRunnerHostTest < Minitest::Test
     When
     error = assert_raises(Dev::WslRunnerHost::RestartRequiredError) { runner.converge! }
 
-    Then
+    Then "the shortfall without the ratchet's own `dev up` hint, then the sequence in order"
     1 * wsl.provision! >> raises(Dev::WslProvisioner::RestartRequiredError, "memory=24GB is ahead of the VM.")
-    error.message.start_with?("memory=24GB is ahead of the VM. After the shutdown")
-    error.message.include?("Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'")
+    error.message.start_with?("memory=24GB is ahead of the VM. The restart is yours")
+    !error.message.include?("`dev up`")
+    shutdown = error.message.index("wsl --shutdown")
+    start = error.message.index("Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'")
+    again = error.message.index("then `dev runner up` again")
+    shutdown < start && start < again
+  end
+
+  test "systemd not running and the VM short are read back together: one refusal names both shortfalls, after every file is written" do
+    Given "systemd just enabled, and the ratchet reporting the VM behind the file"
+    File.write(@wsl_conf_path, "")
+    executor = RecordedRunnerHostExecutor.new(task: CONVERGED_TASK)
+    wsl = typed_mock(Dev::WslProvisioner)
+    runner = runner_host(executor: executor, wsl: wsl, systemd_conf: false, systemd_active: false)
+
+    When
+    error = assert_raises(Dev::WslRunnerHost::RestartRequiredError) { runner.converge! }
+
+    Then "wsl.conf was written, the ratchet ran, and the message carries both"
+    1 * wsl.provision!(cpus: nil, memory_gib: nil) >> raises(Dev::WslProvisioner::RestartRequiredError, "processors=8 is ahead of the VM.")
+    executor.sudo_runs.last.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", @wsl_conf_path]
+    error.message.include?("processors=8 is ahead of the VM.")
+    error.message.include?("systemd was enabled in #{@wsl_conf_path}")
+    error.message.scan("wsl --shutdown").length == 1
   end
 
   test "the keepalive is converged before systemd, so the restart systemd asks for brings the distro back under it" do

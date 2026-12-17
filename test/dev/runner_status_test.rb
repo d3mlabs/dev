@@ -197,7 +197,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     # The drift line status prints for a brew rule in the agent's own rules.
     def brew_edge_drift(rule)
-      "✗ brew edge present — ai-agent may run brew as another user (#{rule}): #{NO_BREW_EDGE_REASON} (re-run `dev runner register` to retire it)"
+      "✗ brew edge present — ai-agent may run brew as another user (#{rule}): #{NO_BREW_EDGE_REASON} (run `dev runner up` to retire it)"
     end
   end
 
@@ -227,7 +227,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows == [
       [:frame, "mac1 · darwin · launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
-      [:note, "No runners enrolled on this host (run `dev runner register`).", 0],
+      [:note, "No runners enrolled on this host (run `dev runner register` from the checkout to enroll).", 0],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
     ]
   end
@@ -516,7 +516,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{v}} box-ue-farm — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
     ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
-    ui.rows.include?([:note, "{{x}} runner → ue-builder sudoers edge missing (#{ME} → ue-builder, NOPASSWD:SETENV) — ue-builder's rules cannot be read without it (re-run `dev runner register`)", 1])
+    ui.rows.include?([:note, "{{x}} runner → ue-builder sudoers edge missing (#{ME} → ue-builder, NOPASSWD:SETENV) — ue-builder's rules cannot be read without it (run `dev runner up`)", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("job identity ai-agent") }
   end
 
@@ -956,7 +956,7 @@ class Dev::RunnerStatusTest < Minitest::Test
                              "registered under dev 0.9.0 (this is #{Dev::Version.current}))", 1])
   end
 
-  test "a red host fact names the recorded register run too: the host is converged by the same command" do
+  test "a red host fact names `dev runner up`, never the slot's register run: the host is the operator's to converge" do
     Given "the runner user missing, and a slot that remembers being registered `--repo d3mlabs/cellbound-3d` from outside any checkout"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -970,7 +970,24 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} runner user svc-runner missing (re-run `dev runner register --repo d3mlabs/cellbound-3d` from any directory)", 1])
+    ui.rows.include?([:note, "{{x}} runner user svc-runner missing (run `dev runner up`)", 1])
+  end
+
+  test "a red host fact under a record another dev wrote says so beside `dev runner up`" do
+    Given "the runner user missing, and a slot whose record dev 0.9.0 wrote"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
+    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, job_identity: nil, dev_version: "0.9.0")
+    runner_user = host_identity("svc-runner")
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "svc-runner"] => false })
+    status = build_status(ui: ui, home: home, executor: executor, host_identity: runner_user, operator: ME)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "{{x}} runner user svc-runner missing (run `dev runner up`; registered under dev 0.9.0 (this is #{Dev::Version.current}))", 1])
   end
 
   test "--check reads a repo-scoped family's job identity from its record, no declaration at hand: the identity's facts land in the job's log" do
@@ -1182,7 +1199,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     "a token with no expiry"    | true   | true      | nil        | "{{v}} gh login: d3mlabs-buildhost (token does not expire)"
     "a token about to expire"   | true   | true      | 10         | "{{x}} gh login: d3mlabs-buildhost (token expires #{(Date.today + 10).iso8601} — within 30 days; renew it, then `sudo -iu runner gh auth login --with-token`)"
     "no gh login"               | true   | false     | nil        | "{{x}} no gh login — `sudo -iu runner gh auth login --with-token`"
-    "no such user"              | false  | false     | nil        | "{{x}} runner user runner missing (re-run `dev runner register`)"
+    "no such user"              | false  | false     | nil        | "{{x}} runner user runner missing (run `dev runner up`)"
   end
 
   # dev#1001: a job runs status as the runner user, with the App's GH_TOKEN
@@ -1351,7 +1368,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Where
     owner        | expected
     "runner"     | "✓ toolchain: /home/linuxbrew/.linuxbrew owned by runner"
-    "jpduchesne" | "✗ toolchain: /home/linuxbrew/.linuxbrew owned by jpduchesne, not runner — jobs cannot upgrade dev (re-run `dev runner register`)"
+    "jpduchesne" | "✗ toolchain: /home/linuxbrew/.linuxbrew owned by jpduchesne, not runner — jobs cannot upgrade dev (run `dev runner up`)"
   end
 
   test "a host without brew has no toolchain line" do
@@ -1561,9 +1578,9 @@ class Dev::RunnerStatusTest < Minitest::Test
     _ * wsl.task >> Dev::WslKeepaliveTask.new(distro: "Ubuntu")
     _ * wsl.status >> wsl_status(keepalive: keepalive)
     out.string.include?("✓ logon keepalive task 'Start-WSL-Ubuntu-Runner' registered")
-    out.string.include?("✗ keepalive action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true) — WSL stops Ubuntu ~20 s after it exits (re-run `dev runner register`)")
-    out.string.include?("✗ keepalive task not running — Ubuntu stops when the last shell closes (re-run `dev runner register`, or `Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'`)")
-    out.string.include?("✗ Ubuntu does not autostart and stay up: action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true); execution time limit PT72H (the held session would be killed); multiple instances Parallel, not IgnoreNew (re-run `dev runner register`)")
+    out.string.include?("✗ keepalive action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true) — WSL stops Ubuntu ~20 s after it exits (run `dev runner up`)")
+    out.string.include?("✗ keepalive task not running — Ubuntu stops when the last shell closes (run `dev runner up`, or `Start-ScheduledTask -TaskName 'Start-WSL-Ubuntu-Runner'`)")
+    out.string.include?("✗ Ubuntu does not autostart and stay up: action does not hold a session (wsl.exe -d Ubuntu -u root -- /bin/true); execution time limit PT72H (the held session would be killed); multiple instances Parallel, not IgnoreNew (run `dev runner up`)")
   end
 
   test "no keepalive task: one finding, the distro does not start at logon" do
@@ -1578,7 +1595,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     _ * wsl.task >> Dev::WslKeepaliveTask.new(distro: "Ubuntu")
     _ * wsl.status >> wsl_status(keepalive: Dev::WslKeepaliveTask::Observed::ABSENT)
-    out.string.include?("✗ logon keepalive task 'Start-WSL-Ubuntu-Runner' missing — Ubuntu does not start at logon (re-run `dev runner register`)")
+    out.string.include?("✗ logon keepalive task 'Start-WSL-Ubuntu-Runner' missing — Ubuntu does not start at logon (run `dev runner up`)")
     !out.string.include?("holds a session")
   end
 
@@ -1600,7 +1617,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     configured | active | line
     true       | true   | "✓ systemd running (the runner service is a systemd unit)"
     true       | false  | "✗ systemd enabled in /etc/wsl.conf but not running — `wsl --shutdown` from Windows, then start the distro"
-    false      | false  | "✗ systemd not enabled in /etc/wsl.conf — the runner service cannot be installed (re-run `dev runner register`)"
+    false      | false  | "✗ systemd not enabled in /etc/wsl.conf — the runner service cannot be installed (run `dev runner up`)"
   end
 
   test "without interop (a service, an ssh login) the keepalive is unknown — neither glyph — and the line says where to ask from" do
@@ -1827,7 +1844,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    out.string.include?("✗ runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (re-run `dev runner register`)")
+    out.string.include?("✗ runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (run `dev runner up`)")
     !out.string.include?("brew edge (")
     !out.string.include?("brew edge present")
   end
@@ -1978,7 +1995,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.fetch(0) == [:frame, "mac1 · darwin · launchd", 0]
     ui.rows.include?([:note, "{{x}} job identity ai-agent exists", 1])
     ui.rows.last == [:note, "posture: 1 slot · 6 facts · 5 drifted", 0]
-    error.message == "host posture: 5 of 6 facts drifted — the red lines above name each remedy (`dev runner register` converges the host; `dev up` the tooling)"
+    error.message == "host posture: 5 of 6 facts drifted — the red lines above name each remedy (`dev runner up` converges the host; `dev up` the tooling)"
   end
 
   test "--check on a host with no enrollments and nothing drifted returns quietly" do
@@ -2082,7 +2099,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     "the prefix the operator's own (not handed over)"   | "runner" | "jpduchesne" | "jpduchesne" | "run `dev up`"
   end
 
-  # dev#613: on a host registered `--as ci`, status used to build its host
+  # dev#613: on a host handed to ci, status used to build its host
   # identity on the rule's default and report `runner user runner missing`
   # while probing the wrong user's login. The identity's name now comes
   # from the prefix's owner (RunnerUser.for_host), and every host fact and

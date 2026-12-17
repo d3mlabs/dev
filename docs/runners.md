@@ -1,13 +1,13 @@
 # Runners
 
-`dev runner` enrolls a machine as a GitHub Actions self-hosted runner and
-converges everything the jobs landing on it will need. This page also
-covers how each kind of build host — workstation, box, hosted runner —
-gets warm.
+`dev runner` converges a machine as a runner host, enrolls it as a GitHub
+Actions self-hosted runner, and inspects both. This page also covers how
+each kind of build host — workstation, box, hosted runner — gets warm.
 
 ## dev runner
 
 ```bash
+dev runner up                             # converge the host: engine, runner user, WSL side, job identities (register's first step)
 dev runner register                       # this repo's build host: repo scope, label = the repo name
 dev runner register --labels ue-engine    # a build host with custom labels
 dev runner register --role ue-farm        # a role this repo's dev.yml declares, at the repo
@@ -15,7 +15,7 @@ dev runner register --org --role agent    # a role this dev.yml declares with a 
 dev runner register --org --role agent --slots 3        # three jobs at once
 dev runner register --org --labels ue-engine --group ue-hosted # org pool in a human-made group
 dev runner status                         # this machine's enrollments and host facts
-dev runner status --check                 # the host's posture alone, no GitHub; exit 1 on drift (every job runs it)
+dev runner status --check                 # the host's posture alone, no GitHub; exit 1 on drift, `dev runner up` the remedy (every job runs it)
 dev runner unregister d3mlabs             # by scope (the last part of a family's title in status) …
 dev runner unregister ~/actions-runner    # … or by directory (Tab completes both)
 dev runner unregister                     # lists this host's enrollments by scope and asks which
@@ -310,20 +310,50 @@ the Actions API each time: a runner at the repo's scope with that label,
 online. Busy counts; offline does not. See
 [Lifecycle](lifecycle.md#dispatch-resolution).
 
-### What register does
+### dev runner up
+
+`dev runner up` converges the machine as a runner host: root-owned state,
+run by the operator, rare, idempotent and headless. It is the first step
+of `dev runner register`, so a host `up` already converged has nothing
+left for register to refuse; and it is the remedy `dev runner status
+--check` names when a host fact goes red in a job's log — a job inspects
+host state and rewrites none of it. In order:
 
 1. **The engine**, when the checkout pins an `image`: the same step as
    `dev up`'s, sized from this repo's `engine:` hint
    ([Containers](containers.md#engine-resources)).
-2. **Platform facts**: the Linux [runner user](#linux-the-runner-user),
-   the [WSL2 keepalive](#wsl2), the role's [job identity](#job-identities)
-   when it declares one.
-3. **The enrollment.** An existing enrollment at the scope has its labels
+2. **The host rule** on Linux: the shared data root, the
+   [runner user](#linux-the-runner-user), its gh login, and what that
+   login can read of the checkout's lock.
+3. **The WSL side**, inside a WSL2 distro: the [keepalive, systemd and
+   `.wslconfig`](#wsl2).
+4. **Every job identity at hand** — the users the checkout's roles declare
+   with `job_identity:` (a referenced role's read at its address, at the
+   series the lock pins its project at), and the identity each enrolled slot's
+   registration record names, so `up` from any directory re-converges
+   what `--check` holds the host against ([Job identities](#job-identities)).
+
+What `up` must ask for — the runner user's gh token, a WSL restart — stops
+it with the command to run instead. It touches no slot: no service is
+bounced, and a job running on the host runs on. Nothing is recorded; `dev
+runner status` reads the same facts back. `up` takes no flags: what it
+converges is the checkout's and the enrollments' to say, and the runner
+user is the rule's.
+
+### What register does
+
+1. **`dev runner up`**, as above, with the registered role's job identity
+   among the ones at hand.
+2. **The enrollment.** An existing enrollment at the scope has its labels
    amended in place on GitHub; re-running is the no-op and the drift
    repair. Only a scope nothing serves gets the full ceremony: download,
    registration token through your `gh` auth, `config.sh --unattended`,
    service install. A repo-scoped runner re-registered `--org`
    deregisters at its old scope first.
+3. **The job identity's per-slot facts**, when the role declares one: the
+   `_work` tree as a group space and the runner service environment
+   ([Job identities](#job-identities)). The one service bounce register
+   makes is this slot's own.
 4. **The retired job-started hook**, per slot: removed when a slot still
    carries one from dev 0.9.x ([What a slot runs](#what-a-slot-runs)).
 5. **The registration record**, per slot: `.dev-registration` beside the
@@ -347,26 +377,24 @@ unregister <dir>` lines are printed): more than one local enrollment for
 the scope, or GitHub listing the runner offline.
 
 Flags: `--role`, `--org`, `--repo`, `--slots`, `--group`, `--yes`,
-`--labels`, `--dir`, `--name`, `--as` (the Linux runner user's name).
+`--labels`, `--dir`, `--name`.
 `--org` with `--labels` needs no checkout; bare register and `--role` do.
 
 ### Linux: the runner user
 
-On Linux the enrollment belongs to a dedicated user, `runner` by default
-(`--as <user>` renames it), with no sudo, no password and no access to
-your home. The runner user owns the enrollment directory, the service's
-identity, and the `gh` login jobs fetch private dependencies with; you
-mint the registration token and install the service unit. A job never runs
-with your credentials.
+On Linux the enrollment belongs to a dedicated user, `runner` by rule,
+with no sudo, no password and no access to your home. The runner user
+owns the enrollment directory, the service's identity, and the `gh` login
+jobs fetch private dependencies with; you mint the registration token and
+install the service unit. A job never runs with your credentials.
 
-Nothing records the name. Register hands brew's prefix to the runner
-user, so a host whose prefix belongs to a user other than you is a host
-whose runner user is that user: register, `dev runner status` and
-`register --help` read the name from the prefix's owner, and every
-by-hand command they print spells it. The examples below say `runner`;
-on a host registered `--as ci` they read `ci`.
+Nothing records the name. `dev runner up` hands brew's prefix to the
+runner user, so a host whose prefix belongs to a user other than you is a
+host already handed over, and its runner user is that user: up, register,
+`dev runner status` and `up --help` read the name from the prefix's
+owner, and every by-hand command they print spells it.
 
-Before enrolling, register converges in one sudo session: the shared
+`dev runner up` converges in one sudo session: the shared
 [data root](data-root.md#the-linux-root-is-shared), the runner user (in
 groups `docker` and `dev`), Homebrew's shellenv in
 `/etc/profile.d/linuxbrew.sh`, brew's prefix handed to the runner user
@@ -374,16 +402,17 @@ groups `docker` and `dev`), Homebrew's shellenv in
 deployment tap trusted by the runner user and by you (brew's trust is per
 user, and your own `dev up` reads the tap's formulae as you).
 
-Then register logs the runner user in to gh. At a terminal it asks for a
+Then up logs the runner user in to gh. At a terminal it asks for a
 **machine user's** token — a dedicated account with read access to what the
 jobs fetch, never an admin's — and hands it to `gh auth login
 --with-token` on stdin; dev never stores it. Headless it prints the command
 and stops: `sudo -iu runner gh auth login --with-token`.
 
-With a checkout, register checks the runner user can reach every `gh` pin's
-repo and every image's floor package, and refuses to enroll while one is
-unreachable, printing the grant to make. `dev runner status` reports the
-same as host facts.
+With a checkout, up checks the runner user can reach every `gh` pin's
+repo and every image's floor package, and stops while one is
+unreachable, printing the grant to make — so register never enrolls a
+host whose jobs would fetch red. `dev runner status` reports the same as
+host facts.
 
 After the handover, package work by hand on that host is `sudo -iu runner
 brew …`. Your own `dev up` in a checkout there does two different things
@@ -435,7 +464,7 @@ with register as the remedy.
 
 A WSL2 distro stops ~20 s after its last client session ends, and systemd
 units inside are not sessions, so after a reboot nothing starts the
-runner. Inside a WSL2 distro register also converges:
+runner. Inside a WSL2 distro `dev runner up` also converges:
 
 - a **logon keepalive** — a Task Scheduler task,
   `Start-WSL-<distro>-Runner`, that holds a client session
@@ -445,19 +474,22 @@ runner. Inside a WSL2 distro register also converges:
 - the **`.wslconfig` ratchet** for the checkout's `engine:` hint.
 
 These need Windows interop, which only a shell opened on the Windows
-desktop has; from a service or an ssh login register refuses and says
-where to run. Enabling systemd or growing the VM needs `wsl --shutdown`
-from Windows, then `dev runner register` again, then
-`Start-ScheduledTask -TaskName 'Start-WSL-<distro>-Runner'` (or a log off
-and on) to bring the distro back under the keepalive. `dev runner status`
-reports all of this in the host frame.
+desktop has; from a service or an ssh login up refuses and says where to
+run. The files are written first, all of them; then up reads what is in
+effect — systemd running, the VM's memory and processors — and when it
+falls short of what was written, stops non-zero naming every shortfall
+and the one restart, which is yours (dev lives in the VM it would stop):
+`wsl --shutdown` from Windows, then `Start-ScheduledTask -TaskName
+'Start-WSL-<distro>-Runner'` (or a log off and on) to bring the distro
+back under the keepalive, then `dev runner up` again, which reads the
+facts back. `dev runner status` reports all of this in the host frame.
 
 ### Job identities
 
 A role declaring `job_identity: <user>` runs its jobs as that user rather
 than as the enrolling one — the shape for a role that runs an AI agent in
-jobs (ai-flow's `agent` role, as `ai-agent`). Register converges,
-idempotently and with admin prompts:
+jobs (ai-flow's `agent` role, as `ai-agent`). `dev runner up` converges,
+idempotently and with admin prompts, for every identity at hand:
 
 - a non-admin **job identity user**, with its own home and no sudo;
 - the **`dev` group** with both the runner identity and the job identity
@@ -479,11 +511,12 @@ idempotently and with admin prompts:
   image. A Linux host has no engine to give a user of its own; there,
   for a checkout that pins an image, [the container is the
   identity](#linux-the-container-is-the-identity);
-- after enrollment, the `_work` tree as a group space, and the **runner
-  service environment**: umask 002, `AI_FLOW_AGENT_USER`,
-  `AI_FLOW_AGENT_GROUP`, `AI_FLOW_RUNNER_SLOT` — the names the dispatcher
-  spawning the identity reads. An in-container slot carries
-  `AI_FLOW_AGENT_SPAWN=container` in place of the user.
+
+and register, after enrollment and per slot, the `_work` tree as a group
+space and the **runner service environment**: umask 002,
+`AI_FLOW_AGENT_USER`, `AI_FLOW_AGENT_GROUP`, `AI_FLOW_RUNNER_SLOT` — the
+names the dispatcher spawning the identity reads. An in-container slot
+carries `AI_FLOW_AGENT_SPAWN=container` in place of the user.
 
 What the identity needs beyond this — an agent CLI, say — is the declaring
 project's to install; dev converges none of it.
@@ -504,10 +537,11 @@ the Linuxbrew prefix volume — and nothing else of the host: no docker
 socket, no sudo, no runner or operator home. The container's commands
 are native there (`dev test` needs no engine inside).
 
-Register converges, for such a slot, the runner user's membership of the
-`dev` group and the data root's cooperative shape — what the container
-writes the tree and the store through — and after enrollment the same
-`_work` grant as every slot's, and the service environment as
+`dev runner up` converges, for such an identity, the runner user's
+membership of the `dev` group and the data root's cooperative shape — what
+the container writes the tree and the store through — and register, after
+enrollment, the same `_work` grant as every slot's, and the service
+environment as
 `AI_FLOW_AGENT_SPAWN=container`, `AI_FLOW_AGENT_GROUP`,
 `AI_FLOW_RUNNER_SLOT`, with no `AI_FLOW_AGENT_USER`: the dispatcher reads
 exactly one of the user and the spawn. No brew lock directory is shared
@@ -518,8 +552,8 @@ status`; nothing on the host answers to it.
 
 A box carries both shapes at once: host-side slots for its repos that
 build on the host, with their `ai-agent` user and edge, and in-container
-slots for the repos that pin an image. An in-container register leaves
-the user and the edge alone (they are the other slots'), and a slot
+slots for the repos that pin an image. An in-container `up` leaves the
+user and the edge alone (they are the other slots'), and a slot
 re-registered from one shape to the other has its drop-in rewritten and
 its service bounced.
 
@@ -629,9 +663,11 @@ alone and exits 1 when any fact is red. It is what a job runs after `dev
 up` — ai-flow's dispatch job does, and puts the drift in the command's
 reply — so a host whose posture is behind the running dev's contract goes
 red in the next run's log rather than waiting for someone to run `status`.
-Posture stays `register`'s to converge (users, sudoers, ownership need
-root, and the runner user has no sudo); a job inspects it and refuses to
-be quiet.
+Posture is `dev runner up`'s to converge, the operator's (users, sudoers,
+ownership need root, and the runner user has no sudo); a job inspects it
+and refuses to be quiet, and the red line names `dev runner up`. The
+check's message says the same: `dev runner up` converges the host, `dev
+up` the tooling.
 
 What `--check` reads is today's host against today's contract — no stamp,
 no version file — and nothing GitHub would have to be asked for: the
@@ -655,8 +691,11 @@ as the job's own identity, facts that identity cannot probe read `?`, not
 keepalive from a service without interop — and only a `✗` fails the
 check. A job runs as the runner user, so it reads the login directly,
 with its own `GH_TOKEN` taken out of the probe: the fact is the stored
-login, the one a job without a token of its own runs on. Each red line names its remedy; most are the recorded register
-run, as typed and from where; the tooling line's is `dev up` as the prefix's owner —
+login, the one a job without a token of its own runs on. Each red line
+names its remedy: a host fact's is `dev runner up` (with which dev wrote
+the slot's record, when it is not the one reading it); a slot's is the
+recorded register run, as typed and from where; the tooling line's is
+`dev up` as the prefix's owner —
 `sudo -iu runner dev up` (outside a checkout) when that is the runner
 user and the reader is not, `dev up` when the reader owns the prefix (a
 Mac, a job running as the runner user).

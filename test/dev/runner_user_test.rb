@@ -61,19 +61,17 @@ class Dev::RunnerUserTest < Minitest::Test
     @ui = RecordingUi.new
   end
 
-  test "for_host is the host rule: a runner user on Linux (runner by default, --as overrides the name), none elsewhere" do
+  test "for_host is the host rule: a runner user on Linux (runner by rule), none elsewhere" do
     Expect
     Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "runner"
-    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne")&.name == "ci"
     Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "darwin", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
-    Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "darwin", name: "ci", prefix: nil, owner_of: nobody, operator: "jpduchesne").nil?
   end
 
-  # dev#613: nothing records what `--as` named — the prefix's owner is the
-  # record. Register hands brew's prefix to the runner user, so a host
+  # dev#613: nothing records the runner user's name — the prefix's owner
+  # is the record. `up` hands brew's prefix to the runner user, so a host
   # whose prefix belongs to someone other than the operator is a host
-  # handed over to that user, and status on it must name that user, not
-  # the rule's default.
+  # handed over to that user (by an earlier dev that named it, or by
+  # hand), and status on it must name that user, not the rule's default.
   test "the host rule's name is read from the prefix's owner — #{what}" do
     Given "a host whose brew prefix is #{what}, the operator jpduchesne"
     owner_of = ->(path) { path == "/home/linuxbrew/.linuxbrew" ? owner : nil }
@@ -84,22 +82,21 @@ class Dev::RunnerUserTest < Minitest::Test
 
     Where
     what                                       | prefix                       | owner        | resolved
-    "handed to ci (register --as ci)"          | "/home/linuxbrew/.linuxbrew" | "ci"         | "ci"
-    "handed to runner (a bare register)"       | "/home/linuxbrew/.linuxbrew" | "runner"     | "runner"
+    "handed to ci (an earlier dev's rename)"   | "/home/linuxbrew/.linuxbrew" | "ci"         | "ci"
+    "handed to runner (the rule's own up)"     | "/home/linuxbrew/.linuxbrew" | "runner"     | "runner"
     "the operator's own (not yet handed over)" | "/home/linuxbrew/.linuxbrew" | "jpduchesne" | "runner"
     "root's (a sudo'd install, nobody's brew)" | "/home/linuxbrew/.linuxbrew" | "root"       | "runner"
     "resolved but not there"                   | "/home/linuxbrew/.linuxbrew" | nil          | "runner"
     "absent (a machine without brew)"          | nil                          | nil          | "runner"
   end
 
-  test "--as overrides what the prefix says, and for_host hands the user the prefix's brew and owner lookup so its toolchain facts agree with its name" do
+  test "for_host hands the user the prefix's brew and owner lookup, so its toolchain facts agree with its name" do
     Given "a Linuxbrew prefix handed to ci, with brew in its bin"
     dir = Dir.mktmpdir
     prefix = File.join(dir, ".linuxbrew")
     executable(File.join(prefix, "bin", "brew"))
     owner_of = ->(_path) { "ci" }
     resolved = Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
-    overridden = Dev::RunnerUser.for_host(ui: RecordingUi.new, host_os: "linux", name: "svc", prefix: prefix, owner_of: owner_of, operator: "jpduchesne")
 
     Expect
     resolved.name == "ci"
@@ -108,8 +105,6 @@ class Dev::RunnerUserTest < Minitest::Test
     resolved.owns_toolchain?
     resolved.operator == "jpduchesne"
     resolved.path.start_with?("#{prefix}/bin:#{prefix}/sbin:")
-    overridden.name == "svc"
-    !overridden.owns_toolchain?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -387,7 +382,7 @@ class Dev::RunnerUserTest < Minitest::Test
     error.message.include?("runner has no GitHub login")
     error.message.include?("sudo -iu runner gh auth login --with-token")
     error.message.include?("paste the machine user's token")
-    error.message.include?("re-run dev runner register")
+    error.message.include?("re-run dev runner up")
     Dev::RunnerUser::TOKEN_SCOPES.all? { |scope| error.message.include?(scope) }
     user.login_command == "sudo -iu runner gh auth login --with-token"
     gh.calls.none?(&logs_in)
@@ -447,7 +442,7 @@ class Dev::RunnerUserTest < Minitest::Test
   end
 
   # dev#613: every by-hand command spells the user's resolved name, so a
-  # host registered `--as ci` reads `sudo -iu ci …`, never the default.
+  # host handed to ci reads `sudo -iu ci …`, never the default.
   test "the by-hand commands — login, status, the host half's `dev up` — are spelled with the user's own name" do
     Given
     ci = runner_user(homes: {}, name: "ci")

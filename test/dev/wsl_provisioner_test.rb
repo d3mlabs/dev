@@ -162,6 +162,9 @@ class Dev::WslProvisionerTest < Minitest::Test
     Then "the file is as it was and the message says the restart is still pending"
     wslconfig == text
     error.message.include?("wsl --shutdown")
+    error.message == "#{error.shortfall} #{Dev::WslProvisioner::RESTART_HINT}"
+    error.shortfall.end_with?("restart pending.")
+    !error.shortfall.include?("wsl --shutdown")
 
     Cleanup
     nil

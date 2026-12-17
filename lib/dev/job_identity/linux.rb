@@ -193,7 +193,7 @@ module Dev
         raise DataRootNotSharedError,
           "#{@data_root} is not shared with group #{DataRoot::GROUP} (setgid, group-writable) — #{@user} reads the " \
           "store through that group. Run `dev up` on this host once (LinuxDataRootProvisioner shares the root), " \
-          "then re-run dev runner register."
+          "then re-run dev runner up."
       end
 
       # The runner service's unit gets a drop-in (`<unit>.d/ai-flow-agent.conf`)

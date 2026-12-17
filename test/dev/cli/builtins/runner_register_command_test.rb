@@ -205,7 +205,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     command.flags.all? { |flag| !flag.desc.empty? }
     command.flags.map(&:name) == [
       "--org", "--role", "--labels", "--slots", "--group",
-      "--dir", "--name", "--repo", "--as", "--yes"
+      "--dir", "--name", "--repo", "--yes"
     ]
   end
 
@@ -294,7 +294,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     error.message.include?("gh auth refresh -h github.com -s admin:org")
     harness.events == []
     harness.wirings == []
-    harness.as_names == []
+    harness.factory_uis == []
   end
 
   test "at a terminal the refusal offers the refresh; granted, the registration goes on as if nothing happened" do
@@ -345,14 +345,14 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "orchestrator", "--slots", "2"]), context: harness.agent_context)
 
-    Then "two slots named <host>-orchestrator[-n] carrying the label, in the ai-orchestrator group, which was created open to every repo and pinned; no selection written; no identity asked for"
+    Then "two slots named <host>-orchestrator[-n] carrying the label, in the ai-orchestrator group, which was created open to every repo and pinned; no selection written; the only identity converged is the checkout's agent declaration's (the host step), none the orchestrator's — no slot is told of one"
     harness.wirings.drop(1).map { |config, _repo, _org| config.labels } == ["ai-orchestrator", "ai-orchestrator"]
     harness.wirings.drop(1).map { |config, _repo, _org| config.group } == ["ai-orchestrator", "ai-orchestrator"]
     harness.wirings.drop(1).map { |config, _repo, _org| config.name } == ["mac1-orchestrator", "mac1-orchestrator-2"]
     registry.group_writes == [[:create, "d3mlabs", "ai-orchestrator", "all", true, FakeRegistry::PINS]]
     harness.out.string.include?("may use group 'ai-orchestrator' (open to every repo at d3mlabs)")
-    harness.identities == []
-    harness.events == [[:run], [:run]]
+    harness.identities.map(&:first) == ["ai-agent"]
+    harness.events == [[:converge], [:run], [:run]]
   end
 
   test "--labels naming ai-flow's labels is a custom set like any other: dev knows no ai-flow vocabulary" do
@@ -860,7 +860,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Then
     0 * harness.ui.confirm
     harness.wirings.last.first == Dev::RunnerSetupConfig.new(role: ORCHESTRATOR, dir: "/tmp/runner-dir", name: "mac1-orchestrator")
-    harness.events == [[:run]]
+    harness.events == [[:converge], [:run]]
     harness.torn_down == []
     registry.amends == []
   end
@@ -1913,23 +1913,25 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events.first(3) == [[:engine, 8, 24], [:converge], [:engine_up, 8, 24, nil]]
   end
 
-  test "the job identity frame is named for the role's identity — #{what}" do
-    Given "a Mac (no host rule), a checkout declaring ue-farm (jobs as ue-builder)"
+  test "the host step opens one job identity frame per identity the checkout declares, whatever the role registered — #{what}" do
+    Given "a Mac (no host rule), a checkout declaring agent (jobs as ai-agent) and ue-farm (jobs as ue-builder)"
     harness = build_harness
 
     When "registering"
     harness.command.call(args: parsed_args(harness.command, words), context: harness.build_context(name: "Cellbound3D", root: AI_FLOW_CHECKOUT, runner_roles: AI_FLOW_ROLES.merge("ue-farm" => FARM)))
 
-    Then "no host rule frame on a Mac; the identity frame only for a role declaring one"
+    Then "no host rule frame on a Mac; a frame named for each declared identity, in declaration order; the slot is told of the role's own alone"
     frames = harness.ui.rows.select { |row| row.fetch(0) == :frame }.map { |row| row.fetch(1) }
     frames.none? { |title| title.start_with?("Host rule") }
-    frames.first(identity_frames.length) == identity_frames
+    frames.select { |title| title.start_with?("Job identity") } == ["Job identity (ai-agent)", "Job identity (ue-builder)"]
+    harness.events.count { |event| event == [:converge] } == 2
+    harness.events.count { |event| event.first == :after_enroll } == told
 
     Where
-    what                                        | words                  | identity_frames
-    "the agent declaration's identity"          | ["--role", "agent"]    | ["Job identity (ai-agent)"]
-    "the declaration's identity"                | ["--role", "ue-farm"]  | ["Job identity (ue-builder)"]
-    "a build host: no identity, no empty frame" | []                     | []
+    what                                      | words                  | told
+    "the agent declaration"                   | ["--role", "agent"]    | 1
+    "the ue-farm declaration"                 | ["--role", "ue-farm"]  | 1
+    "a build host: no identity of its own"    | []                     | 0
   end
 
   test "register brings the engine up for the checked-out repo's hint before converging the job identity (#197)" do
@@ -2035,10 +2037,9 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When "registering a role with a job identity in the checkout"
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "cellbound3d", runner_roles: { "ue-farm" => FARM }))
 
-    Then "the runner user's work precedes the job identity and the enrollment; the setup is wired for the runner user; no --as was named; the user speaks on the context's Ui"
+    Then "the runner user's work precedes the job identity and the enrollment; the setup is wired for the runner user; the user speaks on the context's Ui"
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.wirings.fetch(0).fetch(3) == runner_user
-    harness.as_names == [nil]
     harness.factory_uis == [harness.ui]
     # The runner user's work is framed as the host rule, the identity's as the job identity — in that order, before the enrollment's.
     harness.ui.rows.select { |row| row.fetch(0) == :frame }.first(2) == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ue-builder)", 0]]
@@ -2080,17 +2081,17 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     mac.reach_roots == []
   end
 
-  test "--as names the runner user the host rule converges" do
+  test "the runner user the host rule resolves (a host handed to ci) is the one the enrollment is wired for" do
     Given
     runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
     harness = build_harness(runner_user: runner_user)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--as", "ci"]), context: harness.build_context(name: "cellbound3d"))
+    harness.command.call(args: no_args, context: harness.build_context(name: "cellbound3d"))
 
     Then
-    harness.as_names == ["ci"]
     harness.wirings.fetch(0).fetch(3) == runner_user
+    harness.ui.rows.select { |row| row.fetch(0) == :frame }.first == [:frame, "Host rule (ci)", 0]
   end
 
   test "a runner user with no gh login stops register before any contract or enrollment: the error carries the login command" do
@@ -2194,7 +2195,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: no_args, context: harness.build_context(name: "cellbound3d"))
 
     Then
-    _ * wsl_runner_host.converge! >> raises(Dev::WslRunnerHost::RestartRequiredError, "wsl --shutdown, then `dev runner register` again")
+    _ * wsl_runner_host.converge! >> raises(Dev::WslRunnerHost::RestartRequiredError, "wsl --shutdown, then `dev runner up` again")
     error = raises Dev::WslRunnerHost::RestartRequiredError
     error.message.include?("wsl --shutdown")
     harness.events == []
@@ -2224,20 +2225,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     desc.include?("owns the enrollment")
     desc.include?("installs the service unit")
     desc.include?("runner user")
-    desc.include?("sudo -iu runner gh auth login --with-token")
-    desc.include?("classic token with repo, read:org, read:packages")
-    desc.include?("host PATH")
-    desc.include?("brew's prefix is the runner user's")
-    desc.include?("trust the deployment's tap")
-    desc.include?("sudo -iu runner brew")
-    desc.include?("/etc/profile.d/linuxbrew.sh")
+    desc.include?("register's first step is `dev runner up`")
+    desc.include?("the Linux runner user (`runner` here)")
+    !desc.include?("--as")
     desc.include?("dev runner register --org --role agent")
     desc.include?("GITHUB_TOKEN")
-  end
-
-  test "--as carries a description, like every register flag" do
-    Expect
-    usage_command.flags.map(&:name).include?("--as")
   end
 
   # dev#613: the usage's by-hand commands are the ones to type on *this*
@@ -2245,33 +2237,39 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # after a hand-over), not the rule's default; the default stands in off
   # Linux, where the text describes the Linux rule.
   test "register's usage spells its by-hand commands with the runner user this host resolves — #{what}" do
-    Given "a command whose host rule answers #{what}, asked for its usage without --as"
-    as_names = []
+    Given "a command whose host rule answers #{what}, asked for its usage"
+    factory_uis = []
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(
-      runner_user_factory: ->(name, _ui) {
-        as_names << name
+      runner_user_factory: ->(user_ui) {
+        factory_uis << user_ui
         runner_user
       },
-      data_root_provisioner: nil, wsl_runner_host: nil,
     )
 
     When
     desc = command.desc
 
-    Then "every by-hand command carries the name; the rule's default is still named as the rule"
-    as_names == [nil]
-    desc.include?("sudo -iu #{spelled} gh auth login --with-token")
-    desc.include?("`sudo -iu #{spelled} brew ...`")
-    desc.include?("by hand, `sudo -iu #{spelled} dev up`")
-    desc.include?("(`sudo -u #{spelled}`; no sudoers line")
-    desc.include?("`#{spelled}` on Linux")
-    desc.include?("(here: #{spelled})")
-    desc.include?("the runner user is `runner` by rule (--as renames it)")
+    Then "every by-hand command carries the name; the rule's default is still named as the rule; the user was named on the usage's own sink"
+    factory_uis.map(&:class) == [Dev::NoUi]
+    desc.include?("the Linux runner user (`#{spelled}` here)")
+    desc.include?("`dev runner up --help`'s to tell")
 
     Where
     what                     | runner_user | spelled
     "a host handed to ci"    | ci_identity | "ci"
     "no runner user (a Mac)" | nil         | "runner"
+  end
+
+  test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the usage is spelled" do
+    Given "register with every default, the host rule intercepted at its platform seam"
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new
+
+    When
+    desc = command.desc
+
+    Then "no runner user resolved (a Mac): the rule's default stands in"
+    1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
+    desc.include?("the Linux runner user (`runner` here)")
   end
 
   # --- plumbing ---------------------------------------------------------
@@ -2293,13 +2291,13 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # The WSL runner host is answered at its platform seam too, so the run never converges Windows-side on a WSL host.
     # No runner user: the jobs' credential is JobGhToken's, stubbed at its seam here (its own default is tested below).
 
-    When "a command with default wiring runs register with --as, the host rule's one input"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
-    command.call(args: parsed_args(command, ["--labels", "ue-engine", "--as", "ci"]), context: context)
+    When "a command with default wiring runs register"
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
-    Then "the expectations on the construction boundary hold"
-    1 * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: "ci", ui: context.ui) >> nil
+    Then "the expectations on the construction boundary hold: the host rule is asked over the context's Ui"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2313,12 +2311,66 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * setup.resolve_scope >> "owner/repo"
   end
 
-  test "the default pins reader is the checkout's lock and the default reach factory is HostReach over the runner user" do
+  test "the default host convergence is `dev runner up`'s RunnerHost, built over the Ui, register's host rule and its discovery" do
+    Given "a bare register with default wiring, RunnerHost intercepted where the default factory builds it (its own defaults probe the platform), gh answered at its seams"
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    host = typed_mock(Dev::RunnerHost)
+    registry = typed_mock(Dev::RunnerRegistry)
+    setup = typed_mock(Dev::RunnerSetup)
+    context = projectless_context
+
+    When "a command with default wiring runs register"
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
+
+    Then "the host was built once, over the Ui and the discovery register reads enrollments from, and converged with no checkout and no identity"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerHost.new(ui: context.ui, runner_user_factory: instance_of(Proc), discovery: empty_discovery) >> host
+    1 * host.converge!(checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    1 * Dev::RunnerSetup.current_repo >> "owner/repo"
+    1 * Dev::RunnerRegistry.new >> registry
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
+    1 * registry.find(scope: "owner/repo", name: "") >> nil
+    1 * registry.find(scope: "owner/repo", name: "box") >> nil
+    1 * setup.run
+    _ * setup.resolve_dir >> "/tmp/runner-dir"
+    _ * setup.resolve_name >> "box"
+    _ * setup.resolve_scope >> "owner/repo"
+  end
+
+  test "the default lock reader is the checkout's deps.lock: a referenced role is read at the series tag of the version pinned there" do
+    Given "a checkout whose lock pins ai-flow at 2.0.0 and references agent from it; a default-wired register over a gh that records each query and answers 404"
+    root = Dir.mktmpdir
+    File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
+    queries = []
+    gh = Class.new(Dev::RunnerSetup::Executor) do
+      define_method(:capture) do |*argv, chdir: nil, stdin: nil, env: {}|
+        queries << argv
+        ["", "gh: Not Found (HTTP 404)", false]
+      end
+    end.new
+    loader = Dev::Cli::RoleAddressLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
+    context = build_context(name: "Cellbound3D", root: root, runner_roles: { "agent" => AGENT_REFERENCE })
+
+    When
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(role_resolver: Dev::Cli::RoleResolver.new(loader: loader))
+    command.call(args: parsed_args(command, ["--role", "agent"]), context: context)
+
+    Then "the declaring repo was asked at the series tag of the version the lock on disk pins (its VERSION, then its dev.yml), and the answer's refusal is the verb's"
+    error = raises Dev::Cli::RoleAddressLoader::QueryError
+    error.message.include?("at v2")
+    queries.length == 2
+    queries.all? { |query| query.include?("ref=v2") }
+    queries.first.last == "repos/d3mlabs/ai-flow/contents/VERSION"
+    queries.last.last == "repos/d3mlabs/ai-flow/contents/dev.yml"
+  end
+
+  test "register's first step is the host convergence: the checkout's lock is checked as the runner user, who then owns the enrollment" do
     Given "a checkout with one gh pin in its lock, a runner user as the host rule, and HostReach intercepted at construction"
     root = Dir.mktmpdir
     File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
     empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
-    # Once for the default wiring, once when it widens to the runner user's home.
     runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
     context = build_context(name: "snappy", root: root)
     reach = typed_mock(Dev::HostReach)
@@ -2327,12 +2379,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     setup = typed_mock(Dev::RunnerSetup)
 
     When "registering in that checkout with default wiring"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
     Then "the lock was read from the checkout and checked as the runner user"
-    2 * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: nil, ui: context.ui) >> runner_user
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> runner_user
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
@@ -2356,11 +2408,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = build_context(name: "Cellbound3D")
 
     When "running bare register inside a checkout whose dev.yml name differs"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_name, _ui) { nil }, data_root_provisioner: nil, wsl_runner_host: nil, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host(runner_user: nil), job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: no_args, context: context)
 
     Then "the label came from gh's repo name, lowercased"
-    1 * Dev::RunnerDiscovery.new >> empty_discovery
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/Cellbound-3D"
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["cellbound-3d"])), repo: nil, org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2373,7 +2425,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * setup.resolve_scope >> "d3mlabs/Cellbound-3D"
   end
 
-  test "the default identity factory is JobIdentity.for_host over the role's user, the runner user and the Ui" do
+  test "the identity the host convergence built (JobIdentity.for_host over the role's user, the runner user and the Ui) is the one told of the slot" do
     Given "a checkout declaring a role with a job identity, register with default wiring, JobIdentity intercepted at its platform seam"
     empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
     context = build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM })
@@ -2388,12 +2440,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     role = FARM.bind(repo: "owner/repo", version: nil)
 
     When "registering the declared role in that checkout with default wiring"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(data_root_provisioner: nil, wsl_runner_host: nil)
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host)
     command.call(args: parsed_args(command, ["--role", "ue-farm"]), context: context)
 
     Then "the identity for_host built was the one converged and told of the slot"
-    1 * Dev::RunnerDiscovery.new >> empty_discovery
-    1 * Dev::RunnerUser.for_host(name: nil, ui: context.ui) >> nil
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
@@ -2419,7 +2471,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   private
 
-  Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :as_names, :factory_uis, :reach_roots, :identities,
+  Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :factory_uis, :reach_roots, :identities,
     :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, :registrations, :registration_users,
     keyword_init: true) do
     # A project context carrying this harness's Ui — the terminal the
@@ -2467,7 +2519,6 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     wirings = []
     events = []
     torn_down = []
-    as_names = []
     factory_uis = []
     reach_roots = []
     identities = []
@@ -2490,40 +2541,51 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     teardown = Dev::RunnerTeardown.new(discovery: discovery, executor: nil, home: home)
     teardown.define_singleton_method(:teardown!) { |enrollment, ui:| torn_down << enrollment }
     ui = RecordingUi.new(out: out)
+    # The host rule's seam: nil is a Mac (no runner user); a test on the
+    # Linux rule injects one and sees which Ui the user was handed to
+    # speak on.
+    runner_user_factory = ->(user_ui) {
+      factory_uis << user_ui
+      runner_user
+    }
+    # The lock as the reach check and a referenced role read it.
+    pins_reader = ->(root) {
+      reach_roots << root
+      pins
+    }
     command = Dev::Cli::Builtins::RunnerRegisterCommand.new(
       runner_setup_factory: ->(config, repo_override, org, as_user, ui) {
         wirings << [config, repo_override, org, as_user, ui]
         setups[config.dir]
       },
-      # The host rule's seam: nil is a Mac (no runner user); a test on the
-      # Linux rule injects one and sees what --as named and which Ui the
-      # user was handed to speak on.
-      runner_user_factory: ->(name, ui) {
-        as_names << name
-        factory_uis << ui
-        runner_user
+      runner_user_factory: runner_user_factory,
+      # `dev runner up`'s implementation, register's first step, over the
+      # same recording seams: the data root step, the WSL runner host
+      # (dev#261: nil is any host but a WSL2 distro), the reach check, the
+      # job identity factory (who it is, the runner user it is spawned
+      # from, the Ui it speaks on), the engine step.
+      runner_host_factory: ->(host_ui) {
+        Dev::RunnerHost.new(
+          ui: host_ui,
+          runner_user_factory: runner_user_factory,
+          identity_factory: ->(user, runner_user_name, identity_ui, container) {
+            identities << [user, runner_user_name, identity_ui, container]
+            recorded_identity(events)
+          },
+          engine_provisioner: RecordingEngineProvisioner.new(events: events),
+          data_root_provisioner: data_root_provisioner,
+          wsl_runner_host: wsl_runner_host,
+          discovery: discovery,
+          pins_reader: pins_reader,
+          reach_factory: ->(_identity) { reach || Dev::HostReach.new(identity: runner_user, executor: nil) },
+        )
       },
-      data_root_provisioner: data_root_provisioner,
-      # The WSL runner host (dev#261): nil is any host but a WSL2 distro.
-      wsl_runner_host: wsl_runner_host,
-      # The lock as the reach check reads it, and the check itself.
-      pins_reader: ->(root) {
-        reach_roots << root
-        pins
-      },
-      reach_factory: ->(_identity) { reach || Dev::HostReach.new(identity: runner_user, executor: nil) },
+      pins_reader: pins_reader,
       # What `gh repo view` would answer for the enclosing checkout, unless overridden.
       repo_resolver: repo_resolver || ->(override) { override || repo },
-      # The role's job identity, asked for only by a role declaring one:
-      # who it is, the runner user it is spawned from, the Ui it speaks on.
-      identity_factory: ->(user, runner_user_name, ui, container) {
-        identities << [user, runner_user_name, ui, container]
-        recorded_identity(events)
-      },
       discovery: discovery,
       registry: registry,
       teardown: teardown,
-      engine_provisioner: RecordingEngineProvisioner.new(events: events),
       refresher: refresher,
       # The retired job-started hook's migration (dev#700): which slot dirs
       # it was asked to clean, and the runner user it was built to write as.
@@ -2550,7 +2612,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       },
     )
     Harness.new(command: command, wirings: wirings, events: events, out: out,
-      torn_down: torn_down, ui: ui, as_names: as_names, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
+      torn_down: torn_down, ui: ui, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
       hook_removals: hook_removals, hook_users: hook_users, token_ensured: token_ensured, token_uis: token_uis, slot_order: slot_order,
       references: role_address_loader, registrations: registrations, registration_users: registration_users)
   end
@@ -2693,14 +2755,24 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     root
   end
 
-  # The command with its default wiring but the three platform seams
-  # answered off (a Mac with no runner user, no data root, no WSL side):
-  # usage and flags do not depend on the host, and the host-probe guard
-  # refuses the defaults that would read it.
+  # The command with its default wiring but the host rule answered off (a
+  # Mac with no runner user): usage and flags do not depend on the host,
+  # and the host-probe guard refuses the default that would read it.
   def usage_command
-    Dev::Cli::Builtins::RunnerRegisterCommand.new(
-      runner_user_factory: ->(_name, _ui) { nil }, data_root_provisioner: nil, wsl_runner_host: nil,
-    )
+    Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_ui) { nil })
+  end
+
+  # `dev runner up`'s implementation with its default wiring but the two
+  # platform seams the host-probe guard refuses answered off (no data
+  # root step, no WSL side) — and, when a test says so, the host rule
+  # too; the rest (RunnerUser.for_host, HostReach, JobIdentity.for_host,
+  # RunnerDiscovery) is the defaults, intercepted at their construction.
+  def platform_free_runner_host(runner_user: :host_rule)
+    ->(ui) {
+      seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil }
+      seams[:runner_user_factory] = ->(_ui) { runner_user } unless runner_user == :host_rule
+      Dev::RunnerHost.new(**seams)
+    }
   end
 
   # A .runner record the way config.sh writes it (UTF-8 BOM + JSON).

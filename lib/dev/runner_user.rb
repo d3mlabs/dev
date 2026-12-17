@@ -14,7 +14,7 @@ require "dev/ui"
 
 module Dev
   # The OS user a Linux host's runner services run as — the
-  # host rule `dev runner register` applies by default, not a flag the
+  # host rule `dev runner up` applies by default, not a flag the
   # operator has to remember.
   #
   # Three identities meet in a registration, with three different
@@ -45,11 +45,12 @@ module Dev
   # trust is per brew user, so converging the runner user converges both
   # trusts (TapTrust).
   #
-  # The runner user's name is read from the host, never recorded: register
-  # hands brew's prefix to the runner user, so on a host handed over the
-  # prefix's owner *is* the runner user, whatever `--as` named it
-  # (`host_name`). Before a hand-over — no prefix, or the operator's own
-  # — the rule's default stands.
+  # The runner user is `runner` by rule (DEFAULT_NAME) — no flag renames
+  # it — and its name is read from the host, never recorded: `dev runner
+  # up` hands brew's prefix to the runner user, so on a host handed over
+  # the prefix's owner *is* the runner user (`host_name`), which is how a
+  # host converged by an earlier dev is recognized. Before a hand-over —
+  # no prefix, or the operator's own — the rule's default stands.
   #
   # macOS has no runner user: the service is a per-user LaunchAgent and a
   # job identity is its own identity there (JobIdentity). `for_host`
@@ -60,8 +61,9 @@ module Dev
     # The runner user has no gh login; the message carries the command.
     class GhLoginRequiredError < RuntimeError; end
 
-    # The host rule's name before a hand-over; `--as` overrides it, and a
-    # prefix handed to another user names that user (`host_name`).
+    # The host rule's name: what `dev runner up` makes on a host not yet
+    # handed over; a prefix handed to another user names that user
+    # (`host_name`).
     DEFAULT_NAME = "runner"
 
     # What the machine user's token must carry, and why each: `repo` for
@@ -111,10 +113,8 @@ module Dev
       extend T::Sig
 
       # The runner user for this host, or nil when the host rule does not
-      # apply (not Linux). Named by `--as` when it says so, else as the
-      # host resolves it (host_name).
+      # apply (not Linux). Named as the host resolves it (host_name).
       #
-      # @param name [String, nil] `--as` override
       # @param ui [Ui] the terminal the user's convergence speaks on
       # @param host_os [String, nil] "darwin" / "linux" / "windows"; nil reads
       #   this host's (a host probe — refused under the test harness, HostProbeGuard)
@@ -128,14 +128,13 @@ module Dev
       sig do
         params(
           ui: Ui,
-          name: T.nilable(String),
           host_os: T.nilable(String),
           prefix: T.nilable(String),
           owner_of: T.nilable(OwnerOf),
           operator: String,
         ).returns(T.nilable(RunnerUser))
       end
-      def for_host(ui:, name: nil, host_os: nil, prefix: Settings.brew_prefix, owner_of: nil,
+      def for_host(ui:, host_os: nil, prefix: Settings.brew_prefix, owner_of: nil,
                    operator: T.must(Etc.getpwuid(Process.uid)).name)
         host_os ||= HostProbeGuard.probe("Platform.os", inject: "host_os:") { Platform.os }
         return nil unless host_os == "linux"
@@ -143,16 +142,16 @@ module Dev
         owner_of ||= HostProbeGuard.probe("the brew prefix's owner", inject: "owner_of:") do
           ->(path_to_own) { RunnerUser.owner_of(path_to_own) }
         end
-        resolved = name || host_name(prefix: prefix, owner_of: owner_of, operator: operator)
+        resolved = host_name(prefix: prefix, owner_of: owner_of, operator: operator)
         new(name: resolved, ui: ui, brew: brew_path(prefix: prefix), owner_of: owner_of, operator: operator)
       end
 
-      # The runner user's name as the host tells it. Nothing records what
-      # `--as` named — the prefix's owner is the record: register hands
+      # The runner user's name as the host tells it. Nothing records the
+      # name — the prefix's owner is the record: `dev runner up` hands
       # brew's prefix to the runner user, so a prefix owned by someone
       # other than the operator is a host handed over to that user. No
       # prefix, or the operator's own, is a host not yet handed over, and
-      # DEFAULT_NAME is what register will make there. root is never the
+      # DEFAULT_NAME is what `up` will make there. root is never the
       # runner user: brew refuses to run as root, so a root-owned prefix
       # is an install to hand over, not a hand-over.
       #
@@ -430,7 +429,7 @@ module Dev
 
       raise GhLoginRequiredError,
         "gh did not accept the token for #{@name}: #{err.strip}\n" \
-        "It needs #{self.class.token_hint}. Re-run dev runner register with one, or log #{@name} in by hand — " \
+        "It needs #{self.class.token_hint}. Re-run dev runner up with one, or log #{@name} in by hand — " \
         "the token on stdin, then Ctrl-D:\n  #{login_command}"
     end
 
@@ -478,7 +477,7 @@ module Dev
     def headless_message
       "#{@name} has no GitHub login, and every job on this host fetches as #{@name}. Log it in once — " \
         "paste the machine user's token (#{self.class.token_hint}), then Ctrl-D:\n  " \
-        "#{login_command}\nthen re-run dev runner register."
+        "#{login_command}\nthen re-run dev runner up."
     end
 
     # Run a command as the runner user, in its own home, on the host's

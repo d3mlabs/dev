@@ -2,21 +2,15 @@
 # frozen_string_literal: true
 
 require "dev/cli/command"
-require "dev/data_root"
-require "dev/deps/lockfile"
-require "dev/engine_provisioner"
+require "dev/deps/lockfile_store"
 require "dev/enrolled_runner"
-require "dev/host_reach"
 require "dev/job_identity"
-require "dev/job_identity/darwin"
-require "dev/job_identity/in_container"
-require "dev/job_identity/linux"
 require "dev/lifecycle/project_version"
-require "dev/linux_data_root_provisioner"
 require "dev/operator_access"
 require "dev/cli/project_manifest"
 require "dev/cli/role_resolver"
 require "dev/runner_discovery"
+require "dev/runner_host"
 require "dev/runner_slots"
 require "dev/runner_group_contract"
 require "dev/runner_groups"
@@ -30,10 +24,7 @@ require "dev/runner_setup_config"
 require "dev/slot_registration"
 require "dev/runner_teardown"
 require "dev/runner_user"
-require "dev/wsl_conf"
-require "dev/wsl_keepalive_task"
 require "dev/version"
-require "dev/wsl_runner_host"
 
 module Dev
   module Cli
@@ -66,11 +57,10 @@ module Dev
       # surplus after asking. A family is `(scope, host, role)`, and
       # register sizes, amends and retires only the family it was asked for.
       #
-      # The order of work: the operator's gh login is probed; the engine is
-      # brought up when the checkout pins an image; on Linux the runner user
-      # is converged (RunnerUser) and inside WSL2 the Windows side
-      # (WslRunnerHost); the role's job identity, when it declares one, is
-      # converged (JobIdentity); then the enrollment. An existing enrollment at the
+      # The order of work: the operator's gh login is probed; the host is
+      # converged as `dev runner up` converges it (RunnerHost: the engine,
+      # the Linux runner user, the WSL side, every job identity at hand —
+      # the role's included); then the enrollment. An existing enrollment at the
       # scope has its labels amended in place on GitHub; only a scope
       # nothing serves gets the full enrollment (RunnerSetup).
       #
@@ -116,7 +106,6 @@ module Dev
         DIR_FLAG = "--dir"
         NAME_FLAG = "--name"
         REPO_FLAG = "--repo"
-        AS_FLAG = "--as"
         YES_FLAG = "--yes"
 
         # The host's enrollments at a scope by slot: the dirs enrolled under
@@ -137,29 +126,17 @@ module Dev
           ).returns(Dev::RunnerSetup)
         end
 
-        # The host rule: the runner user for this host (nil off Linux), given
-        # what `--as` named; injected for tests.
-        RunnerUserFactory = T.type_alias { T.proc.params(name: T.nilable(String), ui: Ui).returns(T.nilable(Dev::RunnerUser)) }
+        # The host rule: the runner user for this host (nil off Linux), as
+        # the host resolves it — read here only to spell the by-hand
+        # commands in the usage; the convergence is the RunnerHost's.
+        RunnerUserFactory = T.type_alias { Dev::RunnerHost::RunnerUserFactory }
 
-        # The checkout's lock, as the reach check reads it; injected for tests.
+        # Builds the host convergence `dev runner up` runs, speaking on the
+        # Ui: register's first step; injected for tests.
+        RunnerHostFactory = T.type_alias { T.proc.params(ui: Ui).returns(Dev::RunnerHost) }
+
+        # The checkout's lock, as a referenced role is resolved over it; injected for tests.
         PinsReader = T.type_alias { T.proc.params(root: Pathname).returns(T::Array[Dev::Deps::Dependency]) }
-
-        # The reach check for an identity; injected for tests.
-        ReachFactory = T.type_alias { T.proc.params(identity: Dev::RunnerUser).returns(Dev::HostReach) }
-
-        # Builds the job identity a role declares, for this host: the user
-        # its jobs run as, spawned from the host rule's runner user (nil on
-        # a Mac, where the operator is), speaking on the Ui, for a checkout
-        # that pins an image or not (on Linux the latter picks the
-        # in-container adapter); injected for tests.
-        IdentityFactory = T.type_alias do
-          T.proc.params(
-            user: String,
-            runner_user: T.nilable(String),
-            ui: Ui,
-            container: T::Boolean,
-          ).returns(Dev::JobIdentity)
-        end
 
         # Answers "owner/repo" for the enclosing checkout, or echoes the
         # `--repo` override; the gh boundary behind the derived label.
@@ -185,17 +162,13 @@ module Dev
         sig do
           params(
             runner_setup_factory: RunnerSetupFactory,
-            identity_factory: IdentityFactory,
             repo_resolver: RepoResolver,
             discovery: Dev::RunnerDiscovery,
             registry: T.untyped,
             teardown: Dev::RunnerTeardown,
-            engine_provisioner: Dev::EngineProvisioner,
             runner_user_factory: RunnerUserFactory,
-            data_root_provisioner: T.nilable(Dev::LinuxDataRootProvisioner),
-            wsl_runner_host: T.nilable(Dev::WslRunnerHost),
+            runner_host_factory: RunnerHostFactory,
             pins_reader: PinsReader,
-            reach_factory: ReachFactory,
             groups: T.nilable(Dev::RunnerGroups),
             refresher: Dev::OperatorAccess::Refresher,
             retired_hook_factory: RetiredHookFactory,
@@ -208,25 +181,17 @@ module Dev
           runner_setup_factory: ->(config, repo, org, runner_user, ui) {
             Dev::RunnerSetup.new(config:, repo:, org:, as_user: runner_user&.name, home: runner_user&.home, path: runner_user&.path, ui:)
           },
-          identity_factory: ->(user, runner_user, ui, container) {
-            Dev::JobIdentity.for_host(user: user, runner_user: runner_user, ui: ui, containerized: container)
-          },
           repo_resolver: ->(override) { override || Dev::RunnerSetup.current_repo },
           discovery: Dev::RunnerDiscovery.new,
           # The GitHub boundary (#find/#amend!); T.untyped so tests fake it.
           registry: Dev::RunnerRegistry.new,
           # `dev runner unregister`'s implementation, for superseded enrollments.
           teardown: Dev::RunnerTeardown.new(discovery: discovery),
-          # `dev up`'s engine step, run here for the checked-out repo's hint.
-          engine_provisioner: Dev::EngineProvisioner.new,
-          # The host rule (Linux: a runner user; elsewhere nil).
-          runner_user_factory: ->(name, ui) { Dev::RunnerUser.for_host(name: name, ui: ui) },
-          # The shared data root the runner user joins; nil off Linux.
-          data_root_provisioner: Dev::LinuxDataRootProvisioner.for_host,
-          # The Windows side a WSL runner needs; nil off WSL.
-          wsl_runner_host: Dev::WslRunnerHost.for_host,
+          # The host rule (Linux: a runner user; elsewhere nil), for the usage.
+          runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
+          # `dev runner up`'s implementation, this host's seams at their defaults.
+          runner_host_factory: ->(ui) { Dev::RunnerHost.new(ui: ui, runner_user_factory: runner_user_factory, discovery: discovery) },
           pins_reader: ->(root) { Dev::Deps::LockfileStore.new(dir: root).read.pins },
-          reach_factory: ->(identity) { Dev::HostReach.new(identity: identity) },
           # The org's runner groups, converged over the same registry.
           groups: nil,
           # How the operator's login is widened when the pre-flight offers it.
@@ -248,17 +213,13 @@ module Dev
             Dev::OperatorAccess,
           )
           @runner_setup_factory = runner_setup_factory
-          @identity_factory = identity_factory
           @repo_resolver = repo_resolver
           @discovery = discovery
           @registry = registry
           @teardown = teardown
-          @engine_provisioner = engine_provisioner
           @runner_user_factory = runner_user_factory
-          @data_root_provisioner = data_root_provisioner
-          @wsl_runner_host = wsl_runner_host
+          @runner_host_factory = runner_host_factory
           @pins_reader = pins_reader
-          @reach_factory = reach_factory
           @retired_hook_factory = retired_hook_factory
           @job_token_factory = job_token_factory
           @role_resolver = role_resolver
@@ -269,22 +230,22 @@ module Dev
         # does what in a registration, the Linux runner-user rule, the one
         # login command, the examples. The by-hand commands spell the
         # runner user as this host resolves it (RunnerUser.for_host: the
-        # prefix's owner after a hand-over), so what `--help` prints on a
-        # host registered `--as ci` is what to type there; off Linux the
-        # rule's default stands in, since the text describes the Linux rule.
-        # The user is named here, never converged: its Ui is spoken to by
-        # nothing, and is the usage's own sink, stdout.
+        # prefix's owner after a hand-over), so what `--help` prints is
+        # what to type on *this* host; off Linux the rule's default stands
+        # in, since the text describes the Linux rule. The user is named
+        # here, never converged: its Ui is spoken to by nothing, and is the
+        # usage's own sink, stdout.
         sig { override.returns(String) }
         def desc
           usage_ui = NoUi.new(out: $stdout)
-          runner_user = @runner_user_factory.call(nil, usage_ui) ||
+          runner_user = @runner_user_factory.call(usage_ui) ||
             Dev::RunnerUser.new(name: Dev::RunnerUser::DEFAULT_NAME, ui: usage_ui)
           <<~DESC
             Enroll this host as a self-hosted runner in a role, converging its contracts
 
-            Converges (engine, host rule, the role's job identity), then enrolls — or
-            amends an existing enrollment's labels in place. Re-running is the
-            idempotent no-op and the drift repair.
+            Converges the host (`dev runner up`: engine, host rule, the job identities at
+            hand), then enrolls — or amends an existing enrollment's labels in place.
+            Re-running is the idempotent no-op and the drift repair.
 
             A registration declares the ROLE its slots play; labels, group, scope, name
             and directory derive from it.
@@ -397,81 +358,30 @@ module Dev
             fix, offers `gh auth refresh -h github.com -s admin:org` (or -s repo) at a
             terminal, and stops otherwise.
 
-            On Linux the runner user is `#{Dev::RunnerUser::DEFAULT_NAME}` by rule (--as renames it): created if absent, in
-            docker and #{DataRoot::GROUP}, no password, no sudo; its commands and every job run on the
-            host PATH (brew's bin and sbin, then the system's — nothing of yours), and
-            Homebrew's shellenv lands in #{Dev::RunnerUser::PROFILE_D} so `sudo -iu` shells
-            find gh. Jobs upgrade dev through brew, and brew is single-owner, so
-            brew's prefix is the runner user's: register hands it over (one chown,
-            announced) when someone else owns it; a package by hand on the host is then
-            `sudo -iu #{runner_user.name} brew ...`. Nothing records the name: a host whose prefix
-            belongs to a user other than you has that user as its runner user, and
-            register, status and this text read it from the prefix (here: #{runner_user.name}).
-            Your own `dev up` in a checkout there skips the host half (dev's self-update,
-            the org Brewfile — the jobs converge it; by hand, `#{runner_user.host_up_command}`
-            outside any checkout) and converges the checkout's pins through the runner
-            user's brew, asking your password once (`sudo -u #{runner_user.name}`; no sudoers line is
-            written for it).
-            Brew loads nothing from a tap its user has not trusted, and trust is per
-            user, so register also has the runner user trust the deployment's tap
-            (`brew trust --tap <tap>`, as that user) — and you, as yourself, since your
-            `dev up` reads the tap's formulae as you.
-            Register needs the runner user logged in to gh — the machine user's token,
-            #{Dev::RunnerUser.token_hint}
-            (repo: the private fetches, under two owners; read:org: gh's own gate;
-            read:packages: the same login pulls from ghcr) — and asks for it, input
-            hidden, the first time; headless it prints the command instead and stops:
-              #{runner_user.login_command}
-            An enrollment running as anyone else is drift: register offers to retire it
-            and enroll fresh as the runner user. On macOS the enrollment is yours (a
-            per-user LaunchAgent); a job identity is the second identity there, and its
-            own brew user — register has it trust the deployment's tap the same way.
-            Your gh login lives in the keychain, which a job spawned by launchd cannot
-            read, so on a Mac the jobs' credential is #{Dev::JobGhToken::KEY} in each slot's
-            #{Dev::JobGhToken::ENV_FILE} (the runner exports it to every job): register asks for the
-            same machine user's token the first time a slot lacks it, checks it through
-            gh, writes it (owner-only) and bounces the service; `dev runner status`
-            names a slot without it. Headless it prints the lines to add and stops.
+            The host comes first: register's first step is `dev runner up` — the engine
+            the checkout pins, the Linux runner user (`#{runner_user.name}` here), the WSL
+            side inside a WSL2 distro, and every job identity a role at hand declares —
+            so a host `dev runner up` already converged has nothing left
+            for register to refuse. What that step converges, and what it asks for (the
+            runner user's gh login, a WSL restart), is `dev runner up --help`'s to tell;
+            `dev runner status --check` names it as the remedy when a host fact drifts.
+            An enrollment running as anyone but the runner user is drift: register offers
+            to retire it and enroll fresh as the runner user. On macOS the enrollment is
+            yours (a per-user LaunchAgent). Your gh login lives in the keychain, which a
+            job spawned by launchd cannot read, so on a Mac the jobs' credential is
+            #{Dev::JobGhToken::KEY} in each slot's #{Dev::JobGhToken::ENV_FILE} (the runner exports it to every job):
+            register asks for the same machine user's token the first time a slot lacks
+            it, checks it through gh, writes it (owner-only) and bounces the service; `dev
+            runner status` names a slot without it. Headless it prints the lines to add
+            and stops.
 
-            Inside a WSL2 distro, register also converges what a runner there needs to
-            survive a reboot: WSL stops a distro ~20 s after its last client
-            session ends, and the runner's systemd service is not a session, so a Task
-            Scheduler task at log on (`Start-WSL-<distro>-Runner`) holds one open —
-            `#{WslKeepaliveTask::EXECUTE} --headless wsl.exe -d <distro> -u root -- sleep infinity`, no time
-            limit, one instance; systemd is enabled in #{WslConf::PATH}; and .wslconfig is
-            sized for the checkout's hint (the `dev up` step, asserted here). This needs
-            the session's interop (powershell.exe), so run register from a shell opened in
-            the distro on the Windows desktop, not over ssh; replacing a task a bootstrap
-            script registered as an administrator takes one UAC prompt. A restart dev asks
-            for is yours (`wsl --shutdown`, then `Start-ScheduledTask` or a new logon).
-
-            A role with a `job_identity:` runs its jobs as that OS user, on a Mac or a
-            Linux dev host. Register converges the same facts on both: the non-admin
-            user in the data root's `#{DataRoot::GROUP}` group beside the runner user; the one-way
-            sudoers edge from the runner user to it (NOPASSWD, SETENV — the operator on a
-            Mac, `#{runner_user.name}` on Linux) and no edge back — the identity writes no brew
-            prefix (pins are the dispatcher's, gems its own home), so a brew edge an
-            earlier register wrote is retired; the tap trusted as the identity; the
-            `_work` tree group-writable; and the service env naming the user, the group
+            After the ceremony, a role with a `job_identity:` gets its per-slot facts: the
+            `_work` tree group-writable, and the service env naming the user, the group
             and the slot (#{JobIdentity::AGENT_USER_ENV}, #{JobIdentity::AGENT_GROUP_ENV},
             #{JobIdentity::RUNNER_SLOT_ENV}) under a 002 umask — a LaunchAgent plist on a Mac, a systemd unit
-            drop-in on Linux. A Mac provisions the shared root (#{DataRoot::SHARED_ROOT}) and
-            gives the identity its own colima when the checkout pins an image; a Linux host
-            joins the identity to the root `dev up` made and has no engine for it. On a
-            Linux host whose checkout pins an image the project's container is the
-            identity: the only engine there is the runner user's docker, root-equivalent
-            across the user line, so register converges no OS user and no sudoers edge
-            for such a slot — the runner user in the group and the root's shape alone —
-            and its service env says #{JobIdentity::AGENT_SPAWN_ENV}=#{JobIdentity::CONTAINER_SPAWN} in place of the user: the
-            dispatcher execs the agent into the checkout's persistent container, where the
-            image's user carries the runner user's ids and sees no socket, no sudo and no
-            home but the data root, the checkout and the Linuxbrew volume. `dev runner
-            status` from that checkout prints the in-container fact on its engine line.
-            A Mac whose shared root is not what `dev runner status` inspects (group
-            `#{DataRoot::GROUP}`, setgid, group-writable throughout — a root from before the one group
-            name, or re-grouped without setgid) is re-granted, tree and all, on its next
-            register. What the identity needs on the host beyond this (an agent CLI,
-            say) is the declaring project's to converge.
+            drop-in on Linux; on a Linux host whose checkout pins an image the env says
+            #{JobIdentity::AGENT_SPAWN_ENV}=#{JobIdentity::CONTAINER_SPAWN} in place of the user, since the project's container is the
+            identity there. The one service bounce register makes is this slot's own.
 
             Examples:
               dev runner register                      # this repo's build host: repo scope, label = the repo name, named <hostname>
@@ -502,7 +412,6 @@ module Dev
             Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot"),
             Cli::Flag.new(NAME_FLAG, takes_value: true, desc: "the runner's name on GitHub (slot 1; further slots are <name>-<n>); default: <hostname>-<role>, the bare hostname for a build host. A name another family holds at the scope is refused, never replaced"),
             Cli::Flag.new(REPO_FLAG, takes_value: true, desc: "enroll for owner/repo instead of the enclosing checkout"),
-            Cli::Flag.new(AS_FLAG, takes_value: true, desc: "Linux: the OS user the runner service runs as; default: the owner of brew's prefix once a register handed it over, #{Dev::RunnerUser::DEFAULT_NAME} before"),
             Cli::Flag.new(YES_FLAG, desc: "answer yes without asking: unregister superseded enrollments and surplus slots, leave the org's pool"),
           ]
         end
@@ -548,40 +457,18 @@ module Dev
           # GitHub holds is `dev runner status`'s.
           role.expected_reach(Dev::Reach::Target.new(repo: repo, public: repository.public?, org_scoped: org))
 
-          container = context.project&.project_images&.containerized? || false
-          engine = context.project&.engine
-          # The engine this host will build in, sized for this repo, before
-          # the job identity (whose engine step assumes an engine exists).
-          @engine_provisioner.provision!(resources: engine) if container
-
-          # The host rule: who the enrollment belongs to. Its sudo work rides
-          # the engine step's session; its gh login gates everything after;
-          # and with a checkout, what that login can read of its lock is
-          # checked now rather than discovered by a red run (HostReach).
-          runner_user = @runner_user_factory.call(args.value(AS_FLAG), context.ui)
-          if runner_user
-            context.ui.frame("Host rule (#{runner_user.name})") do
-              @data_root_provisioner&.provision!(ui: context.ui)
-              runner_user.converge!
-              runner_user.ensure_gh_authenticated!
-              root = context.project&.root
-              @reach_factory.call(runner_user).check!(@pins_reader.call(root)) if root
-            end
-          end
-
-          # The WSL runner host: the logon keepalive, systemd and
-          # `.wslconfig` a runner in a WSL2 distro needs to survive a reboot.
-          # After the runner user (its wsl.conf write rides the same sudo
-          # session), before any contract or enrollment: a host that goes
-          # down at the next reboot is not one to enroll on.
-          @wsl_runner_host&.converge!(resources: engine)
-
-          # The role's job identity, spawned from the enrolling user's
-          # service: the runner user on Linux, the operator on a Mac. Its
-          # frame is named for the user, and opens only for a role that
-          # declares one; its engine is converged only where the served
-          # repo pins an image.
-          identity = converge_identity(role, container: container, engine: engine, runner_user: runner_user, ui: context.ui)
+          # `dev runner up`, as the first step: the engine, the host rule
+          # (who the enrollment belongs to), the WSL side, and every job
+          # identity a role at hand declares — this role's among them, so a
+          # converged host has nothing left for register to refuse. The
+          # role's identity is what the per-slot steps below need.
+          converged = @runner_host_factory.call(context.ui).converge!(
+            checkout: checkout_at_hand(context),
+            job_identities: job_identities_at_hand(context, role),
+          )
+          runner_user = converged.runner_user
+          identity_user = role.job_identity
+          identity = identity_user && converged.identities.fetch(identity_user)
 
           setup = @runner_setup_factory.call(config, args.value(REPO_FLAG), org, runner_user, context.ui)
           scope = setup.resolve_scope
@@ -692,39 +579,35 @@ module Dev
 
         private
 
-        # The role's job identity, converged: the user, the group, the
-        # sudoers edge, the data root, brew's locks, the tap — and its own
-        # engine when the served repo pins an image, sized from the repo's
-        # hint. Which adapter that is depends on the container fact too:
-        # on Linux an image-built repo's identity is the project's
-        # container, with no user and no edge to converge (JobIdentity
-        # .for_host). nil for a role whose jobs run as the runner user.
+        # The enclosing checkout as the host convergence reads it: its root,
+        # its engine hint, whether its lock pins an image; nil outside one.
         #
-        # @param role [Dev::RunnerRole]
-        # @param container [Boolean] whether the served repo's lock pins an image
-        # @param engine [Dev::EngineResources::Hint, nil] the repo's engine hint
-        # @param runner_user [Dev::RunnerUser, nil] the host rule's user; nil on a Mac
-        # @param ui [Ui]
-        # @return [Dev::JobIdentity, nil]
-        sig do
-          params(
-            role: RunnerRole,
-            container: T::Boolean,
-            engine: T.nilable(Dev::EngineResources::Hint),
-            runner_user: T.nilable(Dev::RunnerUser),
-            ui: Ui,
-          ).returns(T.nilable(Dev::JobIdentity))
-        end
-        def converge_identity(role, container:, engine:, runner_user:, ui:)
-          user = role.job_identity
-          return nil unless user
+        # @param context [ExecutionContext]
+        # @return [Dev::RunnerHost::Checkout, nil]
+        sig { params(context: ExecutionContext).returns(T.nilable(Dev::RunnerHost::Checkout)) }
+        def checkout_at_hand(context)
+          project = context.project
+          return nil unless project
 
-          identity = @identity_factory.call(user, runner_user&.name, ui, container)
-          ui.frame("Job identity (#{user})") do
-            identity.converge!
-            identity.ensure_engine!(cpus: engine&.cpus, memory_gib: engine&.memory_gib, disk_gib: engine&.disk_gib) if container
-          end
-          identity
+          Dev::RunnerHost::Checkout.new(
+            root: project.root,
+            engine: project.engine,
+            containerized: project.project_images.containerized?,
+          )
+        end
+
+        # The job identities the host convergence is asked for: the ones
+        # the checkout declares, and the registered role's own (a
+        # reference's is read from its declaring repo, which the checkout
+        # does not declare).
+        #
+        # @param context [ExecutionContext]
+        # @param role [Dev::RunnerRole] the role being registered
+        # @return [Array<String>]
+        sig { params(context: ExecutionContext, role: RunnerRole).returns(T::Array[String]) }
+        def job_identities_at_hand(context, role)
+          declared = Dev::RunnerHost.declared_identities(context.project&.runner_roles || {})
+          (declared + [role.job_identity].compact).uniq
         end
 
         # Who may use the slots: the repo this registration is for — the

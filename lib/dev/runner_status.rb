@@ -85,8 +85,9 @@ module Dev
   # `--check` (#check) is the host frame and the posture alone, GitHub
   # not asked: what a job runs on its own identity after every `dev up`,
   # so a host whose posture is behind the running dev's contract goes red
-  # in the job rather than waiting for a human's `status`. Posture stays
-  # register's to converge — a job inspects it and refuses to be quiet.
+  # in the job rather than waiting for a human's `status`. Posture is
+  # `dev runner up`'s to converge, the operator's — a job inspects it and
+  # refuses to be quiet, and rewrites none of it.
   class RunnerStatus
     extend T::Sig
 
@@ -95,6 +96,9 @@ module Dev
     # prints it and exits 1 — the job's step goes red, the run log holds
     # the ledger.
     class PostureDriftError < RuntimeError; end
+
+    # What every red host fact names: the operator's converge.
+    HOST_REMEDY = "run `dev runner up`"
 
     # Why a slot has no GitHub record under `--check`: not lost — not asked.
     NOT_ASKED = "not asked (--check reads the host alone)"
@@ -237,8 +241,9 @@ module Dev
       @operator = operator
       @roles = roles
       @recorded_roles = recorded_roles
-      # The register run the host's own red facts name: the first record
-      # among this host's slots (any register run converges the host).
+      # The record the host's own red facts read which dev made the host
+      # from, and the slot facts name as their register run: the first
+      # among this host's slots.
       @registration = T.let(nil, T.nilable(SlotRegistration))
       @identity_factory = identity_factory
       @identities = T.let({}, T::Hash[String, JobIdentity])
@@ -278,7 +283,7 @@ module Dev
       @registration = families.filter_map(&:registration).first
       report_host(families)
       families.each { |family| report_family(family) }
-      @ui.note("No runners enrolled on this host (run `dev runner register`).") if families.empty?
+      @ui.note("No runners enrolled on this host (run `dev runner register` from the checkout to enroll).") if families.empty?
       report_invocation(families)
       report_posture(families)
     end
@@ -309,7 +314,7 @@ module Dev
 
       raise PostureDriftError,
         "host posture: #{@drifted} of #{plural(@facts, "fact")} drifted — the red lines above name each remedy " \
-        "(`dev runner register` converges the host; `dev up` the tooling)"
+        "(`dev runner up` converges the host; `dev up` the tooling)"
     end
 
     private
@@ -466,9 +471,9 @@ module Dev
       recorded.reduce({}) { |all, roles| all.merge(roles) }.merge(@roles)
     end
 
-    # The register run a red fact names: the recorded one, as typed and
-    # from where, when the host keeps a record — with which dev wrote it
-    # when that is not this one — else the bare verb.
+    # The register run a red slot or family fact names: the recorded one,
+    # as typed and from where, when the host keeps a record — with which
+    # dev wrote it when that is not this one — else the bare verb.
     #
     # @param registration [Dev::SlotRegistration, nil] the slot's or family's record; the host's when nil
     # @return [String]
@@ -478,6 +483,20 @@ module Dev
 
       under = registration.registered_under
       under ? "#{registration.remedy}; #{under}" : registration.remedy
+    end
+
+    # The remedy a red host fact names — the runner user, the toolchain's
+    # owner, the WSL side, a job identity's edge or rules: `dev runner up`,
+    # the operator's, from any directory. A job inspects these facts and
+    # rewrites none; which dev made the host rides along when the record
+    # says it is not this one, so a posture change in a dev release reads
+    # apart from a host that drifted on its own.
+    #
+    # @return [String]
+    sig { returns(String) }
+    def host_remedy
+      under = @registration&.registered_under
+      under ? "#{HOST_REMEDY}; #{under}" : HOST_REMEDY
     end
 
     # The group GitHub has a runner in at the org, from the org's groups
@@ -997,7 +1016,7 @@ module Dev
       return false unless identity
 
       unless @executor.quiet?("id", "-u", identity.name)
-        line(false, "runner user #{identity.name} missing (#{register_remedy})")
+        line(false, "runner user #{identity.name} missing (#{host_remedy})")
         return false
       end
       line(true, "runner user #{identity.name} exists")
@@ -1041,7 +1060,7 @@ module Dev
       if identity.owns_toolchain?
         line(true, "toolchain: #{prefix} owned by #{identity.name}")
       else
-        line(false, "toolchain: #{prefix} owned by #{owner}, not #{identity.name} — jobs cannot upgrade dev (#{register_remedy})")
+        line(false, "toolchain: #{prefix} owned by #{owner}, not #{identity.name} — jobs cannot upgrade dev (#{host_remedy})")
       end
     end
 
@@ -1080,7 +1099,7 @@ module Dev
     # The WSL runner host's facts, re-derived: systemd first (the runner
     # service is a unit of it), then the keepalive: present, holding a
     # session, running, and the verdict — does the distro autostart at
-    # logon and stay up. Each line's remedy is register; the keepalive
+    # logon and stay up. Each line's remedy is `dev runner up`; the keepalive
     # lines are `{{?}}` when this session cannot ask Windows — and the
     # task is named only after that check, since a session without
     # interop (a job under the runner's service) has no distro name to
@@ -1101,7 +1120,7 @@ module Dev
       task = wsl.task
       unless observed.present
         line(false, "logon keepalive task '#{task.name}' missing — #{task.distro} does not start at logon " \
-                    "(#{register_remedy})")
+                    "(#{host_remedy})")
         return
       end
 
@@ -1110,19 +1129,19 @@ module Dev
         line(true, "keepalive action holds a session (#{task.command})")
       else
         line(false, "keepalive action does not hold a session (#{observed.execute} #{observed.arguments}) — WSL stops " \
-                    "#{task.distro} ~20 s after it exits (#{register_remedy})")
+                    "#{task.distro} ~20 s after it exits (#{host_remedy})")
       end
       if observed.running
         line(true, "keepalive task running (a held session keeps #{task.distro} up)")
       else
         line(false, "keepalive task not running — #{task.distro} stops when the last shell closes " \
-                    "(#{register_remedy}, or `Start-ScheduledTask -TaskName '#{task.name}'`)")
+                    "(#{host_remedy}, or `Start-ScheduledTask -TaskName '#{task.name}'`)")
       end
       shortfalls = task.shortfalls(observed)
       if shortfalls.empty?
         line(true, "#{task.distro} autostarts at logon and stays up")
       else
-        line(false, "#{task.distro} does not autostart and stay up: #{shortfalls.join("; ")} (#{register_remedy})")
+        line(false, "#{task.distro} does not autostart and stay up: #{shortfalls.join("; ")} (#{host_remedy})")
       end
     end
 
@@ -1140,7 +1159,7 @@ module Dev
     end
 
     # systemd running, or why not: a wsl.conf that enables it awaits a
-    # restart; one that does not awaits register.
+    # restart; one that does not awaits `dev runner up`.
     #
     # @param status [Dev::WslRunnerHost::Status]
     sig { params(status: WslRunnerHost::Status).void }
@@ -1150,7 +1169,7 @@ module Dev
       elsif status.systemd_configured
         line(false, "systemd enabled in #{WslConf::PATH} but not running — `wsl --shutdown` from Windows, then start the distro")
       else
-        line(false, "systemd not enabled in #{WslConf::PATH} — the runner service cannot be installed (#{register_remedy})")
+        line(false, "systemd not enabled in #{WslConf::PATH} — the runner service cannot be installed (#{host_remedy})")
       end
     end
 
@@ -1181,7 +1200,7 @@ module Dev
     #
     # A host carries a job identity when a family of a role with one is
     # enrolled on it, or when the user of one the declarations at hand
-    # name is on it: register creates that user for the role alone, so
+    # name is on it: `dev runner up` creates that user for the role alone, so
     # its presence says the host was converged for it — what tells under
     # `--check`, where GitHub is not asked and a repo-scoped family's
     # record names no pool. An identity the checkout's container realises
@@ -1253,7 +1272,7 @@ module Dev
       end
       unless @executor.quiet?(*as_runner_user("sudo", "-n", "-u", user, "true"))
         line(false, "runner → #{user} sudoers edge missing (#{edge}) — #{user}'s rules cannot be read without it " \
-                    "(#{register_remedy})")
+                    "(#{host_remedy})")
         return
       end
 
@@ -1264,7 +1283,7 @@ module Dev
     # No brew edge is the converged state (JobIdentity::NO_BREW_EDGE); a
     # rule in the identity's own `sudo -l` that runs brew as anyone is
     # drift — a drop-in from before the edge was retired — which the next
-    # register rewrites away.
+    # `dev runner up` rewrites away.
     #
     # @param identity [Dev::JobIdentity]
     sig { params(identity: JobIdentity).void }
@@ -1275,7 +1294,7 @@ module Dev
         line(true, "no brew edge (#{reason})")
       else
         line(false, "brew edge present — #{identity.user} may run brew as another user (#{granted.join("; ")}): " \
-                    "#{reason} (#{register_remedy} to retire it)")
+                    "#{reason} (#{host_remedy} to retire it)")
       end
     end
 
