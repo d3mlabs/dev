@@ -187,7 +187,11 @@ module Dev
             read from the pool at GitHub — a definite fact from any checkout, with
             `dev runner grant <repo> --role <address>` as the remedy. A slot of a
             role nothing at hand names and whose record keeps no address is known
-            by its runner group alone, its reach shown but not judged.
+            by its runner group alone, its reach shown but not judged. A role's
+            record that names no address (`role_address`) was written before dev
+            kept one: it lends no role, and the slot is drift on its line, the
+            recorded register run its remedy — register rewrites the record with
+            the address.
 
             A slot still carrying the job-started hook dev 0.9.x installed (its .env
             keys, its script) is a finding: hosts run what the checkout's lock says,

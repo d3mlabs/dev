@@ -96,12 +96,14 @@ runner_roles:
 | `labels` | Required. The labels the role's runners advertise. |
 | `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). Goes with `workflows`. |
 | `workflows` | Paths under this repo's `.github/workflows/`. The group is restricted to them at the project's series tag, `v<major>` of the `VERSION` file: a project at `2.3.0` pins `owner/repo/.github/workflows/x.yml@refs/tags/v2`. A grouped role in a checkout with no `VERSION` is refused. |
-| `confined` | `true` when the role's work step runs as a separate non-admin identity rather than the enrolling user. The identity is `ai-agent` on every host ([Confined identities](#confined-identities)). `false` (the default) runs jobs as the enrolling user. `job_identity: ai-agent` is read as `confined: true` for one release, with a notice; any other user there is refused. |
+| `confined` | `true` when the role's work step runs as a separate non-admin identity rather than the enrolling user. The identity is `ai-agent` on every host ([Confined identities](#confined-identities)). `false` (the default) runs jobs as the enrolling user. The retired `job_identity:` key is refused when the dev.yml is read, naming `confined: true`. |
 
 `--role x` that nothing declares is refused naming the three ways to
 state a role: declare it, reference it, address it. `--role x --labels
 y` is refused too; the role's labels are its declaration. Where a role
-registers is its declaration's ([Scope](#scope)).
+registers is its declaration's ([Scope](#scope)): `--org` beside any
+role is refused — a grouped role registers its org pool without the
+flag, and a role that declares no group has no org to register at.
 
 #### Role addresses
 
@@ -400,7 +402,10 @@ fixes. `--role <address>` and `--org --labels` need no checkout; bare
    when the role has one (`confined_as: ai-agent`), and the dev that
    wrote it. It is what `dev runner status` reads to hold the slot
    against the same declaration, and to name the run that converges it,
-   wherever status runs.
+   wherever status runs. A record that names a role but no address —
+   written by a dev that knew a role by `--role` as typed and the
+   checkout alone — is drift on the slot's line, and the recorded run
+   rewrites it; a build host's record names neither, and is not.
 
 Register never takes over another runner's registration. Runner names are
 unique per scope; a name held by a registration that is not this family's
@@ -434,9 +439,14 @@ construction. `--repo a/b` makes any role `a/b`'s own lane, at the repo.
 
 `--org` is a human's flag, for the one registration with no declaration
 to derive from: `--org --labels <set>` makes a custom set a pool at the
-checkout's org, in `--group <name>` (`Default` without it). A declared
-role takes no scope flag. A repo's access to an org pool is never a
-registration: it is [`dev runner grant`](#dev-runner-grant).
+checkout's org, in `--group <name>` (`Default` without it). Beside any
+role it is refused. Beside a grouped role the flag says nothing the
+declaration does not — the refusal names the declaration's `group:` as
+the scope and says to drop the flag. Beside a reference or an ungrouped
+role it contradicts the declaration, and the refusal names what was
+meant: the bare form for the repo's lane, the address for the org pool,
+[grant](#dev-runner-grant) for access to it. A repo's access to an org
+pool is never a registration: it is [`dev runner grant`](#dev-runner-grant).
 
 A repo owned by a **user account** has no runner groups, so there is no
 org to register at: a build host and an ungrouped role register at the
@@ -761,8 +771,12 @@ the series that checkout's lock pins each declaring project at. In a
 checkout, the roles its own `dev.yml` declares and references are held
 against too, a reference read the same way and held as the declaring
 project's own role — group contract and all — so an org family is judged
-from a referencing checkout as it is from the declaring one. A slot
-registered before dev kept the record, of a role no checkout at hand
+from a referencing checkout as it is from the declaring one. A record
+that names a role but no address lends no role — its checkout is not
+read — and its slot's line is red for the missing address, the recorded
+run the remedy: `re-run dev runner register --role agent from
+/Users/me/src/plans` rewrites the record with the address. A slot
+registered before dev kept any record, of a role no checkout at hand
 declares, is known by its runner group alone: its frame is titled by the
 group, its reach reads `?` with the clauses as GitHub has them, and the
 line names the register by address that records it.

@@ -27,8 +27,10 @@ module Dev
   # the declaration the slot was enrolled against — the released contract
   # at the project's series tag — so a host is held against it wherever
   # status runs, and when the tag has since moved, status can say from
-  # which version to which (RunnerFamily#declaration_drift). The confined identity
-  # (`confined_as`) says the slot's work step is confined and as whom —
+  # which version to which (RunnerFamily#declaration_drift); a role's
+  # record that names no address (#role_without_address?) is the shape
+  # dev wrote before it kept one, and is drift register rewrites. The
+  # confined identity (`confined_as`) says the slot's work step is confined and as whom —
   # one name on every host (RunnerRole::Confinement::USER), kept in the
   # record so a job's `--check`, which holds no declaration, still knows
   # whose host facts to read, and so a record from before the rule reads
@@ -69,7 +71,8 @@ module Dev
     const :dev_version, String
 
     # Where the role is declared, `owner/repo:name` (no ref: the ref read
-    # is `role_ref`); nil for a build host, declared nowhere.
+    # is `role_ref`); nil for a build host, declared nowhere — and in a
+    # role's record from before dev kept it (#role_without_address?).
     const :role_address, T.nilable(RunnerRole::Address), default: nil
 
     # The ref the declaration was read at (the project's series tag; for
@@ -86,11 +89,8 @@ module Dev
     # which reads as an unrecorded version, not as drift.
     const :role_version, T.nilable(String), default: nil
 
-    # The record's key for the confined identity, and the key a record
-    # written before the rename carries (read for one release; delete the
-    # alias with the next).
+    # The record's key for the confined identity.
     CONFINED_AS_KEY = "confined_as"
-    LEGACY_CONFINED_AS_KEY = "job_identity"
 
     class << self
       extend T::Sig
@@ -98,8 +98,11 @@ module Dev
       # The registration a slot dir records; nil when the dir has none, or
       # what is there is not one (a slot enrolled before the record, or a
       # file something else wrote). A record from before the role address
-      # or the role version was kept reads with none; one from before the
-      # confined identity's key was renamed reads it under the old key.
+      # or the role version was kept reads with none (#role_without_address?
+      # for the address); one from before the confined identity's key was
+      # `confined_as` reads with no identity — the address and the identity
+      # are the drift status reports, and the next register rewrites the
+      # record whole.
       #
       # @param runner_dir [String]
       # @return [SlotRegistration, nil]
@@ -109,14 +112,13 @@ module Dev
         return nil unless record.is_a?(Hash) && record["repo"].is_a?(String) && record["dev_version"].is_a?(String)
 
         address = record["role_address"]
-        confined_as = record.key?(CONFINED_AS_KEY) ? record[CONFINED_AS_KEY] : record[LEGACY_CONFINED_AS_KEY]
         new(
           checkout: record["checkout"]&.to_s,
           repo: record.fetch("repo"),
           org: record["org"] == true,
           role: record["role"]&.to_s,
           repo_given: record["repo_given"] == true,
-          confined_as: confined_as&.to_s,
+          confined_as: record[CONFINED_AS_KEY]&.to_s,
           dev_version: record.fetch("dev_version"),
           role_address: address.is_a?(String) ? RunnerRole::Address.parse(address) : nil,
           role_ref: record["role_ref"]&.to_s,
@@ -181,6 +183,20 @@ module Dev
     sig { returns(String) }
     def remedy
       "re-run `#{command}` from #{checkout || "any directory"}"
+    end
+
+    # Whether the record names a role but not where it is declared: the
+    # shape dev wrote before it kept the address (plans#95), when a role
+    # was known by `--role` as typed and the checkout alone. Such a record
+    # no longer says which declaration the slot was enrolled against, so
+    # status reads no role from it and reports the slot as drift, the
+    # recorded run its remedy — register rewrites the record with the
+    # address. A build host names no role, so no address is missing.
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def role_without_address?
+      !role.nil? && role_address.nil?
     end
 
     # Which dev made the host, when it is not the one reading it — the

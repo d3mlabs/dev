@@ -69,46 +69,25 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     "confined"    | "confined: true"   | Dev::RunnerRole::Confinement::CONFINED
   end
 
-  test "job_identity: ai-agent is read for one release as confined: true, with the deprecation to print" do
+  # dev#1042: the one-release read of `job_identity: ai-agent` is gone. The
+  # key is refused by name whatever it says — read as nothing, a confined
+  # role would register unconfined — naming the rule and the key to declare.
+  test "the retired job_identity: is refused naming confined: true — #{what}" do
     When
-    confinement = build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: ai-agent")).fetch("farm").confinement
-
-    Then "confined, as ai-agent, and the deprecation names the key to declare"
-    confinement == Dev::RunnerRole::Confinement::LEGACY
-    confinement.confined?
-    confinement.user == "ai-agent"
-    confinement.deprecation("farm").include?("declares `job_identity: ai-agent`, read as `confined: true`")
-    confinement.deprecation("farm").include?("declare `confined: true`")
-  end
-
-  test "job_identity: naming any other user is refused naming the rule: the confined identity is one name on every host" do
-    When
-    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: ue-builder"))
+    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  #{body}"))
 
     Then
     error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
-    error.message.include?("`farm` declares `job_identity: ue-builder`")
+    error.message.include?("`farm` declares `job_identity:`, a retired key")
     error.message.include?("the confined identity is `ai-agent` on every host")
-    error.message.include?("declare `confined: true`")
-  end
+    error.message.include?("declare `confined: true` instead")
 
-  test "job_identity: that is not a user name is refused" do
-    When
-    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: [a]"))
-
-    Then
-    error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
-    error.message.include?("`farm` has a `job_identity:` that is not a user name")
-  end
-
-  test "confined: beside job_identity: is one fact said twice, refused naming both" do
-    When
-    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  confined: true\n  job_identity: ue-builder"))
-
-    Then
-    error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
-    error.message.include?("`farm` declares both `confined:` and `job_identity:`")
-    error.message.include?("keep `confined:` alone")
+    Where
+    what                              | body
+    "the rule's own user"             | "job_identity: ai-agent"
+    "another user"                    | "job_identity: ue-builder"
+    "not a user name"                 | "job_identity: [a]"
+    "beside confined:"                | "confined: true\n  job_identity: ai-agent"
   end
 
   test "an absent or non-mapping block is no roles" do
@@ -210,7 +189,7 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     "a group with an unknown visibility"    | "farm"       | "one of selected | all"         | "farm:\n  labels: [ue]\n  group: { name: g, visibility: public }\n  workflows: [.github/workflows/x.yml]"
     "workflows not a list"                  | "farm"       | "needs `workflows:` as a list"  | "farm:\n  labels: [ue]\n  group: g\n  workflows: .github/workflows/x.yml"
     "a workflow outside .github/workflows"  | "farm"       | "under .github/workflows/"      | "farm:\n  labels: [ue]\n  group: g\n  workflows: [ci/x.yml]"
-    "a job identity not a user name"        | "farm"       | "not a user name"               | "farm:\n  labels: [ue]\n  job_identity: [a]"
+    "the retired job_identity key"          | "farm"       | "a retired key"                 | "farm:\n  labels: [ue]\n  job_identity: ai-agent"
     "confined: not a boolean"               | "farm"       | "not true or false"             | "farm:\n  labels: [ue]\n  confined: ai-agent"
   end
 
