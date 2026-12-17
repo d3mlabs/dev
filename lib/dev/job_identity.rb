@@ -15,8 +15,9 @@ require "dev/ui"
 module Dev
   # A **job identity**: the OS user a role's jobs run as, when it is not
   # the runner user — the second identity kind beside RunnerUser (dev#310).
-  # A dev.yml role declares one name (`job_identity: <user>`) and `dev
-  # runner register` converges everything that name implies, here.
+  # A dev.yml role declares the need (`confined: true`); the user is one
+  # name on every host (RunnerRole::Confinement::USER), and `dev runner
+  # register` converges everything that name implies, here.
   # Host-singular, idempotent, admin-prompting: every step probes before it
   # mutates, so re-running register re-converges — which is also the drift
   # repair. The result is inspected, never recorded: there is no record
@@ -234,7 +235,7 @@ module Dev
         else
           raise UnsupportedPlatformError,
             "a job identity is converged on a Mac or a Linux dev host; " \
-            "a role with job_identity cannot be served by a #{host_os} host."
+            "a confined role cannot be served by a #{host_os} host."
         end
       end
     end

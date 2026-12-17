@@ -69,8 +69,9 @@ module Dev
       #
       # The order of work: the operator's gh login is probed; the host is
       # converged as `dev runner up` converges it (RunnerHost: the engine,
-      # the Linux runner user, the WSL side, every job identity at hand —
-      # the role's included); then the enrollment. An existing enrollment at the
+      # the Linux runner user, the WSL side, and the confined identity —
+      # RunnerRole::Confinement::USER, one name on every host — when a role
+      # at hand is confined, this one included); then the enrollment. An existing enrollment at the
       # scope has its labels amended in place on GitHub; only a scope
       # nothing serves gets the full enrollment (RunnerSetup).
       #
@@ -84,8 +85,8 @@ module Dev
       # Enrollment state is inspected, never recorded: the labels live on
       # GitHub, the scope and pool in the runner dir's own `.runner` record.
       # The run itself is (SlotRegistration): the flags, the checkout, the
-      # role's address and the ref it was read at. The operator's view is
-      # docs/runners.md.
+      # role's address and the ref it was read at, the confined identity
+      # when the role has one. The operator's view is docs/runners.md.
       class RunnerRegisterCommand < BuiltinCommand
         extend T::Sig
 
@@ -275,23 +276,24 @@ module Dev
           <<~DESC
             Enroll this host as a self-hosted runner in a role, converging its contracts
 
-            Converges the host (`dev runner up`: engine, host rule, the job identities at
-            hand), then enrolls — or amends an existing enrollment's labels in place.
+            Converges the host (`dev runner up`: engine, host rule, the confined identity when a
+            role at hand is confined), then enrolls — or amends an existing enrollment's labels in place.
             Re-running is the idempotent no-op and the drift repair.
 
             A registration declares the ROLE its slots play; labels, group, scope, name
             and directory derive from it.
 
               build host    the default: bare register advertises the repo's own label,
-                            --labels a custom set; no group, no job identity. The repo's,
+                            --labels a custom set; no group, not confined. The repo's,
                             unless --org makes --labels a human's pool (--group).
               <dev.yml>     a role this repo declares under runner_roles:, enrolled with
                             --role <name>. Its labels; optionally a runner `group:` pinned
                             to this project's own `workflows:` at the project's series
-                            (v<major>, read from VERSION — never typed), and a
-                            `job_identity:` — the OS user its jobs run as. A role with a
-                            group is the org's pool, in that group; one without is the
-                            repo's.
+                            (v<major>, read from VERSION — never typed), and
+                            `confined: true` — its work step runs as a separate non-admin
+                            identity, `#{RunnerRole::Confinement::USER}` on every host. A
+                            role with a group is the org's pool, in that group; one
+                            without is the repo's.
               <address>     any project's declared role, from any directory, enrolled
                             with --role owner/repo:<name> (d3mlabs/ai-flow:agent). The
                             declaration is read from that repo's dev.yml at its series
@@ -313,8 +315,9 @@ module Dev
                             checkout, which installs the tool.
 
             Each slot's record (.dev-registration) keeps the role's address and the ref
-            it was read at, beside the run as typed, so `dev runner status` holds the
-            slot against the same declaration wherever it runs.
+            it was read at, and the confined identity when the role has one, beside the
+            run as typed, so `dev runner status` holds the slot against the same
+            declaration wherever it runs.
 
             A slot's jobs run the checkout they are given, whatever the role; a tool
             the checkout depends on (a `gh` pin in its dependencies.rb) is installed
@@ -413,7 +416,19 @@ module Dev
             runner status` names a slot without it. Headless it prints the lines to add
             and stops.
 
-            After the ceremony, a role with a `job_identity:` gets its per-slot facts: the
+            A role declaring `confined: true` has a work step that runs as a separate
+            non-admin identity, not as the user whose service runs the job: every job
+            has a step that owns the host (`dev up` installs the lock through the runner
+            user's brew and docker), so a confined role's job is that converge step
+            followed by a confined work step (an agent). The declaration says only that
+            the step exists; the identity is `#{RunnerRole::Confinement::USER}` on every host — neither the
+            declaration nor the host names it, as neither names the runner user — so a
+            confined role's record, its sudoers drop-in and `dev runner status`'s reading
+            of them are the same thing everywhere. `job_identity: #{RunnerRole::Confinement::USER}` in a dev.yml is
+            read for one release as `confined: true`, and register says so; any other
+            user there is refused when the dev.yml is read.
+
+            After the ceremony, a confined role gets its per-slot facts: the
             `_work` tree group-writable, and the service env naming the user, the group
             and the slot (#{JobIdentity::AGENT_USER_ENV}, #{JobIdentity::AGENT_GROUP_ENV},
             #{JobIdentity::RUNNER_SLOT_ENV}) under a 002 umask — a LaunchAgent plist on a Mac, a systemd unit
@@ -469,6 +484,9 @@ module Dev
           selection = select_role(args, context, -> { repo_of.call(override) }, -> { repo_of.call(nil) })
           org = resolve_org(args, selection, ui: context.ui)
           role = scoped(selection.role, args, org: org)
+          # The one-release read of `job_identity:` says so once, up front.
+          deprecation = role.confinement.deprecation(role.name)
+          context.ui.note("{{!}} #{deprecation}") if deprecation
           # The one repo derivation — the repo this registration is for —
           # the operator pre-flight, the reach and the group's access all
           # read: `--repo`'s; else, for an org pool or outside a checkout,
@@ -509,8 +527,8 @@ module Dev
             job_identities: job_identities_at_hand(context, role),
           )
           runner_user = converged.runner_user
-          identity_user = role.job_identity
-          identity = identity_user && converged.identities.fetch(identity_user)
+          confined_as = role.confinement.user
+          identity = confined_as && converged.identities.fetch(confined_as)
 
           setup = @runner_setup_factory.call(config, repo, org, runner_user, context.ui)
           scope = setup.resolve_scope
@@ -575,7 +593,7 @@ module Dev
           # slot was enrolled against (SlotRegistration).
           registration = Dev::SlotRegistration.new(
             checkout: context.project&.root&.to_s, repo: repo, org: org, role: args.value(ROLE_FLAG),
-            repo_given: !args.value(REPO_FLAG).nil?, job_identity: role.job_identity, dev_version: Dev::Version.current,
+            repo_given: !args.value(REPO_FLAG).nil?, confined_as: confined_as, dev_version: Dev::Version.current,
             role_address: selection.address&.without_ref, role_ref: selection.ref,
           )
           registration_writer = @registration_writer_factory.call(runner_user)
@@ -638,10 +656,10 @@ module Dev
           )
         end
 
-        # The job identities the host convergence is asked for: the ones
-        # the checkout declares, and the registered role's own (a
-        # reference's is read from its declaring repo, which the checkout
-        # does not declare).
+        # The job identities the host convergence is asked for: the
+        # confined identity when a role the checkout declares is confined,
+        # or the registered role is (a reference's confinement is read from
+        # its declaring repo, which the checkout does not declare).
         #
         # @param context [ExecutionContext]
         # @param role [Dev::RunnerRole] the role being registered
@@ -649,7 +667,7 @@ module Dev
         sig { params(context: ExecutionContext, role: RunnerRole).returns(T::Array[String]) }
         def job_identities_at_hand(context, role)
           declared = Dev::RunnerHost.declared_identities(context.project&.runner_roles || {})
-          (declared + [role.job_identity].compact).uniq
+          (declared + [role.confinement.user].compact).uniq
         end
 
         # Who may use the slots: the repo this registration is for — the

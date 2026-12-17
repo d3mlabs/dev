@@ -9,7 +9,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::RunnerSetupConfigTest < Minitest::Test
   UE = Dev::RunnerRole.build_host(labels: ["ue-engine"])
   PINNED = Dev::RunnerGroupContract.new(name: "ai-flow", workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"])
-  AGENT = Dev::RunnerRole.declared(name: "agent", labels: %w[ai-ask ai-build], group: PINNED, job_identity: "ai-agent")
+  AGENT = Dev::RunnerRole.declared(name: "agent", labels: %w[ai-ask ai-build], group: PINNED, confinement: Dev::RunnerRole::Confinement::CONFINED)
   FARM = Dev::RunnerRole.declared(name: "ue-farm", labels: %w[ue gpu])
 
   test "optional fields default to nil" do

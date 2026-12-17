@@ -16,15 +16,16 @@ class Dev::RunnerRoleTest < Minitest::Test
   ].freeze
   AGENT_GROUP = Dev::RunnerGroupContract.new(name: "ai-flow", workflows: PINS)
   OPEN_GROUP = Dev::RunnerGroupContract.new(name: "ai-orchestrator", workflows: PINS, visibility: Dev::RunnerGroupContract::ALL)
+  CONFINED = Dev::RunnerRole::Confinement::CONFINED
 
   # A role as ai-flow's dev.yml would declare it, bound to its repo.
-  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, job_identity: "ai-agent")
+  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
   ORCHESTRATOR = Dev::RunnerRole.declared(name: "orchestrator", labels: ["ai-orchestrator"], group: OPEN_GROUP)
   FARM = Dev::RunnerRole.declared(name: "ue-farm", labels: %w[ue gpu])
 
   # --- the build host -------------------------------------------------------
 
-  test "a build host carries the labels it is given, no group, no job identity, and is not org-scoped by itself" do
+  test "a build host carries the labels it is given, no group, no confinement, and is not org-scoped by itself" do
     Given
     role = Dev::RunnerRole.build_host(labels: ["cellbound-3d"])
 
@@ -32,7 +33,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     role.name == "build-host"
     role.labels == ["cellbound-3d"]
     role.group.nil?
-    role.job_identity.nil?
+    !role.confined?
     role.build_host?
     !role.declared?
     !role.org_scoped?
@@ -55,7 +56,8 @@ class Dev::RunnerRoleTest < Minitest::Test
     AGENT.name == "agent"
     AGENT.labels == AGENT_LABELS
     AGENT.group == AGENT_GROUP
-    AGENT.job_identity == "ai-agent"
+    AGENT.confined?
+    AGENT.confinement == CONFINED
     AGENT.declared?
     !AGENT.build_host?
     AGENT.org_scoped?
@@ -69,7 +71,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     FARM.declared?
     !FARM.org_scoped?
     FARM.group.nil?
-    FARM.job_identity.nil?
+    !FARM.confined?
     FARM.pool_name == "Default"
   end
 
@@ -91,7 +93,7 @@ class Dev::RunnerRoleTest < Minitest::Test
       labels: AGENT_LABELS,
       group: "ai-flow",
       workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-      job_identity: "ai-agent",
+      confinement: CONFINED,
     )
 
     When
@@ -149,7 +151,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     labels: AGENT_LABELS,
     group: "ai-flow",
     workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-    job_identity: "ai-agent",
+    confinement: CONFINED,
   )
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
 
@@ -341,7 +343,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     !role.pooled?
     role.name == "agent"
     role.labels == AGENT_LABELS
-    role.job_identity == "ai-agent"
+    role.confinement == CONFINED
     role.group.nil?
     !role.org_scoped?
     role.pool_name == "Default"
@@ -400,20 +402,21 @@ class Dev::RunnerRoleTest < Minitest::Test
   # dev#959: a slot's record keeps the job identity its role was registered
   # with; a role known by its pool alone, or a build host, carries it so the
   # identity's facts are inspected where the declaration is not at hand.
-  test "for a slot whose record names a job identity, a role no declaration names carries it — #{description}" do
+  test "for a slot whose record names a confined identity, a role no declaration names is confined — #{description}" do
     Expect
-    Dev::RunnerRole.for_slot(pool: pool, labels: labels, declared: declared, job_identity: "ai-agent") == expected
-    expected.job_identity == "ai-agent"
+    Dev::RunnerRole.for_slot(pool: pool, labels: labels, declared: declared, confined: true) == expected
+    expected.confined?
 
     Where
     description                                   | pool      | labels       | declared             | expected
-    "a pooled role"                               | "ai-flow" | AGENT_LABELS | {}                   | Dev::RunnerRole.pooled(pool: "ai-flow", labels: AGENT_LABELS, job_identity: "ai-agent")
-    "a build host (a declared role at its repo)"  | "Default" | AGENT_LABELS | {}                   | Dev::RunnerRole.build_host(labels: AGENT_LABELS, job_identity: "ai-agent")
+    "a pooled role"                               | "ai-flow" | AGENT_LABELS | {}                   | Dev::RunnerRole.pooled(pool: "ai-flow", labels: AGENT_LABELS, confined: true)
+    "a build host (a declared role at its repo)"  | "Default" | AGENT_LABELS | {}                   | Dev::RunnerRole.build_host(labels: AGENT_LABELS, confined: true)
   end
 
-  test "a declaration at hand outranks the record's job identity: the declared role is the slot's, identity and all" do
+  test "a declaration at hand outranks the record's confinement: the declared role is the slot's, confinement and all" do
     Expect
-    Dev::RunnerRole.for_slot(pool: "ai-flow", labels: AGENT_LABELS, declared: { "agent" => AGENT }, job_identity: "someone-else") == AGENT
+    Dev::RunnerRole.for_slot(pool: "ai-orchestrator", labels: ["ai-orchestrator"], declared: { "orchestrator" => ORCHESTRATOR }, confined: true) == ORCHESTRATOR
+    !ORCHESTRATOR.confined?
   end
 
   test "a pooled role is named for its pool, sits in an unpinned group, and judges nothing" do
@@ -425,7 +428,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     role.name == "ai-orchestrator"
     role.pool_name == "ai-orchestrator"
     !role.org_scoped?
-    role.job_identity.nil?
+    !role.confined?
   end
 
   # --- naming --------------------------------------------------------------
@@ -543,10 +546,46 @@ class Dev::RunnerRoleTest < Minitest::Test
 
   # --- identity ---------------------------------------------------------------
 
-  test "two roles are equal when their name, labels, group, job identity and kind are" do
+  test "two roles are equal when their name, labels, group, confinement and kind are" do
     Expect
-    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, job_identity: "ai-agent")
+    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
     AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP)
     Dev::RunnerRole.build_host(labels: ["x"]) != Dev::RunnerRole.pooled(pool: "Default", labels: ["x"])
+  end
+
+  # --- confinement (plans#95) -------------------------------------------------
+
+  test "confinement is the declaration's need; the user is one name on every host — #{description}" do
+    Expect
+    confinement.confined? == confined
+    confinement.user == user
+
+    Where
+    description                                 | confinement                             | confined | user
+    "unconfined: no user"                       | Dev::RunnerRole::Confinement::NONE      | false    | nil
+    "confined: ai-agent"                        | Dev::RunnerRole::Confinement::CONFINED  | true     | "ai-agent"
+    "legacy spelling: the same role, ai-agent"  | Dev::RunnerRole::Confinement::LEGACY    | true     | "ai-agent"
+  end
+
+  test "the one confined identity is a constant the rest of dev reads, never a second spelling" do
+    Expect
+    Dev::RunnerRole::Confinement::USER == "ai-agent"
+  end
+
+  test "only the legacy spelling carries a deprecation, naming the role, the rule and the key to declare" do
+    Expect
+    Dev::RunnerRole::Confinement::NONE.deprecation("farm").nil?
+    Dev::RunnerRole::Confinement::CONFINED.deprecation("farm").nil?
+    Dev::RunnerRole::Confinement::LEGACY.deprecation("farm") ==
+      "runner role 'farm' declares `job_identity: ai-agent`, read as `confined: true` for one release — " \
+        "the confined identity is ai-agent on every host; declare `confined: true` in its dev.yml"
+  end
+
+  test "two confinements are equal when their need and spelling are" do
+    Expect
+    Dev::RunnerRole::Confinement::CONFINED == Dev::RunnerRole::Confinement.new(confined: true)
+    Dev::RunnerRole::Confinement::CONFINED != Dev::RunnerRole::Confinement::LEGACY
+    Dev::RunnerRole::Confinement::LEGACY == Dev::RunnerRole::Confinement.new(confined: true, legacy_spelling: true)
+    Dev::RunnerRole::Confinement::NONE != Dev::RunnerRole::Confinement::CONFINED
   end
 end

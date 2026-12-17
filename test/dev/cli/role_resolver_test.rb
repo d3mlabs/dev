@@ -47,11 +47,11 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
-  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder")
+  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED)
   NO_CHECKOUT = -> { raise "the checkout's repo was asked for" }
   # The lock's seam: a resolver over a lock the test states, no file read.
   NO_LOCK = ->(root) { raise "the lock at #{root} was asked for" }

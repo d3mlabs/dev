@@ -138,7 +138,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # declarations bound there — pins at @v2 (FakeRegistry::PINS).
   AI_FLOW_WORKFLOWS = %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml].freeze
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: AI_FLOW_WORKFLOWS, job_identity: "ai-agent",
+    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: AI_FLOW_WORKFLOWS, confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ORCHESTRATOR_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "orchestrator", labels: ["ai-orchestrator"], group: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL, workflows: AI_FLOW_WORKFLOWS,
@@ -162,9 +162,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # Yesterday's agent vocabulary, one label short: drift within the family
   # (the set still shares labels with the role), amended in place.
   STALE_AGENT_LABELS = AGENT_LABELS.take(AGENT_LABELS.length - 1)
-  # A dev.yml role of a checkout's own, with a job identity but no group:
-  # repo-scoped, its jobs run as `ue-builder`.
-  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
+  # A dev.yml role of a checkout's own, confined but in no group:
+  # repo-scoped, its work step runs as ai-agent (the one confined
+  # identity, RunnerRole::Confinement::USER).
+  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED)
   # A checkout's reference to ai-flow's agent role (dev#701) — an alias
   # for the address `d3mlabs/ai-flow:agent` — the lock pin of ai-flow at
   # 2.4.1 (what the reach check reads, and whose major names the series
@@ -179,7 +180,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
@@ -464,15 +465,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # --- the idempotent converge ----------------------------------------
 
   test "a fresh scope runs the full enrollment for a role with a job identity: converge -> enroll -> after_enroll" do
-    Given "no local enrollment serves the scope; the checkout declares ue-farm, whose jobs run as ue-builder"
+    Given "no local enrollment serves the scope; the checkout declares ue-farm confined"
     harness = build_harness
     context = harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM })
 
     When "registering"
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
-    Then "the ceremony runs end to end with the enrolled dir, the identity the declaration names"
-    harness.identities == [["ue-builder", nil, harness.ui, false]]
+    Then "the ceremony runs end to end with the enrolled dir, the identity ai-agent"
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [
       [:converge],
       [:run],
@@ -1318,7 +1319,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     org == false
     config.role == FARM.bind(repo: "d3mlabs/cellbound-3d", version: nil)
     registry.group_writes == []
-    harness.identities == [["ue-builder", nil, harness.ui, false]]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
   end
 
@@ -1347,7 +1348,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.registrations == [["/tmp/runner-dir", Dev::SlotRegistration.new(
       checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]]
   end
 
@@ -1445,7 +1446,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/ai-flow".sum]]]
     harness.registrations.map(&:last).uniq == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]
   end
 
@@ -1465,7 +1466,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent@main", repo_given: false,
-      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main",
     )]
   end
 
@@ -1493,7 +1494,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: "/tmp/runner-test", repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]
   end
 
@@ -1515,7 +1516,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/snappy", org: false, role: "d3mlabs/ai-flow:agent", repo_given: true,
-      job_identity: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
     )]
   end
 
@@ -1748,12 +1749,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # dev#657: a role is what a project's dev.yml declares — `--role <name>`
   # from the declaring checkout converges all of it: the group, pinned to
-  # the project's own workflows at its series, the labels, the job
-  # identity. plans#95: the group is what puts it at the org.
-  test "--role <grouped> from the declaring checkout enrolls at the org in the role's group, pinned to the project's workflows at v<major>, with its job identity" do
-    Given "a checkout at 2.3.0 declaring a grouped ue-farm with its own workflow and identity; an org with no such group yet"
+  # the project's own workflows at its series, the labels, the
+  # confinement. plans#95: the group is what puts it at the org.
+  test "--role <grouped> from the declaring checkout enrolls at the org in the role's group, pinned to the project's workflows at v<major>, with its confinement" do
+    Given "a checkout at 2.3.0 declaring a grouped, confined ue-farm with its own workflow; an org with no such group yet"
     farm = Dev::RunnerRole::Declaration.new(
-      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder",
+      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
     registry = FakeRegistry.new
     harness = build_harness(registry: registry, scope: "d3mlabs", hostname: "mac1")
@@ -1771,7 +1772,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     registry.group_writes.fetch(0) == [:create, "d3mlabs", "ue-farm", "selected", false, ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v2"]]
     harness.out.string.include?("Creating runner group 'ue-farm' at d3mlabs")
     harness.out.string.include?("Admitting d3mlabs/cellbound-3d to group 'ue-farm'")
-    harness.identities == [["ue-builder", nil, harness.ui, false]]
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
@@ -1779,7 +1780,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "--role <grouped> --repo a/b enrolls a/b's own lane at the repo with no runner group — a repo has none for config.sh to find — keeping the role's labels and identity" do
     Given "ai-flow's grouped agent role, registered for another repo's own lane (--repo), from the ai-flow checkout"
     agent = Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: %w[ai-ask ai-build], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+      name: "agent", labels: %w[ai-ask ai-build], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
     registry = FakeRegistry.new(refused: ["d3mlabs"])
     harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/ai-flow", hostname: "mac1")
@@ -1795,7 +1796,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     config.role.group.nil?
     !config.role.org_scoped?
     config.role.labels == %w[ai-ask ai-build]
-    config.role.job_identity == "ai-agent"
+    config.role.confined?
     registry.group_writes == []
     harness.identities == [["ai-agent", nil, harness.ui, false]]
   end
@@ -1887,7 +1888,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # is enrolled or amended.
   test "register records its registration on every slot's dir, amended and fresh alike: the checkout, the repo, the flags, the role's identity, this dev" do
     Given "one slot already enrolled online, --role ue-farm --slots 2 at the repo, from a declaring checkout"
-    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED)
     home = Dir.mktmpdir
     existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
     registry = FakeRegistry.new(
@@ -1900,11 +1901,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm", "--slots", "2"]), context: context)
 
-    Then "one writer served the family, built for the enrollments' owner; each dir got the same record — the role's address at this checkout, read from the tree (no ref) — after its hook and token"
+    Then "one writer served the family, built for the enrollments' owner; each dir got the same record — the role's address at this checkout, read from the tree (no ref), the confined identity — after its hook and token"
     fresh = File.join(home, "actions-runner-ue-farm-2")
     expected = Dev::SlotRegistration.new(
       checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
-      job_identity: "ue-builder", dev_version: Dev::Version.current,
+      confined_as: "ai-agent", dev_version: Dev::Version.current,
       role_address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), role_ref: nil,
     )
     harness.registrations == [[existing, expected], [fresh, expected]]
@@ -1923,7 +1924,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Then "the record names no checkout and the --repo; the writer writes as the runner user"
     harness.registrations == [["/tmp/runner-dir", Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true,
-      job_identity: nil, dev_version: Dev::Version.current,
+      confined_as: nil, dev_version: Dev::Version.current,
     )]]
     harness.registration_users == ["ci"]
   end
@@ -2026,6 +2027,54 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     error.message.include?("runner role 'ue-farm' is not declared in a dev.yml")
   end
 
+  # --- the confined identity: one name on every host (plans#95) -------------
+
+  test "a confined role's identity is ai-agent: converged, and written into the slot's record" do
+    Given "a checkout declaring ue-farm confined, no slot of it on this host"
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM }))
+
+    Then
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    harness.registrations.map { |_dir, registration| registration.confined_as } == ["ai-agent"]
+  end
+
+  test "a re-run over a record naming another user rewrites it: the record is the rule's name, never the host's" do
+    Given "a slot of the family enrolled online, its record naming ue-builder (a register that let the host name it); a second slot asked for"
+    home = Dir.mktmpdir
+    existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
+    write_registration(existing, confined_as: "ue-builder")
+    registry = FakeRegistry.new(
+      runners: { ["d3mlabs/cellbound-3d", "mac1-ue-farm"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: %w[ue gpu], status: "online") },
+    )
+    harness = build_harness(home: home, registry: registry, scope: "d3mlabs/cellbound-3d", hostname: "mac1")
+    context = harness.build_context(name: "Cellbound3D", root: declaring_checkout(version: "2.3.0"), runner_roles: { "ue-farm" => FARM })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm", "--slots", "2"]), context: context)
+
+    Then "ai-agent is converged and recorded on both slots"
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    harness.registrations.map { |_dir, registration| registration.confined_as } == %w[ai-agent ai-agent]
+  end
+
+  test "a declaration still spelling `job_identity: ai-agent` registers as confined, with a notice naming the key to declare" do
+    Given "a checkout whose ue-farm declares job_identity: ai-agent"
+    legacy = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::LEGACY)
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => legacy }))
+
+    Then "ai-agent is the identity, the record names it, and the notice is printed before the work"
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    harness.registrations.map { |_dir, registration| registration.confined_as } == ["ai-agent"]
+    harness.ui.rows.first == [:note, "{{!}} runner role 'ue-farm' declares `job_identity: ai-agent`, read as `confined: true` for one release — " \
+                                     "the confined identity is ai-agent on every host; declare `confined: true` in its dev.yml", 0]
+  end
+
   # --- the job identity -------------------------------------------------
 
   test "where the served repo pins an image, register brings the identity's engine up after the converge, sized from the repo's hint" do
@@ -2041,25 +2090,25 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events.first(3) == [[:engine, 8, 24], [:converge], [:engine_up, 8, 24, nil]]
   end
 
-  test "the host step opens one job identity frame per identity the checkout declares, whatever the role registered — #{what}" do
-    Given "a Mac (no host rule), a checkout declaring agent (jobs as ai-agent) and ue-farm (jobs as ue-builder)"
+  test "the host step opens the confined identity's frame once, whatever the role registered; the slot is told of it for a confined role alone — #{what}" do
+    Given "a Mac (no host rule), a checkout declaring agent and ue-farm, both confined (one identity, ai-agent)"
     harness = build_harness
 
     When "registering"
     harness.command.call(args: parsed_args(harness.command, words), context: harness.build_context(name: "Cellbound3D", root: AI_FLOW_CHECKOUT, runner_roles: AI_FLOW_ROLES.merge("ue-farm" => FARM)))
 
-    Then "no host rule frame on a Mac; a frame named for each declared identity, in declaration order; the slot is told of the role's own alone"
+    Then "no host rule frame on a Mac; one frame for the one confined identity; the slot is told of it only when its role is confined"
     frames = harness.ui.rows.select { |row| row.fetch(0) == :frame }.map { |row| row.fetch(1) }
     frames.none? { |title| title.start_with?("Host rule") }
-    frames.select { |title| title.start_with?("Job identity") } == ["Job identity (ai-agent)", "Job identity (ue-builder)"]
-    harness.events.count { |event| event == [:converge] } == 2
+    frames.select { |title| title.start_with?("Job identity") } == ["Job identity (ai-agent)"]
+    harness.events.count { |event| event == [:converge] } == 1
     harness.events.count { |event| event.first == :after_enroll } == told
 
     Where
     what                                      | words                  | told
     "the agent declaration"                   | ["--role", "agent"]    | 1
     "the ue-farm declaration"                 | ["--role", "ue-farm"]  | 1
-    "a build host: no identity of its own"    | []                     | 0
+    "a build host: not confined"              | []                     | 0
   end
 
   test "register brings the engine up for the checked-out repo's hint before converging the job identity (#197)" do
@@ -2097,15 +2146,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events.none? { |event| event.first == :engine }
   end
 
-  test "the role's job identity reaches the identity factory with the context's Ui; without a host rule (a Mac) no runner user does" do
-    Given "a checkout declaring ue-farm, whose jobs run as ue-builder"
+  test "the confined identity reaches the identity factory with the context's Ui; without a host rule (a Mac) no runner user does" do
+    Given "a checkout declaring ue-farm confined"
     harness = build_harness
 
     When "registering the role"
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM }))
 
-    Then "the declaration's user, no runner user, the Ui for the identity to speak on"
-    harness.identities == [["ue-builder", nil, harness.ui, false]]
+    Then "ai-agent, no runner user, the Ui for the identity to speak on"
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
   end
 
   # plans#59: on Linux the sudoers edge is runner → job identity, so the
@@ -2162,7 +2211,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # The login gate asks at the terminal through the runner user's own Ui (the factory handed it the context's).
     runner_user.expects(:ensure_gh_authenticated!).once.with.in_sequence(sequence)
 
-    When "registering a role with a job identity in the checkout"
+    When "registering a confined role in the checkout"
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "cellbound3d", runner_roles: { "ue-farm" => FARM }))
 
     Then "the runner user's work precedes the job identity and the enrollment; the setup is wired for the runner user; the user speaks on the context's Ui"
@@ -2170,7 +2219,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.wirings.fetch(0).fetch(3) == runner_user
     harness.factory_uis == [harness.ui]
     # The runner user's work is framed as the host rule, the identity's as the job identity — in that order, before the enrollment's.
-    harness.ui.rows.select { |row| row.fetch(0) == :frame }.first(2) == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ue-builder)", 0]]
+    harness.ui.rows.select { |row| row.fetch(0) == :frame }.first(2) == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ai-agent)", 0]]
   end
 
   test "with a checkout, register checks the runner user's reach over the lock after the gh login and before any contract: unreachable refuses with the grants" do
@@ -2556,7 +2605,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   end
 
   test "the identity the host convergence built (JobIdentity.for_host over the role's user, the runner user and the Ui) is the one told of the slot" do
-    Given "a checkout declaring a role with a job identity, register with default wiring, JobIdentity intercepted at its platform seam"
+    Given "a checkout declaring a confined role, register with default wiring, JobIdentity intercepted at its platform seam"
     empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
     context = build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM })
     # A Mac: no runner user, so the identity is spawned from the operator (nil).
@@ -2577,7 +2626,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: nil, ui: context.ui, containerized: false) >> identity
+    1 * Dev::JobIdentity.for_host(user: "ai-agent", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
     1 * Dev::RunnerRegistry.new >> registry
     1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
@@ -2586,7 +2635,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * identity.after_enroll!(runner_dir: "/tmp/runner-dir", slot: 1)
     1 * token.ensure!(runner_dir: "/tmp/runner-dir")
     1 * Dev::SlotRegistration::Writer.new(as_user: nil) >> writer
-    1 * writer.write!(Dev::SlotRegistration.new(checkout: "/tmp/runner-test", repo: "owner/repo", org: false, role: "ue-farm", repo_given: false, job_identity: "ue-builder", dev_version: Dev::Version.current, role_address: Dev::RunnerRole::Address.parse("owner/repo:ue-farm")), runner_dir: "/tmp/runner-dir")
+    1 * writer.write!(Dev::SlotRegistration.new(checkout: "/tmp/runner-test", repo: "owner/repo", org: false, role: "ue-farm", repo_given: false, confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: Dev::RunnerRole::Address.parse("owner/repo:ue-farm")), runner_dir: "/tmp/runner-dir")
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     1 * registry.find(scope: "owner/repo", name: "box-ue-farm") >> nil
@@ -2919,6 +2968,16 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     record = { "agentId" => agent_id, "agentName" => name, "poolName" => pool, "gitHubUrl" => "https://github.com/#{scope}" }
     File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
     dir
+  end
+
+  # The record an earlier register run left beside a slot's `.runner`
+  # (SlotRegistration::FILE), naming the confined identity it gave this host.
+  def write_registration(dir, role: "ue-farm", confined_as:)
+    registration = Dev::SlotRegistration.new(
+      checkout: "/tmp/runner-test", repo: "d3mlabs/cellbound-3d", org: false, role: role, repo_given: false,
+      confined_as: confined_as, dev_version: Dev::Version.current,
+    )
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
   end
 
   # The orchestrator pool as plans#55 enrolled it on the box: `count` slots

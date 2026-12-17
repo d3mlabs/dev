@@ -30,7 +30,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   end
 
   AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
-  AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, job_identity: "ai-agent")
+  AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, confinement: Dev::RunnerRole::Confinement::CONFINED)
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(
     address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION,
   )
@@ -46,7 +46,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
         labels: [ue, gpu]
         group: ue-farm
         workflows: [.github/workflows/build.yml]
-        job_identity: ue-builder
+        confined: true
       agent:
         from: d3mlabs/ai-flow
   YAML
@@ -75,7 +75,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     Then "the declaration is bound as the record's repo spells it — gh not asked — and the reference as the lane's shape, read at d3mlabs/ai-flow:agent@v1"
     roles.keys == %w[ue-farm agent]
     roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
-    roles.fetch("ue-farm").job_identity == "ue-builder"
+    roles.fetch("ue-farm").confined?
     roles.fetch("agent") == REFERENCED_AGENT
     references.asked == ["d3mlabs/ai-flow:agent@v1"]
   end
@@ -130,6 +130,6 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   end
 
   def registration(checkout:, repo:)
-    Dev::SlotRegistration.new(checkout: checkout, repo: repo, org: false, role: "ue-farm", repo_given: false, job_identity: "ue-builder", dev_version: "1.0.0")
+    Dev::SlotRegistration.new(checkout: checkout, repo: repo, org: false, role: "ue-farm", repo_given: false, confined_as: "ue-builder", dev_version: "1.0.0")
   end
 end

@@ -153,13 +153,20 @@ module Dev
             keys, its script) is a finding: hosts run what the checkout's lock says,
             and the next `dev runner register` removes the hook.
 
+            A confined role's identity — the user its work step runs as — is
+            `#{Dev::RunnerRole::Confinement::USER}` on every host; the declaration says only that the role is
+            confined. Its facts (the user, group memberships, sudoers edge, data root,
+            brew locks, engine) land in the host frame. A slot's record naming another
+            user (a register that let the host name it) is drift on the slot's line;
+            `dev runner register` rewrites it.
+
             #{CHECK_FLAG} inspects the host's posture alone — the runner user and its login,
-            the toolchain, each job identity (its user, group memberships, sudoers
+            the toolchain, the confined identity (its user, group memberships, sudoers
             edge, data root, brew locks), the WSL runner host, host tooling — and exits 1
             when any fact is red. GitHub is not asked: the family facts need the org
             token and are the human's run, and a referenced role (read from its
             declaring repo) is left out. Which roles are enrolled is read from each
-            enrollment's own records — the job identity register recorded, and the
+            enrollment's own records — the confined identity register recorded, and the
             recorded checkout's declarations — so it runs in every job on the job's identity;
             a host whose posture is behind the running dev's contract goes red in the
             job's log, naming `dev runner up` — the operator's converge — as the remedy:

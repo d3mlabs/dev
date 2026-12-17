@@ -1201,7 +1201,7 @@ class ProjectManifestLoaderTest < Minitest::Test
           labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
           group: ai-flow
           workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
-          job_identity: ai-agent
+          confined: true
       commands:
         build:
           run: ./bin/build.sh
@@ -1218,7 +1218,7 @@ class ProjectManifestLoaderTest < Minitest::Test
         group: "ai-flow",
         visibility: "selected",
         workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-        job_identity: "ai-agent",
+        confinement: Dev::RunnerRole::Confinement::CONFINED,
       ),
     }
 
@@ -1247,7 +1247,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     declaration.group == "ai-orchestrator"
     declaration.visibility == "all"
     declaration.workflows == [".github/workflows/ai-commands.yml"]
-    declaration.job_identity.nil?
+    !declaration.confinement.confined?
 
     Cleanup
     tmp.close!

@@ -13,20 +13,22 @@ require_relative "value_equality"
 
 module Dev
   # What a runner is for: the one thing a registration declares. The
-  # labels it advertises, the runner group its slots join, the job
-  # identity its jobs run as, its name and directory, and its reach
+  # labels it advertises, the runner group its slots join, whether its
+  # work step runs confined, its name and directory, and its reach
   # (Reach) all derive from the role.
   #
   # One role is builtin: `build-host` — a repo's own label or `--labels`,
-  # no group, no job identity. Every other role is **declared** in a
+  # no group, not confined. Every other role is **declared** in a
   # project's dev.yml (`runner_roles:`), which may give it a runner group
-  # pinned to the project's own workflows (`group:` + `workflows:`) and a
-  # job identity (`job_identity:`), the OS user its jobs run as
-  # (JobIdentity). A declared role's pins are at the project's series —
-  # `v<major>` from its VERSION — so the declaration names workflow paths
-  # and is bound to the project's repo and version at register
-  # (Declaration#bind). Which project declares which roles is that
-  # project's business: dev knows none by name.
+  # pinned to the project's own workflows (`group:` + `workflows:`) and
+  # say its work step runs **confined** (`confined: true`, Confinement):
+  # as a separate non-admin identity, one name on every host
+  # (Confinement::USER; JobIdentity converges it at register). A declared
+  # role's pins are at the
+  # project's series — `v<major>` from its VERSION — so the declaration
+  # names workflow paths and is bound to the project's repo and version
+  # at register (Declaration#bind). Which project declares which roles
+  # is that project's business: dev knows none by name.
   #
   # A declared role is **addressed** from any directory as
   # `owner/repo:name[@ref]` (Address): the declaring project's dev.yml is
@@ -38,7 +40,7 @@ module Dev
   # referencing checkout's lock pins the project at (`@v1` for a lock at
   # 1.x; the project's own series when the lock pins nothing from it): a
   # lane belongs to the project whose jobs run on it, and the shape it
-  # borrows — labels, job identity — is read at the address, never
+  # borrows — labels, confinement — is read at the address, never
   # retyped. A referenced role binds at repo scope only
   # (Declaration#as_referenced).
   #
@@ -90,6 +92,96 @@ module Dev
         Declared = new("declared")
         Referenced = new("referenced")
         Pooled = new("pooled")
+      end
+    end
+
+    # Whether a role's work step runs **confined**: as a separate
+    # non-admin identity, not as the user whose service runs the job.
+    # Every job has a step that owns the host (`dev up` installs the lock
+    # through the runner user's brew and docker), so a job is either one
+    # unconfined step (a build host, the orchestrator) or an unconfined
+    # converge step followed by a confined work step (an agent).
+    # `confined: true` says the role has the second step.
+    #
+    # The need is the declaration's; the identity is the rule's. Nothing
+    # in a dev.yml names the user, and neither does a host: the confined
+    # identity is USER on every host, as the runner user is one name on
+    # every Linux host (RunnerUser::DEFAULT_NAME) — one name is what makes
+    # a confined role's record, its sudoers drop-in and `dev runner
+    # status`'s reading of them the same thing everywhere. `dev runner
+    # register` converges it, writes it into the slot's service
+    # environment — what the dispatcher reads — and into the slot's
+    # record (SlotRegistration#confined_as), so a record from before the
+    # rule still reads; a record naming another user is drift status
+    # reports. On a Linux host whose checkout pins an image the identity
+    # is the project's container under the same name
+    # (JobIdentity::InContainer).
+    #
+    # One release reads the retired spelling, `job_identity: ai-agent`, as
+    # `confined: true` (LEGACY), and register prints #deprecation; the
+    # parser refuses any other user named there, since honouring it would
+    # let a repo pick a host's user again. Delete the legacy form with the
+    # next release.
+    class Confinement
+      extend T::Sig
+      include Dev::ValueEquality::Derived
+
+      # The dev.yml key, and the one it replaces.
+      KEY = "confined"
+      LEGACY_KEY = "job_identity"
+
+      # The confined identity's user, on every host.
+      USER = "ai-agent"
+
+      # @param confined [Boolean]
+      # @param legacy_spelling [Boolean] declared as `job_identity:`; only with `confined`
+      sig { params(confined: T::Boolean, legacy_spelling: T::Boolean).void }
+      def initialize(confined:, legacy_spelling: false)
+        @confined = confined
+        @legacy_spelling = legacy_spelling
+      end
+
+      # The role's work step runs as the service's user.
+      NONE = T.let(new(confined: false).freeze, Confinement)
+
+      # `confined: true`: the work step runs as USER.
+      CONFINED = T.let(new(confined: true).freeze, Confinement)
+
+      # `job_identity: ai-agent`, the retired spelling of CONFINED: the
+      # same role, with #deprecation to print.
+      LEGACY = T.let(new(confined: true, legacy_spelling: true).freeze, Confinement)
+
+      sig { returns(T::Boolean) }
+      def confined?
+        @confined
+      end
+
+      # The identity's user: USER for a confined role; nil for an
+      # unconfined one, whose jobs run as the service's user.
+      #
+      # @return [String, nil]
+      sig { returns(T.nilable(String)) }
+      def user
+        USER if @confined
+      end
+
+      # The one-release warning for a declaration still spelling
+      # `job_identity:`; nil for the current spelling.
+      #
+      # @param role_name [String] the role declaring it
+      # @return [String, nil]
+      sig { params(role_name: String).returns(T.nilable(String)) }
+      def deprecation(role_name)
+        return nil unless @legacy_spelling
+
+        "runner role '#{role_name}' declares `#{LEGACY_KEY}: #{USER}`, read as `#{KEY}: true` for one release — " \
+          "the confined identity is #{USER} on every host; declare `#{KEY}: true` in its dev.yml"
+      end
+
+      # @return [Array] the members that constitute identity
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        [@confined, @legacy_spelling]
       end
     end
 
@@ -288,16 +380,16 @@ module Dev
       sig { returns(T::Array[String]) }
       attr_reader :workflows
 
-      # The OS user the role's jobs run as; nil for a role with no job identity.
-      sig { returns(T.nilable(String)) }
-      attr_reader :job_identity
+      # Whether the role's work step runs confined (`confined: true`).
+      sig { returns(Confinement) }
+      attr_reader :confinement
 
       # @param name [String]
       # @param labels [Array<String>]
       # @param group [String, nil]
       # @param visibility [String]
       # @param workflows [Array<String>]
-      # @param job_identity [String, nil]
+      # @param confinement [Confinement]
       sig do
         params(
           name: String,
@@ -305,16 +397,16 @@ module Dev
           group: T.nilable(String),
           visibility: String,
           workflows: T::Array[String],
-          job_identity: T.nilable(String),
+          confinement: Confinement,
         ).void
       end
-      def initialize(name:, labels:, group: nil, visibility: RunnerGroupContract::SELECTED, workflows: [], job_identity: nil)
+      def initialize(name:, labels:, group: nil, visibility: RunnerGroupContract::SELECTED, workflows: [], confinement: Confinement::NONE)
         @name = name
         @labels = labels
         @group = group
         @visibility = visibility
         @workflows = workflows
-        @job_identity = job_identity
+        @confinement = confinement
       end
 
       # The role bound to its project: each workflow path pinned at the
@@ -330,11 +422,11 @@ module Dev
       def bind(repo:, version:)
         group_name = group
         contract = group_name && RunnerGroupContract.new(name: group_name, workflows: pins(repo, version), visibility: visibility)
-        RunnerRole.declared(name: name, labels: labels, group: contract, job_identity: job_identity)
+        RunnerRole.declared(name: name, labels: labels, group: contract, confinement: confinement)
       end
 
       # The role as another project's reference binds it (Reference): the
-      # shape a lane borrows — this role's labels and job identity — at
+      # shape a lane borrows — this role's labels and confinement — at
       # repo scope. No runner group, since a repo has none and the group is
       # the declaring project's org pool, registered by its owner. Nothing
       # of the declaring project's repo or version enters the role: the
@@ -344,13 +436,13 @@ module Dev
       # @return [Dev::RunnerRole]
       sig { returns(RunnerRole) }
       def as_referenced
-        RunnerRole.new(name: name, labels: labels, group: nil, job_identity: job_identity, kind: Kind::Referenced)
+        RunnerRole.new(name: name, labels: labels, group: nil, confinement: confinement, kind: Kind::Referenced)
       end
 
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@name, @labels, @group, @visibility, @workflows, @job_identity]
+        [@name, @labels, @group, @visibility, @workflows, @confinement]
       end
 
       private
@@ -499,22 +591,22 @@ module Dev
     sig { returns(T.nilable(RunnerGroupContract)) }
     attr_reader :group
 
-    # The OS user the role's jobs run as (JobIdentity converges it); nil
-    # for a role whose jobs run as the runner user.
-    sig { returns(T.nilable(String)) }
-    attr_reader :job_identity
+    # Whether the role's work step runs confined — as Confinement::USER
+    # (JobIdentity converges it) — or as the runner user.
+    sig { returns(Confinement) }
+    attr_reader :confinement
 
     # @param name [String]
     # @param labels [Array<String>]
     # @param group [Dev::RunnerGroupContract, nil]
-    # @param job_identity [String, nil]
+    # @param confinement [Confinement]
     # @param kind [Kind]
-    sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), job_identity: T.nilable(String), kind: Kind).void }
-    def initialize(name:, labels:, group:, job_identity:, kind:)
+    sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, kind: Kind).void }
+    def initialize(name:, labels:, group:, confinement:, kind:)
       @name = name
       @labels = labels
       @group = group
-      @job_identity = job_identity
+      @confinement = confinement
       @kind = kind
     end
 
@@ -522,18 +614,18 @@ module Dev
       extend T::Sig
 
       # A build host: the repo's own runner (its label), or a custom
-      # capability set, optionally in a human's group (`--group`). A job
-      # identity only where a slot's registration record lends one: a
+      # capability set, optionally in a human's group (`--group`).
+      # Confined only where a slot's registration record says so: a
       # declared role at its repo, read where its declaration is not at
       # hand, is a build host whose identity still has facts to inspect.
       #
       # @param labels [Array<String>]
       # @param group [Dev::RunnerGroupContract, nil] a human's group; never a pinned one
-      # @param job_identity [String, nil] the recorded identity's user, when a record names one
+      # @param confined [Boolean] whether a record names a confined identity for the slot
       # @return [Dev::RunnerRole]
-      sig { params(labels: T::Array[String], group: T.nilable(RunnerGroupContract), job_identity: T.nilable(String)).returns(RunnerRole) }
-      def build_host(labels:, group: nil, job_identity: nil)
-        new(name: BUILD_HOST_NAME, labels: labels, group: group, job_identity: job_identity, kind: Kind::BuildHost)
+      sig { params(labels: T::Array[String], group: T.nilable(RunnerGroupContract), confined: T::Boolean).returns(RunnerRole) }
+      def build_host(labels:, group: nil, confined: false)
+        new(name: BUILD_HOST_NAME, labels: labels, group: group, confinement: confined ? Confinement::CONFINED : Confinement::NONE, kind: Kind::BuildHost)
       end
 
       # A role a project declares (Declaration#bind, or a shipped alias).
@@ -544,11 +636,11 @@ module Dev
       # @param name [String]
       # @param labels [Array<String>]
       # @param group [Dev::RunnerGroupContract, nil]
-      # @param job_identity [String, nil]
+      # @param confinement [Confinement]
       # @return [Dev::RunnerRole]
       # @raise [DeclarationError]
-      sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), job_identity: T.nilable(String)).returns(RunnerRole) }
-      def declared(name:, labels:, group: nil, job_identity: nil)
+      sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement).returns(RunnerRole) }
+      def declared(name:, labels:, group: nil, confinement: Confinement::NONE)
         raise DeclarationError, "runner role '#{name}' is builtin — a dev.yml role needs another name" if name == BUILD_HOST_NAME
         raise DeclarationError, "runner role '#{name}' declares no labels" if labels.empty?
         if group && !group.owned?
@@ -557,7 +649,7 @@ module Dev
               "project's own workflows (workflows: [.github/workflows/<file>.yml]); a human's group is a build host's (--group)"
         end
 
-        new(name: name, labels: labels, group: group, job_identity: job_identity, kind: Kind::Declared)
+        new(name: name, labels: labels, group: group, confinement: confinement, kind: Kind::Declared)
       end
 
       # A role known by its pool alone: slots in a runner group whose
@@ -567,11 +659,11 @@ module Dev
       #
       # @param pool [String] the group the slots' `.runner` records name
       # @param labels [Array<String>] GitHub's labels for the slot; empty when lost
-      # @param job_identity [String, nil] the recorded identity's user, when a record names one
+      # @param confined [Boolean] whether a record names a confined identity for the slot
       # @return [Dev::RunnerRole]
-      sig { params(pool: String, labels: T::Array[String], job_identity: T.nilable(String)).returns(RunnerRole) }
-      def pooled(pool:, labels:, job_identity: nil)
-        new(name: pool, labels: labels, group: RunnerGroupContract.new(name: pool), job_identity: job_identity, kind: Kind::Pooled)
+      sig { params(pool: String, labels: T::Array[String], confined: T::Boolean).returns(RunnerRole) }
+      def pooled(pool:, labels:, confined: false)
+        new(name: pool, labels: labels, group: RunnerGroupContract.new(name: pool), confinement: confined ? Confinement::CONFINED : Confinement::NONE, kind: Kind::Pooled)
       end
 
       # The role a slot plays, from its pool and GitHub's labels, among
@@ -598,24 +690,25 @@ module Dev
       # @param labels [Array<String>, nil] GitHub's labels; nil when GitHub has lost the slot
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
       # @param registered [String] the record's `poolName` (defaults to `pool`)
-      # @param job_identity [String, nil] the job identity the slot's registration
-      #   record names (SlotRegistration); carried by a role no declaration names
+      # @param confined [Boolean] whether the slot's registration record names a
+      #   confined identity (SlotRegistration#confined_as); carried by a role no
+      #   declaration names, so its facts are inspected anyway
       # @return [Dev::RunnerRole]
       sig do
         params(
           pool: String, labels: T.nilable(T::Array[String]), declared: T::Hash[String, RunnerRole], registered: String,
-          job_identity: T.nilable(String),
+          confined: T::Boolean,
         ).returns(RunnerRole)
       end
-      def for_slot(pool:, labels:, declared: {}, registered: pool, job_identity: nil)
+      def for_slot(pool:, labels:, declared: {}, registered: pool, confined: false)
         by_pool = pool == DEFAULT_POOL ? nil : declared.values.find { |role| role.pool_name == pool }
         return by_pool if by_pool
 
         by_labels = labels && declared.values.find { |role| role.claims?(labels) }
         return by_labels if by_labels
-        return build_host(labels: labels || [], job_identity: job_identity) if registered == DEFAULT_POOL
+        return build_host(labels: labels || [], confined: confined) if registered == DEFAULT_POOL
 
-        pooled(pool: pool, labels: labels || [], job_identity: job_identity)
+        pooled(pool: pool, labels: labels || [], confined: confined)
       end
     end
 
@@ -642,8 +735,15 @@ module Dev
       @kind == Kind::Pooled
     end
 
+    # Whether the role's work step runs as a confined identity
+    # (Confinement#confined?).
+    sig { returns(T::Boolean) }
+    def confined?
+      @confinement.confined?
+    end
+
     # The role as it enrolls at a repo (a lane, `--repo`): the same labels
-    # and identity, no runner group. Runner groups partition an org's
+    # and confinement, no runner group. Runner groups partition an org's
     # runners and a repo has none — config.sh refuses a group name there —
     # so a declared role's group is its org-scope reach and nothing else; a
     # repo-scoped slot's reach is the repo's workflows.
@@ -653,7 +753,7 @@ module Dev
     def at_repo_scope
       return self if @group.nil?
 
-      self.class.new(name: @name, labels: @labels, group: nil, job_identity: @job_identity, kind: @kind)
+      self.class.new(name: @name, labels: @labels, group: nil, confinement: @confinement, kind: @kind)
     end
 
     # Whether the role has a pinned runner group of its own — the scope a
@@ -745,7 +845,7 @@ module Dev
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [@name, @labels, @group, @job_identity, @kind]
+      [@name, @labels, @group, @confinement, @kind]
     end
   end
 end

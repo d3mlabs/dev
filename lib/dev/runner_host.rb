@@ -94,16 +94,17 @@ module Dev
     class << self
       extend T::Sig
 
-      # The job identities a checkout's `runner_roles:` declare — the users
-      # the declarations name; a reference names its declaring project's,
-      # read there by the verb that enrolls it (register), and the slots it
-      # enrolled record it (#converge! reads the records).
+      # The job identities a checkout's `runner_roles:` declare — the
+      # confined identity (RunnerRole::Confinement::USER) when a declaration
+      # is confined; a reference names its declaring project's, read there
+      # by the verb that enrolls it (register), and the slots it enrolled
+      # record it (#converge! reads the records).
       #
       # @param entries [Hash{String => Dev::RunnerRole::Entry}] the checkout's roles, declared or referenced
       # @return [Array<String>]
       sig { params(entries: T::Hash[String, RunnerRole::Entry]).returns(T::Array[String]) }
       def declared_identities(entries)
-        entries.values.grep(RunnerRole::Declaration).filter_map(&:job_identity).uniq
+        entries.values.grep(RunnerRole::Declaration).filter_map { |declaration| declaration.confinement.user }.uniq
       end
     end
 
@@ -203,10 +204,13 @@ module Dev
       end
     end
 
-    # The job identities this host's enrolled slots record
-    # (SlotRegistration#job_identity): what `--check` holds the host
-    # against with no declaration at hand, so `up` from any directory
-    # converges them. The runner user's home is where the rule puts
+    # The confined identity, when any of this host's enrolled slots
+    # records one (SlotRegistration#confined_as): what `--check` holds the
+    # host against with no declaration at hand, so `up` from any directory
+    # converges it. The identity is one name on every host
+    # (RunnerRole::Confinement::USER); a record naming another is the
+    # slot's drift, which status reports and register rewrites, not a
+    # user to converge. The runner user's home is where the rule puts
     # enrollments; the operator's is where the ones from before it are.
     #
     # @param runner_user [Dev::RunnerUser, nil]
@@ -214,7 +218,8 @@ module Dev
     sig { params(runner_user: T.nilable(RunnerUser)).returns(T::Array[String]) }
     def recorded_identities(runner_user)
       discovery = runner_user ? @discovery.also_under(runner_user.home) : @discovery
-      discovery.enrollments.filter_map { |enrollment| SlotRegistration.read(enrollment.dir)&.job_identity }.uniq
+      confined = discovery.enrollments.any? { |enrollment| SlotRegistration.read(enrollment.dir)&.confined_as }
+      confined ? [RunnerRole::Confinement::USER] : []
     end
 
     # One job identity, framed and converged: the user, the group, the

@@ -83,7 +83,7 @@ map has its own section and table.
 | `engine` | map, see [engine](#engine) | no | none | The smallest container engine this project's builds were tuned for. dev sizes the engine up to it and refuses to run a containerized command on a smaller one. See [Containers](containers.md#engine-resources). |
 | `commands` | map of name → [command](#commands) | no | none | The project's commands. |
 | `targets` | map of name → [target](#targets) | no | none | What the project builds. Declaring any makes `dev build` and `dev package` exist. |
-| `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `job_identity:` for jobs that run as another user) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
+| `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `confined: true` for a work step that runs as a separate identity) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
 
 ### engine
 
@@ -1022,7 +1022,7 @@ another project's declaration of the same name.
 runner_roles:
   ue-farm:                      # declared here
     labels: [ue, gpu]
-    job_identity: ue-builder
+    confined: true
   agent:                        # referenced: ai-flow's agent role, as this repo's lane
     from: d3mlabs/ai-flow
 ```
@@ -1034,15 +1034,16 @@ A declaration:
 | `labels` | list of strings | yes | — | — | The labels a slot of this role advertises; `runs-on` matches them. |
 | `group` | string, or `{ name: <group>, visibility: selected \| all }` | no | none | requires `workflows` | The org runner group the role's slots join: a grouped role registers at its project's org, in this group, without any flag; `selected` unless said. |
 | `workflows` | list of paths under `.github/workflows/` | no | none | requires `group` | This project's own workflows the group is pinned to, at `v<major>` of `VERSION` — the ref is derived, never typed. |
-| `job_identity` | user name | no | none | — | The OS user the role's jobs run as; `register` converges it on the host. |
+| `confined` | `true` \| `false` | no | `false` | conflicts with `job_identity` | Whether the role's work step runs as a separate non-admin identity rather than the enrolling user. That identity is `ai-agent` on every host; `register` converges it. See [Confined identities](runners.md#confined-identities). |
+| `job_identity` | `ai-agent` | no | none | conflicts with `confined` | Retired spelling, read for one release as `confined: true` with a notice. Any other user is refused: the confined identity is one name on every host. Declare `confined: true`. |
 
 A reference:
 
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
-| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `job_identity` are read from that repo's `dev.yml` at the series this repo's lock pins it at (`@v1` for a `gh` pin at 1.x — the tag this repo's workflows call), or at the project's own series tag (`v<major>` of the `VERSION` on its default branch) when the lock pins nothing from it. The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --role <from>:<name>`, from any directory), and this repo's access to it is a grant. |
+| `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `confined:` are read from that repo's `dev.yml` at the series this repo's lock pins it at (`@v1` for a `gh` pin at 1.x — the tag this repo's workflows call), or at the project's own series tag (`v<major>` of the `VERSION` on its default branch) when the lock pins nothing from it. The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --role <from>:<name>`, from any directory), and this repo's access to it is a grant. |
 
-`from:` beside `labels`, `group`, `workflows` or `job_identity` is refused
+`from:` beside `labels`, `group`, `workflows`, `confined` or `job_identity` is refused
 naming the key: a referenced role borrows its shape as declared, so a key
 beside `from:` would retype part of it. Drop `from:` to declare the role
 here, or the key to reference it.

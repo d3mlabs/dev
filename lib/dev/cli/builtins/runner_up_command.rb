@@ -18,7 +18,8 @@ module Dev
     module Builtins
       # `dev runner up` — converge this machine as a runner host
       # (Dev::RunnerHost): the engine the checkout pins, the Linux host
-      # rule, the WSL side, and every job identity a role at hand declares.
+      # rule, the WSL side, and the confined identity when a role at hand
+      # is confined (RunnerRole::Confinement::USER, one name on every host).
       # The operator's verb, root-owned and rare: `dev runner register` runs
       # it as its first step, and `dev runner status --check`, red on a host
       # fact in a job, names it as the remedy — a job rewrites no host state.
@@ -93,11 +94,12 @@ module Dev
                               the checkout's lock.
               WSL side        inside a WSL2 distro: the logon keepalive task, systemd in
                               #{WslConf::PATH}, .wslconfig sized for the hint.
-              job identities  every OS user a role at hand declares with `job_identity:`:
-                              the checkout's roles (declared, or referenced from another
-                              project and read there at the version the lock pins) and the
-                              identity each enrolled slot's record names, so `up` from any
-                              directory converges what --check holds the host against.
+              job identities  the confined identity, `#{RunnerRole::Confinement::USER}`, when a role at hand
+                              declares `confined: true`: the checkout's roles (declared, or
+                              referenced from another project and read there at the series
+                              the lock pins it at) and the identity each enrolled slot's
+                              record names, so `up` from any directory converges what
+                              --check holds the host against.
 
             On Linux the runner user is `#{Dev::RunnerUser::DEFAULT_NAME}` by rule: created if absent, in
             docker and #{DataRoot::GROUP}, no password, no sudo; its commands and every job run on the
@@ -143,8 +145,9 @@ module Dev
             never dev's: `wsl --shutdown` from Windows, `Start-ScheduledTask -TaskName
             'Start-WSL-<distro>-Runner'`, then `dev runner up` again.
 
-            A role with a `job_identity:` runs its jobs as that OS user, on a Mac or a
-            Linux dev host. Up converges the same facts on both: the non-admin user in the
+            A role declaring `confined: true` runs its work step as `#{RunnerRole::Confinement::USER}`, a separate
+            non-admin identity, on a Mac or a Linux dev host. Up converges the same facts
+            on both: the non-admin user in the
             data root's `#{DataRoot::GROUP}` group beside the runner user; the one-way sudoers
             edge from the runner user to it (NOPASSWD, SETENV — the operator on a Mac,
             `#{runner_user.name}` on Linux) and no edge back — the identity writes no brew prefix (pins
@@ -200,8 +203,9 @@ module Dev
 
         private
 
-        # The job identities the checkout's roles name: a declaration's own,
-        # a reference's as its declaring repo declares it at the address the
+        # The job identities the checkout's roles name: the confined identity
+        # for a confined declaration, and for a reference as its declaring
+        # repo declares it at the address the
         # reference aliases, at the series the lock pins that project at
         # (RoleAddressLoader) — what register converges for that role,
         # converged ahead of it.
@@ -219,7 +223,7 @@ module Dev
           return declared if references.empty?
 
           pins = @pins_reader.call(project.root)
-          referenced = references.filter_map { |reference| @role_address_loader.load(reference.address_for(pins)).as_referenced.job_identity }
+          referenced = references.filter_map { |reference| @role_address_loader.load(reference.address_for(pins)).as_referenced.confinement.user }
           (declared + referenced).uniq
         end
       end
