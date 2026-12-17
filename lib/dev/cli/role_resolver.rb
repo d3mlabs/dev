@@ -35,6 +35,11 @@ module Dev
     # the registration record keeps (SlotRegistration#role_address,
     # #role_ref) so a slot is held against the same declaration wherever
     # status runs.
+    #
+    # A reference reads two ways. `#resolve` answers the lane's shape (what
+    # `register` enrolls at the referencing repo); `#declaring` answers the
+    # declaring project's own role at the address — the pool its group
+    # names, which `grant` writes access to.
     class RoleResolver
       extend T::Sig
 
@@ -96,19 +101,10 @@ module Dev
       def resolve(text, project:, checkout_repo:)
         return at_address(RunnerRole::Address.parse(text)) if RunnerRole::Address.spelled?(text)
 
-        entry = project&.runner_roles&.fetch(text, nil)
-        unless entry
-          raise UndeclaredRoleError,
-            "runner role '#{text}' is not declared in #{project ? "this checkout's" : "a"} dev.yml — declare it once " \
-              "(runner_roles: { #{text}: { labels: [...] } }), reference the project that declares it " \
-              "(#{text}: { from: owner/repo }), or address it there (--role owner/repo:#{text})"
-        end
-
+        entry = entry_of(text, project)
         case entry
         when RunnerRole::Declaration
-          repo = checkout_repo.call
-          role = entry.bind(repo: repo, version: Lifecycle::ProjectVersion.declared(T.must(project).root))
-          Resolution.new(role: role, address: RunnerRole::Address.new(repo: repo, name: text), ref: nil)
+          declared_here(entry, project: T.must(project), checkout_repo: checkout_repo)
         when RunnerRole::Reference
           address = entry.address_for(@lock_reader.call(T.must(project).root))
           read = @loader.load(address)
@@ -118,7 +114,72 @@ module Dev
         end
       end
 
+      # The role as its own project declares it, whichever way `text`
+      # spells it: an address or a declaration of the checkout's as
+      # `#resolve` answers them; a reference read at the address it
+      # aliases and bound as the declaring project's own role — its group
+      # at its org, its pins at its series — rather than the shape a lane
+      # borrows.
+      #
+      # @param text [String] the `--role` value: an address, or a name
+      # @param project [ProjectContext, nil] the enclosing checkout; nil outside one
+      # @param checkout_repo [Proc] the checkout's "owner/repo"
+      # @return [Resolution]
+      # @raise [Dev::RunnerRole::Address::MalformedAddressError] a spelling that names a repo but is not an address
+      # @raise [UndeclaredRoleError] a name the checkout does not state, or a name outside a checkout
+      # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and its project keeps no semver VERSION
+      # @raise [RoleAddressLoader::NoSeriesError] an address of a project with no series tag to read at
+      # @raise [RoleAddressLoader::QueryError] an address whose dev.yml cannot be read
+      # @raise [RoleAddressLoader::NotDeclaredError] an address the project does not declare
+      # @raise [RunnerRoleParser::RunnerRoleError] a declaring project's `runner_roles:` that is malformed
+      sig { params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
+      def declaring(text, project:, checkout_repo:)
+        return at_address(RunnerRole::Address.parse(text)) if RunnerRole::Address.spelled?(text)
+
+        entry = entry_of(text, project)
+        case entry
+        when RunnerRole::Declaration
+          declared_here(entry, project: T.must(project), checkout_repo: checkout_repo)
+        when RunnerRole::Reference
+          at_address(entry.address)
+        else
+          T.absurd(entry)
+        end
+      end
+
       private
+
+      # The checkout's `runner_roles:` entry of that name.
+      #
+      # @param name [String]
+      # @param project [ProjectContext, nil]
+      # @return [Dev::RunnerRole::Entry]
+      # @raise [UndeclaredRoleError] a name the checkout does not state, or a name outside a checkout
+      sig { params(name: String, project: T.nilable(ProjectContext)).returns(RunnerRole::Entry) }
+      def entry_of(name, project)
+        entry = project&.runner_roles&.fetch(name, nil)
+        return entry if entry
+
+        raise UndeclaredRoleError,
+          "runner role '#{name}' is not declared in #{project ? "this checkout's" : "a"} dev.yml — declare it once " \
+            "(runner_roles: { #{name}: { labels: [...] } }), reference the project that declares it " \
+            "(#{name}: { from: owner/repo }), or address it there (--role owner/repo:#{name})"
+      end
+
+      # A declaration of the checkout's own, bound to its repo at the
+      # series its tree declares; its address is the checkout's.
+      #
+      # @param entry [Dev::RunnerRole::Declaration]
+      # @param project [ProjectContext]
+      # @param checkout_repo [Proc]
+      # @return [Resolution]
+      # @raise [Dev::RunnerRole::DeclarationError]
+      sig { params(entry: RunnerRole::Declaration, project: ProjectContext, checkout_repo: CheckoutRepo).returns(Resolution) }
+      def declared_here(entry, project:, checkout_repo:)
+        repo = checkout_repo.call
+        role = entry.bind(repo: repo, version: Lifecycle::ProjectVersion.declared(project.root))
+        Resolution.new(role: role, address: RunnerRole::Address.new(repo: repo, name: entry.name), ref: nil)
+      end
 
       # @param address [Dev::RunnerRole::Address]
       # @return [Resolution] the project's own role, bound at the address

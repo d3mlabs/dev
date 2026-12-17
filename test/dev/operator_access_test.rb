@@ -152,6 +152,50 @@ class Dev::OperatorAccessTest < Minitest::Test
     error.message.include?("gh auth refresh -h github.com -s repo")
   end
 
+  test "a grant probes the org's runner groups like an org registration, and its refusal names grant's purpose and verb, not register's" do
+    Given
+    registry = ProbedRegistry.new(refused: ["d3mlabs"])
+    access = Dev::OperatorAccess.new(registry: registry, refresher: ->(_scope) { raise "never" })
+
+    When
+    access.check_group_access!(org: "d3mlabs", ui: answering(false))
+
+    Then
+    error = raises Dev::OperatorAccess::RefusedError
+    error.message.include?("your gh login cannot read d3mlabs's runner groups")
+    error.message.include?("grant writes which repositories may use a group there")
+    error.message.include?(REFRESH)
+    error.message.end_with?("then re-run dev runner grant.")
+    !error.message.include?("register")
+    registry.probes == [[:groups, "d3mlabs"]]
+  end
+
+  test "a grant whose login can read the org's groups passes silently" do
+    Given
+    registry = ProbedRegistry.new
+    ui = answering(false)
+
+    When
+    Dev::OperatorAccess.new(registry: registry, refresher: ->(_scope) { raise "never" }).check_group_access!(org: "d3mlabs", ui: ui)
+
+    Then
+    registry.probes == [[:groups, "d3mlabs"]]
+    ui.rows == []
+  end
+
+  test "a registration's refusal names register as the verb to re-run" do
+    Given
+    registry = ProbedRegistry.new(refused: ["d3mlabs"])
+    access = Dev::OperatorAccess.new(registry: registry, refresher: ->(_scope) { raise "never" })
+
+    When
+    access.check!(scope: "d3mlabs", org: true, ui: answering(false))
+
+    Then
+    error = raises Dev::OperatorAccess::RefusedError
+    error.message.end_with?("then re-run dev runner register.")
+  end
+
   test "the default refresher is gh's own refresh for the scope, and its exit status is the answer" do
     When "gh answers the refresh with #{outcome}"
     refreshed = Dev::OperatorAccess::DEFAULT_REFRESHER.call("admin:org")

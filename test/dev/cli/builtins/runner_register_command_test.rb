@@ -364,21 +364,6 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     "an address from no checkout"            | "d3mlabs/ai-flow:agent"  | ->(harness) { harness.projectless_context }
   end
 
-  test "--org beside --repo and a grouped role is this release's access spelling, not an implied flag: the org pool with that repo admitted, no notice" do
-    Given
-    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
-    harness = build_harness(registry: registry, scope: "d3mlabs")
-
-    When
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--repo", "d3mlabs/homebrew-d3mlabs"]), context: harness.agent_context)
-
-    Then
-    harness.wirings.first[2] == true
-    registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/homebrew-d3mlabs".sum]]]
-    harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
-    harness.registrations.map(&:last).uniq.map(&:command) == ["dev runner register --org --role agent --repo d3mlabs/homebrew-d3mlabs"]
-  end
-
   test "--role orchestrator --slots 2: a thin pool in its own open group — created when missing, nothing admitted — with no job identity (plans#53, dev#495)" do
     Given "an org with the pinned ai-flow group and no orchestrator group yet"
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
@@ -446,20 +431,20 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     raises ArgumentError
   end
 
-  test "register applies --dir/--name/--repo/--org flags" do
+  test "register applies --dir/--name/--repo flags: a build host for another repo, at that repo" do
     Given "a harness"
-    harness = build_harness
+    harness = build_harness(scope: "d3mlabs/unreal-engine")
 
     When "running with identity overrides"
     words = ["--labels", "ue-engine", "--dir", "~/actions-runner-ue",
-             "--name", "gaming-box", "--repo", "d3mlabs/unreal-engine", "--org"]
+             "--name", "gaming-box", "--repo", "d3mlabs/unreal-engine"]
     harness.command.call(args: parsed_args(harness.command, words), context: harness.projectless_context)
 
     Then
     config, repo, org = harness.wirings.fetch(0)
     config == Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"]), dir: "~/actions-runner-ue", name: "gaming-box")
     repo == "d3mlabs/unreal-engine"
-    org == true
+    org == false
   end
 
   # --- the idempotent converge ----------------------------------------
@@ -1200,21 +1185,49 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.out.string.include?("Moving runner 1 into group 'ai-flow' from 'Default'")
   end
 
-  test "the repo this registration is for is derived like the org and the label: --org --repo carries it (this release's access spelling), and a repo already selected is a no-op" do
+  test "the repo an org registration admits is the declaring project's, derived like the org and the label; one already selected (whatever its case) is a no-op" do
     Given
     ai_flow = FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: self.class.pins_at("d3mlabs/cellbound"))
     registry = FakeRegistry.new(
       groups: { ["d3mlabs", "ai-flow"] => ai_flow },
-      selections: { ["d3mlabs", 7] => [Dev::RunnerRegistry::GroupRepository.new(id: 100, full_name: "d3mlabs/Dev")] },
+      selections: { ["d3mlabs", 7] => [Dev::RunnerRegistry::GroupRepository.new(id: 100, full_name: "d3mlabs/Cellbound")] },
     )
     harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/cellbound")
 
-    When "registering for dev from the cellbound checkout, via --org --repo"
-    harness.command.call(args: parsed_args(harness.command, ["--org", "--role", "agent", "--repo", "d3mlabs/dev"]), context: harness.agent_context)
+    When "registering the agent pool from the cellbound checkout"
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
     Then
     registry.group_writes == []
-    harness.out.string.include?("✓ d3mlabs/dev may use group 'ai-flow'")
+    harness.out.string.include?("✓ d3mlabs/cellbound may use group 'ai-flow'")
+  end
+
+  # plans#95: admission of any repo but the declaring project is `dev
+  # runner grant`'s; the registration spelling that did it is refused
+  # naming the grant.
+  test "--org beside --repo is refused naming `dev runner grant` — #{what} — before any login is probed or anything converges" do
+    Given
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: "d3mlabs", role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, words), context: context.call(harness))
+
+    Then "refused with the remedy; nothing admitted, nothing enrolled"
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::ScopeContradictionError
+    error.message.include?(remedy)
+    registry.group_writes == []
+    harness.wirings == []
+    harness.events == []
+    harness.factory_uis == []
+
+    Where
+    what                                | words                                                                              | context                                     | remedy
+    "a role from its checkout"          | ["--org", "--role", "agent", "--repo", "d3mlabs/homebrew-d3mlabs"]                 | ->(harness) { harness.agent_context }       | "dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/cellbound-3d:agent"
+    "a role by address, no checkout"    | ["--org", "--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/homebrew-d3mlabs"] | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent"
+    "a human's pool"                    | ["--org", "--labels", "ue-engine", "--repo", "d3mlabs/unreal-engine"]              | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine --group Default"
+    "a human's pool in a named group"   | ["--org", "--labels", "ue-engine", "--group", "ue-hosted", "--repo", "d3mlabs/unreal-engine"] | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine --group ue-hosted"
   end
 
   test "a public repo admitted to the pinned ai-flow group turns on allows_public_repositories first — the pin is what makes that safe" do

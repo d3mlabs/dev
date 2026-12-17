@@ -1,8 +1,9 @@
 # Runners
 
 `dev runner` converges a machine as a runner host, enrolls it as a GitHub
-Actions self-hosted runner, and inspects both. This page also covers how
-each kind of build host — workstation, box, hosted runner — gets warm.
+Actions self-hosted runner, grants repositories access to the pools those
+runners form, and inspects all of it. This page also covers how each kind
+of build host — workstation, box, hosted runner — gets warm.
 
 ## dev runner
 
@@ -15,6 +16,10 @@ dev runner register --role agent          # a role this dev.yml declares with a 
 dev runner register --role d3mlabs/ai-flow:agent --slots 3      # the same by address, from anywhere; three jobs at once
 dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/snappy  # a repo's own lane in that role
 dev runner register --org --labels ue-engine --group ue-hosted # a human's pool at the org, in a human-made group
+dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent  # let a repo use the role's pool, from anywhere
+dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted             # let a repo use a human-made group at its org
+dev runner grant                          # from a checkout referencing one role: this repo, that pool
+dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent --revoke
 dev runner status                         # this machine's enrollments and host facts
 dev runner status --check                 # the host's posture alone, no GitHub; exit 1 on drift, `dev runner up` the remedy (every job runs it)
 dev runner unregister d3mlabs             # by scope (the last part of a family's title in status) …
@@ -132,16 +137,18 @@ project that references the role in its turn is refused naming the
 address of the project that declares it: a reference names the project
 that declares the role.
 
-`dev runner register --role agent` from the referencing checkout enrolls
-the lane at the repo: the referenced labels and `confined:` (the identity
-converged on this host like a declared role's), no runner group, the slot named
-`<host>-agent`, its jobs running the checkout. `--org` with a referenced
-role is refused, naming the two things it could have meant: the org pool
-is declared and registered by its owner — `dev runner register --role
+A reference is satisfied two ways: by a lane of the repo's own, or by
+access to the declaring project's pool. `dev runner register --role
+agent` from the referencing checkout enrolls the lane at the repo: the
+referenced labels and `confined:` (the identity converged on this host
+like a declared role's), no runner group, the slot named `<host>-agent`,
+its jobs running the checkout. `dev runner grant` from the same checkout,
+with nothing else, admits the repo to the pool the reference names
+([dev runner grant](#dev-runner-grant)). `--org` with a referenced role
+is refused, naming the two things it could have meant: the org pool is
+declared and registered by its owner — `dev runner register --role
 d3mlabs/ai-flow:agent`, from any directory — and this repo's access to
-that pool is `dev runner grant <owner/repo> --role d3mlabs/ai-flow:agent`
-(this release: `dev runner register --org --role d3mlabs/ai-flow:agent
---repo <owner/repo>`). `dev runner status` from the referencing checkout
+that pool is the grant. `dev runner status` from the referencing checkout
 reports the lane under the referenced role, read the same way — the
 record's `role_ref` names the tag read, so the slot is held against the
 series its workflows call; `--check`
@@ -194,7 +201,9 @@ grouped role the flag says nothing — this release accepts it with a
 notice that it is implied; the next refuses it. Beside a reference or an
 ungrouped role it contradicts the declaration and is refused, naming what
 was meant: the bare form for the repo's lane, the address for the org
-pool, [grant](#runner-groups) for access to it.
+pool, [grant](#dev-runner-grant) for access to it. Beside `--repo` it is
+refused whatever the role: `--repo a/b` is `a/b`'s own lane, and `a/b`'s
+access to a pool is `dev runner grant a/b --role <address>`.
 
 A repo owned by a **user account** has no runner groups, so there is no
 org to register at: a build host and an ungrouped role register at the
@@ -308,19 +317,85 @@ send them.
 - `--group <name>` is for human-made pools of build hosts; the group must
   already exist.
 
-Admission is derived from the registration: a grouped role registered
-from its declaring checkout, or by address, admits the declaring project
-to its group. Another repo's access to the pool is its own act, `dev
-runner grant <owner/repo> --role <address>`; until that verb lands, `dev
-runner register --org --role <address> --repo <owner/repo>` admits the
-repo (and re-converges the pool). Run it once per adopting repo.
+Registering a grouped role — from its declaring checkout, or by address —
+admits the declaring project to its group, and no other repo. Every
+other repo's access is its own act, [`dev runner grant`](#dev-runner-grant),
+run once per adopting repo from anywhere.
 
 **A public repository may only use a group restricted to workflows**; a
 fork's pull request could otherwise run arbitrary code on the host.
-Admitting a public repo to an unpinned group is refused.
+Admitting a public repo to an unpinned group is refused, by `register`
+and `grant` alike.
 
 A repo's build host carries the repo's own label, which no org runner
 advertises, so its jobs never pool with the org's.
+
+### dev runner grant
+
+```bash
+dev runner grant [<owner/repo>] [--role <address> | --group <name>] [--revoke]
+```
+
+Lets a repository use a runner group — the access an org pool gates on
+— or, with `--revoke`, takes it out. Nothing on any host changes and no
+slot is enrolled, so it runs from anywhere: an operator's laptop, no
+checkout.
+
+```bash
+dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent   # a role's pool, from anywhere
+dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted              # a human-made group at the repo's org
+dev runner grant                                                         # from an adopter's checkout
+dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent --revoke
+dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted --revoke
+```
+
+| Flag | Meaning |
+|---|---|
+| `--role <address>` | The declared role whose group is granted: an [address](#role-addresses), `owner/repo:<name>[@ref]`, or a name this checkout's `dev.yml` declares or references. The group is the declaring project's. Default: the one role this checkout references (`from:`). |
+| `--group <name>` | A runner group at the repo's own org, by name: a human-made pool (`register --org --labels … --group <name>`), which no `dev.yml` declares, so nothing else can address it. The group must already exist. Not with `--role`. |
+| `--revoke` | Take the repository out of the group's selection instead. |
+
+The group is addressed one of two ways. `--role` takes an
+[address](#role-addresses), read from the declaring project's `dev.yml`
+at its series tag (`@<ref>` reads another), or a name this checkout's
+`dev.yml` declares or references; the group is the one the declaration
+names, at the declaring project's org. A [reference](#referenced-roles)
+names the pool its lane borrows from, so a checkout referencing exactly
+one role needs no `--role`; the repo defaults to the checkout's. Bare
+`dev runner grant` in an adopter's checkout is therefore that repo's
+access to that pool. `--group` names a runner group directly, at the
+repo's own org — the pool a human made in the org's settings and filled
+with `register --org --labels … --group <name>`, which no declaration
+addresses. One of the two is required outside a checkout; inside one,
+the default stays the single `from:` reference, and a checkout
+referencing none, or several, is refused naming them. `--role` and
+`--group` together are refused: one group, two spellings.
+
+A role's group must already exist at the declaring project's org: a
+host makes it with `dev runner register --role <address>`, which also
+admits the declaring project. Grant refuses a group the org does not
+have yet, naming that command. A group whose pins or visibility drifted
+from the declaration is said, with the same register as its remedy; the
+access is still written, under the public-repo rule as the group stands.
+A named group the org lacks is refused naming the org's settings, where
+a human makes one. A group declared `visibility: all` is open to every
+repo: there is nothing to grant, and `--revoke` is refused since a
+selection cannot narrow it. A role without a group has no access to
+grant, and a grouped role declared by a user account's project — or a
+`--group` for a user account's repo — has no org to hold the group; all
+are refused.
+
+Both forms write through the same path and the same public-repo rule: a
+public repository may only join a group pinned to workflows. A role's
+group is pinned by its registration; a human-made group is pinned only
+if the human pinned it in the org's settings, which usually it is not,
+so a public repo granted a human-made group is typically refused, the
+refusal naming where the pin is made.
+
+Your `gh` login needs `admin:org` at the group's org. It is probed
+first, before anything is read or written; refused, grant names the `gh
+auth refresh` that widens it and offers to run it at a terminal. `dev
+runner status` from the repo's checkout reads the access back.
 
 ### The enrolled runner
 
@@ -405,7 +480,8 @@ the scope, or GitHub listing the runner offline.
 Flags: `--role`, `--org`, `--repo`, `--slots`, `--group`, `--yes`,
 `--labels`, `--dir`, `--name`.
 `--org --labels` and `--role <address>` need no checkout; bare register
-and `--role <name>` do.
+and `--role <name>` do. `--org` and `--repo` never go together: a repo's
+access to a pool is [`dev runner grant`](#dev-runner-grant).
 
 ### Linux: the runner user
 

@@ -839,9 +839,9 @@ module Dev
       end
 
       # `runner` is ungated: enrollment is a machine concern (register derives
-      # the repo label from the enclosing project; --org needs no project at
-      # all), so the command exists everywhere — including the projectless
-      # catalog.
+      # the repo label from the enclosing project; a role by address and a
+      # grant need no project at all), so the command exists everywhere —
+      # including the projectless catalog.
       #
       # @return [Hash{String => Command}]
       sig { returns(T::Hash[String, Command]) }
@@ -849,11 +849,12 @@ module Dev
         {
           "runner" => CommandGroup.new(
             path: ["runner"],
-            desc: "Converge, enroll, inspect or unenroll this host as a self-hosted runner",
+            desc: "Converge, enroll, inspect or unenroll this host as a self-hosted runner; grant a repo a role's pool",
             category: Command::Category::Environment,
             children: {
               "up" => Builtins::RunnerUpCommand.new(runner_host_factory:, runner_user_factory:),
               "register" => Builtins::RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:),
+              "grant" => Builtins::RunnerGrantCommand.new,
               "status" => Builtins::RunnerStatusCommand.new,
               "unregister" => Builtins::RunnerUnregisterCommand.new,
             },

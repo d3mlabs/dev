@@ -6,11 +6,12 @@ require "dev/ui"
 
 module Dev
   # What the operator's own gh login must be able to do before `dev runner
-  # register` changes anything on the host. Register checks the
+  # register` changes anything on the host, or `dev runner grant` writes
+  # a group's access. Register checks the
   # runner user's side carefully — its gh login, what it can read of the
   # lock (HostReach) — "now rather than discovered by a red run"; this is
   # the same for the operator, whose login mints the registration tokens
-  # and, with --org, reads and converges the runner groups. Without it the
+  # and, at the org, reads and converges the runner groups. Without it the
   # first refusal was a 403 backtrace out of RunnerGroups, after sudo and
   # brew had already run.
   #
@@ -35,12 +36,14 @@ module Dev
 
       # "read d3mlabs's runner groups" — the capability, as a verb phrase.
       const :capability, String
-      # Why register needs it.
+      # Why the verb needs it.
       const :purpose, String
       # The classic OAuth scope that grants it (`gh auth refresh -s`).
       const :scope, String
       # Raises RunnerRegistry::QueryError when the login is refused.
       const :probe, T.proc.void
+      # The dev verb to re-run once the login can: `dev runner register`.
+      const :verb, String
 
       # The one command that widens a classic login to this scope.
       #
@@ -87,7 +90,32 @@ module Dev
     # @raise [RefusedError] when the login cannot, and a refresh did not or could not help
     sig { params(scope: String, org: T::Boolean, ui: Dev::Ui).void }
     def check!(scope:, org:, ui:)
-      precondition = org ? org_precondition(scope) : repo_precondition(scope)
+      verify!(org ? org_precondition(scope) : repo_precondition(scope), ui: ui)
+    end
+
+    # Probe what `dev runner grant` needs of the operator's login — the
+    # org's runner groups, whose repository access it writes — with the
+    # same offer and refusal as `#check!`.
+    #
+    # @param org [String] the org holding the group
+    # @param ui [Dev::Ui] the refusal is noted on it, then the yes/no asked — nil (no terminal) is a no
+    # @return [void]
+    # @raise [RefusedError] when the login cannot, and a refresh did not or could not help
+    sig { params(org: String, ui: Dev::Ui).void }
+    def check_group_access!(org:, ui:)
+      verify!(group_access_precondition(org), ui: ui)
+    end
+
+    private
+
+    # Probe the precondition; refused, say so with the fix, offer the
+    # refresh at a terminal and probe once more.
+    #
+    # @param precondition [Precondition]
+    # @param ui [Dev::Ui]
+    # @raise [RefusedError]
+    sig { params(precondition: Precondition, ui: Dev::Ui).void }
+    def verify!(precondition, ui:)
       refusal = refusal_of(precondition)
       return if refusal.nil?
 
@@ -97,13 +125,12 @@ module Dev
         return if refusal.nil?
       end
 
-      raise RefusedError, "#{headline(precondition, refusal)}\n  #{precondition.fix}\nthen re-run dev runner register."
+      raise RefusedError, "#{headline(precondition, refusal)}\n  #{precondition.fix}\nthen re-run #{precondition.verb}."
     end
 
-    private
-
-    # --org: the org's runner groups, which register lists, creates and
-    # converges, with the registration tokens minted at the same scope.
+    # An org registration: the org's runner groups, which register lists,
+    # creates and converges, with the registration tokens minted at the
+    # same scope.
     #
     # @param org [String]
     # @return [Precondition]
@@ -114,6 +141,24 @@ module Dev
         purpose: "register converges the slots' group there and mints the org's registration tokens (an org admin's login)",
         scope: "admin:org",
         probe: -> { @registry.group(org: org, name: "Default") },
+        verb: "dev runner register",
+      )
+    end
+
+    # A grant: the org's runner groups, whose repository access grant
+    # reads and writes — the same probe as an org registration's, since
+    # the capability is the same.
+    #
+    # @param org [String]
+    # @return [Precondition]
+    sig { params(org: String).returns(Precondition) }
+    def group_access_precondition(org)
+      Precondition.new(
+        capability: "read #{org}'s runner groups",
+        purpose: "grant writes which repositories may use a group there (an org admin's login)",
+        scope: "admin:org",
+        probe: -> { @registry.group(org: org, name: "Default") },
+        verb: "dev runner grant",
       )
     end
 
@@ -129,6 +174,7 @@ module Dev
         purpose: "register enrolls there and mints its registration tokens (a repo admin's login)",
         scope: "repo",
         probe: -> { @registry.find(scope: repo, name: "") },
+        verb: "dev runner register",
       )
     end
 
