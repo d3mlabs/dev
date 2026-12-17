@@ -225,15 +225,74 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     "in a checkout declaring other roles"    | Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "ue-farm" => FARM }) | "this checkout's"
   end
 
-  test "a spelling that names a repo but is not an address is the address grammar's refusal, before any read" do
+  test "a spelling that names a repo but is not an address is the address grammar's refusal, before any read — #{how}" do
+    Given
+    loader = CannedLoader.new({})
+    resolver = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK)
+
+    When
+    resolver.public_send(how, text, project: nil, checkout_repo: NO_CHECKOUT)
+
+    Then
+    raises Dev::RunnerRole::Address::MalformedAddressError
+    loader.loads == []
+
+    Where
+    how          | text
+    :resolve     | "d3mlabs/ai-flow"
+    :declaring   | "ai-flow:agent"
+  end
+
+  # --- declaring: the role as its own project declares it -----------------
+
+  test "declaring a referenced name reads the same address and binds the declaring project's own role — the pool, not the lane's shape" do
+    Given
+    project = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "agent" => AGENT_REFERENCE })
+    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+
+    When
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: project, checkout_repo: NO_CHECKOUT)
+
+    Then "ai-flow's role, its group pinned at ai-flow's series; the same address and ref as #resolve reports"
+    resolution == Dev::Cli::RoleResolver::Resolution.new(
+      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2",
+    )
+    resolution.role.declared?
+    resolution.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]
+    loader.loads == [AGENT_ADDRESS]
+  end
+
+  test "declaring an address or a name the checkout declares answers what #resolve answers — #{what}" do
+    Given
+    root = Dir.mktmpdir
+    File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.3.0\n")
+    project = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new(root), engine: nil, runner_roles: { "ue-farm" => FARM })
+    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    resolver = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK)
+    checkout_repo = -> { "d3mlabs/cellbound-3d" }
+
+    Expect
+    resolver.declaring(text, project: project, checkout_repo: checkout_repo) == resolver.resolve(text, project: project, checkout_repo: checkout_repo)
+
+    Cleanup
+    FileUtils.rm_rf(root)
+
+    Where
+    what                   | text
+    "an address"           | "d3mlabs/ai-flow:agent"
+    "a declaration's name" | "ue-farm"
+  end
+
+  test "declaring a bare name nothing states is the same refusal as #resolve's" do
     Given
     loader = CannedLoader.new({})
 
     When
-    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow", project: nil, checkout_repo: NO_CHECKOUT)
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: nil, checkout_repo: NO_CHECKOUT)
 
     Then
-    raises Dev::RunnerRole::Address::MalformedAddressError
+    error = raises Dev::Cli::RoleResolver::UndeclaredRoleError
+    error.message.include?("--role owner/repo:agent")
     loader.loads == []
   end
 

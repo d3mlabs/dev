@@ -129,7 +129,8 @@ module Dev
         unless group.pinned?
           raise UnpinnedGroupError,
             "#{repo} is public and group '#{group.name}' is not pinned to any workflow — an approved fork PR's YAML could land " \
-              "on these runners. Pin the group to the workflows that may use it, or enroll for a private repo."
+              "on these runners. Pin the group to the workflows that may use it (a declared role's group is pinned by its " \
+              "registration; a group made in the org's settings is pinned there, and usually is not), or enroll for a private repo."
         end
         unless group.allows_public_repositories
           # The pins ride along: GitHub's PATCH wipes what it does not name.

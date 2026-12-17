@@ -118,16 +118,18 @@ module Dev
     # The register run that makes the family: the flags that select it
     # and nothing that defaults from what is enrolled (`--slots`, names,
     # dirs). A role's scope is its declaration's, so `--org` is spelled
-    # only where it decides something: a build host's pool, or a role's
-    # pool with `--repo` admitted to it (the spelling before `grant`).
+    # only where it decides something: a build host's pool. A `--repo`
+    # recorded beside an org scope admitted that repo to the pool (the
+    # spelling before `dev runner grant`); the family it made is the
+    # pool's, re-registered without it — the access is grant's.
     #
     # @return [String]
     sig { returns(String) }
     def command
       flags = []
-      flags << "--org" if org && (role.nil? || repo_given)
+      flags << "--org" if org && role.nil?
       flags << "--role #{role}" if role
-      flags << "--repo #{repo}" if repo_given
+      flags << "--repo #{repo}" if repo_given && !org
       (["dev runner register"] + flags).join(" ")
     end
 

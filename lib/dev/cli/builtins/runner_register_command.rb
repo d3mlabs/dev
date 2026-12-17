@@ -58,7 +58,9 @@ module Dev
       # is implied and accepted with a notice for one release
       # (ORG_IMPLIED_NOTICE); with a reference or an ungrouped role it is
       # refused. An org pool's repo is the declaring project's: its org
-      # holds the group, and the registration admits the repo to it. A
+      # holds the group, and the registration admits that project to it —
+      # no other: another repo's access is `dev runner grant`'s, and
+      # `--org --repo` is refused naming it. A
       # repo owned by a user account has no org: a grouped role declared
       # there, and `--org` there, are refused. Any role at a public repo
       # at repo scope is refused (Reach::ExposedError). `--slots N`
@@ -342,7 +344,9 @@ module Dev
             repo. A repo's own lane in another project's role is that repo's to declare,
             as a reference in its dev.yml (`agent: { from: d3mlabs/ai-flow }`), and to
             register from its own checkout with --role; --repo is the fallback for a
-            repo that declares nothing. A repo owned by a user account has no org: a
+            repo that declares nothing. --repo beside --org is refused: a repo's access
+            to an org pool is `dev runner grant <owner/repo> --role <address>`, not a
+            registration. A repo owned by a user account has no org: a
             grouped role declared there, and --org there, are refused. --role x with no
             declaration, or together with --labels, is refused; so is any role at repo
             scope for a PUBLIC repo, since any of its workflows — a fork PR's included —
@@ -360,11 +364,13 @@ module Dev
             same labels on all. Re-running keeps the size it finds; a smaller --slots
             retires the surplus (asked first). Which repos may use an org host's slots is
             their runner group, and the repo this registration is for — the declaring
-            project's for a grouped role, the checkout's for a human's pool, or --repo's
-            — is admitted to it. A declared role's group is dev's: created
-            when missing, pinned to the project's workflows at its series, healed when
-            the console drifted — nothing to remember; a selected group's selection is
-            each repo's build concurrency on the host, so admission is deliberate, and
+            project's for a grouped role, the checkout's for a human's pool — is
+            admitted to it; every other repo's access is `dev runner grant <owner/repo>
+            --role <address>` (`--group <name>` for a human's pool), from anywhere. A
+            declared role's group is dev's: created when missing, pinned to the
+            project's workflows at its series, healed when the console drifted — nothing
+            to remember; a selected group's selection is each repo's build concurrency
+            on the host, so admission is deliberate, and
             a group declared `visibility: all` is open to every repo (nothing to gate;
             nothing admitted). --group names a human's group for other pools. A public
             repo may only use a pinned group; register refuses otherwise. A repo-scoped
@@ -464,7 +470,7 @@ module Dev
             Cli::Flag.new(GROUP_FLAG, takes_value: true, desc: "--org --labels: the runner group a human's pool joins (made once in the org's settings); a declared role's group is its own; default: #{DEFAULT_GROUP}"),
             Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot"),
             Cli::Flag.new(NAME_FLAG, takes_value: true, desc: "the runner's name on GitHub (slot 1; further slots are <name>-<n>); default: <hostname>-<role>, the bare hostname for a build host. A name another family holds at the scope is refused, never replaced"),
-            Cli::Flag.new(REPO_FLAG, takes_value: true, desc: "enroll owner/repo's own lane instead of the enclosing checkout's: the slots are that repo's, in the role's shape, whatever the role"),
+            Cli::Flag.new(REPO_FLAG, takes_value: true, desc: "enroll owner/repo's own lane instead of the enclosing checkout's: the slots are that repo's, in the role's shape, whatever the role. Never beside --org: a repo's access to an org pool is `dev runner grant`"),
             Cli::Flag.new(YES_FLAG, desc: "answer yes without asking: unregister superseded enrollments and surplus slots, leave the org's pool"),
           ]
         end
@@ -671,9 +677,11 @@ module Dev
         end
 
         # Who may use the slots: the repo this registration is for — the
-        # checkout's, or `--repo`'s, the same derivation as the org and the
-        # label — is admitted to their group. Slots naming no group
-        # sit in GitHub's Default, so that is the group converged for them.
+        # declaring project's for a grouped role, the checkout's for a
+        # human's pool, the same derivation as the org and the label — is
+        # admitted to their group; any other repo's access is `dev runner
+        # grant`'s. Slots naming no group sit in GitHub's Default, so that
+        # is the group converged for them.
         #
         # @param scope [String] the org
         # @param group [Dev::RunnerRegistry::Group, nil] the contract's group, when one was obliged
@@ -1087,19 +1095,22 @@ module Dev
         # contradiction beside either; a build host, declared nowhere, is
         # the repo's unless `--org` makes it a human's pool. `--org`
         # beside a grouped role says what the declaration says: accepted
-        # with ORG_IMPLIED_NOTICE for one release. Beside `--repo` it is
-        # not implied — the org pool with that repo admitted, this
-        # release's spelling of access — and passes without the notice.
+        # with ORG_IMPLIED_NOTICE for one release. `--org` beside `--repo`
+        # is refused first, whatever the role: the org pool is the
+        # declaring project's, a repo's access to it is `dev runner
+        # grant`'s, and `--repo` alone is the repo's own lane.
         #
         # @param args [Cli::ParsedArgs]
         # @param selection [RoleResolver::Resolution] the role as declared
         # @param ui [Ui] the notice is said here
         # @return [Boolean]
-        # @raise [ScopeContradictionError] `--org` beside a reference or an ungrouped role
+        # @raise [ScopeContradictionError] `--org` beside `--repo`, a reference or an ungrouped role
         sig { params(args: Cli::ParsedArgs, selection: RoleResolver::Resolution, ui: Ui).returns(T::Boolean) }
         def resolve_org(args, selection, ui:)
           role = selection.role
           flagged = args.flag?(ORG_FLAG)
+          lane = args.value(REPO_FLAG)
+          refuse_org_lane!(lane, selection) if flagged && lane
           return flagged if role.build_host?
 
           if role.referenced?
@@ -1124,9 +1135,34 @@ module Dev
                 "project's workflows (group: + workflows: in dev.yml) — drop #{ORG_FLAG}"
           end
 
-          lane = !args.value(REPO_FLAG).nil?
-          ui.note("{{!}} #{ORG_IMPLIED_NOTICE}") if flagged && !lane
-          flagged || !lane
+          ui.note("{{!}} #{ORG_IMPLIED_NOTICE}") if flagged
+          lane.nil?
+        end
+
+        # `--org` beside `--repo`: the spelling that admitted a repo to a
+        # role's pool from a registration, refused now that `dev runner
+        # grant` is the repo's access. For a role the remedy is the grant
+        # by address; for a human's pool (`--org --labels`), which admits
+        # the checkout's repo, the grant by group name.
+        #
+        # @param lane [String] `--repo`'s value
+        # @param selection [RoleResolver::Resolution] the role as declared; a build host carries no address
+        # @raise [ScopeContradictionError]
+        sig { params(lane: String, selection: RoleResolver::Resolution).void }
+        def refuse_org_lane!(lane, selection)
+          address = selection.address
+          if address
+            raise ScopeContradictionError,
+              "#{ORG_FLAG} beside #{REPO_FLAG} #{lane} registers nothing of #{lane}'s — the #{selection.role.name} pool is " \
+                "#{address.repo}'s, and #{lane}'s access to it is `dev runner grant #{lane} #{ROLE_FLAG} #{address}`; " \
+                "`#{REPO_FLAG} #{lane}` without #{ORG_FLAG} is #{lane}'s own lane in the role — drop one"
+          end
+
+          group = selection.role.group&.name || DEFAULT_GROUP
+          raise ScopeContradictionError,
+            "#{ORG_FLAG} makes #{LABELS_FLAG} a human's pool at the org, and #{REPO_FLAG} #{lane} names a repo's own lane at the " \
+              "repo — drop one (a human's pool admits the checkout's repo; #{lane}'s access to it is " \
+              "`dev runner grant #{lane} #{GROUP_FLAG} #{group}`)"
         end
 
         # An org registration at a repo no org holds: a user account has
