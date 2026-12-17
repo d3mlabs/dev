@@ -39,7 +39,10 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
-  REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
+  # ai-flow's own agent role, as its address reads it (plans#95): what a
+  # reference at hand resolves to, so an org family is held against the
+  # declaring project's contract from the referencing checkout too.
+  AI_FLOW_AGENT = ADDRESSED_AGENT_AT_V2.bind
   # roles_at_hand's resolver where no reference is at hand.
   NO_REFERENCES = ->(reference) { raise "no reference expected, got #{reference.name}" }
 
@@ -230,7 +233,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     resolved = []
     resolve = ->(reference) {
       resolved << reference
-      REFERENCED_AGENT
+      AI_FLOW_AGENT
     }
 
     When
@@ -241,7 +244,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Then
     resolved == [AGENT_REFERENCE]
     roles.keys == ["agent", "ue-farm"]
-    roles.fetch("agent") == REFERENCED_AGENT
+    roles.fetch("agent") == AI_FLOW_AGENT
     roles.fetch("ue-farm") == FARM.bind(repo: "d3mlabs/cellbound-3d", version: "0.1.0")
   end
 
@@ -259,10 +262,10 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     When
     command.call(args: no_args, context: build_context(root: root.to_s, ui: ui, runner_roles: { "agent" => AGENT_REFERENCE }))
 
-    Then "the lane is reported under the referenced role; the loader saw the address at v2, the lock's series"
+    Then "the role at hand is ai-flow's own, its address on it; the loader saw the address at v2, the lock's series"
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/cellbound-3d"
     1 * Dev::RunnerStatus.new(
-      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: { "agent" => REFERENCED_AGENT },
+      container_required: false, pins: pins, repo: "d3mlabs/cellbound-3d", roles: { "agent" => AI_FLOW_AGENT },
       recorded_roles: Dev::Cli::RecordedRoleLoader.new(role_address_loader: loader), ui: ui,
     ) >> status
     1 * status.report

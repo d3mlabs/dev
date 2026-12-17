@@ -35,17 +35,27 @@ require "dev/wsl_host"
 require "dev/wsl_runner_host"
 
 module Dev
-  # `dev runner status` — register's inspect-only counterpart. Nothing
-  # here mutates and nothing is recorded: every fact is re-derived from
-  # the host or GitHub each time. Status is the machine's view; the
-  # enclosing checkout's dev.yml lends its role declarations, and each
-  # slot's recorded checkout lends its own (RecordedRoles), so a slot of
-  # a role declared in either is held against that role. A slot of a role
-  # no declaration at hand names is known by its pool (RunnerRole.pooled):
-  # its reach is read and shown, not verified — as is an org family's
-  # whose role at hand is a reference (RunnerRole#referenced?): a
-  # reference is a repo lane's shape, and the org pool's contract is the
-  # declaring project's.
+  # `dev runner status` — the inspect-only counterpart of the three
+  # runner verbs. Nothing here mutates and nothing is recorded: every
+  # fact is re-derived from the host or GitHub each time. Status is the
+  # machine's view; the enclosing checkout's dev.yml lends its roles —
+  # declared, or referenced and read as the declaring project's own —
+  # and each slot's record lends the role it was enrolled against
+  # (RecordedRoles: its checkout's declarations, its role's address), so
+  # a slot is held against its declaration from any directory. A slot of
+  # a role no declaration at hand names is known by its pool
+  # (RunnerRole.pooled): its reach is read and shown, not verified.
+  #
+  # Three facts, three verbs. The **host** is converged or not — the
+  # runner user, each confined identity, the WSL side, the tooling —
+  # and `dev runner up` is every red host line's remedy (HOST_REMEDY).
+  # A role's **slots** are enrolled, at a scope, reaching what the role
+  # obliges — or not, and `dev runner register` is the remedy: the
+  # recorded run when the slot keeps one, else the run by the role's
+  # address (RunnerRole#address) from any directory. This checkout's
+  # **access** to a role's pool is granted or not, and `dev runner
+  # grant` is the remedy (#report_admission, #report_demanded_roles). No
+  # remedy names a checkout to run from.
   #
   # The report is framed by **subject**: the host first, then one frame
   # per **family** — this host's slots of one role at one scope
@@ -62,7 +72,9 @@ module Dev
   # or at an org is not a frame of its own: scope only decides who fixes
   # the first clause, and the mechanism — the runner group, its
   # visibility, its pin, the repo registration — is named only as
-  # evidence under a ✗.
+  # evidence under a ✗. An org family's frame then says whether this
+  # checkout's repo is **granted** the pool, when the repo is of the
+  # pool's org.
   #
   # **Slot facts fold**: online on GitHub, service installed, who runs
   # it, no job-started hook left from dev 0.9.x (RetiredJobHook), on the
@@ -79,8 +91,12 @@ module Dev
   # WSL runner host (WslRunnerHost, inside a WSL2 distro), and the host
   # tooling against the org Brewfile.
   #
-  # After the frames, bare: in a checkout, which families that repo's
-  # jobs reach; then the posture — slots, facts, drifted.
+  # After the frames, in a checkout: for each role the checkout's dev.yml
+  # demands that no family here reaches, whether the repo is granted the
+  # role's pool — asked of GitHub, since the pool's slots may be on
+  # another host — then the `reaches:` footer naming what the repo's jobs
+  # reach and, for a role they do not, the verb; then the posture —
+  # slots, facts, drifted.
   #
   # `--check` (#check) is the host frame and the posture alone, GitHub
   # not asked: what a job runs on its own identity after every `dev up`,
@@ -99,6 +115,41 @@ module Dev
 
     # What every red host fact names: the operator's converge.
     HOST_REMEDY = "run `dev runner up`"
+
+    # Whether a checkout reaches a role it demands through the role's
+    # pool at GitHub: reached, missing (with the verb that admits it), or
+    # unverified when the pool could not be read.
+    class Admission < T::Struct
+      extend T::Sig
+
+      const :reached, T::Boolean
+      const :remedy, T.nilable(String)
+
+      REACHED = T.let(new(reached: true, remedy: nil), Admission)
+      UNVERIFIED = T.let(new(reached: false, remedy: nil), Admission)
+
+      class << self
+        extend T::Sig
+
+        # @param remedy [String] the verb that would admit the repo
+        # @return [Admission]
+        sig { params(remedy: String).returns(Admission) }
+        def missing(remedy)
+          new(reached: false, remedy: remedy)
+        end
+      end
+    end
+
+    # The verbs a red slot or access fact names.
+    REGISTER = "dev runner register"
+    GRANT = "dev runner grant"
+
+    # A host with no slot: how one is enrolled, from anywhere.
+    NONE_ENROLLED = T.let(
+      "No runners enrolled on this host (`#{REGISTER} --role owner/repo:<name>` enrolls it in a role from any " \
+        "directory; bare `#{REGISTER}` in a checkout, its build host).".freeze,
+      String,
+    )
 
     # Why a slot has no GitHub record under `--check`: not lost — not asked.
     NOT_ASKED = "not asked (--check reads the host alone)"
@@ -127,31 +178,32 @@ module Dev
     # Slot suffixes `-2 … -N` collapse from this many consecutive ones.
     SUFFIX_RUN_COLLAPSE = 3
 
-    # The roles a slot's recorded checkout declares (SlotRegistration
-    # #checkout): what a slot is held against wherever status runs, so the
-    # directory it runs from stops mattering. The CLI reads them, since a
-    # dev.yml and a lock are its to parse.
+    # The roles a slot's registration record names — its recorded
+    # checkout's declarations (SlotRegistration#checkout), the declaration
+    # at its role's address (#role_address): what a slot is held against
+    # wherever status runs, so the directory it runs from stops mattering.
+    # The CLI reads them, since a dev.yml, a lock and a gh read are its.
     module RecordedRoles
       extend T::Sig
       extend T::Helpers
       interface!
 
       # @param registration [Dev::SlotRegistration] the slot's record
-      # @param references [Boolean] whether to resolve the roles the checkout
-      #   references from other projects — a read of GitHub, which `--check` skips
-      # @return [Hash{String => Dev::RunnerRole}] the checkout's roles bound to the
-      #   record's repo, by name; empty when the checkout is gone or unreadable
-      sig { abstract.params(registration: SlotRegistration, references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
-      def roles_of(registration, references:); end
+      # @param remote [Boolean] whether declarations are read from GitHub — the
+      #   checkout's references, the record's address — which `--check` skips
+      # @return [Hash{String => Dev::RunnerRole}] the roles bound to their
+      #   projects, by name; empty when nothing recorded declares one
+      sig { abstract.params(registration: SlotRegistration, remote: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def roles_of(registration, remote:); end
     end
 
-    # No recorded checkout is read: the roles at hand are all there is.
+    # No record is read: the roles at hand are all there is.
     class NoRecordedRoles
       extend T::Sig
       include RecordedRoles
 
-      sig { override.params(registration: SlotRegistration, references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
-      def roles_of(registration, references:)
+      sig { override.params(registration: SlotRegistration, remote: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def roles_of(registration, remote:)
         {}
       end
     end
@@ -167,10 +219,11 @@ module Dev
     # @param host [String] this machine's name, the host frame's title
     # @param host_os [String] "darwin" / "linux" / "windows"
     # @param host_identity [Dev::RunnerUser, nil] the Linux host rule's user; nil elsewhere
-    # @param roles [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name:
-    #   the enclosing checkout's dev.yml roles bound to it
-    # @param recorded_roles [RecordedRoles] reads the roles a slot's recorded
-    #   checkout declares; they stand beneath `roles`
+    # @param roles [Hash{String => Dev::RunnerRole}] the roles at hand, by name: what the
+    #   enclosing checkout's dev.yml demands — its declarations bound to it, its
+    #   references bound as the declaring projects' own roles
+    # @param recorded_roles [RecordedRoles] reads the roles a slot's record
+    #   names; they stand beneath `roles`
     # @param container_required [Boolean] whether the served repo's lock pins an image
     # @param identity_factory [Proc] builds the job identity for a user, whose
     #   inspection methods answer that identity's host facts — for the
@@ -179,7 +232,7 @@ module Dev
     # @param brewfile_path [String, nil] the org Brewfile (nil when none ships)
     # @param pins [Array<Dev::Deps::Dependency>] the enclosing checkout's lock, when run in one
     # @param repo [String, nil] the enclosing checkout's "owner/repo", when run in one — the
-    #   repo whose jobs the invocation line says which families reach
+    #   repo whose access to each pool is reported and whose jobs the footer says what they reach
     # @param reach_factory [Proc] builds the host reach check for an identity; injected for tests
     # @param wsl_runner_host [Dev::WslRunnerHost, nil] the WSL runner host's
     #   facts; nil off WSL
@@ -270,20 +323,21 @@ module Dev
       end
     end
 
-    # Render the report: the host's frame, a frame per family, then the
-    # invocation and posture lines bare. The terminal frames and colours
-    # them; a pipe reads the same facts plain.
+    # Render the report: the host's frame, a frame per family, then — in
+    # a checkout — the roles it demands that no family here reaches, the
+    # `reaches:` footer, and the posture line bare. The terminal frames
+    # and colours them; a pipe reads the same facts plain.
     #
     # @return [void]
     sig { void }
     def report
       open_sudo_session
       slots = @discovery.enrollments.map { |enrollment| slot_of(enrollment) }
-      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, references: true))
+      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, remote: true))
       @registration = families.filter_map(&:registration).first
       report_host(families)
       families.each { |family| report_family(family) }
-      @ui.note("No runners enrolled on this host (run `dev runner register` from the checkout to enroll).") if families.empty?
+      @ui.note(NONE_ENROLLED) if families.empty?
       report_invocation(families)
       report_posture(families)
     end
@@ -306,7 +360,7 @@ module Dev
       slots = @discovery.enrollments.map do |enrollment|
         RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: NOT_ASKED, registration: SlotRegistration.read(enrollment.dir))
       end
-      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, references: false))
+      families = RunnerFamily.of(slots, declared: roles_at_hand(slots, remote: false))
       @registration = families.filter_map(&:registration).first
       report_host(families)
       report_posture(families)
@@ -457,30 +511,28 @@ module Dev
       RunnerFamily::Slot.new(enrollment: enrollment, runner: nil, query_error: e.message, registration: registration)
     end
 
-    # The roles the slots are held against: what each slot's recorded
-    # checkout declares (read once per checkout), under the roles at hand
-    # — a declaration in the directory status runs from speaks for its
-    # own repo first.
+    # The roles the slots are held against: what each slot's record names
+    # (read once per distinct record — a family's slots share one), under
+    # the roles at hand — a declaration in the directory status runs from
+    # speaks for its own repo first.
     #
     # @param slots [Array<Dev::RunnerFamily::Slot>]
-    # @param references [Boolean] whether the recorded checkouts' references are resolved (a read of GitHub)
+    # @param remote [Boolean] whether the records' references and addresses are read (a read of GitHub)
     # @return [Hash{String => Dev::RunnerRole}]
-    sig { params(slots: T::Array[RunnerFamily::Slot], references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
-    def roles_at_hand(slots, references:)
-      recorded = slots.filter_map(&:registration).uniq(&:checkout).map { |registration| @recorded_roles.roles_of(registration, references:) }
+    sig { params(slots: T::Array[RunnerFamily::Slot], remote: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+    def roles_at_hand(slots, remote:)
+      records = slots.filter_map(&:registration).uniq { |registration| [registration.checkout, registration.role_address, registration.role_ref] }
+      recorded = records.map { |registration| @recorded_roles.roles_of(registration, remote:) }
       recorded.reduce({}) { |all, roles| all.merge(roles) }.merge(@roles)
     end
 
-    # The register run a red slot or family fact names: the recorded one,
-    # as typed and from where, when the host keeps a record — with which
-    # dev wrote it when that is not this one — else the bare verb.
+    # The register run a red slot fact names: the recorded one, as typed
+    # and from where — with which dev wrote it when that is not this one.
     #
-    # @param registration [Dev::SlotRegistration, nil] the slot's or family's record; the host's when nil
+    # @param registration [Dev::SlotRegistration] the slot's or family's record
     # @return [String]
-    sig { params(registration: T.nilable(SlotRegistration)).returns(String) }
-    def register_remedy(registration = @registration)
-      return "re-run `dev runner register`" unless registration
-
+    sig { params(registration: SlotRegistration).returns(String) }
+    def register_remedy(registration)
       under = registration.registered_under
       under ? "#{registration.remedy}; #{under}" : registration.remedy
     end
@@ -541,6 +593,7 @@ module Dev
     def report_family(family)
       @ui.frame("#{family.role.name} · #{plural(family.slots.length, "slot")} · #{family.scope}") do
         report_reach(family)
+        report_admission(family)
         report_slots(family)
       end
     end
@@ -562,7 +615,7 @@ module Dev
         if error
           unknown("reach: cannot tell — #{error}")
         else
-          line(false, "reach: none — GitHub lists no slot of this family (stale enrollments; #{register_remedy(family.registration)})")
+          line(false, "reach: none — GitHub lists no slot of this family (stale enrollments; #{remedy(family)})")
         end
         return
       end
@@ -612,12 +665,14 @@ module Dev
 
     # Whether the role an org family was matched to says nothing of what
     # an org pool must reach: a role known by its pool alone (no
-    # declaration at hand), or a reference — the shape a repo lane
-    # borrows, bound with no group (RunnerRole::Declaration#as_referenced),
-    # which the declaring project's org family shares labels with. Held
-    # against either, the family would be judged by a repo-scoped
-    # expectation it never had; the declaring checkout's `status` holds
-    # it against the group contract.
+    # declaration at hand, no address on the slots' records), or a lane's
+    # borrowed shape, bound with no group
+    # (RunnerRole::Declaration#as_referenced), which the declaring
+    # project's org family shares labels with. Held against either, the
+    # family would be judged by a repo-scoped expectation it never had;
+    # the declaration read at the role's address — what the CLI binds a
+    # reference or a recorded address to — holds it against the group
+    # contract, and the `?` line names the register that records it.
     #
     # @param role [Dev::RunnerRole]
     # @return [Boolean]
@@ -676,8 +731,7 @@ module Dev
       from = "jobs from #{repos_clause(fact.observed, family)}"
       from += " — the #{role} role expects #{expected.open? ? "every repo" : "a selection"}" if expected && drift.include?(:repos)
       if fact.unverified?
-        unknown("reach: #{from} — unverified: #{unverified_reason(family.role)} " \
-                "(run `dev runner status` from the checkout whose dev.yml declares it)")
+        unknown("reach: #{from} — unverified: #{unverified_reason(family)}")
       else
         line(fact.ok?, "reach: #{from}")
       end
@@ -701,19 +755,23 @@ module Dev
       clause(cause)
     end
 
-    # Why an org family's reach went unjudged (#org_contract_absent?): a
-    # pooled role is named for its group, so the group is what no
-    # declaration at hand covers; a referenced role is at hand, but as a
-    # repo lane's shape, not the org pool's contract.
+    # Why an org family's reach went unjudged (#org_contract_absent?), and
+    # the register that lets it be: a pooled role is named for its group,
+    # so the group is what no declaration at hand covers — its slots'
+    # records name no role address, and a register by address records
+    # one; a referenced role is at hand as a repo lane's shape, not the
+    # org pool's contract, which is read at the role's address.
     #
-    # @param role [Dev::RunnerRole] the family's, pooled or referenced
+    # @param family [Dev::RunnerFamily] an org family of a pooled or referenced role
     # @return [String]
-    sig { params(role: RunnerRole).returns(String) }
-    def unverified_reason(role)
+    sig { params(family: RunnerFamily).returns(String) }
+    def unverified_reason(family)
+      role = family.role
       if role.referenced?
-        "the #{role.name} role is referenced here, not declared, and an org family is held against the declaring project's group contract"
+        "the #{role.name} role is at hand as a lane's shape, and an org family is held against the declaring project's " \
+          "declaration, read at its address (#{remedy(family)} records it)"
       else
-        "no declaration of a role in group `#{role.name}` at hand"
+        "no declaration of a role in group `#{role.name}` at hand, and the slots' records name no role address (#{remedy(family)})"
       end
     end
 
@@ -762,15 +820,16 @@ module Dev
       labels.empty? ? "no label" : labels.to_a.join(" | ")
     end
 
-    # The register run that converges the family's reach. A family that
-    # keeps its registration record names that run, as typed and from
-    # where (SlotRegistration#remedy). Without one, the run is inferred:
-    # the role by name from the checkout that declares or references it
-    # — its scope is the declaration's, so no `--org` — the repo's
-    # checkout for a build host, a build host found at the org included,
-    # since the role's reach is the repo registration's. A family known
-    # by its pool alone is the declaring checkout's to converge,
-    # whichever that is.
+    # The register run that converges the family. A family that keeps its
+    # registration record names that run, as typed and from where
+    # (SlotRegistration#remedy). Without one, the run is inferred from
+    # the role and the scope, from any directory: a declared role by its
+    # address — its scope is the declaration's, so no `--org`; `--repo`
+    # when the family is a lane at a repo other than the declaring one —
+    # a role known by its pool or by a lane's shape alone by the address
+    # the reader has to supply, a build host by its repo, or by its
+    # labels and group at the org (a human's pool; the labels left to
+    # fill when GitHub no longer has them).
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
@@ -780,25 +839,21 @@ module Dev
       return register_remedy(registration) if registration
 
       role = family.role
+      address = role.address
+      if address
+        flags = ["--role #{address}"]
+        flags << "--repo #{family.scope}" if !family.org_scoped? && !family.scope.casecmp?(address.repo)
+        return "re-run `#{REGISTER} #{flags.join(" ")}`"
+      end
+      return "re-run `#{REGISTER} --role owner/repo:#{role.name}` with the role's address" if role.referenced?
       if role.pooled?
-        return "re-run `dev runner register --role <role>` from the checkout whose dev.yml declares the role in group `#{role.name}`"
+        return "re-run `#{REGISTER} --role owner/repo:<name>` with the address of the role declared in group `#{role.name}`"
       end
+      return "re-run `#{REGISTER} --repo #{family.scope}`" unless family.org_scoped?
 
-      flags = []
-      flags << "--role #{role.name}" unless role.build_host?
-      argv = (["dev runner register"] + flags).join(" ")
-      # A declared role is re-registered from the checkout that declares
-      # it (its pins are that project's); a referenced one from the
-      # checkout that references it (the lane is that repo's); a build
-      # host from its repo's.
-      where = if role.build_host?
-        "the repo's checkout"
-      elsif role.referenced?
-        "the checkout whose dev.yml references #{role.name}"
-      else
-        "the checkout whose dev.yml declares #{role.name}"
-      end
-      "re-run `#{argv}` from #{where}"
+      group = role.group
+      labels = role.labels.empty? ? "<labels>" : role.labels.join(",")
+      "re-run `#{REGISTER} --org --labels #{labels}#{" --group #{group.name}" if group}`"
     end
 
     # --- slots ---------------------------------------------------------------
@@ -817,7 +872,7 @@ module Dev
       verdicts.each do |(ok, text), slots|
         case ok
         when true then line(true, "#{slot_names(slots)} — #{text}")
-        when false then line(false, "#{slot_names(slots, dirs: true)} — #{text} (#{slot_remedy(slots)})")
+        when false then line(false, "#{slot_names(slots, dirs: true)} — #{text} (#{slot_remedy(slots, family)})")
         else unknown("#{slot_names(slots)} — #{text}")
         end
       end
@@ -827,16 +882,19 @@ module Dev
     end
 
     # A red slot line's remedy: register repairs — the recorded run when
-    # a slot keeps one — unregister with the slot's dir — the exact
-    # argument — retires. Several slots folded into one line each get
-    # their own unregister.
+    # a slot keeps one, else the family's inferred run (#remedy) —
+    # unregister with the slot's dir — the exact argument — retires.
+    # Several slots folded into one line each get their own unregister.
     #
     # @param slots [Array<Dev::RunnerFamily::Slot>] the red slots of one line
+    # @param family [Dev::RunnerFamily] theirs
     # @return [String]
-    sig { params(slots: T::Array[RunnerFamily::Slot]).returns(String) }
-    def slot_remedy(slots)
+    sig { params(slots: T::Array[RunnerFamily::Slot], family: RunnerFamily).returns(String) }
+    def slot_remedy(slots, family)
+      registration = slots.filter_map(&:registration).first
+      repair = registration ? register_remedy(registration) : remedy(family)
       retire = slots.map { |slot| "`dev runner unregister #{slot.enrollment.display_dir}`" }.join(", ")
-      "#{register_remedy(slots.filter_map(&:registration).first)} to repair, or #{retire} to retire #{slots.length == 1 ? "it" : "them"}"
+      "#{repair} to repair, or #{retire} to retire #{slots.length == 1 ? "it" : "them"}"
     end
 
     # One slot's facts as a verdict: `[true, …]` when every fact holds,
@@ -976,11 +1034,70 @@ module Dev
       [first, *suffixes].join(", ")
     end
 
-    # --- the invocation ------------------------------------------------------
+    # --- access: this checkout's, to each pool ---------------------------------
 
-    # In a checkout: which families that repo's jobs reach, by the reach
-    # GitHub fixes — or none, with register as the remedy. Nothing outside
-    # a checkout.
+    # Whether this checkout's repo may send jobs to an org family's pool:
+    # the group selects it, or is open to every repo of the org. A fact
+    # of the repo's, apart from the reach (register's): `dev runner
+    # grant` is its remedy — by the role's address when the role is
+    # declared, by the group's name when the family is known by its pool
+    # alone. Nothing outside a checkout, for a repo-scoped family (the
+    # reach line names the one repo it is for), for a repo of another org
+    # (an org's groups select the org's own repos), or when the reach
+    # could not be read (its `?` line says why).
+    #
+    # @param family [Dev::RunnerFamily]
+    sig { params(family: RunnerFamily).void }
+    def report_admission(family)
+      repo = @repo
+      observed = @reaches[family]
+      return unless repo && observed && family.org_scoped? && in_org?(repo, family.org)
+
+      group = T.must(family.first_listed).group&.name || family.role.pool_name
+      if observed.open?
+        line(true, "granted: group `#{group}` is open to every #{family.org} repo, {{bold:#{repo}}} among them")
+      elsif observed.admits?(repo)
+        line(true, "granted: {{bold:#{repo}}} is selected into group `#{group}`")
+      else
+        line(false, "not granted: #{repo} is not selected into group `#{group}` — #{grant_remedy(repo, family.role, group)}")
+      end
+    end
+
+    # The grant that admits the repo to a pool: by the role's address
+    # when it has one, else by the group's name at the repo's org.
+    #
+    # @param repo [String] "owner/repo"
+    # @param role [Dev::RunnerRole] the pool's role
+    # @param group [String] the group's name
+    # @return [String]
+    sig { params(repo: String, role: RunnerRole, group: String).returns(String) }
+    def grant_remedy(repo, role, group)
+      address = role.address
+      "`#{GRANT} #{repo} #{address ? "--role #{address}" : "--group #{group}"}` admits it"
+    end
+
+    # Whether the repo is the org's: the only repos a group of the org
+    # can select, or open to.
+    #
+    # @param repo [String] "owner/repo"
+    # @param org [String]
+    # @return [Boolean]
+    sig { params(repo: String, org: String).returns(T::Boolean) }
+    def in_org?(repo, org)
+      repo.split("/").first.to_s.casecmp?(org)
+    end
+
+    # --- the footer: what this checkout reaches ---------------------------
+
+    # In a checkout: the roles the repo's jobs reach — families on this
+    # host whose reach admits the repo, and roles the checkout demands
+    # (its dev.yml's roles at hand) that no family here holds, read from
+    # their pools at GitHub (#report_demanded_role) — then the `reaches:`
+    # footer. A demanded role nothing reaches is named there with its
+    # verb (a family's here, the one its frame gave; else the pool's),
+    # one whose reach could not be read as unverified; a checkout
+    # demanding none that nothing here reaches is a ✗ naming how a build
+    # host is enrolled. Nothing outside a checkout.
     #
     # @param families [Array<Dev::RunnerFamily>]
     sig { params(families: T::Array[RunnerFamily]).void }
@@ -988,12 +1105,129 @@ module Dev
       repo = @repo
       return unless repo
 
-      reached = families.select { |family| @reaches[family]&.admits?(repo) }.map { |family| family.role.name }.uniq
-      if reached.empty?
-        line(false, "this checkout (#{repo}) reaches no family — run `dev runner register` from this checkout")
-      else
-        @ui.note("this checkout (#{repo}) reaches: #{reached.join(", ")}")
+      reached = families.select { |family| reaches?(family, repo) }.map { |family| family.role.name }.uniq
+      missing = {}
+      unverified = []
+      @roles.each_value do |role|
+        next if reached.include?(role.name)
+
+        held = families.select { |family| family.role.name == role.name }
+        admission = held.empty? ? report_demanded_role(role, repo) : held_admission(held, role, repo)
+        if admission.reached
+          reached << role.name
+        elsif (remedy = admission.remedy)
+          missing[role.name] = remedy
+        else
+          unverified << role.name
+        end
       end
+      if reached.empty? && missing.empty? && unverified.empty?
+        line(false, "this checkout (#{repo}) reaches no family — `#{REGISTER} --repo #{repo}` enrolls its build host on this host")
+        return
+      end
+
+      footer = reached.empty? ? "this checkout (#{repo}) reaches no family" : "this checkout (#{repo}) reaches: #{reached.join(", ")}"
+      footer += " — not #{missing.map { |name, remedy| "#{name} (#{remedy})" }.join(", ")}" unless missing.empty?
+      footer += " — #{unverified.join(", ")} unverified" unless unverified.empty?
+      @ui.note(footer)
+    end
+
+    # Whether a family on this host takes the repo's jobs: its reach
+    # admits the repo — an org group's selection or openness counting for
+    # the org's own repos alone, a repo registration for its repo.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @param repo [String] "owner/repo"
+    # @return [Boolean]
+    sig { params(family: RunnerFamily, repo: String).returns(T::Boolean) }
+    def reaches?(family, repo)
+      observed = @reaches[family]
+      return false unless observed
+      return observed.admits?(repo) unless family.org_scoped?
+
+      in_org?(repo, family.org) && observed.admits?(repo)
+    end
+
+    # A role the checkout demands that families on this host hold without
+    # reaching the repo: their frames already said why, so the footer
+    # repeats that verb — the grant, for an org family of the repo's org;
+    # else a register of a lane for the repo. Unverified when no family's
+    # reach was read.
+    #
+    # @param families [Array<Dev::RunnerFamily>] this host's families of the role, at least one
+    # @param role [Dev::RunnerRole] the role
+    # @param repo [String] "owner/repo"
+    # @return [Admission]
+    sig { params(families: T::Array[RunnerFamily], role: RunnerRole, repo: String).returns(Admission) }
+    def held_admission(families, role, repo)
+      family = families.find { |candidate| @reaches[candidate] }
+      return Admission::UNVERIFIED unless family
+      return Admission.missing(enroll_remedy(role, repo)) unless family.org_scoped? && in_org?(repo, family.org)
+
+      Admission.missing(grant_remedy(repo, role, T.must(family.first_listed).group&.name || role.pool_name))
+    end
+
+    # The register that enrolls slots of a role for the repo: by the
+    # role's address, with `--repo` when the repo is not the declaring
+    # project's own.
+    #
+    # @param role [Dev::RunnerRole]
+    # @param repo [String] "owner/repo"
+    # @return [String]
+    sig { params(role: RunnerRole, repo: String).returns(String) }
+    def enroll_remedy(role, repo)
+      address = role.address
+      return "`#{REGISTER} --role owner/repo:#{role.name}` enrolls slots of it by its address" unless address
+
+      "`#{REGISTER} --role #{address}#{" --repo #{repo}" unless repo.casecmp?(address.repo)}` enrolls slots of it"
+    end
+
+    # A role the checkout demands that no family on this host holds:
+    # whether the repo is granted its pool, asked of GitHub — the pool's
+    # slots may be on another host, so the grant is a fact here too. A
+    # role without a group has no pool, and the repo reaches it only
+    # through slots of its own; a pool at another org's never admits the
+    # repo, and a lane is the way; a pool the org has not got is
+    # register's to make. The line is the fact; the return is what the
+    # footer repeats.
+    #
+    # @param role [Dev::RunnerRole] a role at hand
+    # @param repo [String] "owner/repo"
+    # @return [Admission]
+    sig { params(role: RunnerRole, repo: String).returns(Admission) }
+    def report_demanded_role(role, repo)
+      enroll = enroll_remedy(role, repo)
+      address = role.address
+      contract = role.group
+      if address.nil? || contract.nil? || !contract.owned?
+        line(false, "#{role.name}: no slot of it on this host — #{enroll}")
+        return Admission.missing(enroll)
+      end
+      unless in_org?(repo, address.org)
+        line(false, "#{role.name}: the pool `#{contract.name}` is #{address.org}'s and #{repo} is not — #{enroll}")
+        return Admission.missing(enroll)
+      end
+
+      group = @registry.group(org: address.org, name: contract.name)
+      if group.nil?
+        make = "`#{REGISTER} --role #{address}` on a host makes the pool"
+        make += ", then `#{GRANT} #{repo} --role #{address}`" unless repo.casecmp?(address.repo)
+        line(false, "#{role.name}: no runner group `#{contract.name}` at #{address.org} — #{make}")
+        return Admission.missing(make)
+      end
+      if !group.selected?
+        line(true, "#{role.name}: group `#{group.name}` at #{address.org} is open to every #{address.org} repo, {{bold:#{repo}}} among them (no slot of it on this host)")
+      elsif @registry.group_repositories(org: address.org, group_id: group.id).any? { |selected| selected.full_name.casecmp?(repo) }
+        line(true, "#{role.name}: {{bold:#{repo}}} is selected into group `#{group.name}` at #{address.org} (no slot of it on this host)")
+      else
+        grant = grant_remedy(repo, role, group.name)
+        line(false, "#{role.name}: #{repo} is not selected into group `#{group.name}` at #{address.org} — #{grant}")
+        return Admission.missing(grant)
+      end
+      Admission::REACHED
+    rescue RunnerRegistry::QueryError => e
+      unknown("#{role.name}: cannot tell whether #{repo} is granted its pool — #{e.message}")
+      Admission::UNVERIFIED
     end
 
     # --- the host ------------------------------------------------------------

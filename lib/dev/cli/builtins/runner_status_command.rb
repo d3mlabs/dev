@@ -19,16 +19,20 @@ module Dev
       # project (the machine view), but reports the container contract when
       # run inside a project that declares a build container, and holds the
       # slots of the roles that project's dev.yml declares — or references
-      # from another project, read at the address the reference aliases, at
-      # the series the checkout's lock pins that project at — against those
-      # roles. Each slot's registration record names the
-      # checkout it was registered from, and that checkout's roles are read
-      # too (RecordedRoleLoader), so the directory status runs from stops
-      # mattering. `--check` is
+      # from another project — against those roles. A reference is read at
+      # the address it aliases, at the series the checkout's lock pins that
+      # project at, and bound as the **declaring project's own role** (its
+      # group at its org, its pins at its series): what the org pool is
+      # held against, and the pool this repo's access is read from, so
+      # status judges both from any directory. Each slot's registration
+      # record names the checkout it was registered from and the address
+      # its role was read at, and both are read too (RecordedRoleLoader),
+      # so the directory status runs from stops mattering. `--check` is
       # the host's posture alone, GitHub not asked, exiting 1 on any red
       # fact — what a job runs after `dev up`, naming `dev runner up` as the
       # remedy. A leaf of the `runner` group (RunnerUpCommand,
-      # RunnerRegisterCommand and RunnerUnregisterCommand are the others).
+      # RunnerRegisterCommand, RunnerGrantCommand and RunnerUnregisterCommand
+      # are the others).
       class RunnerStatusCommand < BuiltinCommand
         extend T::Sig
 
@@ -59,11 +63,13 @@ module Dev
           # the checkout's repo is whose access to each org scope's slots is
           # reported and what its declared roles bind to; none of it outside
           # a checkout (an unresolvable checkout is no repo). A reference is
-          # read at the address it aliases, the same loader serving the
-          # recorded checkouts' references, so one address is one read.
+          # read at the address it aliases and bound as the declaring
+          # project's own role — the pool's contract, not the lane's shape
+          # — the same loader serving the recorded checkouts' references, so
+          # one address is one read.
           pins = project_root ? Dev::Deps::LockfileStore.new(dir: project_root).read.pins : []
           repo = project_root ? self.class.current_repo : nil
-          resolve = ->(reference) { role_address_loader.load(reference.address_for(pins)).as_referenced }
+          resolve = ->(reference) { role_address_loader.load(reference.address_for(pins)).bind }
           roles = self.class.roles_at_hand(entries, project_root: project_root, repo: repo, resolve: resolve)
           Dev::RunnerStatus.new(container_required:, pins:, repo:, roles:, recorded_roles: recorded_role_loader, ui:)
         })
@@ -85,9 +91,10 @@ module Dev
             nil
           end
 
-          # The roles the enclosing checkout lends: its declarations bound to
-          # its repo and its series, and the roles its references name,
-          # resolved as the caller says (read at the addresses they alias);
+          # The roles the enclosing checkout lends — the roles its jobs
+          # demand: its declarations bound to its repo and its series, and
+          # the roles its references name, resolved as the caller says (read
+          # at the addresses they alias, as the declaring projects' own);
           # only when the checkout resolves to a repo,
           # since a declared role's pins are spelled with it — none outside
           # one. The slots' recorded checkouts lend theirs beneath these
@@ -126,28 +133,36 @@ module Dev
 
             The machine's view, framed by subject: the host, then one frame per role
             family — each slot's reach, online state and labels against what its role
-            expects — then the posture line. Nothing is recorded; every fact is
-            re-derived from the host and GitHub each time, and the remedy is named
-            on each red line: `dev runner up` for a host fact; for a slot's, the
-            `dev runner register` run that enrolled it, as it was typed and the
-            checkout to run it from, read from the record register keeps beside
-            each slot — and which dev wrote that record, when it is not the one
-            reading it. On the Linux rule the runner user's facts
-            are read as the runner user, so status asks your password once (sudo)
-            at a terminal; declined, those facts read `?` with the command that can
-            tell.
+            expects, and for an org pool whether this checkout's repo is granted it —
+            then, in a checkout, a line per role its dev.yml demands that no family
+            here reaches, the `reaches:` footer, and the posture line. Three facts,
+            three verbs: the host is converged (`dev runner up`), slots are enrolled
+            in a role at a scope (`dev runner register`), a repo is granted a pool
+            (`dev runner grant`). Nothing is recorded; every fact is re-derived from
+            the host and GitHub each time, and the remedy is named on each red line
+            as one of the three: a slot's names the register run that enrolled it,
+            as it was typed, read from the record register keeps beside each slot
+            (and which dev wrote it, when not the one reading it), or — without a
+            record — the role's address, `--role owner/repo:name`, from any
+            directory. On the Linux rule the runner user's facts are read as the
+            runner user, so status asks your password once (sudo) at a terminal;
+            declined, those facts read `?` with the command that can tell.
 
-            A slot is held against the roles its recorded checkout declares
-            (runner_roles:), wherever status runs. In a checkout, the roles its own
-            dev.yml declares are held against too — and the roles it references
-            from another project (`agent: { from: d3mlabs/ai-flow }`), read from
-            that project's dev.yml at the series this checkout's lock pins it at
-            (the address d3mlabs/ai-flow:agent@v1 for a lock at 1.x; the project's
-            own series when the lock pins nothing from it), so this repo's lane is
-            reported under the role its workflows actually call. A slot of a
-            role declared elsewhere and referenced nowhere, registered before dev
-            kept the record, is known by its runner group, its reach shown but not
-            judged.
+            A slot is held against the role its record names — the address it was
+            registered by, read from the declaring project's dev.yml at the series
+            tag the record keeps, or its recorded checkout's declarations
+            (runner_roles:) — wherever status runs. In a checkout, the roles its own
+            dev.yml declares are held against too, and the roles it references from
+            another project (`agent: { from: d3mlabs/ai-flow }`) are read from that
+            project's dev.yml at the series this checkout's lock pins it at (the
+            address d3mlabs/ai-flow:agent@v1 for a lock at 1.x; the project's own
+            series when the lock pins nothing from it) and held as the declaring
+            project's own role: the org pool's contract is judged here as there,
+            and the repo's lane beside it. Whether this repo is granted a pool is
+            read from the pool at GitHub — a definite fact from any checkout, with
+            `dev runner grant <repo> --role <address>` as the remedy. A slot of a
+            role nothing at hand names and whose record keeps no address is known
+            by its runner group alone, its reach shown but not judged.
 
             A slot still carrying the job-started hook dev 0.9.x installed (its .env
             keys, its script) is a finding: hosts run what the checkout's lock says,

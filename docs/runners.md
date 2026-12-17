@@ -20,7 +20,7 @@ dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent  # let a 
 dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted             # let a repo use a human-made group at its org
 dev runner grant                          # from a checkout referencing one role: this repo, that pool
 dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent --revoke
-dev runner status                         # this machine's enrollments and host facts
+dev runner status                         # three facts: the host converged, slots enrolled and where, this repo granted its pools
 dev runner status --check                 # the host's posture alone, no GitHub; exit 1 on drift, `dev runner up` the remedy (every job runs it)
 dev runner unregister d3mlabs             # by scope (the last part of a family's title in status) …
 dev runner unregister ~/actions-runner    # … or by directory (Tab completes both)
@@ -154,9 +154,12 @@ record's `role_ref` names the tag read, so the slot is held against the
 series its workflows call; `--check`
 leaves referenced roles out, since it asks GitHub nothing. When the host
 also holds the declaring project's org family (its slots share the role's
-labels), that family's reach reads `?` from the referencing checkout: a
-reference is the lane's shape, not the org pool's group contract, and the
-declaring checkout's `status` is what holds the org family against it.
+labels), that family is held against the declaring project's group
+contract, read at the address the reference aliases, from the referencing
+checkout as from any directory; its frame says whether this repo is
+granted the pool, and the footer whether the repo reaches the role — by
+its lane, by the pool, or neither, with the verb that would make it so
+([dev runner status](#dev-runner-status)).
 
 ### What a slot runs
 
@@ -702,29 +705,44 @@ user's membership, the data root and its engine fact) — the WSL
 keepalive and systemd facts inside a distro, and host tooling against
 the org Brewfile.
 
-Roles are held against their declarations. A slot's registration record
-names the checkout it was registered from, and that checkout's `dev.yml`
-is read: its declarations bound to the recorded repo (gh is not asked —
-the record spells it) at the checkout's series, and the roles it
-[references](#referenced-roles) read at the [addresses](#role-addresses)
-they alias — at the series that checkout's lock pins each declaring
-project at. So the directory status runs from
-does not decide what a slot is held against. In a checkout, the roles
-its own `dev.yml` declares and references are held against too, on top.
-A slot registered before dev kept the record, of a role no checkout at
+Status reads three facts, and each has one verb. The **host is
+converged** — the host frame — and every red line there names `dev
+runner up`. **Slots are enrolled** in a role at a scope — the family
+frames — and a red slot or reach names `dev runner register`. **This
+repo is granted** a pool — the `granted:` line of an org family's frame,
+the lines after the frames for roles this checkout demands, and the
+`reaches:` footer — and a repo that is not names `dev runner grant`.
+
+Roles are held against their declarations, wherever status runs: the
+directory it runs from does not decide what a slot is held against. A
+slot's registration record names the [address](#role-addresses) it was
+registered by and the series tag the declaration was read at, and the
+declaration is read there again; a record from a checkout names the
+checkout, and its `dev.yml` is read — its declarations bound to the
+recorded repo (gh is not asked; the record spells it) at the checkout's
+series, its [references](#referenced-roles) read at the addresses they
+alias, at the series that checkout's lock pins each declaring project at.
+In a checkout, the roles its own `dev.yml` declares and references are
+held against too, on top, a reference read the same way and held as the
+declaring project's own role — group contract and all — so an org family
+is judged from a referencing checkout as it is from the declaring one. A
+slot registered before dev kept the record, of a role no checkout at
 hand declares, is known by its runner group alone: its frame is titled
 by the group, its reach reads `?` with the clauses as GitHub has them,
-and the line names the fix — run `dev runner status` from the checkout
-whose `dev.yml` declares it. An org family whose role is at hand only as
-a [reference](#referenced-roles) reads the same `?`: the reference has
-no group contract to hold an org pool against.
+and the line names the register by address that records it.
 
-Every remedy names the recorded run: `re-run dev runner register
---role agent from /Users/me/src/plans` — the command as it was typed,
-less a flag the role implies, and the checkout to run it from (`from any
-directory` for a slot registered by address or `--repo` outside one). When the record was written by another dev, the
-red line adds `registered under dev 0.9.35 (this is 0.9.37)`, which tells
-a posture change in a dev release from a host that drifted on its own.
+Every remedy names one of the three verbs, runnable from any directory.
+A slot that keeps its record names the recorded run — `re-run dev
+runner register --role agent from /Users/me/src/plans`, the command as
+it was typed, less a flag the role implies, and where it ran (`from any
+directory` for a slot registered by address or `--repo` outside one). A
+slot without a record names the role's address — `re-run dev runner
+register --role d3mlabs/ai-flow:agent`, with `--repo owner/repo` for a
+lane at a repo other than the declaring one — or, for a build host, its
+repo (`--repo`) or its labels at the org (`--org --labels`). When the
+record was written by another dev, the red line adds `registered under
+dev 0.9.35 (this is 0.9.37)`, which tells a posture change in a dev
+release from a host that drifted on its own.
 
 Each family frame opens with its **reach** — what GitHub lets this
 family's slots run, compared with what the role expects — as one fact in
@@ -749,12 +767,28 @@ The mechanism behind the reach — the group's name, its visibility, its
 workflow pins, a repo registration — is not a fact of its own: it is
 printed only under a ✗, as the `cause:` line, with the remedy when a
 clause drifted (`re-run dev runner register --role agent from
-/Users/me/src/plans`, or, for a slot without a record, `from the checkout
-whose dev.yml declares agent`). A build host sitting in the
-unpinned `Default` group and a grouped role whose group lost its workflow
-pin each render that way; a
+/Users/me/src/plans`, or, for a slot without a record, `re-run dev
+runner register --role d3mlabs/ai-flow:agent`). A build host sitting in
+the unpinned `Default` group and a grouped role whose group lost its
+workflow pin each render that way; a
 registration at a public repo renders as `exposed:` with the cause and no
-remedy, since the exposure sentence says what to do. Slot facts (online,
+remedy, since the exposure sentence says what to do.
+
+An org family's frame then says whether **this checkout's repo is
+granted** the pool, when the repo is of the pool's org: `✓ granted:
+d3mlabs/plans is selected into group ai-flow`, `✓ granted: group
+ai-orchestrator is open to every d3mlabs repo, d3mlabs/dev among them`,
+or `✗ not granted: d3mlabs/homebrew-d3mlabs is not selected into group
+ai-flow — dev runner grant d3mlabs/homebrew-d3mlabs --role
+d3mlabs/ai-flow:agent admits it` (by the group's name, `--group ai-flow`,
+when the family is known by its pool alone). The reach is register's
+fact and the grant is the repo's, so a pool reaching the right repos
+through the right pins reads `✓` on the reach and `✗` on the grant when
+this repo is not among them. A repo of another org gets no such line: an
+org's groups select the org's own repos, and a lane is that repo's way
+([Referenced roles](#referenced-roles)).
+
+Slot facts (online,
 service installed, who it runs as, no leftover hook, the jobs' token on a
 Mac, the `_work` grant for agents) fold into
 one line while uniform, and a deviating slot breaks out on its own ✗ line
@@ -765,8 +799,27 @@ it` — since a slot offline on GitHub is as likely one
 nobody wants anymore as one to repair; when every slot of a family is
 red, the family adds `dev runner unregister <scope> retires the family`.
 
-After the frames, in a checkout, `this checkout (owner/repo) reaches: …`
-names the families whose reach admits that repo, and
+After the frames, in a checkout, admission is a definite fact for every
+role the checkout's `dev.yml` demands — declares or references — whether
+or not this host holds a slot of it. A role no family here holds gets a
+line read from its pool at GitHub, since the pool's slots may be on
+another host: `✓ agent: d3mlabs/plans is selected into group ai-flow at
+d3mlabs (no slot of it on this host)`, or `✗ agent: d3mlabs/homebrew-d3mlabs
+is not selected into group ai-flow at d3mlabs — dev runner grant
+d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent admits it`; a pool
+the org has not got yet names the register that makes it (`dev runner
+register --role d3mlabs/ai-flow:agent on a host makes the pool, then dev
+runner grant …`); a role without a group, or whose pool is another org's,
+is reached through a lane alone (`dev runner register --role
+d3mlabs/ai-flow:agent --repo JPDuchesne/snappy enrolls slots of it`); a
+pool GitHub could not answer for reads `?`. Then the footer: `this
+checkout (owner/repo) reaches: agent, orchestrator` names the roles the
+repo's jobs reach — a family here whose reach admits the repo, or a pool
+that is granted it — and carries the remedy for each role it does not,
+`— not agent (dev runner grant d3mlabs/homebrew-d3mlabs --role
+d3mlabs/ai-flow:agent admits it)`; a checkout demanding no role that
+nothing here reaches is a `✗ … reaches no family — dev runner register
+--repo owner/repo enrolls its build host on this host`. Last,
 `posture: N slots · M facts · K drifted` sums the run.
 
 #### --check
@@ -794,8 +847,8 @@ labels, the runner group — need the org token and stay the human's `dev
 runner status`. Which roles are enrolled is read from each enrollment's
 own records: the registration record's confined identity and recorded
 checkout (its declarations, bound to the recorded repo; its references
-are a read of GitHub and are left out), and the `.runner` record's runner
-group, as for a slot GitHub has lost. A slot registered before the record
+and the record's role address are a read of GitHub and are left out),
+and the `.runner` record's runner group, as for a slot GitHub has lost. A slot registered before the record
 was kept is known by its group, and a repo-scoped one records no group,
 so there a confined identity's user existing on the host is what brings
 its facts in. Run

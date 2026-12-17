@@ -16,15 +16,23 @@ require "dev/value_equality"
 
 module Dev
   module Cli
-    # The roles a slot's recorded checkout declares (RunnerStatus::
-    # RecordedRoles): `dev.yml` read at the path the registration record
-    # keeps, its declarations bound to the record's repo — gh is not asked;
-    # the record spells the repo — at the checkout's series, and its
-    # references read at the addresses they alias (RoleAddressLoader) at
-    # the series the checkout's lock pins each declaring project at
-    # (RunnerRole::Reference#address_for), when asked to. A record from
-    # outside any checkout, or one whose checkout is gone or unreadable,
-    # declares no roles; such a slot is known by its pool.
+    # The roles a slot's registration record names (RunnerStatus::
+    # RecordedRoles), two ways. The recorded **checkout**'s `dev.yml`,
+    # read at the path the record keeps: its declarations bound to the
+    # record's repo — gh is not asked; the record spells the repo — at the
+    # checkout's series, and its references read at the addresses they
+    # alias (RoleAddressLoader) at the series the checkout's lock pins
+    # each declaring project at (RunnerRole::Reference#address_for), bound
+    # as the declaring projects' own roles. And the recorded **address**
+    # (SlotRegistration#role_address, at #role_ref): the declaration the
+    # slot was enrolled against, read where the record says and bound as
+    # the project's own — what holds a slot registered by address, from no
+    # checkout, against the released contract wherever status runs. The
+    # checkout speaks first for a name both state. Every read of GitHub —
+    # a reference, an address — is made only when asked to (`remote:`),
+    # since `--check` reads the host alone. A record from outside any
+    # checkout naming no address, or one whose checkout is gone or
+    # unreadable, declares no roles; such a slot is known by its pool.
     class RecordedRoleLoader
       extend T::Sig
       include Dev::RunnerStatus::RecordedRoles
@@ -32,7 +40,7 @@ module Dev
 
       DEV_YML = "dev.yml"
 
-      # @param role_address_loader [RoleAddressLoader] reads a referenced role's declaration at its address
+      # @param role_address_loader [RoleAddressLoader] reads a role's declaration at its address
       # @param parser [RunnerRoleParser] the `runner_roles:` grammar
       sig { params(role_address_loader: RoleAddressLoader, parser: RunnerRoleParser).void }
       def initialize(role_address_loader: RoleAddressLoader.new, parser: RunnerRoleParser.new)
@@ -46,13 +54,32 @@ module Dev
       end
 
       # @param registration [Dev::SlotRegistration] the slot's record
-      # @param references [Boolean] whether the checkout's references are resolved (a read of GitHub)
-      # @return [Hash{String => Dev::RunnerRole}] by name; empty when the checkout declares none, or is not there to read
-      # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and the checkout keeps no semver VERSION
+      # @param remote [Boolean] whether declarations are read from GitHub — the checkout's references, the record's address
+      # @return [Hash{String => Dev::RunnerRole}] by name; empty when nothing recorded declares a role
+      # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and its project keeps no semver VERSION
       # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError] a reference whose project the lock pins at a version of no series
-      # @raise [RunnerRoleParser::RunnerRoleError] the checkout's `runner_roles:` is malformed
-      sig { override.params(registration: SlotRegistration, references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
-      def roles_of(registration, references:)
+      # @raise [RunnerRoleParser::RunnerRoleError] a `runner_roles:` that is malformed
+      # @raise [RoleAddressLoader::QueryError] a recorded address whose dev.yml cannot be read
+      # @raise [RoleAddressLoader::NotDeclaredError] a recorded address the project no longer declares
+      sig { override.params(registration: SlotRegistration, remote: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def roles_of(registration, remote:)
+        roles = checkout_roles(registration, remote: remote)
+        address = registration.role_address
+        return roles if address.nil? || !remote || roles.key?(address.name)
+
+        ref = registration.role_ref
+        roles.merge(address.name => @role_address_loader.load(ref ? address.at(ref) : address).bind)
+      end
+
+      private
+
+      # The recorded checkout's roles, as its dev.yml states them.
+      #
+      # @param registration [Dev::SlotRegistration]
+      # @param remote [Boolean] whether its references are read
+      # @return [Hash{String => Dev::RunnerRole}] empty when the checkout declares none, or is not there to read
+      sig { params(registration: SlotRegistration, remote: T::Boolean).returns(T::Hash[String, RunnerRole]) }
+      def checkout_roles(registration, remote:)
         checkout = registration.checkout
         return {} unless checkout
 
@@ -71,10 +98,10 @@ module Dev
           when RunnerRole::Declaration
             roles[name] = entry.bind(repo: registration.repo, version: version)
           when RunnerRole::Reference
-            next unless references
+            next unless remote
 
             pins ||= Deps::LockfileStore.new(dir: root).read.pins
-            roles[name] = @role_address_loader.load(entry.address_for(pins)).as_referenced
+            roles[name] = @role_address_loader.load(entry.address_for(pins)).bind
           end
         end
       end
