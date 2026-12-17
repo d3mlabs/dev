@@ -4,7 +4,7 @@
 require "test_helper"
 require "dev/cli/builtins/runner_up_command"
 require "dev/cli/execution_context"
-require "dev/cli/referenced_role_loader"
+require "dev/cli/role_address_loader"
 require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/engine_resources"
@@ -30,8 +30,12 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
   BUILD = Dev::RunnerRole::Declaration.new(name: "build", labels: ["build"])
   LANE = Dev::RunnerRole::Reference.new(name: "lane", declaring_repo: "d3mlabs/ai-flow")
-  LANE_ROLE = Dev::RunnerRole::Declaration.new(name: "lane", labels: ["ai-lane"], job_identity: "ai-lane").bind(repo: "d3mlabs/ai-flow", version: nil)
+  LANE_DECLARATION = Dev::RunnerRole::Declaration.new(name: "lane", labels: ["ai-lane"], job_identity: "ai-lane")
   LANE_PIN = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :build, version: "2.0.0", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
+  # The reference read at the series the lock pins ai-flow at, and at ai-flow's own series when the lock pins nothing from it.
+  LANE_AT_V2 = LANE.address.at("v2")
+  LANE_READ_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: LANE_AT_V2, ref: "v2", version: "2.0.0", declaration: LANE_DECLARATION)
+  LANE_READ_AT_OWN_SERIES = Dev::RunnerRole::AddressedDeclaration.new(address: LANE.address, ref: "v3", version: "3.1.0", declaration: LANE_DECLARATION)
 
   class << self
     # The runner user a host handed to `ci` resolves (RunnerUser.for_host),
@@ -84,9 +88,9 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     harness.loads == []
   end
 
-  test "a referenced role's identity is read from its declaring repo at the version the lock pins, and converged with the declared ones" do
+  test "a referenced role's identity is read at its address, at the series the lock pins the declaring project at, and converged with the declared ones" do
     Given
-    harness = build_harness(references: { LANE => LANE_ROLE }, pins: [LANE_PIN])
+    harness = build_harness(references: { LANE_AT_V2 => LANE_READ_AT_V2 }, pins: [LANE_PIN])
     root = Dir.mktmpdir
     context = checkout_context(harness.ui, root: root, runner_roles: { "agent" => AGENT, "lane" => LANE })
 
@@ -94,7 +98,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     harness.command.call(args: no_args, context: context)
 
     Then
-    harness.loads == [[LANE, [LANE_PIN]]]
+    harness.loads == [LANE_AT_V2]
     harness.pins_roots == [Pathname.new(root)]
     harness.calls.first.fetch(:job_identities) == %w[ai-agent ai-lane]
   end
@@ -112,16 +116,31 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     harness.calls.first.fetch(:job_identities) == []
   end
 
-  test "a referenced role the lock pins nothing from is refused with the reason: the identity cannot be read" do
+  test "a referenced role the lock pins nothing from is read at the declaring project's own series: the bare address" do
     Given
-    harness = build_harness(references: {}, pins: [])
+    harness = build_harness(references: { LANE.address => LANE_READ_AT_OWN_SERIES }, pins: [])
     context = checkout_context(harness.ui, runner_roles: { "lane" => LANE })
 
     When
     harness.command.call(args: no_args, context: context)
 
     Then
-    raises Dev::RunnerRole::Reference::NotDependedOnError
+    harness.loads == [LANE.address]
+    harness.calls.first.fetch(:job_identities) == %w[ai-lane]
+  end
+
+  test "a referenced role the lock pins at a version of no series is refused with the reason: there is no series tag to read it at" do
+    Given
+    commit_pin = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :build, version: "0123abc", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
+    harness = build_harness(references: {}, pins: [commit_pin])
+    context = checkout_context(harness.ui, runner_roles: { "lane" => LANE })
+
+    When
+    harness.command.call(args: no_args, context: context)
+
+    Then
+    raises Dev::RunnerRole::Reference::PinNamesNoSeriesError
+    harness.loads == []
     harness.calls == []
   end
 
@@ -168,21 +187,21 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   # --- plumbing ---------------------------------------------------------
 
   test "the default seams are the real collaborators: RunnerHost built over the Ui, the lock read from the checkout for a reference" do
-    Given "a checkout whose lock pins ai-flow and references a role from it; the host intercepted at its construction (its own defaults probe the platform), the reference's read answered off gh"
+    Given "a checkout whose lock pins ai-flow at 2.0.0 and references a role from it; the host intercepted at its construction (its own defaults probe the platform), the reference's read answered off gh"
     root = Dir.mktmpdir
     File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname.new(root)).read.pins
-    loader = FakeReferencedRoleLoader.new(LANE => LANE_ROLE)
+    loader = FakeRoleAddressLoader.new(LANE_AT_V2 => LANE_READ_AT_V2)
     host = typed_mock(Dev::RunnerHost)
     context = checkout_context(RecordingUi.new, root: root, runner_roles: { "agent" => AGENT, "lane" => LANE })
 
     When
-    Dev::Cli::Builtins::RunnerUpCommand.new(referenced_role_loader: loader).call(args: no_args, context: context)
+    Dev::Cli::Builtins::RunnerUpCommand.new(role_address_loader: loader).call(args: no_args, context: context)
 
-    Then "the host was built over the context's Ui and asked for the declared and the referenced identity; the lock the reference was resolved over is the file's"
+    Then "the host was built over the context's Ui and asked for the declared and the referenced identity; the address the reference was read at is the series of the file's pin"
     1 * Dev::RunnerHost.new(ui: context.ui) >> host
     1 * host.converge!(checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent ai-lane]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
-    loader.loads == [[LANE, the_lock]]
+    loader.loads == [LANE_AT_V2]
     the_lock.map(&:name) == ["ai-flow"]
   end
 
@@ -203,20 +222,20 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   Harness = Struct.new(:command, :ui, :calls, :host_uis, :loads, :pins_roots, keyword_init: true)
 
   # The verb over a recording host: each converge! call's arguments, the
-  # Ui the host was built over, what the referenced-role loader was asked,
+  # Ui the host was built over, which addresses the role loader was asked,
   # which roots the lock was read from.
   def build_harness(references: {}, pins: [], failing: nil)
     calls = []
     host_uis = []
     pins_roots = []
     ui = RecordingUi.new
-    loader = FakeReferencedRoleLoader.new(references)
+    loader = FakeRoleAddressLoader.new(references)
     command = Dev::Cli::Builtins::RunnerUpCommand.new(
       runner_host_factory: ->(host_ui) {
         host_uis << host_ui
         RecordingRunnerHost.new(ui: host_ui, calls: calls, failing: failing)
       },
-      referenced_role_loader: loader,
+      role_address_loader: loader,
       pins_reader: ->(root) {
         pins_roots << root
         pins
@@ -249,22 +268,21 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     end
   end
 
-  # The referenced-role loader's seam: answers each reference with the
-  # role a test canned for it and records what it was asked; a reference
-  # the lock pins nothing from refuses as the real one does.
-  class FakeReferencedRoleLoader < Dev::Cli::ReferencedRoleLoader
+  # The role address loader's seam: answers each address with the
+  # addressed declaration a test canned for it and records what it was
+  # asked. gh is never reached.
+  class FakeRoleAddressLoader < Dev::Cli::RoleAddressLoader
     attr_reader :loads
 
     def initialize(answers)
-      super(executor: nil)
+      super()
       @answers = answers
       @loads = []
     end
 
-    def load(reference, pins)
-      @loads << [reference, pins]
-      reference.pin(pins)
-      @answers.fetch(reference)
+    def load(address)
+      @loads << address
+      @answers.fetch(address)
     end
   end
 end

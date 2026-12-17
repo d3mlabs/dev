@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "dev/cli/command"
-require "dev/cli/referenced_role_loader"
+require "dev/cli/role_address_loader"
 require "dev/data_root"
 require "dev/deps/lockfile_store"
 require "dev/job_identity"
@@ -26,8 +26,8 @@ module Dev
       # login, a WSL restart) stops it with the command instead.
       #
       # Which identities are at hand: the enclosing checkout's declarations,
-      # the roles it references (read from their declaring repos at the
-      # versions the lock pins), and the identity each enrolled slot's record
+      # the roles it references (read at the addresses they alias, at the
+      # series the lock pins each declaring project at), and the identity each enrolled slot's record
       # names — so `up` from any directory re-converges what `--check` holds
       # the host against. A leaf of the `runner` group, with no flags: the
       # host's facts are the checkout's and the enrollments', and the
@@ -43,26 +43,26 @@ module Dev
 
         # @param runner_host_factory [RunnerHostFactory]
         # @param runner_user_factory [Dev::RunnerHost::RunnerUserFactory] the host rule, read here only to spell the usage
-        # @param referenced_role_loader [ReferencedRoleLoader] reads a referenced role's declaration from its repo
+        # @param role_address_loader [RoleAddressLoader] reads a referenced role's declaration at its address
         # @param pins_reader [PinsReader]
         sig do
           params(
             runner_host_factory: RunnerHostFactory,
             runner_user_factory: Dev::RunnerHost::RunnerUserFactory,
-            referenced_role_loader: ReferencedRoleLoader,
+            role_address_loader: RoleAddressLoader,
             pins_reader: PinsReader,
           ).void
         end
         def initialize(
           runner_host_factory: ->(ui) { Dev::RunnerHost.new(ui: ui) },
           runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
-          referenced_role_loader: ReferencedRoleLoader.new,
+          role_address_loader: RoleAddressLoader.new,
           pins_reader: ->(root) { Dev::Deps::LockfileStore.new(dir: root).read.pins }
         )
           super()
           @runner_host_factory = runner_host_factory
           @runner_user_factory = runner_user_factory
-          @referenced_role_loader = referenced_role_loader
+          @role_address_loader = role_address_loader
           @pins_reader = pins_reader
         end
 
@@ -201,13 +201,17 @@ module Dev
         private
 
         # The job identities the checkout's roles name: a declaration's own,
-        # a reference's as its declaring repo declares it at the version the
-        # lock pins (ReferencedRoleLoader) — what register converges for
-        # that role, converged ahead of it.
+        # a reference's as its declaring repo declares it at the address the
+        # reference aliases, at the series the lock pins that project at
+        # (RoleAddressLoader) — what register converges for that role,
+        # converged ahead of it.
         #
         # @param project [ProjectContext]
         # @return [Array<String>]
-        # @raise [Dev::RunnerRole::Reference::NotDependedOnError] a referenced project the lock pins nothing from
+        # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError] a referenced project the lock pins at a version of no series
+        # @raise [RoleAddressLoader::NoSeriesError] a referenced project with no series tag to read at
+        # @raise [RoleAddressLoader::QueryError] a referenced project whose dev.yml cannot be read
+        # @raise [RoleAddressLoader::NotDeclaredError] a referenced project that does not declare the role
         sig { params(project: ProjectContext).returns(T::Array[String]) }
         def job_identities_at_hand(project)
           declared = Dev::RunnerHost.declared_identities(project.runner_roles)
@@ -215,7 +219,7 @@ module Dev
           return declared if references.empty?
 
           pins = @pins_reader.call(project.root)
-          referenced = references.filter_map { |reference| @referenced_role_loader.load(reference, pins).job_identity }
+          referenced = references.filter_map { |reference| @role_address_loader.load(reference.address_for(pins)).as_referenced.job_identity }
           (declared + referenced).uniq
         end
       end

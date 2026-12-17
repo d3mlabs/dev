@@ -328,8 +328,8 @@ host state and rewrites none of it. In order:
 3. **The WSL side**, inside a WSL2 distro: the [keepalive, systemd and
    `.wslconfig`](#wsl2).
 4. **Every job identity at hand** — the users the checkout's roles declare
-   with `job_identity:` (a referenced role's read from its declaring repo
-   at the version the lock pins), and the identity each enrolled slot's
+   with `job_identity:` (a referenced role's read at its address, at the
+   series the lock pins its project at), and the identity each enrolled slot's
    registration record names, so `up` from any directory re-converges
    what `--check` holds the host against ([Job identities](#job-identities)).
 

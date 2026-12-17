@@ -2339,30 +2339,31 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     _ * setup.resolve_scope >> "owner/repo"
   end
 
-  test "the default lock reader is the checkout's deps.lock: a referenced role is read from its repo at the version pinned there" do
-    Given "a checkout whose lock pins ai-flow at 2.0.0 and references agent from it; a default-wired register over a gh that records the one query and answers 404"
+  test "the default lock reader is the checkout's deps.lock: a referenced role is read at the series tag of the version pinned there" do
+    Given "a checkout whose lock pins ai-flow at 2.0.0 and references agent from it; a default-wired register over a gh that records each query and answers 404"
     root = Dir.mktmpdir
     File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
     queries = []
-    gh = Class.new do
-      define_method(:capture) do |*argv, chdir: nil, stdin: nil|
+    gh = Class.new(Dev::RunnerSetup::Executor) do
+      define_method(:capture) do |*argv, chdir: nil, stdin: nil, env: {}|
         queries << argv
         ["", "gh: Not Found (HTTP 404)", false]
       end
     end.new
-    loader = Dev::Cli::ReferencedRoleLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
+    loader = Dev::Cli::RoleAddressLoader.new(executor: gh, parser: Dev::Cli::RunnerRoleParser.new)
     context = build_context(name: "Cellbound3D", root: root, runner_roles: { "agent" => AGENT_REFERENCE })
 
     When
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(referenced_role_loader: loader)
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(role_resolver: Dev::Cli::RoleResolver.new(loader: loader))
     command.call(args: parsed_args(command, ["--role", "agent"]), context: context)
 
-    Then "the declaring repo was asked at the version the lock on disk pins, and the answer's refusal is the verb's"
-    error = raises Dev::Cli::ReferencedRoleLoader::QueryError
-    error.message.include?("at 2.0.0")
-    queries.length == 1
-    queries.first.include?("ref=2.0.0")
-    queries.first.last == "repos/d3mlabs/ai-flow/contents/dev.yml"
+    Then "the declaring repo was asked at the series tag of the version the lock on disk pins (its VERSION, then its dev.yml), and the answer's refusal is the verb's"
+    error = raises Dev::Cli::RoleAddressLoader::QueryError
+    error.message.include?("at v2")
+    queries.length == 2
+    queries.all? { |query| query.include?("ref=v2") }
+    queries.first.last == "repos/d3mlabs/ai-flow/contents/VERSION"
+    queries.last.last == "repos/d3mlabs/ai-flow/contents/dev.yml"
   end
 
   test "register's first step is the host convergence: the checkout's lock is checked as the runner user, who then owns the enrollment" do
