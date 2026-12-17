@@ -117,22 +117,35 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.reach_roots == []
   end
 
-  test "the identities the enrolled slots record are converged too — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
-    Given "a slot under the operator's home recording ai-agent, one under the runner user's recording ue-builder, one recording no identity, and ai-agent at hand too"
+  test "a confined slot's record converges the confined identity — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
+    Given "no role at hand; a slot under the runner user's home recording ai-agent, one under the operator's recording no identity"
     home = Dir.mktmpdir
     runner_home = Dir.mktmpdir
-    write_registration(write_runner(home, "actions-runner-agent"), job_identity: "ai-agent")
-    write_registration(write_runner(runner_home, "actions-runner-farm"), job_identity: "ue-builder")
-    write_registration(write_runner(home, "actions-runner-build"), job_identity: nil)
+    write_registration(write_runner(runner_home, "actions-runner-agent"), confined_as: "ai-agent")
+    write_registration(write_runner(home, "actions-runner-build"), confined_as: nil)
     runner_user = fake_runner_user(name: "runner", home: runner_home)
     harness = build_harness(runner_user: runner_user, home: home)
 
     When
+    converged = harness.host.converge!(checkout: nil, job_identities: [])
+
+    Then
+    harness.identities.map(&:first) == %w[ai-agent]
+    converged.identities.keys == %w[ai-agent]
+  end
+
+  test "a record naming another user as the confined identity is the slot's drift, not a user to converge: ai-agent is converged, once" do
+    Given "ai-agent at hand, and a slot whose record names ue-builder (a register that let the host name it)"
+    home = Dir.mktmpdir
+    write_registration(write_runner(home, "actions-runner-farm"), confined_as: "ue-builder")
+    harness = build_harness(runner_user: nil, home: home)
+
+    When
     converged = harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
 
-    Then "each identity once, the declared ones first"
-    harness.identities.map(&:first) == %w[ai-agent ue-builder]
-    converged.identities.keys == %w[ai-agent ue-builder]
+    Then
+    harness.identities.map(&:first) == %w[ai-agent]
+    converged.identities.keys == %w[ai-agent]
   end
 
   test "a slot with no registration record (enrolled by an older dev) contributes no identity" do
@@ -196,15 +209,15 @@ class Dev::RunnerHostTest < Minitest::Test
   test "declared_identities reads the declarations' users, once each, and nothing from a reference (its declaring repo's to say)" do
     Given
     entries = {
-      "agent" => Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-agent"], job_identity: "ai-agent"),
-      "farm" => Dev::RunnerRole::Declaration.new(name: "farm", labels: ["ue"], job_identity: "ue-builder"),
-      "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], job_identity: "ai-agent"),
+      "agent" => Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-agent"], confinement: Dev::RunnerRole::Confinement::CONFINED),
+      "farm" => Dev::RunnerRole::Declaration.new(name: "farm", labels: ["ue"]),
+      "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], confinement: Dev::RunnerRole::Confinement::CONFINED),
       "build" => Dev::RunnerRole::Declaration.new(name: "build", labels: ["build"]),
       "lane" => Dev::RunnerRole::Reference.new(name: "lane", declaring_repo: "d3mlabs/ai-flow"),
     }
 
     Expect
-    Dev::RunnerHost.declared_identities(entries) == %w[ai-agent ue-builder]
+    Dev::RunnerHost.declared_identities(entries) == %w[ai-agent]
     Dev::RunnerHost.declared_identities({}) == []
   end
 
@@ -363,9 +376,9 @@ class Dev::RunnerHostTest < Minitest::Test
     dir
   end
 
-  def write_registration(dir, job_identity:)
+  def write_registration(dir, confined_as:)
     registration = Dev::SlotRegistration.new(
-      checkout: nil, repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, job_identity: job_identity, dev_version: Dev::Version.current,
+      checkout: nil, repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, confined_as: confined_as, dev_version: Dev::Version.current,
     )
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
   end

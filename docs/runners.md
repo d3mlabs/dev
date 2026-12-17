@@ -39,8 +39,8 @@ any directory, or referenced by from another project's `dev.yml`.
 | Role | Labels | Group | Jobs run as | Jobs run | Scope |
 |---|---|---|---|---|---|
 | build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or `--group` | the enrolling user | the checkout | the repo; `--org --labels` makes a human's pool at the org |
-| a dev.yml role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | `job_identity:` when declared, else the enrolling user | the checkout | the declaring project's org, in the group, when the role declares one; the repo otherwise |
-| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | the declaring project's `job_identity:`, else the enrolling user | the checkout (whose lock installs the tool) | the repo |
+| a dev.yml role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | the [confined identity](#confined-identities), `ai-agent`, when `confined: true`, else the enrolling user | the checkout | the declaring project's org, in the group, when the role declares one; the repo otherwise |
+| a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | `ai-agent` when the declaring project says `confined: true`, else the enrolling user | the checkout (whose lock installs the tool) | the repo |
 
 A repo declares its roles in `dev.yml`:
 
@@ -48,11 +48,11 @@ A repo declares its roles in `dev.yml`:
 runner_roles:
   ue-farm:                   # this repo's own fleet: repo-scoped, custom labels
     labels: [ue, gpu]
-  agent:                     # an org role: its own group, this repo's workflows, jobs as ai-agent
+  agent:                     # an org role: its own group, this repo's workflows, a confined work step
     labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
     group: ai-flow
     workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
-    job_identity: ai-agent
+    confined: true
 ```
 
 | Key | Meaning |
@@ -60,7 +60,7 @@ runner_roles:
 | `labels` | Required. The labels the role's runners advertise. |
 | `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). Goes with `workflows`. |
 | `workflows` | Paths under this repo's `.github/workflows/`. The group is restricted to them at the project's series tag, `v<major>` of the `VERSION` file: a project at `2.3.0` pins `owner/repo/.github/workflows/x.yml@refs/tags/v2`. A grouped role in a checkout with no `VERSION` is refused. |
-| `job_identity` | The OS user the role's jobs run as, which register converges on the host ([Job identities](#job-identities)). Without it, jobs run as the enrolling user. |
+| `confined` | `true` when the role's work step runs as a separate non-admin identity rather than the enrolling user. The declaration says only that; the identity is `ai-agent` on every host, and register converges it ([Confined identities](#confined-identities)). `false` (the default) runs jobs as the enrolling user. `job_identity: ai-agent` is read as `confined: true` for one release, with a notice; any other user there is refused. |
 
 `--role x` that nothing declares is refused naming the three ways to
 state a role (declare it, reference it, address it), as is `--role x
@@ -82,7 +82,7 @@ dev runner register --role d3mlabs/ai-flow:agent --slots 3
 The declaration is read from that project's `dev.yml` at its **series
 tag** — `v<major>` of the `VERSION` on its default branch — through `gh`,
 and bound as the project's own role: its pins at the project's repo and
-series, its group, its `job_identity`. A grouped role registers the org
+series, its group, its `confined:`. A grouped role registers the org
 pool it declares, from wherever the command runs; a role without a group
 registers at the address's repo. `--repo a/b` makes either a/b's own
 lane: repo-scoped at `a/b`, in the role's shape without a group. A
@@ -114,7 +114,7 @@ runner_roles:
 ```
 
 `from:` is the declaring project's `owner/repo`, and stands alone: a key
-beside it (`labels`, `group`, `workflows`, `job_identity`) is refused
+beside it (`labels`, `group`, `workflows`, `confined`) is refused
 naming the key, since a reference borrows the role's shape as declared.
 A reference is an alias for the [address](#role-addresses)
 `<from>:<name>` — `d3mlabs/ai-flow:agent` here — read at the **series
@@ -133,8 +133,8 @@ address of the project that declares it: a reference names the project
 that declares the role.
 
 `dev runner register --role agent` from the referencing checkout enrolls
-the lane at the repo: the referenced labels and `job_identity` (converged
-on the host like a declared role's), no runner group, the slot named
+the lane at the repo: the referenced labels and `confined:` (the identity
+converged on this host like a declared role's), no runner group, the slot named
 `<host>-agent`, its jobs running the checkout. `--org` with a referenced
 role is refused, naming the two things it could have meant: the org pool
 is declared and registered by its owner — `dev runner register --role
@@ -251,8 +251,8 @@ supply them. Three vocabularies:
   an agent slot.
 
 A label converges nothing by itself. What `register` converges for a role
-is what the role declares: its runner group and its
-[job identity](#job-identities).
+is what the role declares: its runner group and, when confined, the
+[confined identity](#confined-identities).
 
 ### Slots and names
 
@@ -350,11 +350,12 @@ host state and rewrites none of it. In order:
    login can read of the checkout's lock.
 3. **The WSL side**, inside a WSL2 distro: the [keepalive, systemd and
    `.wslconfig`](#wsl2).
-4. **Every job identity at hand** — the users the checkout's roles declare
-   with `job_identity:` (a referenced role's read at its address, at the
-   series the lock pins its project at), and the identity each enrolled slot's
-   registration record names, so `up` from any directory re-converges
-   what `--check` holds the host against ([Job identities](#job-identities)).
+4. **The confined identity**, `ai-agent`, when a role at hand declares
+   `confined: true` — the checkout's roles (a referenced role's read at its
+   address, at the series the lock pins its project at) and the roles each
+   enrolled slot's registration record names, so `up` from any directory
+   re-converges what `--check` holds the host against
+   ([Confined identities](#confined-identities)).
 
 What `up` must ask for — the runner user's gh token, a WSL restart — stops
 it with the command to run instead. It touches no slot: no service is
@@ -365,7 +366,7 @@ user is the rule's.
 
 ### What register does
 
-1. **`dev runner up`**, as above, with the registered role's job identity
+1. **`dev runner up`**, as above, with the registered role's confinement
    among the ones at hand.
 2. **The enrollment.** An existing enrollment at the scope has its labels
    amended in place on GitHub; re-running is the no-op and the drift
@@ -373,16 +374,18 @@ user is the rule's.
    registration token through your `gh` auth, `config.sh --unattended`,
    service install. A repo-scoped runner whose role now registers at
    the org deregisters at its old scope first.
-3. **The job identity's per-slot facts**, when the role declares one: the
+3. **The confined identity's per-slot facts**, when the role is confined: the
    `_work` tree as a group space and the runner service environment
-   ([Job identities](#job-identities)). The one service bounce register
+   ([Confined identities](#confined-identities)). The one service bounce register
    makes is this slot's own.
 4. **The retired job-started hook**, per slot: removed when a slot still
    carries one from dev 0.9.x ([What a slot runs](#what-a-slot-runs)).
 5. **The registration record**, per slot: `.dev-registration` beside the
    slot's `.runner`, written as the enrollments' owner — the checkout
    register ran from, the repo, the scope, `--role` as typed, whether
-   `--repo` was given, the role's job identity, the dev that wrote it,
+   `--repo` was given, the confined identity when the role has one
+   (`confined_as: ai-agent`; read from `job_identity` in a record an
+   earlier dev wrote), the dev that wrote it,
    and the role's [address](#role-addresses) with the ref it was read at
    (`role_address: d3mlabs/ai-flow:agent`, `role_ref: v2`; no ref for a
    declaration read from the checkout's tree, neither for a build host).
@@ -508,14 +511,24 @@ and the one restart, which is yours (dev lives in the VM it would stop):
 back under the keepalive, then `dev runner up` again, which reads the
 facts back. `dev runner status` reports all of this in the host frame.
 
-### Job identities
+### Confined identities
 
-A role declaring `job_identity: <user>` runs its jobs as that user rather
-than as the enrolling one — the shape for a role that runs an AI agent in
-jobs (ai-flow's `agent` role, as `ai-agent`). `dev runner up` converges,
-idempotently and with admin prompts, for every identity at hand:
+A role declaring `confined: true` runs its work step as a separate
+non-admin identity rather than as the enrolling user — the shape for a
+role that runs an AI agent in jobs (ai-flow's `agent` role). The
+declaration says only that the role is confined; the identity is
+**`ai-agent` on every host** — neither the declaration nor the host
+names it, as neither names the runner user. One name is what makes a
+confined role's record, its sudoers drop-in and `dev runner status`'s
+reading of them the same thing everywhere. Register writes the name into
+each slot's `.dev-registration` (`confined_as`) and service environment;
+a record naming another user (a register that let the host name it) is
+drift `dev runner status` reports on the slot's line, and the next
+register rewrites. `dev runner up` converges, idempotently and with admin
+prompts, when a role at hand is confined:
 
-- a non-admin **job identity user**, with its own home and no sudo;
+- a non-admin **confined identity user**, `ai-agent` (the *job
+  identity*, in the host's terms), with its own home and no sudo;
 - the **`dev` group** with both the runner identity and the job identity
   in it;
 - one **sudoers edge**: runner user → job identity (`NOPASSWD:SETENV`),
@@ -547,7 +560,7 @@ project's to install; dev converges none of it.
 
 #### Linux: the container is the identity
 
-On a Linux host whose checkout pins an image, a role with a job identity
+On a Linux host whose checkout pins an image, a confined role's identity
 gets no OS user and no sudoers edge. The only engine on a Linux box is the
 runner user's docker, whose socket is root-equivalent across the user
 line, so a user of the identity's own could never build an image-built
@@ -570,9 +583,9 @@ environment as
 `AI_FLOW_RUNNER_SLOT`, with no `AI_FLOW_AGENT_USER`: the dispatcher reads
 exactly one of the user and the spawn. No brew lock directory is shared
 and no tap is trusted for the identity: it is not a brew user on the
-host. The `job_identity:` name still frames the register run, rides in
-the registration record and titles the identity's facts in `dev runner
-status`; nothing on the host answers to it.
+host. The identity's name (`ai-agent`, as above) still frames the
+register run, rides in the registration record and titles the identity's
+facts in `dev runner status`; nothing on the host answers to it.
 
 A box carries both shapes at once: host-side slots for its repos that
 build on the host, with their `ai-agent` user and edge, and in-container
@@ -603,9 +616,9 @@ asked), and the box and a Mac render the same shape.
 The host frame carries what is true of the machine regardless of its
 slots: the runner user and its gh login with the token's expiry, who owns
 the toolchain, whether that identity can read this checkout's lock
-(every `gh` pin's repo, every image's floor package), each job identity's
-facts — for every identity an enrolled family's role names or a role at
-hand declares, when it is enrolled or its user exists (the user, group
+(every `gh` pin's repo, every image's floor package), the confined
+identity's facts — `ai-agent`'s, when a confined family is enrolled or a
+confined role is at hand and the user exists (the user, group
 memberships, the sudoers edge and the absence of a brew edge, data root,
 brew locks, engine; an [in-container
 identity](#linux-the-container-is-the-identity) has only the runner
@@ -703,13 +716,13 @@ keepalive facts,
 host tooling against the org Brewfile. The family frames — reach, online,
 labels, the runner group — need the org token and stay the human's `dev
 runner status`. Which roles are enrolled is read from each enrollment's
-own records: the registration record's job identity and recorded
+own records: the registration record's confined identity and recorded
 checkout (its declarations, bound to the recorded repo; its references
 are a read of GitHub and are left out), and the `.runner` record's runner
 group, as for a slot GitHub has lost. A slot registered before the record
 was kept is known by its group, and a repo-scoped one records no group,
-so there a job identity's user existing on the host is what brings its
-facts in. Run
+so there a confined identity's user existing on the host is what brings
+its facts in. Run
 as the job's own identity, facts that identity cannot probe read `?`, not
 `✗` — the runner user's gh login from a reader who cannot sudo as it, the
 keepalive from a service without interop — and only a `✗` fails the

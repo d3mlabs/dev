@@ -22,7 +22,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
   # The same role grouped and pinned to the project's own workflow, its jobs as ue-builder.
   GROUPED_FARM = Dev::RunnerRole::Declaration.new(
-    name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder",
+    name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   # A checkout's reference to ai-flow's agent role (dev#701) — an alias
   # for the address d3mlabs/ai-flow:agent — the lock pin of ai-flow at
@@ -36,7 +36,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: "SHA256=#{"b" * 64}", source: "c0ffee", metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
@@ -220,7 +220,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Then
     roles.keys == ["ue-farm"]
     roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
-    roles.fetch("ue-farm").job_identity == "ue-builder"
+    roles.fetch("ue-farm").confined?
   end
 
   test "roles_at_hand resolves a referenced role as the caller says, the declarations bound beside it (dev#701)" do

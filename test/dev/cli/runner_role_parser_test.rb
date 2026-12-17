@@ -17,14 +17,14 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     entries == { "ue-farm" => Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]) }
   end
 
-  test "a declaration carries its group (a bare name), its workflows and its job identity" do
+  test "a declaration carries its group (a bare name), its workflows and its confinement" do
     When
     entries = build_parser.parse_all(yaml(<<~YAML))
       agent:
         labels: [ai-ask, ai-edit]
         group: ai-flow
         workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
-        job_identity: ai-agent
+        confined: true
     YAML
 
     Then
@@ -35,7 +35,7 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
         group: "ai-flow",
         visibility: "selected",
         workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-        job_identity: "ai-agent",
+        confinement: Dev::RunnerRole::Confinement::CONFINED,
       ),
     }
   end
@@ -53,7 +53,62 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     declaration.group == "ai-orchestrator"
     declaration.visibility == "all"
     declaration.workflows == [".github/workflows/ai-commands.yml"]
-    declaration.job_identity.nil?
+    declaration.confinement == Dev::RunnerRole::Confinement::NONE
+  end
+
+  # --- confinement (plans#95) ------------------------------------------------------
+
+  test "confined: #{spelled} reads as #{what}" do
+    Expect
+    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  #{spelled}")).fetch("farm").confinement == confinement
+
+    Where
+    what          | spelled            | confinement
+    "unconfined"  | ""                 | Dev::RunnerRole::Confinement::NONE
+    "unconfined"  | "confined: false"  | Dev::RunnerRole::Confinement::NONE
+    "confined"    | "confined: true"   | Dev::RunnerRole::Confinement::CONFINED
+  end
+
+  test "job_identity: ai-agent is read for one release as confined: true, with the deprecation to print" do
+    When
+    confinement = build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: ai-agent")).fetch("farm").confinement
+
+    Then "confined, as ai-agent, and the deprecation names the key to declare"
+    confinement == Dev::RunnerRole::Confinement::LEGACY
+    confinement.confined?
+    confinement.user == "ai-agent"
+    confinement.deprecation("farm").include?("declares `job_identity: ai-agent`, read as `confined: true`")
+    confinement.deprecation("farm").include?("declare `confined: true`")
+  end
+
+  test "job_identity: naming any other user is refused naming the rule: the confined identity is one name on every host" do
+    When
+    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: ue-builder"))
+
+    Then
+    error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
+    error.message.include?("`farm` declares `job_identity: ue-builder`")
+    error.message.include?("the confined identity is `ai-agent` on every host")
+    error.message.include?("declare `confined: true`")
+  end
+
+  test "job_identity: that is not a user name is refused" do
+    When
+    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  job_identity: [a]"))
+
+    Then
+    error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
+    error.message.include?("`farm` has a `job_identity:` that is not a user name")
+  end
+
+  test "confined: beside job_identity: is one fact said twice, refused naming both" do
+    When
+    build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  confined: true\n  job_identity: ue-builder"))
+
+    Then
+    error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
+    error.message.include?("`farm` declares both `confined:` and `job_identity:`")
+    error.message.include?("keep `confined:` alone")
   end
 
   test "an absent or non-mapping block is no roles" do
@@ -101,6 +156,7 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     other          | body
     "labels"       | "labels: [ai-ask]"
     "group"        | "group: ai-flow"
+    "confined"     | "confined: true"
     "job_identity" | "job_identity: ai-agent"
     "workflows"    | "workflows: [.github/workflows/x.yml]"
   end
@@ -155,6 +211,7 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     "workflows not a list"                  | "farm"       | "needs `workflows:` as a list"  | "farm:\n  labels: [ue]\n  group: g\n  workflows: .github/workflows/x.yml"
     "a workflow outside .github/workflows"  | "farm"       | "under .github/workflows/"      | "farm:\n  labels: [ue]\n  group: g\n  workflows: [ci/x.yml]"
     "a job identity not a user name"        | "farm"       | "not a user name"               | "farm:\n  labels: [ue]\n  job_identity: [a]"
+    "confined: not a boolean"               | "farm"       | "not true or false"             | "farm:\n  labels: [ue]\n  confined: ai-agent"
   end
 
   private

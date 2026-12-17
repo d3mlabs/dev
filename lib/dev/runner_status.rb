@@ -858,10 +858,11 @@ module Dev
       enrollment.owner == runner_user ? held << "runs as #{runner_user}" : findings << "runs as #{enrollment.owner}, not #{runner_user}"
       retired_hook_fact(enrollment, findings)
       job_token_fact(enrollment, findings)
-      job_identity = family.role.job_identity
-      if job_identity
+      confined_identity_fact(slot, findings)
+      confined_user = family.role.confinement.user
+      if confined_user
         group = DataRoot::GROUP
-        if identity_for(job_identity).work_tree_cooperative?(enrollment.dir)
+        if identity_for(confined_user).work_tree_cooperative?(enrollment.dir)
           held << "_work shared with group #{group}"
         else
           findings << "_work tree not cooperative (group #{group}, setgid)"
@@ -887,6 +888,22 @@ module Dev
       return unless RetiredJobHook.present?(enrollment.dir)
 
       findings << "job-started hook left from dev 0.9.x (#{RetiredJobHook::SCRIPT}) — jobs run the checkout's lock, not a head"
+    end
+
+    # The confined identity is one name on every host
+    # (RunnerRole::Confinement::USER): a slot's record naming another was
+    # written by a register that let the host name it, and the slot's
+    # service env spawns the work step as that user — drift the next
+    # register rewrites, record and env both.
+    #
+    # @param slot [Dev::RunnerFamily::Slot]
+    # @param findings [Array<String>] facts that do not hold, appended to
+    sig { params(slot: RunnerFamily::Slot, findings: T::Array[String]).void }
+    def confined_identity_fact(slot, findings)
+      recorded = slot.confined_as
+      return if recorded.nil? || recorded == RunnerRole::Confinement::USER
+
+      findings << "record names #{recorded} as the confined identity, not #{RunnerRole::Confinement::USER}"
     end
 
     # On a host whose enrollments are the operator's own (no runner user:
@@ -1198,27 +1215,29 @@ module Dev
     # dir, and the engine where required. The `_work` trees are the
     # slots' own facts, in their family.
     #
-    # A host carries a job identity when a family of a role with one is
-    # enrolled on it, or when the user of one the declarations at hand
-    # name is on it: `dev runner up` creates that user for the role alone, so
+    # A host carries the job identity — one name on every host,
+    # RunnerRole::Confinement::USER — when a family of a confined role is
+    # enrolled on it, or when a confined role is at hand and the user is
+    # on the host: `dev runner up` creates that user for the role alone, so
     # its presence says the host was converged for it — what tells under
     # `--check`, where GitHub is not asked and a repo-scoped family's
     # record names no pool. An identity the checkout's container realises
-    # has no user to find: its family's record names it (SlotRegistration
-    # #job_identity), which is what enrolls it here. Nothing on any other
-    # host.
+    # has no user to find: its family's record says the role is confined
+    # (SlotRegistration#confined_as), which is what enrolls it here.
+    # Nothing on any other host.
     #
     # @param families [Array<Dev::RunnerFamily>] this host's families
     sig { params(families: T::Array[RunnerFamily]).void }
     def job_identity_facts(families)
-      enrolled = families.filter_map { |family| family.role.job_identity }.uniq
-      declared = @roles.values.filter_map(&:job_identity)
-      (enrolled + declared).uniq.each do |user|
-        exists = @executor.quiet?("id", "-u", user)
-        next unless enrolled.include?(user) || exists
+      enrolled = families.any? { |family| family.role.confined? }
+      declared = @roles.values.any?(&:confined?)
+      return unless enrolled || declared
 
-        report_job_identity(identity_for(user), exists)
-      end
+      user = RunnerRole::Confinement::USER
+      exists = @executor.quiet?("id", "-u", user)
+      return unless enrolled || exists
+
+      report_job_identity(identity_for(user), exists)
     end
 
     # One job identity's facts. The user and the edge to it are facts of

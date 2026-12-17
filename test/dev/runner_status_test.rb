@@ -153,7 +153,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
   AGENT = Dev::RunnerRole.declared(
     name: "agent", labels: AGENT_LABELS,
-    group: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: CannedRegistry::PINS), job_identity: "ai-agent",
+    group: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: CannedRegistry::PINS), confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ORCHESTRATOR = Dev::RunnerRole.declared(
     name: "orchestrator", labels: ["ai-orchestrator"],
@@ -488,9 +488,10 @@ class Dev::RunnerStatusTest < Minitest::Test
     Given "the ue-farm role as cellbound-3d's dev.yml declares it, bound to the repo at v3"
     ui = RecordingUi.new
     home = Dir.mktmpdir
-    write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
+    dir = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
+    write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", role: "ue-farm")
     declaration = Dev::RunnerRole::Declaration.new(
-      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], job_identity: "ue-builder",
+      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
     role = declaration.bind(repo: "d3mlabs/cellbound-3d", version: "3.1.0")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: %w[ue gpu], status: "online") }
@@ -499,7 +500,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     registry = CannedRegistry.new(group: group, repos: ["d3mlabs/cellbound-3d"], &responder)
     shared_root = Dir.mktmpdir
     executor = CannedStatusExecutor.new(
-      probe_results: { ["id", "-u", "ue-builder"] => true, ["sudo", "-n", "-u", "ue-builder", "true"] => false },
+      probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false },
       capture_results: cooperative_work_trees(home, "actions-runner-ue-farm"),
     )
     status = build_status(ui: ui, home: home, registry: registry, roles: { "ue-farm" => role }, executor: executor, shared_root: shared_root)
@@ -507,7 +508,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the reach reads ok against the declaration, and the host frame carries the declared job identity's facts"
+    Then "the reach reads ok against the declaration, and the host frame carries the confined identity's facts"
     rows_from(ui, "ue-farm · 1 slot · d3mlabs").take(5) == [
       [:frame, "ue-farm · 1 slot · d3mlabs", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
@@ -515,9 +516,8 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "#{INDENT}runs-on ue | gpu", 1],
       [:note, "{{v}} box-ue-farm — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
-    ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
-    ui.rows.include?([:note, "{{x}} runner → ue-builder sudoers edge missing (#{ME} → ue-builder, NOPASSWD:SETENV) — ue-builder's rules cannot be read without it (run `dev runner up`)", 1])
-    ui.rows.none? { |_kind, text, _depth| text.include?("job identity ai-agent") }
+    ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
+    ui.rows.include?([:note, "{{x}} runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (run `dev runner up`)", 1])
   end
 
   # --- a lane in a role referenced from another project (dev#701) ------------
@@ -525,7 +525,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # ai-flow's agent role as cellbound-3d's reference reads it: labels and
   # job identity at repo scope — the shape of the repo's own lane.
   REFERENCED_AGENT = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   ).as_referenced
 
   test "a repo-scoped slot of a referenced role is reported under that role, held against the referenced shape, with its job identity's facts" do
@@ -910,9 +910,9 @@ class Dev::RunnerStatusTest < Minitest::Test
   # The register run that enrolled a slot, as `dev runner register` writes it
   # beside the slot's `.runner` (SlotRegistration::FILE).
   def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
-                         job_identity: "ai-agent", dev_version: Dev::Version.current)
+                         confined_as: "ai-agent", dev_version: Dev::Version.current)
     registration = Dev::SlotRegistration.new(
-      checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, job_identity: job_identity, dev_version: dev_version,
+      checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, confined_as: confined_as, dev_version: dev_version,
     )
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
     registration
@@ -961,7 +961,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui = RecordingUi.new
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
-    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, job_identity: nil)
+    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil)
     runner_user = host_identity("svc-runner")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "svc-runner"] => false })
     status = build_status(ui: ui, home: home, executor: executor, host_identity: runner_user, operator: ME)
@@ -978,7 +978,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui = RecordingUi.new
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
-    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, job_identity: nil, dev_version: "0.9.0")
+    write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil, dev_version: "0.9.0")
     runner_user = host_identity("svc-runner")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "svc-runner"] => false })
     status = build_status(ui: ui, home: home, executor: executor, host_identity: runner_user, operator: ME)
@@ -995,7 +995,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     out = StringIO.new
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-agent")
-    write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", job_identity: "ai-agent")
+    write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", confined_as: "ai-agent")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false })
     registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
     status = build_status(out: out, home: home, registry: registry, executor: executor, roles: {})
@@ -1007,6 +1007,36 @@ class Dev::RunnerStatusTest < Minitest::Test
     out.string.include?("✓ job identity ai-agent exists")
     out.string.include?("✗ runner → ai-agent sudoers edge missing")
     error.message.start_with?("host posture: ")
+  end
+
+  # plans#95: the declaration says the role is confined; the identity is
+  # ai-agent on every host. A record naming another user — written by a
+  # register that let the host name it — is the slot's drift, register the
+  # remedy; the host frame inspects ai-agent, never the recorded name.
+  test "a slot whose record names another confined identity is drift on its line; the host frame inspects ai-agent, not the recorded user" do
+    Given "a confined agent family whose slot's record names builder; ai-agent on the host, builder too"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir, confined_as: "builder")
+    executor = CannedStatusExecutor.new(
+      probe_results: {
+        ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => true,
+        ["id", "-u", "builder"] => true, ["sudo", "-n", "-u", "builder", "true"] => true,
+      },
+      capture_results: cooperative_work_trees(home, "actions-runner-agent"),
+    )
+    registry = CannedRegistry.new { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor)
+
+    When
+    status.report
+
+    Then "ai-agent's facts are reported, builder's never; the slot line names the record's user with the recorded run as the remedy"
+    ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
+    ui.rows.none? { |_kind, text, _depth| text.include?("job identity builder") }
+    ui.rows.include?([:note, "{{x}} box-agent (~/actions-runner-agent) — record names builder as the confined identity, not ai-agent " \
+                             "(re-run `dev runner register --role agent` from /Users/me/src/plans to repair, or `dev runner unregister ~/actions-runner-agent` to retire it)", 1])
   end
 
   # The roles a recorded checkout declares, as the status command reads them
@@ -1033,7 +1063,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = write_registration(dir)
     agent = Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], job_identity: "ai-agent",
+      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
     ).bind(repo: "d3mlabs/plans", version: "1.0.0")
     recorded = RecordedRolesFake.new("agent" => agent)
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, _name|
@@ -1473,39 +1503,39 @@ class Dev::RunnerStatusTest < Minitest::Test
   end
 
   test "the default identity factory is JobIdentity.for_host over the runner user, the executor and the status's own Ui" do
-    Given "a status with no identity factory injected, a declared job identity on the host, JobIdentity intercepted at its platform seam"
+    Given "a status with no identity factory injected, a confined role declared (its default identity on the host), JobIdentity intercepted at its platform seam"
     ui = RecordingUi.new
-    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ue-builder"] => true })
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true })
     runner_user = host_identity("svc-runner")
-    role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder").bind(repo: "d3mlabs/cellbound-3d", version: nil)
-    built = darwin_identity("ue-builder", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: "svc-runner")
+    role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED).bind(repo: "d3mlabs/cellbound-3d", version: nil)
+    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: "svc-runner")
     status = build_status(ui: ui, executor: executor, host_identity: runner_user, roles: { "ue-farm" => role }, identity_factory: :default)
 
     When
     status.report
 
     Then "the identity's facts are the one for_host built, for a checkout that pins no image"
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: "svc-runner", executor: executor, containerized: false) >> built
-    ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
+    1 * Dev::JobIdentity.for_host(user: "ai-agent", ui: ui, runner_user: "svc-runner", executor: executor, containerized: false) >> built
+    ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
   end
 
   # plans#61: the enclosing checkout's container fact reaches for_host,
   # which on Linux picks the in-container adapter — status reads the same
   # object register converged.
   test "the default identity factory hands for_host the checkout's container fact" do
-    Given "a status in a checkout that pins an image, a declared job identity, JobIdentity intercepted at its platform seam"
+    Given "a status in a checkout that pins an image, a confined role declared, JobIdentity intercepted at its platform seam"
     ui = RecordingUi.new
-    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ue-builder"] => true })
-    role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder").bind(repo: "d3mlabs/cellbound-3d", version: nil)
-    built = darwin_identity("ue-builder", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME)
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true })
+    role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED).bind(repo: "d3mlabs/cellbound-3d", version: nil)
+    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME)
     status = build_status(ui: ui, executor: executor, roles: { "ue-farm" => role }, identity_factory: :default, container_required: true)
 
     When
     status.report
 
     Then
-    1 * Dev::JobIdentity.for_host(user: "ue-builder", ui: ui, runner_user: nil, executor: executor, containerized: true) >> built
-    ui.rows.include?([:note, "{{v}} job identity ue-builder exists", 1])
+    1 * Dev::JobIdentity.for_host(user: "ai-agent", ui: ui, runner_user: nil, executor: executor, containerized: true) >> built
+    ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
   end
 
   test "without a host identity (a Mac) the host frame has no runner-user facts, and a slot is expected to run as the operator" do
@@ -1767,7 +1797,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     out = StringIO.new
     home = Dir.mktmpdir
     runner_dir = write_runner(home, "actions-runner-agent", scope: "JPDuchesne/snappy", name: "box-agent")
-    write_registration(runner_dir, checkout: "/home/jp/src/snappy", repo: "JPDuchesne/snappy", org: false, role: "agent", job_identity: "ai-agent")
+    write_registration(runner_dir, checkout: "/home/jp/src/snappy", repo: "JPDuchesne/snappy", org: false, role: "agent", confined_as: "ai-agent")
     data_root = Dir.mktmpdir
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "ai-agent"] => false },

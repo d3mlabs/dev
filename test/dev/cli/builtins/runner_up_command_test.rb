@@ -26,11 +26,11 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   include SorbetHelper
 
   HINT = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24)
-  AGENT = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], job_identity: "ai-agent")
-  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], job_identity: "ue-builder")
+  AGENT = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], confinement: Dev::RunnerRole::Confinement::CONFINED)
+  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED)
   BUILD = Dev::RunnerRole::Declaration.new(name: "build", labels: ["build"])
   LANE = Dev::RunnerRole::Reference.new(name: "lane", declaring_repo: "d3mlabs/ai-flow")
-  LANE_DECLARATION = Dev::RunnerRole::Declaration.new(name: "lane", labels: ["ai-lane"], job_identity: "ai-lane")
+  LANE_DECLARATION = Dev::RunnerRole::Declaration.new(name: "lane", labels: ["ai-lane"], confinement: Dev::RunnerRole::Confinement::CONFINED)
   LANE_PIN = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :build, version: "2.0.0", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
   # The reference read at the series the lock pins ai-flow at, and at ai-flow's own series when the lock pins nothing from it.
   LANE_AT_V2 = LANE.address.at("v2")
@@ -72,10 +72,10 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   end
 
   test "in a checkout: its root, its hint and whether its lock pins an image reach the host, with every declared identity once" do
-    Given "a checkout pinning no image, declaring agent, ue-farm, a build host, and agent's twin"
+    Given "a checkout pinning no image, declaring agent and ue-farm confined, a build host, and agent's twin"
     harness = build_harness
     root = Dir.mktmpdir
-    roles = { "agent" => AGENT, "ue-farm" => FARM, "build" => BUILD, "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], job_identity: "ai-agent") }
+    roles = { "agent" => AGENT, "ue-farm" => FARM, "build" => BUILD, "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], confinement: Dev::RunnerRole::Confinement::CONFINED) }
     context = checkout_context(harness.ui, root: root, engine: HINT, runner_roles: roles)
 
     When
@@ -84,15 +84,15 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Then
     harness.calls.length == 1
     harness.calls.first.fetch(:checkout).serialize == { "root" => Pathname.new(root), "engine" => HINT, "containerized" => false }
-    harness.calls.first.fetch(:job_identities) == %w[ai-agent ue-builder]
+    harness.calls.first.fetch(:job_identities) == %w[ai-agent]
     harness.loads == []
   end
 
-  test "a referenced role's identity is read at its address, at the series the lock pins the declaring project at, and converged with the declared ones" do
+  test "a referenced role's confinement is read at its address, at the series the lock pins the declaring project at, and its identity converged" do
     Given
     harness = build_harness(references: { LANE_AT_V2 => LANE_READ_AT_V2 }, pins: [LANE_PIN])
     root = Dir.mktmpdir
-    context = checkout_context(harness.ui, root: root, runner_roles: { "agent" => AGENT, "lane" => LANE })
+    context = checkout_context(harness.ui, root: root, runner_roles: { "build" => BUILD, "lane" => LANE })
 
     When
     harness.command.call(args: no_args, context: context)
@@ -100,7 +100,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Then
     harness.loads == [LANE_AT_V2]
     harness.pins_roots == [Pathname.new(root)]
-    harness.calls.first.fetch(:job_identities) == %w[ai-agent ai-lane]
+    harness.calls.first.fetch(:job_identities) == %w[ai-agent]
   end
 
   test "a checkout with no reference reads no lock for one: gh is never asked" do
@@ -126,7 +126,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
     Then
     harness.loads == [LANE.address]
-    harness.calls.first.fetch(:job_identities) == %w[ai-lane]
+    harness.calls.first.fetch(:job_identities) == %w[ai-agent]
   end
 
   test "a referenced role the lock pins at a version of no series is refused with the reason: there is no series tag to read it at" do
@@ -193,14 +193,14 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname.new(root)).read.pins
     loader = FakeRoleAddressLoader.new(LANE_AT_V2 => LANE_READ_AT_V2)
     host = typed_mock(Dev::RunnerHost)
-    context = checkout_context(RecordingUi.new, root: root, runner_roles: { "agent" => AGENT, "lane" => LANE })
+    context = checkout_context(RecordingUi.new, root: root, runner_roles: { "build" => BUILD, "lane" => LANE })
 
     When
     Dev::Cli::Builtins::RunnerUpCommand.new(role_address_loader: loader).call(args: no_args, context: context)
 
-    Then "the host was built over the context's Ui and asked for the declared and the referenced identity; the address the reference was read at is the series of the file's pin"
+    Then "the host was built over the context's Ui and asked for the referenced role's confined identity; the address the reference was read at is the series of the file's pin"
     1 * Dev::RunnerHost.new(ui: context.ui) >> host
-    1 * host.converge!(checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent ai-lane]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
+    1 * host.converge!(checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     loader.loads == [LANE_AT_V2]
     the_lock.map(&:name) == ["ai-flow"]
   end

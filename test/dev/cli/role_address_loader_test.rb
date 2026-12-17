@@ -36,7 +36,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
         labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
         group: ai-flow
         workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
-        job_identity: ai-agent
+        confined: true
       orchestrator:
         labels: [ai-orchestrator]
         group: { name: ai-orchestrator, visibility: all }
@@ -84,7 +84,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     read.ref == "v2"
     read.version == "2.4.1"
     read.declaration.labels == AGENT_LABELS
-    read.declaration.job_identity == "ai-agent"
+    read.declaration.confinement.confined?
     read.bind.declared?
     read.bind.group.workflows == %w[
       d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2

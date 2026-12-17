@@ -37,7 +37,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     Given
     registration = Dev::SlotRegistration.new(
       checkout: checkout, repo: "d3mlabs/ai-flow", org: org, role: role, repo_given: repo_given,
-      job_identity: nil, dev_version: "0.9.35",
+      confined_as: nil, dev_version: "0.9.35",
     )
 
     Expect
@@ -57,8 +57,8 @@ class Dev::SlotRegistrationTest < Minitest::Test
 
   test "the registration names the dev it was made under, and whether this dev is another" do
     Expect
-    Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, job_identity: nil, dev_version: Dev::Version.current).registered_under.nil?
-    Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, job_identity: nil, dev_version: "0.9.35").registered_under ==
+    Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, confined_as: nil, dev_version: Dev::Version.current).registered_under.nil?
+    Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, confined_as: nil, dev_version: "0.9.35").registered_under ==
       "registered under dev 0.9.35 (this is #{Dev::Version.current})"
   end
 
@@ -67,7 +67,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     dir = Dir.mktmpdir
     registration = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/ai-flow", repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: "0.9.36",
+      confined_as: "ai-agent", dev_version: "0.9.36",
     )
 
     When
@@ -89,7 +89,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
     addressed = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: "0.9.40", role_address: address, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: "0.9.40", role_address: address, role_ref: "v2",
     )
     Dev::SlotRegistration::Writer.new(executor: RecordingRegistrationExecutor.new, as_user: nil).write!(addressed, runner_dir: dir)
     written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
@@ -106,13 +106,37 @@ class Dev::SlotRegistrationTest < Minitest::Test
     addressed.command == "dev runner register --role agent"
     Dev::SlotRegistration.read(older) == Dev::SlotRegistration.new(
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: "0.9.40",
+      confined_as: "ai-agent", dev_version: "0.9.40",
     )
     Dev::SlotRegistration.read(older).role_address.nil?
     Dev::SlotRegistration.read(malformed).nil?
 
     Cleanup
     FileUtils.rm_rf([dir, older, malformed])
+  end
+
+  # plans#95: the record's `job_identity` key became `confined_as`; a record
+  # an earlier dev wrote is read as it was meant for one release.
+  test "the confined identity is written as `confined_as` and read back from a record still spelling `job_identity`" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
+      confined_as: "ue-builder", dev_version: "1.2.0",
+    )
+    dir = Dir.mktmpdir
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
+    written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
+    older = Dir.mktmpdir
+    File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key == "confined_as" }.merge("job_identity" => "ue-builder")))
+
+    Expect
+    written.key?("confined_as")
+    !written.key?("job_identity")
+    Dev::SlotRegistration.read(dir) == registration
+    Dev::SlotRegistration.read(older) == registration
+
+    Cleanup
+    FileUtils.rm_rf([dir, older])
   end
 
   test "a record that is not one — malformed, or another shape's JSON — reads as none" do
@@ -139,7 +163,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     executor = RecordingRegistrationExecutor.new
     registration = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/ai-flow", repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false,
-      job_identity: "ai-agent", dev_version: "0.9.36",
+      confined_as: "ai-agent", dev_version: "0.9.36",
     )
 
     When

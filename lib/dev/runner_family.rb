@@ -54,8 +54,9 @@ module Dev
       # The pool is the group GitHub has the slot in when that was read;
       # else the `.runner` record's — the group config.sh registered into,
       # which a slot since moved between groups (RunnerGroups#place!)
-      # still names. A role no declaration names carries the job identity
-      # the registration record kept, so its facts are inspected anyway.
+      # still names. A role no declaration names is confined when the
+      # registration record names a confined identity, so its facts are
+      # inspected anyway.
       #
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
       # @return [Dev::RunnerRole]
@@ -63,8 +64,20 @@ module Dev
       def role(declared)
         RunnerRole.for_slot(
           pool: group&.name || enrollment.pool, labels: runner&.custom_labels, declared: declared, registered: enrollment.pool,
-          job_identity: registration&.job_identity,
+          confined: !confined_as.nil?,
         )
+      end
+
+      # The confined identity the slot's record names (what register
+      # wrote into its service env); nil for an unconfined role, or a slot
+      # registered before the record was kept. The rule's one name
+      # (RunnerRole::Confinement::USER) on a record register wrote under
+      # it; a record naming another user is drift status reports.
+      #
+      # @return [String, nil]
+      sig { returns(T.nilable(String)) }
+      def confined_as
+        registration&.confined_as
       end
 
       # The slot's number among its family's names: 1 for `<base>`, n for

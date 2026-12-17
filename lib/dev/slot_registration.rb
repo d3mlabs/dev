@@ -11,9 +11,10 @@ module Dev
   # The `dev runner register` run that enrolled a slot: the checkout it
   # ran from, the repo it resolved, the flags that select the family
   # (`--org`, `--role`, `--repo`), where the role is declared and the ref
-  # it was read at, the role's job identity, and the dev it ran under.
-  # Written by register into each slot dir it enrolls or amends (FILE,
-  # beside config.sh's `.runner`), read by `dev runner status` (dev#959).
+  # it was read at, the confined identity when the role has one, and the
+  # dev it ran under. Written by register into each slot dir it enrolls or
+  # amends (FILE, beside config.sh's `.runner`), read by `dev runner
+  # status` (dev#959).
   #
   # Enrollment state stays inspected, never recorded (RunnerDiscovery):
   # a slot's scope, name and pool are config.sh's record, its role is
@@ -24,10 +25,13 @@ module Dev
   # from /home/jp/src/ai-flow`. The role's address and the ref
   # read (RunnerRole::Address) name the declaration the slot was enrolled
   # against — the released contract at the project's series tag — so a
-  # host is held against it wherever status runs. The job identity rides
-  # along so a job's `--check`, which holds no declaration, still knows
-  # whose host facts to read; the dev version so a red fact after a dev
-  # release says which register made the host.
+  # host is held against it wherever status runs. The confined identity
+  # (`confined_as`) says the slot's work step is confined and as whom —
+  # one name on every host (RunnerRole::Confinement::USER), kept in the
+  # record so a job's `--check`, which holds no declaration, still knows
+  # whose host facts to read, and so a record from before the rule reads
+  # as the drift it is; the dev version so a red fact after a dev release
+  # says which register made the host.
   class SlotRegistration < T::Struct
     extend T::Sig
     include Dev::ValueEquality::Derived
@@ -51,8 +55,13 @@ module Dev
     # Whether `--repo` named the repo (the remedy must repeat it).
     const :repo_given, T::Boolean
 
-    # The OS user the role's jobs run as; nil when they run as the runner user.
-    const :job_identity, T.nilable(String)
+    # The OS user the role's confined work step runs as —
+    # RunnerRole::Confinement::USER as register writes it, what the
+    # service env names (JobIdentity::AGENT_USER_ENV), and on a Linux host
+    # whose checkout pins an image the name the in-container identity goes
+    # by; nil for a role that is not confined. A record naming another
+    # user is drift `dev runner status` reports.
+    const :confined_as, T.nilable(String)
 
     # The dev that made the registration.
     const :dev_version, String
@@ -66,13 +75,20 @@ module Dev
     # the `@ref` typed); nil when it was read from the checkout's tree.
     const :role_ref, T.nilable(String), default: nil
 
+    # The record's key for the confined identity, and the key a record
+    # written before the rename carries (read for one release; delete the
+    # alias with the next).
+    CONFINED_AS_KEY = "confined_as"
+    LEGACY_CONFINED_AS_KEY = "job_identity"
+
     class << self
       extend T::Sig
 
       # The registration a slot dir records; nil when the dir has none, or
       # what is there is not one (a slot enrolled before the record, or a
       # file something else wrote). A record from before the role address
-      # was kept reads with none.
+      # was kept reads with none; one from before the confined identity's
+      # key was renamed reads it under the old key.
       #
       # @param runner_dir [String]
       # @return [SlotRegistration, nil]
@@ -82,13 +98,14 @@ module Dev
         return nil unless record.is_a?(Hash) && record["repo"].is_a?(String) && record["dev_version"].is_a?(String)
 
         address = record["role_address"]
+        confined_as = record.key?(CONFINED_AS_KEY) ? record[CONFINED_AS_KEY] : record[LEGACY_CONFINED_AS_KEY]
         new(
           checkout: record["checkout"]&.to_s,
           repo: record.fetch("repo"),
           org: record["org"] == true,
           role: record["role"]&.to_s,
           repo_given: record["repo_given"] == true,
-          job_identity: record["job_identity"]&.to_s,
+          confined_as: confined_as&.to_s,
           dev_version: record.fetch("dev_version"),
           role_address: address.is_a?(String) ? RunnerRole::Address.parse(address) : nil,
           role_ref: record["role_ref"]&.to_s,
@@ -141,7 +158,7 @@ module Dev
     def to_json
       JSON.pretty_generate(
         "checkout" => checkout, "repo" => repo, "org" => org, "role" => role, "repo_given" => repo_given,
-        "job_identity" => job_identity, "dev_version" => dev_version,
+        CONFINED_AS_KEY => confined_as, "dev_version" => dev_version,
         "role_address" => role_address&.to_s, "role_ref" => role_ref,
       ) + "\n"
     end
@@ -149,7 +166,7 @@ module Dev
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [checkout, repo, org, role, repo_given, job_identity, dev_version, role_address, role_ref]
+      [checkout, repo, org, role, repo_given, confined_as, dev_version, role_address, role_ref]
     end
 
     # Writes a registration into a slot dir: with the operator's own
