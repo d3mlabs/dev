@@ -72,8 +72,8 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   # ai-flow's declaration of the agent role as its 1.x and 2.x series
   # state it: the labels moved with the major.
-  AI_FLOW_DEV_YML_V1 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit]\n    job_identity: ai-agent\n"
-  AI_FLOW_DEV_YML_V2 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit, ai-build]\n    job_identity: ai-agent\n"
+  AI_FLOW_DEV_YML_V1 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit]\n    confined: true\n"
+  AI_FLOW_DEV_YML_V2 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit, ai-build]\n    confined: true\n"
   # ai-flow's main at 2.4.1, its v1 tag at 1.9.3: what each file reads.
   AI_FLOW_READS = {
     read_of("VERSION") => ["2.4.1\n", "", true],

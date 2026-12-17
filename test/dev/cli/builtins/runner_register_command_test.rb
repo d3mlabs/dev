@@ -340,23 +340,27 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") || text.include?("implied") }
   end
 
-  # plans#95, one release: the old spelling still registers the same
-  # family, and says the flag is implied.
-  test "--org beside a grouped role is accepted this release with a notice that it is implied: the same org registration, #{what}" do
+  # plans#95, after the one-release notice (dev#1042): the scope is the
+  # declaration's, so `--org` beside a grouped role says nothing and is
+  # refused before anything converges — nothing legitimate spells it.
+  test "--org beside a grouped role is refused naming the declaration as the scope and --labels as the flag's one use: #{what}" do
     Given
-    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
     loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
-    harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || "d3mlabs/cellbound-3d" }, role_address_loader: loader)
+    harness = build_harness(scope: "d3mlabs", repo_resolver: ->(override) { override || "d3mlabs/ai-flow" }, role_address_loader: loader)
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--org", "--role", role]), context: context.call(harness))
 
-    Then "at the org, in the group, the notice said once; the record keeps the run as typed"
-    harness.wirings.map { |wiring| wiring[2] }.uniq == [true]
-    harness.wirings.first.first.group == "ai-flow"
-    harness.ui.rows.count { |kind, text, _depth| kind == :note && text.include?("--org is implied") } == 1
-    harness.ui.rows.any? { |_kind, text, _depth| text.include?("from the next dev release --org goes with --labels alone") }
-    harness.registrations.map(&:last).map(&:org).uniq == [true]
+    Then "refused, nothing converged or enrolled, no notice"
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::ScopeContradictionError
+    error.message.include?("runner role 'agent' registers at its project's org, in group 'ai-flow', without --org")
+    error.message.include?("the scope is the declaration's (group: in dev.yml)")
+    error.message.include?("--org goes with --labels alone, a human's pool")
+    error.message.end_with?("drop --org")
+    harness.events == []
+    harness.wirings == []
+    harness.registrations == []
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
 
     Where
     what                                     | role                     | context
@@ -2071,21 +2075,6 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Then "ai-agent is converged and recorded on both slots"
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.registrations.map { |_dir, registration| registration.confined_as } == %w[ai-agent ai-agent]
-  end
-
-  test "a declaration still spelling `job_identity: ai-agent` registers as confined, with a notice naming the key to declare" do
-    Given "a checkout whose ue-farm declares job_identity: ai-agent"
-    legacy = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::LEGACY)
-    harness = build_harness
-
-    When
-    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: harness.build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => legacy }))
-
-    Then "ai-agent is the identity, the record names it, and the notice is printed before the work"
-    harness.identities == [["ai-agent", nil, harness.ui, false]]
-    harness.registrations.map { |_dir, registration| registration.confined_as } == ["ai-agent"]
-    harness.ui.rows.first == [:note, "{{!}} runner role 'ue-farm' declares `job_identity: ai-agent`, read as `confined: true` for one release — " \
-                                     "the confined identity is ai-agent on every host; declare `confined: true` in its dev.yml", 0]
   end
 
   # --- the job identity -------------------------------------------------

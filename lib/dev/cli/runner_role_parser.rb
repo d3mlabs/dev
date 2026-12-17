@@ -23,9 +23,8 @@ module Dev
     # Coerced at the boundary: the labels a list of strings, the group a
     # name or a `{ name:, visibility: }` mapping, the workflows paths under
     # `.github/workflows/`, `confined:` a boolean (RunnerRole::Confinement;
-    # the retired `job_identity: ai-agent` is read for one release as
-    # `confined: true`, any other user there is refused, and the two keys
-    # together are refused), `from:` an owner/repo. A group without workflows, or workflows
+    # the retired `job_identity:` is refused naming it), `from:` an
+    # owner/repo. A group without workflows, or workflows
     # without a group, is refused here — only a group carries a pin, and a
     # declared role's group is pinned. `from:` stands alone: a reference
     # borrows the shape as the declaring project states it, so `from:`
@@ -47,6 +46,11 @@ module Dev
 
       # The key that makes an entry a reference: the declaring project's repo.
       FROM_KEY = "from"
+
+      # The key `confined:` replaced (plans#95): `job_identity: <user>` let
+      # a repo name a host's user. Refused by name, never ignored — a
+      # declaration still spelling it would otherwise register unconfined.
+      RETIRED_CONFINEMENT_KEY = "job_identity"
 
       # @param raw [Object, nil] the `runner_roles` block as YAML gave it
       # @return [Hash{String => Dev::RunnerRole::Entry}]
@@ -179,10 +183,11 @@ module Dev
             "under #{Dev::RunnerRole::WORKFLOWS_DIR}"
       end
 
-      # `confined:`, a boolean; or, for one release, the retired
-      # `job_identity: ai-agent` as `confined: true`
-      # (RunnerRole::Confinement::LEGACY). Both at once is one fact said
-      # twice and refused; neither is an unconfined role.
+      # `confined:`, a boolean; absent is an unconfined role. The retired
+      # `job_identity:` is refused whatever it says: the confined identity
+      # is one name on every host (RunnerRole::Confinement::USER), so no
+      # declaration names one, and a key read as nothing would register a
+      # confined role unconfined.
       #
       # @param name [Object] the role's key
       # @param body [Hash] the entry's mapping
@@ -191,13 +196,12 @@ module Dev
       sig { params(name: T.untyped, body: T::Hash[T.untyped, T.untyped]).returns(Dev::RunnerRole::Confinement) }
       def confinement(name, body)
         confined_key = Dev::RunnerRole::Confinement::KEY
-        legacy_key = Dev::RunnerRole::Confinement::LEGACY_KEY
-        if body.key?(confined_key) && body.key?(legacy_key)
+        if body.key?(RETIRED_CONFINEMENT_KEY)
           raise RunnerRoleError,
-            "dev.yml runner_roles: `#{name}` declares both `#{confined_key}:` and `#{legacy_key}:` — `#{legacy_key}:` is read for one " \
-              "release as `#{confined_key}: true`; keep `#{confined_key}:` alone"
+            "dev.yml runner_roles: `#{name}` declares `#{RETIRED_CONFINEMENT_KEY}:`, a retired key — the confined identity is " \
+              "`#{Dev::RunnerRole::Confinement::USER}` on every host (one record, one sudoers drop-in, one reading in `dev runner " \
+              "status`), so no declaration names it; declare `#{confined_key}: true` instead"
         end
-        return legacy_confinement(name, body[legacy_key]) if body.key?(legacy_key)
 
         confined = body[confined_key]
         return Dev::RunnerRole::Confinement::NONE if confined.nil? || confined == false
@@ -206,34 +210,6 @@ module Dev
         raise RunnerRoleError,
           "dev.yml runner_roles: `#{name}` has a `#{confined_key}:` that is not true or false — a role's work step runs confined " \
             "(as #{Dev::RunnerRole::Confinement::USER}) or it does not"
-      end
-
-      # The retired `job_identity: <user>`: read as `confined: true` when
-      # the user is the one the rule names, refused otherwise — the
-      # confined identity is one name on every host, and honouring a
-      # declaration naming another would let a repo pick a host's user
-      # again.
-      #
-      # @param name [Object] the role's key
-      # @param raw [Object] the `job_identity:` value: a user name
-      # @return [Dev::RunnerRole::Confinement]
-      # @raise [RunnerRoleError]
-      sig { params(name: T.untyped, raw: T.untyped).returns(Dev::RunnerRole::Confinement) }
-      def legacy_confinement(name, raw)
-        user = Dev::RunnerRole::Confinement::USER
-        legacy_key = Dev::RunnerRole::Confinement::LEGACY_KEY
-        confined_key = Dev::RunnerRole::Confinement::KEY
-        return Dev::RunnerRole::Confinement::LEGACY if raw == user
-
-        if raw.is_a?(String) && !raw.empty?
-          raise RunnerRoleError,
-            "dev.yml runner_roles: `#{name}` declares `#{legacy_key}: #{raw}` — the confined identity is `#{user}` on every host " \
-              "(one record, one sudoers drop-in, one reading in `dev runner status`), so no declaration names another; " \
-              "declare `#{confined_key}: true`"
-        end
-
-        raise RunnerRoleError,
-          "dev.yml runner_roles: `#{name}` has a `#{legacy_key}:` that is not a user name — declare `#{confined_key}: true` instead"
       end
 
       # The rules a declaration must satisfy regardless of the project it

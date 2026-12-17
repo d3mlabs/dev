@@ -1034,8 +1034,11 @@ A declaration:
 | `labels` | list of strings | yes | — | — | The labels a slot of this role advertises; `runs-on` matches them. |
 | `group` | string, or `{ name: <group>, visibility: selected \| all }` | no | none | requires `workflows` | The org runner group the role's slots join: a grouped role registers at its project's org, in this group, without any flag; `selected` unless said. |
 | `workflows` | list of paths under `.github/workflows/` | no | none | requires `group` | This project's own workflows the group is pinned to, at `v<major>` of `VERSION` — the ref is derived, never typed. |
-| `confined` | `true` \| `false` | no | `false` | conflicts with `job_identity` | Whether the role's work step runs as a separate non-admin identity rather than the enrolling user. That identity is `ai-agent` on every host; `register` converges it. See [Confined identities](runners.md#confined-identities). |
-| `job_identity` | `ai-agent` | no | none | conflicts with `confined` | Retired spelling, read for one release as `confined: true` with a notice. Any other user is refused: the confined identity is one name on every host. Declare `confined: true`. |
+| `confined` | `true` \| `false` | no | `false` | — | Whether the role's work step runs as a separate non-admin identity rather than the enrolling user. That identity is `ai-agent` on every host; `register` converges it. See [Confined identities](runners.md#confined-identities). |
+
+`job_identity:` is a retired key and is refused whatever its value,
+naming `confined: true`: the confined identity is one name on every
+host, so no declaration names it.
 
 A reference:
 
@@ -1043,7 +1046,7 @@ A reference:
 |---|---|---|---|---|---|
 | `from` | `owner/repo` | yes | — | every other key | The project whose `dev.yml` declares the role. The entry is an alias for the role's [address](runners.md#role-addresses) `<from>:<name>`: its `labels` and `confined:` are read from that repo's `dev.yml` at the series this repo's lock pins it at (`@v1` for a `gh` pin at 1.x — the tag this repo's workflows call), or at the project's own series tag (`v<major>` of the `VERSION` on its default branch) when the lock pins nothing from it. The role is enrolled at this repo — no group, so `--org` is refused: an org pool is declared and registered by its owner (`dev runner register --role <from>:<name>`, from any directory), and this repo's access to it is [`dev runner grant`](runners.md#dev-runner-grant), which reads the pool from this entry when it is the checkout's one reference. |
 
-`from:` beside `labels`, `group`, `workflows`, `confined` or `job_identity` is refused
+`from:` beside `labels`, `group`, `workflows` or `confined` is refused
 naming the key: a referenced role borrows its shape as declared, so a key
 beside `from:` would retype part of it. Drop `from:` to declare the role
 here, or the key to reference it.

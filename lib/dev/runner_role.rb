@@ -117,28 +117,24 @@ module Dev
     # is the project's container under the same name
     # (JobIdentity::InContainer).
     #
-    # One release reads the retired spelling, `job_identity: ai-agent`, as
-    # `confined: true` (LEGACY), and register prints #deprecation; the
-    # parser refuses any other user named there, since honouring it would
-    # let a repo pick a host's user again. Delete the legacy form with the
-    # next release.
+    # The spelling before it, `job_identity: <user>`, is retired: the
+    # parser refuses the key naming `confined: true`, since honouring a
+    # user named there would let a repo pick a host's user again
+    # (Cli::RunnerRoleParser::RETIRED_CONFINEMENT_KEY).
     class Confinement
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      # The dev.yml key, and the one it replaces.
+      # The dev.yml key.
       KEY = "confined"
-      LEGACY_KEY = "job_identity"
 
       # The confined identity's user, on every host.
       USER = "ai-agent"
 
       # @param confined [Boolean]
-      # @param legacy_spelling [Boolean] declared as `job_identity:`; only with `confined`
-      sig { params(confined: T::Boolean, legacy_spelling: T::Boolean).void }
-      def initialize(confined:, legacy_spelling: false)
+      sig { params(confined: T::Boolean).void }
+      def initialize(confined:)
         @confined = confined
-        @legacy_spelling = legacy_spelling
       end
 
       # The role's work step runs as the service's user.
@@ -146,10 +142,6 @@ module Dev
 
       # `confined: true`: the work step runs as USER.
       CONFINED = T.let(new(confined: true).freeze, Confinement)
-
-      # `job_identity: ai-agent`, the retired spelling of CONFINED: the
-      # same role, with #deprecation to print.
-      LEGACY = T.let(new(confined: true, legacy_spelling: true).freeze, Confinement)
 
       sig { returns(T::Boolean) }
       def confined?
@@ -165,23 +157,10 @@ module Dev
         USER if @confined
       end
 
-      # The one-release warning for a declaration still spelling
-      # `job_identity:`; nil for the current spelling.
-      #
-      # @param role_name [String] the role declaring it
-      # @return [String, nil]
-      sig { params(role_name: String).returns(T.nilable(String)) }
-      def deprecation(role_name)
-        return nil unless @legacy_spelling
-
-        "runner role '#{role_name}' declares `#{LEGACY_KEY}: #{USER}`, read as `#{KEY}: true` for one release — " \
-          "the confined identity is #{USER} on every host; declare `#{KEY}: true` in its dev.yml"
-      end
-
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@confined, @legacy_spelling]
+        [@confined]
       end
     end
 

@@ -54,10 +54,10 @@ module Dev
       # referencing repo's own lane; a role without a group, and a build
       # host, are the repo's. `--repo a/b` makes any role a/b's lane. `--org`
       # is read for a build host alone (`--labels`, a human's `--group`),
-      # where no declaration exists to derive from; with a grouped role it
-      # is implied and accepted with a notice for one release
-      # (ORG_IMPLIED_NOTICE); with a reference or an ungrouped role it is
-      # refused. An org pool's repo is the declaring project's: its org
+      # where no declaration exists to derive from; beside any role it is
+      # refused (ScopeContradictionError): the declaration fixes the scope,
+      # so the flag says nothing a grouped role does not, and contradicts
+      # a reference or an ungrouped role. An org pool's repo is the declaring project's: its org
       # holds the group, and the registration admits that project to it —
       # no other: another repo's access is `dev runner grant`'s, and
       # `--org --repo` is refused naming it. A
@@ -107,11 +107,12 @@ module Dev
         # A RuntimeError so the CLI boundary prints it and exits 1.
         class RegistrationHeldError < RuntimeError; end
 
-        # `--org` beside a role whose scope the declaration already fixes
-        # at the repo — a reference (the lane is the repo's; the pool is
-        # the owner's) or a role without a group (nothing fixes an org
-        # slot's reach) — or beside a repo no org holds. An ArgumentError:
-        # a usage refusal at the CLI boundary.
+        # `--org` beside a role, whose scope the declaration already fixes
+        # — at the org for a grouped role (the flag says nothing), at the
+        # repo for a reference (the lane is the repo's; the pool is the
+        # owner's) or a role without a group (nothing fixes an org slot's
+        # reach) — or beside a repo no org holds. An ArgumentError: a usage
+        # refusal at the CLI boundary.
         class ScopeContradictionError < ArgumentError; end
 
         # A grouped role whose project a user account owns: the declaration
@@ -119,15 +120,6 @@ module Dev
         class UserAccountGroupError < ArgumentError; end
 
         ORG_FLAG = "--org"
-
-        # What `--org` beside a grouped role prints (one release's notice;
-        # delete with the next release, when the flag goes with --labels
-        # alone): the scope is the declaration's, so the flag says nothing.
-        ORG_IMPLIED_NOTICE = T.let(
-          "#{ORG_FLAG} is implied — a role with a group: registers at its project's org, in that group; " \
-            "drop the flag (from the next dev release #{ORG_FLAG} goes with --labels alone, a human's pool)".freeze,
-          String,
-        )
         ROLE_FLAG = "--role"
         LABELS_FLAG = "--labels"
         SLOTS_FLAG = "--slots"
@@ -333,11 +325,11 @@ module Dev
 
             Scope is the declaration's, not the directory's. A role with a group:
             registers at its project's org, in that group (the group carries the
-            workflow pin) — from the declaring checkout or by address from anywhere;
-            --org says nothing there and is accepted with a notice this release. A
+            workflow pin) — from the declaring checkout or by address from anywhere. A
             referenced role and a role without a group are the repo's: its jobs through
-            any of its workflows, no runner group (a repo has none); --org with either
-            is refused. A build host is the repo's unless --org makes --labels a human's
+            any of its workflows, no runner group (a repo has none). --org beside any
+            role is refused: the declaration fixes the scope, so the flag says nothing a
+            grouped role does not and contradicts the other two. A build host is the repo's unless --org makes --labels a human's
             pool, in --group (Default otherwise) — the one registration with no
             declaration to derive from. --repo a/b enrolls a/b's own lane in any role:
             a declared role keeps its own project's shape, the slots are a/b's, at the
@@ -430,9 +422,8 @@ module Dev
             the step exists; the identity is `#{RunnerRole::Confinement::USER}` on every host — neither the
             declaration nor the host names it, as neither names the runner user — so a
             confined role's record, its sudoers drop-in and `dev runner status`'s reading
-            of them are the same thing everywhere. `job_identity: #{RunnerRole::Confinement::USER}` in a dev.yml is
-            read for one release as `confined: true`, and register says so; any other
-            user there is refused when the dev.yml is read.
+            of them are the same thing everywhere. The retired `job_identity:` key is
+            refused when the dev.yml is read, naming `confined: true`.
 
             After the ceremony, a confined role gets its per-slot facts: the
             `_work` tree group-writable, and the service env naming the user, the group
@@ -463,7 +454,7 @@ module Dev
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
           [
-            Cli::Flag.new(ORG_FLAG, desc: "with --labels: a human's pool at the repo's org (needs admin:org), in --group, instead of this repo's build host. A role's scope is its declaration's — a role with a group: is the org's without the flag (accepted with a notice this release); a reference or an ungrouped role is the repo's and refuses it"),
+            Cli::Flag.new(ORG_FLAG, desc: "with --labels: a human's pool at the repo's org (needs admin:org), in --group, instead of this repo's build host. Never beside --role: a role's scope is its declaration's — a role with a group: is the org's, a reference or an ungrouped role the repo's"),
             Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role by address, owner/repo:<name>[@ref] (read from that project's dev.yml at its series tag), or a name this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>); default: this repo's build host"),
             Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host; default: the repo's name"),
             Cli::Flag.new(SLOTS_FLAG, takes_value: true, desc: "how many jobs this host runs at once at this scope: N runners, <name>, <name>-2 .. <name>-N; default: what is enrolled, else 1"),
@@ -488,11 +479,8 @@ module Dev
           resolved = T.let({}, T::Hash[T.nilable(String), String])
           repo_of = T.let(->(name) { resolved[name] ||= @repo_resolver.call(name) }, T.proc.params(name: T.nilable(String)).returns(String))
           selection = select_role(args, context, -> { repo_of.call(override) }, -> { repo_of.call(nil) })
-          org = resolve_org(args, selection, ui: context.ui)
+          org = resolve_org(args, selection)
           role = scoped(selection.role, args, org: org)
-          # The one-release read of `job_identity:` says so once, up front.
-          deprecation = role.confinement.deprecation(role.name)
-          context.ui.note("{{!}} #{deprecation}") if deprecation
           # The one repo derivation — the repo this registration is for —
           # the operator pre-flight, the reach and the group's access all
           # read: `--repo`'s; else, for an org pool or outside a checkout,
@@ -1091,22 +1079,23 @@ module Dev
         # role's declaration: a role with a pinned group of its own
         # (RunnerRole#org_scoped?) registers at the org, in that group —
         # unless `--repo` names the repo whose own lane this is; a
-        # reference and an ungrouped role are the repo's, and `--org` is a
-        # contradiction beside either; a build host, declared nowhere, is
-        # the repo's unless `--org` makes it a human's pool. `--org`
-        # beside a grouped role says what the declaration says: accepted
-        # with ORG_IMPLIED_NOTICE for one release. `--org` beside `--repo`
-        # is refused first, whatever the role: the org pool is the
+        # reference and an ungrouped role are the repo's; a build host,
+        # declared nowhere, is the repo's unless `--org` makes it a human's
+        # pool. `--org` beside any role is refused: the declaration fixes
+        # the scope, so beside a grouped role the flag says what the
+        # declaration says (the spelling of the release before the scope
+        # was derived; nothing legitimate spells it now), and beside a
+        # reference or an ungrouped role it contradicts it. `--org` beside
+        # `--repo` is refused first, whatever the role: the org pool is the
         # declaring project's, a repo's access to it is `dev runner
         # grant`'s, and `--repo` alone is the repo's own lane.
         #
         # @param args [Cli::ParsedArgs]
         # @param selection [RoleResolver::Resolution] the role as declared
-        # @param ui [Ui] the notice is said here
         # @return [Boolean]
-        # @raise [ScopeContradictionError] `--org` beside `--repo`, a reference or an ungrouped role
-        sig { params(args: Cli::ParsedArgs, selection: RoleResolver::Resolution, ui: Ui).returns(T::Boolean) }
-        def resolve_org(args, selection, ui:)
+        # @raise [ScopeContradictionError] `--org` beside `--repo` or any role
+        sig { params(args: Cli::ParsedArgs, selection: RoleResolver::Resolution).returns(T::Boolean) }
+        def resolve_org(args, selection)
           role = selection.role
           flagged = args.flag?(ORG_FLAG)
           lane = args.value(REPO_FLAG)
@@ -1135,7 +1124,13 @@ module Dev
                 "project's workflows (group: + workflows: in dev.yml) — drop #{ORG_FLAG}"
           end
 
-          ui.note("{{!}} #{ORG_IMPLIED_NOTICE}") if flagged
+          if flagged
+            raise ScopeContradictionError,
+              "runner role '#{role.name}' registers at its project's org, in group '#{T.must(role.group).name}', without " \
+                "#{ORG_FLAG} — the scope is the declaration's (group: in dev.yml); #{ORG_FLAG} goes with #{LABELS_FLAG} alone, " \
+                "a human's pool — drop #{ORG_FLAG}"
+          end
+
           lane.nil?
         end
 

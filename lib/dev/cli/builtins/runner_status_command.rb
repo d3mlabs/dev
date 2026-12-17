@@ -147,7 +147,10 @@ module Dev
             reported under the role its workflows actually call. A slot of a
             role declared elsewhere and referenced nowhere, registered before dev
             kept the record, is known by its runner group, its reach shown but not
-            judged.
+            judged. A role's record that names no address (`role_address`) was
+            written before dev kept one: it lends no role, and the slot is drift on
+            its line, the recorded register run its remedy — register rewrites the
+            record with the address.
 
             A slot still carrying the job-started hook dev 0.9.x installed (its .env
             keys, its script) is a finding: hosts run what the checkout's lock says,

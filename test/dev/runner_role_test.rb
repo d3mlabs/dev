@@ -564,7 +564,6 @@ class Dev::RunnerRoleTest < Minitest::Test
     description                                 | confinement                             | confined | user
     "unconfined: no user"                       | Dev::RunnerRole::Confinement::NONE      | false    | nil
     "confined: ai-agent"                        | Dev::RunnerRole::Confinement::CONFINED  | true     | "ai-agent"
-    "legacy spelling: the same role, ai-agent"  | Dev::RunnerRole::Confinement::LEGACY    | true     | "ai-agent"
   end
 
   test "the one confined identity is a constant the rest of dev reads, never a second spelling" do
@@ -572,20 +571,10 @@ class Dev::RunnerRoleTest < Minitest::Test
     Dev::RunnerRole::Confinement::USER == "ai-agent"
   end
 
-  test "only the legacy spelling carries a deprecation, naming the role, the rule and the key to declare" do
-    Expect
-    Dev::RunnerRole::Confinement::NONE.deprecation("farm").nil?
-    Dev::RunnerRole::Confinement::CONFINED.deprecation("farm").nil?
-    Dev::RunnerRole::Confinement::LEGACY.deprecation("farm") ==
-      "runner role 'farm' declares `job_identity: ai-agent`, read as `confined: true` for one release — " \
-        "the confined identity is ai-agent on every host; declare `confined: true` in its dev.yml"
-  end
-
-  test "two confinements are equal when their need and spelling are" do
+  test "two confinements are equal when their need is" do
     Expect
     Dev::RunnerRole::Confinement::CONFINED == Dev::RunnerRole::Confinement.new(confined: true)
-    Dev::RunnerRole::Confinement::CONFINED != Dev::RunnerRole::Confinement::LEGACY
-    Dev::RunnerRole::Confinement::LEGACY == Dev::RunnerRole::Confinement.new(confined: true, legacy_spelling: true)
+    Dev::RunnerRole::Confinement::NONE == Dev::RunnerRole::Confinement.new(confined: false)
     Dev::RunnerRole::Confinement::NONE != Dev::RunnerRole::Confinement::CONFINED
   end
 end

@@ -40,7 +40,10 @@ module Dev
   # the host or GitHub each time. Status is the machine's view; the
   # enclosing checkout's dev.yml lends its role declarations, and each
   # slot's recorded checkout lends its own (RecordedRoles), so a slot of
-  # a role declared in either is held against that role. A slot of a role
+  # a role declared in either is held against that role — except a role's
+  # record naming no address, dev's shape before it kept one, which lends
+  # nothing and is drift on the slot's line (SlotRegistration
+  # #role_without_address?). A slot of a role
   # no declaration at hand names is known by its pool (RunnerRole.pooled):
   # its reach is read and shown, not verified — as is an org family's
   # whose role at hand is a reference (RunnerRole#referenced?): a
@@ -460,14 +463,18 @@ module Dev
     # The roles the slots are held against: what each slot's recorded
     # checkout declares (read once per checkout), under the roles at hand
     # — a declaration in the directory status runs from speaks for its
-    # own repo first.
+    # own repo first. A role's record naming no address
+    # (SlotRegistration#role_without_address?) lends nothing: the spelling
+    # that knew a role by its checkout alone is retired, and the slot is
+    # reported as drift instead (#recorded_address_fact).
     #
     # @param slots [Array<Dev::RunnerFamily::Slot>]
     # @param references [Boolean] whether the recorded checkouts' references are resolved (a read of GitHub)
     # @return [Hash{String => Dev::RunnerRole}]
     sig { params(slots: T::Array[RunnerFamily::Slot], references: T::Boolean).returns(T::Hash[String, RunnerRole]) }
     def roles_at_hand(slots, references:)
-      recorded = slots.filter_map(&:registration).uniq(&:checkout).map { |registration| @recorded_roles.roles_of(registration, references:) }
+      registrations = slots.filter_map(&:registration).reject(&:role_without_address?).uniq(&:checkout)
+      recorded = registrations.map { |registration| @recorded_roles.roles_of(registration, references:) }
       recorded.reduce({}) { |all, roles| all.merge(roles) }.merge(@roles)
     end
 
@@ -858,6 +865,7 @@ module Dev
       enrollment.owner == runner_user ? held << "runs as #{runner_user}" : findings << "runs as #{enrollment.owner}, not #{runner_user}"
       retired_hook_fact(enrollment, findings)
       job_token_fact(enrollment, findings)
+      recorded_address_fact(slot, findings)
       confined_identity_fact(slot, findings)
       confined_user = family.role.confinement.user
       if confined_user
@@ -888,6 +896,22 @@ module Dev
       return unless RetiredJobHook.present?(enrollment.dir)
 
       findings << "job-started hook left from dev 0.9.x (#{RetiredJobHook::SCRIPT}) — jobs run the checkout's lock, not a head"
+    end
+
+    # A role's record that names no address was written before dev kept
+    # one (plans#95): it no longer says which declaration the slot was
+    # enrolled against, and lends no role (#roles_at_hand) — drift the
+    # recorded run repairs, since register rewrites the record with the
+    # address. A build host's record names no role and nothing is missing.
+    #
+    # @param slot [Dev::RunnerFamily::Slot]
+    # @param findings [Array<String>] facts that do not hold, appended to
+    sig { params(slot: RunnerFamily::Slot, findings: T::Array[String]).void }
+    def recorded_address_fact(slot, findings)
+      registration = slot.registration
+      return unless registration&.role_without_address?
+
+      findings << "record names role #{registration.role} but no address (registered before dev kept one; the slot is held against no declaration)"
     end
 
     # The confined identity is one name on every host
