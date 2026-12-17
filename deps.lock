@@ -20,20 +20,20 @@ ruby:
 gh:
   ai-flow:
     group: build
-    version: v1.2.9
-    source: 62aa304b93dcd697de2dca2274ff13cef4d145c0
+    version: v1.2.10
+    source: 6858a44bcde379e0ed328b0f70a47fc165013395
     repo: d3mlabs/ai-flow
-    commit: 62aa304b93dcd697de2dca2274ff13cef4d145c0
+    commit: 6858a44bcde379e0ed328b0f70a47fc165013395
     assets:
-    - name: ai-flow-1.2.9.release.json
-      size: 502
-      sha256: ff39622b86a64274bc895d27457ec2905ae05e8ea14afc4a94db7fa44869eca8
-    - name: ai-flow-1.2.9.zip
-      size: 231438
-      sha256: 4d140d941df07d324c757be30aa023e186593cd1e062aaecd551a775fd775899
+    - name: ai-flow-1.2.10.release.json
+      size: 505
+      sha256: 737cc642ea60ef71d4915ce225b9c32da03a7eea57729b7ae16fb0207662f9ca
+    - name: ai-flow-1.2.10.zip
+      size: 232084
+      sha256: af195a2b445f5ee09c8c6d9e819aed33a543906ffd4b2cfccd522269b30c44ef
     - name: release.json
-      size: 596
-      sha256: ffe4361ab67af6f01876e60d1b2589c4240bda246a825bffb7a58656c3f062c6
+      size: 599
+      sha256: 8309491ad69b2732a2cfd43957eca8b5641b2405673309e602dab2ba699c1ad1
     asset_pattern: ai-flow-*.zip
 brew:
   xcodes:
