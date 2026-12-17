@@ -306,17 +306,23 @@ class LifecycleSeamsTest < Minitest::Test
   test "a clean tree at the artifact's commit: package skips the builder and re-archives the stage as it stands" do
     Given "an artifact packaged from this clean tree"
     dev("package", "app-release")
-    first = (artifact_dir("app-release") / "app-release.zip").binread
+    archive = artifact_dir("app-release") / "app-release.zip"
+    first_build_id = JSON.parse((artifact_dir("app-release") / "build-id.json").read).fetch("build_id")
 
     When "packaging again, nothing changed"
     @out.truncate(0)
     @out.rewind
     dev("package", "app-release")
 
-    Then "the builder ran once in all; the verb said why; the archive is the same stage re-archived"
+    Then "the builder ran once in all; the verb said why; the archive is the stage as it stands, under the same build id"
     builder_runs.size == 1
     @out.string.lines.first == "build skipped: the artifact is current (1.1.0+#{head[0, 12]})\n"
-    (artifact_dir("app-release") / "app-release.zip").binread == first
+    # Re-archived, not reused: the bytes are not compared (Info-ZIP writes each entry's atime into its UT extra field,
+    # so two packagings a second apart differ); what holds is the content, the identity, and the stamp's digest of the archive now there
+    tree(unzip(archive)) == tree(stage("app-release"))
+    stamp = JSON.parse((artifact_dir("app-release") / "build-id.json").read)
+    stamp.fetch("build_id") == first_build_id
+    stamp.fetch("archive_sha256") == Digest::SHA256.file(archive).hexdigest
   end
 
   test "a dirty tree, or one moved to another commit, rebuilds: the stage emptied first, the stamp saying dirty while the tree is" do

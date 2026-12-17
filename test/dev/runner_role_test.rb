@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/dependency"
 require "dev/runner_role"
 
 transform!(RSpock::AST::Transformation)
@@ -150,10 +151,20 @@ class Dev::RunnerRoleTest < Minitest::Test
     workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
     job_identity: "ai-agent",
   )
-  AI_FLOW_PIN = Dev::Deps::Dependency.new(
-    name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" },
-  )
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
+
+  class << self
+    # A gh pin as the lock holds one: the release's tag as its version, the
+    # repo it came from in its metadata. A class method: Where tables are
+    # evaluated in class scope as the file loads.
+    def gh_pin(name, version:, repo:)
+      Dev::Deps::Dependency.new(name: name, integration: :gh, group: :app, version: version, hash: nil, metadata: { "repo" => repo })
+    end
+  end
+
+  def gh_pin(name, version:, repo:)
+    self.class.gh_pin(name, version: version, repo: repo)
+  end
 
   test "a reference names the role and the project that declares it, and is a value" do
     Expect
@@ -179,29 +190,144 @@ class Dev::RunnerRoleTest < Minitest::Test
     "https://github.com/d3mlabs/ai-flow" | nil
   end
 
-  test "a reference's pin is the lock's gh pin for the declaring repo, however the repo is cased" do
-    Given "a lock with other pins around it"
-    other_gh = Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "5.8", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })
-    brew = Dev::Deps::Dependency.new(name: "ai-flow", integration: :brew, group: :app, version: "9", hash: nil, metadata: {})
-    upper = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "D3MLabs/AI-Flow")
-
+  test "a reference is an alias for the declaring repo's role: its address names no ref" do
     Expect
-    AGENT_REFERENCE.pin([other_gh, brew, AI_FLOW_PIN]) == AI_FLOW_PIN
-    upper.pin([AI_FLOW_PIN]) == AI_FLOW_PIN
+    AGENT_REFERENCE.address == Dev::RunnerRole::Address.new(repo: "d3mlabs/ai-flow", name: "agent")
+    AGENT_REFERENCE.address.ref.nil?
+    AGENT_REFERENCE.address.to_s == "d3mlabs/ai-flow:agent"
   end
 
-  test "a reference whose declaring repo the lock pins nothing from is refused with the reason: no version to read it at" do
-    Given "a lock pinning the repo through brew, not gh, and another gh repo"
-    brew = Dev::Deps::Dependency.new(name: "ai-flow", integration: :brew, group: :app, version: "9", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
-    other_gh = Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "5.8", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })
+  test "from a checkout whose lock pins the declaring project at #{version.inspect}, a reference reads at the series the pin is on: #{expected}" do
+    Given "a lock pinning ai-flow (the repo spelled as GitHub may: case is not identity) beside an unrelated gh pin"
+    pins = [
+      gh_pin("UnrealEngine", version: "5.6.1-css-83", repo: "satisfactorymodding/UnrealEngine"),
+      gh_pin("ai-flow", version: version, repo: "D3MLabs/AI-Flow"),
+    ]
 
+    Expect "the pin's major names the tag; its minor is drift within the series and does not enter"
+    AGENT_REFERENCE.address_for(pins) == Dev::RunnerRole::Address.parse(expected)
+
+    Where
+    version          | expected
+    "v1.4.2"         | "d3mlabs/ai-flow:agent@v1"
+    "1.4.2"          | "d3mlabs/ai-flow:agent@v1"
+    "v2.0.0"         | "d3mlabs/ai-flow:agent@v2"
+    "v10.3.0-rc.1"   | "d3mlabs/ai-flow:agent@v10"
+  end
+
+  test "from a checkout whose lock pins nothing from the declaring project — #{what} — a reference reads at the project's own series: the bare address" do
+    Expect
+    AGENT_REFERENCE.address_for(pins) == AGENT_REFERENCE.address
+    AGENT_REFERENCE.address_for(pins).ref.nil?
+
+    Where
+    what                                            | pins
+    "an empty lock"                                 | []
+    "gh pins from other repos only"                 | [gh_pin("UnrealEngine", version: "5.6.1-css-83", repo: "satisfactorymodding/UnrealEngine")]
+    "a pin of the same name through another forge"  | [Dev::Deps::Dependency.new(name: "ai-flow", integration: :brew, group: :app, version: "1.4.2", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })]
+  end
+
+  test "a lock pinning the declaring project at a version of no series (#{version.inspect}) is refused naming the pin and the two ways out" do
     When
-    error = assert_raises(Dev::RunnerRole::Reference::NotDependedOnError) { AGENT_REFERENCE.pin([brew, other_gh]) }
+    AGENT_REFERENCE.address_for([gh_pin("ai-flow", version: version, repo: "d3mlabs/ai-flow")])
 
     Then
-    error.message.include?("runner role 'agent' is referenced from d3mlabs/ai-flow")
-    error.message.include?("lock pins nothing from it")
-    error.message.include?("gh \"d3mlabs/ai-flow\"")
+    error = raises Dev::RunnerRole::Reference::PinNamesNoSeriesError
+    error.message.include?("runner role 'agent' is referenced from d3mlabs/ai-flow, which this checkout's lock pins at #{version.inspect}")
+    error.message.include?("a version of no series (v<major>)")
+    error.message.include?("pin a release of the project (`gh \"d3mlabs/ai-flow\", \"^1\"` in dependencies.rb)")
+    error.message.include?("address the role at a ref (--role d3mlabs/ai-flow:agent@<ref>)")
+
+    Where
+    version    | _
+    "latest"   | nil
+    "c0ffee1"  | nil
+    "main"     | nil
+  end
+
+  # --- the address --------------------------------------------------------
+
+  test "an address parses as owner/repo:name with an optional @ref, and spells itself back — #{text}" do
+    When
+    address = Dev::RunnerRole::Address.parse(text)
+
+    Then
+    [address.repo, address.name, address.ref] == ["d3mlabs/ai-flow", name, ref]
+    address.to_s == text
+    address == Dev::RunnerRole::Address.new(repo: "d3mlabs/ai-flow", name: name, ref: ref)
+
+    Where
+    text                                 | name           | ref
+    "d3mlabs/ai-flow:agent"              | "agent"        | nil
+    "d3mlabs/ai-flow:agent@main"         | "agent"        | "main"
+    "d3mlabs/ai-flow:orchestrator@v2"    | "orchestrator" | "v2"
+    "d3mlabs/ai-flow:agent@refs/tags/v1" | "agent"        | "refs/tags/v1"
+  end
+
+  test "a spelling that is not owner/repo:name[@ref] is refused naming the grammar — #{text.inspect}" do
+    When
+    Dev::RunnerRole::Address.parse(text)
+
+    Then
+    error = raises Dev::RunnerRole::Address::MalformedAddressError
+    error.message.include?("is not a role address — owner/repo:name, optionally @ref")
+
+    Where
+    text                                 | _
+    "agent"                              | nil
+    "d3mlabs/ai-flow"                    | nil
+    "ai-flow:agent"                      | nil
+    "d3mlabs/ai-flow:"                   | nil
+    "d3mlabs/ai-flow:agent@"             | nil
+    "d3mlabs/ai-flow/extra:agent"        | nil
+    "d3mlabs/ai-flow:agent:orchestrator" | nil
+    ""                                   | nil
+  end
+
+  test "an address is spelled where a --role value names a repo or a role in one; a bare name is not — #{text.inspect}" do
+    Expect
+    Dev::RunnerRole::Address.spelled?(text) == spelled
+
+    Where
+    text                      | spelled
+    "agent"                   | false
+    "ue-farm"                 | false
+    "d3mlabs/ai-flow:agent"   | true
+    "d3mlabs/ai-flow"         | true
+    "ai-flow:agent"           | true
+  end
+
+  test "an address read at a ref, and stripped of it, keeps the role; the ref is part of identity" do
+    Given
+    address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+
+    Expect
+    address.at("v1") == Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@v1")
+    address.at("v1").without_ref == address
+    address.without_ref.equal?(address)
+    address != address.at("v1")
+    address.at("v1") != address.at("main")
+  end
+
+  test "an address refuses a repo that is not an owner/repo, like a reference does" do
+    When
+    Dev::RunnerRole::Address.new(repo: "ai-flow", name: "agent")
+
+    Then
+    raises Dev::EnrolledRunner::MalformedRepoError
+  end
+
+  test "an addressed declaration binds to the address's repo at the project's version, or as the lane's shape" do
+    Given "ai-flow's agent declaration read at v2 of a project at 2.4.1"
+    address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+
+    Expect
+    read.bind == AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
+    read.bind.group.workflows == PINS
+    read.as_referenced == AGENT_DECLARATION.as_referenced
+    read == Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+    read != Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "main", version: "2.4.1", declaration: AGENT_DECLARATION)
   end
 
   test "a declaration as referenced is the shape a lane borrows at repo scope: labels and job identity, no group" do

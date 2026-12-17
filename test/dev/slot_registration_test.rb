@@ -80,6 +80,38 @@ class Dev::SlotRegistrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "the address and ref the role was read at round-trip; a record without them (dev#959's shape) reads with neither; a malformed address reads as none" do
+    Given
+    dir = Dir.mktmpdir
+    address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+    addressed = Dev::SlotRegistration.new(
+      checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
+      job_identity: "ai-agent", dev_version: "0.9.40", role_address: address, role_ref: "v2",
+    )
+    Dev::SlotRegistration::Writer.new(executor: RecordingRegistrationExecutor.new, as_user: nil).write!(addressed, runner_dir: dir)
+    written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
+
+    older = Dir.mktmpdir
+    File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key.start_with?("role_") }))
+    malformed = Dir.mktmpdir
+    File.write(File.join(malformed, Dev::SlotRegistration::FILE), JSON.generate(written.merge("role_address" => "ai-flow agent")))
+
+    Expect "the address is written as spelled, without a ref; the ref beside it; the command stays `--role` as typed"
+    written["role_address"] == "d3mlabs/ai-flow:agent"
+    written["role_ref"] == "v2"
+    Dev::SlotRegistration.read(dir) == addressed
+    addressed.command == "dev runner register --role agent"
+    Dev::SlotRegistration.read(older) == Dev::SlotRegistration.new(
+      checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
+      job_identity: "ai-agent", dev_version: "0.9.40",
+    )
+    Dev::SlotRegistration.read(older).role_address.nil?
+    Dev::SlotRegistration.read(malformed).nil?
+
+    Cleanup
+    FileUtils.rm_rf([dir, older, malformed])
+  end
+
   test "a record that is not one — malformed, or another shape's JSON — reads as none" do
     Given
     dir = Dir.mktmpdir
