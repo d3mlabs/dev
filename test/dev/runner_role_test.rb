@@ -18,10 +18,14 @@ class Dev::RunnerRoleTest < Minitest::Test
   OPEN_GROUP = Dev::RunnerGroupContract.new(name: "ai-orchestrator", workflows: PINS, visibility: Dev::RunnerGroupContract::ALL)
   CONFINED = Dev::RunnerRole::Confinement::CONFINED
 
-  # A role as ai-flow's dev.yml would declare it, bound to its repo.
-  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
-  ORCHESTRATOR = Dev::RunnerRole.declared(name: "orchestrator", labels: ["ai-orchestrator"], group: OPEN_GROUP)
-  FARM = Dev::RunnerRole.declared(name: "ue-farm", labels: %w[ue gpu])
+  # A role as ai-flow's dev.yml would declare it, bound to its repo — the
+  # address a bound declaration carries (plans#95) names where.
+  AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS)
+  ORCHESTRATOR = Dev::RunnerRole.declared(
+    name: "orchestrator", labels: ["ai-orchestrator"], group: OPEN_GROUP, address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:orchestrator"),
+  )
+  FARM = Dev::RunnerRole.declared(name: "ue-farm", labels: %w[ue gpu], address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"))
 
   # --- the build host -------------------------------------------------------
 
@@ -99,8 +103,9 @@ class Dev::RunnerRoleTest < Minitest::Test
     When
     role = declaration.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
 
-    Then
+    Then "the bound role carries the address it was declared at — what every remedy names"
     role == AGENT
+    role.address == AGENT_ADDRESS
     role.group.workflows == PINS
     role.group.visibility == "selected"
   end
@@ -546,10 +551,11 @@ class Dev::RunnerRoleTest < Minitest::Test
 
   # --- identity ---------------------------------------------------------------
 
-  test "two roles are equal when their name, labels, group, confinement and kind are" do
+  test "two roles are equal when their name, labels, group, confinement, kind and address are" do
     Expect
-    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
-    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP)
+    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS)
+    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, address: AGENT_ADDRESS)
+    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
     Dev::RunnerRole.build_host(labels: ["x"]) != Dev::RunnerRole.pooled(pool: "Default", labels: ["x"])
   end
 

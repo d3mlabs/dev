@@ -109,12 +109,16 @@ class CannedRegistry
   # @param repos [Array<String>, Hash{Integer => Array<String>}] the full names a
   #   group is visible to — one list for every group, or one per group id
   # @param public_repos [Array<String>] repos GitHub records as public
-  def initialize(group: DEFAULT_GROUP, groups_by_runner: {}, repos: [], public_repos: [], &responder)
+  # @param groups [Hash{String => Group}, QueryError] the org's groups by
+  #   name, as `group(org:, name:)` finds them (a demanded role's pool,
+  #   asked when no family here holds it); a QueryError raises on the ask
+  def initialize(group: DEFAULT_GROUP, groups_by_runner: {}, repos: [], public_repos: [], groups: {}, &responder)
     @responder = responder
     @group = group
     @groups_by_runner = groups_by_runner
     @repos = repos
     @public_repos = public_repos
+    @groups = groups
     @group_asks = []
   end
 
@@ -127,6 +131,13 @@ class CannedRegistry
   def runner_groups(org:)
     @group_asks << [org]
     Hash.new(@group).merge(@groups_by_runner)
+  end
+
+  def group(org:, name:)
+    @group_asks << [org, name]
+    raise @groups if @groups.is_a?(Dev::RunnerRegistry::QueryError)
+
+    @groups[name]
   end
 
   def group_repositories(org:, group_id:)
@@ -149,17 +160,26 @@ class Dev::RunnerStatusTest < Minitest::Test
   ME = Etc.getpwuid(Process.uid).name
 
   # ai-flow's roles as its checkout declares them, bound and at hand — what
-  # most tests hold the host's slots against (build_status's default roles).
+  # most tests hold the host's slots against (build_status's default roles)
+  # — each carrying its address, the spelling every remedy names.
   AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
+  AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+  ORCHESTRATOR_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:orchestrator")
   AGENT = Dev::RunnerRole.declared(
     name: "agent", labels: AGENT_LABELS,
     group: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: CannedRegistry::PINS), confinement: Dev::RunnerRole::Confinement::CONFINED,
+    address: AGENT_ADDRESS,
   )
   ORCHESTRATOR = Dev::RunnerRole.declared(
     name: "orchestrator", labels: ["ai-orchestrator"],
     group: Dev::RunnerGroupContract.new(name: "ai-orchestrator", workflows: CannedRegistry::PINS, visibility: Dev::RunnerGroupContract::ALL),
+    address: ORCHESTRATOR_ADDRESS,
   )
   AI_FLOW_ROLES = { "agent" => AGENT, "orchestrator" => ORCHESTRATOR }.freeze
+
+  # The register run a family without a record is converged by.
+  REGISTER_AGENT = "re-run `dev runner register --role d3mlabs/ai-flow:agent`"
+  REGISTER_ORCHESTRATOR = "re-run `dev runner register --role d3mlabs/ai-flow:orchestrator`"
 
   ALL_GREEN_PROBES = {
     ["id", "-u", "ai-agent"] => true,
@@ -227,7 +247,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows == [
       [:frame, "mac1 · darwin · launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
-      [:note, "No runners enrolled on this host (run `dev runner register` from the checkout to enroll).", 0],
+      [:note, "No runners enrolled on this host (`dev runner register --role owner/repo:<name>` enrolls it in a role from any directory; bare `dev runner register` in a checkout, its build host).", 0],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
     ]
   end
@@ -335,17 +355,17 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the two agreeing slots fold; the deviant names its findings and the remedy"
+    Then "the two agreeing slots fold; the deviant names its findings and the remedy — the role's register by address, from any directory (a slot gone from GitHub, its labels with it, is a build host nothing names: the register's flags are left to fill)"
     ui.rows.include?([:note, "{{v}} box-orchestrator, -3 — online · service installed · runs as #{ME}", 1])
-    ui.rows.include?([:note, "{{x}} box-orchestrator-2 (~/actions-runner-orchestrator-2) — #{finding} (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
+    ui.rows.include?([:note, "{{x}} box-orchestrator-2 (~/actions-runner-orchestrator-2) — #{finding} (#{remedy} to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
 
     Where
-    what                        | status_word | labels                     | service | finding
-    "offline on GitHub"         | "offline"   | ["ai-orchestrator"]        | true    | "offline on GitHub — the registration is not being run"
-    "gone on GitHub"            | nil         | ["ai-orchestrator"]        | true    | "gone on GitHub — stale enrollment"
-    "carrying another label"    | "online"    | ["ai-orchestrator", "gpu"] | true    | "labels ai-orchestrator | gpu, not the role's ai-orchestrator"
-    "without its service"       | "online"    | ["ai-orchestrator"]        | false   | "no service installed"
-    "offline and serviceless"   | "offline"   | ["ai-orchestrator"]        | false   | "offline on GitHub — the registration is not being run; no service installed"
+    what                        | status_word | labels                     | service | finding                                                                          | remedy
+    "offline on GitHub"         | "offline"   | ["ai-orchestrator"]        | true    | "offline on GitHub — the registration is not being run"                          | REGISTER_ORCHESTRATOR
+    "gone on GitHub"            | nil         | ["ai-orchestrator"]        | true    | "gone on GitHub — stale enrollment"                                              | "re-run `dev runner register --org --labels <labels>`"
+    "carrying another label"    | "online"    | ["ai-orchestrator", "gpu"] | true    | "labels ai-orchestrator | gpu, not the role's ai-orchestrator"                   | REGISTER_ORCHESTRATOR
+    "without its service"       | "online"    | ["ai-orchestrator"]        | false   | "no service installed"                                                           | REGISTER_ORCHESTRATOR
+    "offline and serviceless"   | "offline"   | ["ai-orchestrator"]        | false   | "offline on GitHub — the registration is not being run; no service installed" | REGISTER_ORCHESTRATOR
   end
 
   test "red slots that agree fold into one line naming each dir's unregister; a family whose every slot is red adds the scope's (dev#623)" do
@@ -363,7 +383,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "one folded ✗ line, each slot's dir in the remedy, then the family's retire line — not a fact of its own"
     rows_from(ui, "orchestrator · 2 slots · d3mlabs").drop(4).take(2) == [
       [:note, "{{x}} box-orchestrator (~/actions-runner-orchestrator), box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run " \
-              "(re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-orchestrator`, `dev runner unregister ~/actions-runner-orchestrator-2` to retire them)", 1],
+              "(#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator`, `dev runner unregister ~/actions-runner-orchestrator-2` to retire them)", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
     ]
     ui.rows.last == [:note, "posture: 2 slots · 3 facts · 1 drifted", 0]
@@ -413,7 +433,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} JPSFF (~/actions-runner-snappy) — runs as #{ME}, not svc-runner (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-snappy` to retire it)", 1])
+    ui.rows.include?([:note, "{{x}} JPSFF (~/actions-runner-snappy) — runs as #{ME}, not svc-runner (re-run `dev runner register --repo JPDuchesne/snappy` to repair, or `dev runner unregister ~/actions-runner-snappy` to retire it)", 1])
   end
 
   test "an enrollment under the runner user's home, owned by it, is found there and reads ok" do
@@ -451,13 +471,14 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow — the agent role expects #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
-      [:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility selected, not restricted to workflows) — re-run `dev runner register --role agent` from the checkout whose dev.yml declares agent", 1],
+      [:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility selected, not restricted to workflows) — #{REGISTER_AGENT}", 1],
     ]
   end
 
-  # dev#657: a role is its project's declaration, so away from the
-  # declaring checkout (and past the aliases) a slot is known by its pool
-  # alone — its reach read, not judged.
+  # dev#657: a role is its project's declaration, so a slot whose record
+  # names no address, with no declaration at hand, is known by its pool
+  # alone — its reach read, not judged; the remedy is a register by the
+  # address, which records it.
   test "a family of a role no declaration at hand names is known by its pool: the reach is a ? fact with the clauses as GitHub has them" do
     Given "a slot in a pinned group `ue-farm`, status run with no declaration of such a role"
     ui = RecordingUi.new
@@ -472,11 +493,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the frame is named for the pool; the reach is unknown, pointing at the declaring checkout; the slot facts are the slot's"
+    Then "the frame is named for the pool; the reach is unknown, naming the register by address that records the role; the slot facts are the slot's"
     rows_from(ui, "ue-farm · 1 slot · d3mlabs") == [
       [:frame, "ue-farm · 1 slot · d3mlabs", 0],
-      [:note, "{{?}} reach: jobs from d3mlabs/cellbound-3d — unverified: no declaration of a role in group `ue-farm` at hand " \
-              "(run `dev runner status` from the checkout whose dev.yml declares it)", 1],
+      [:note, "{{?}} reach: jobs from d3mlabs/cellbound-3d — unverified: no declaration of a role in group `ue-farm` at hand, and the slots' " \
+              "records name no role address (re-run `dev runner register --role owner/repo:<name>` with the address of the role declared in group `ue-farm`)", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
       [:note, "#{INDENT}runs-on ue | gpu", 1],
       [:note, "{{v}} box-ue-farm — online · service installed · runs as #{ME}", 1],
@@ -520,27 +541,30 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.include?([:note, "{{x}} runner → ai-agent sudoers edge missing (#{ME} → ai-agent, NOPASSWD:SETENV) — ai-agent's rules cannot be read without it (run `dev runner up`)", 1])
   end
 
-  # --- a lane in a role referenced from another project (dev#701) ------------
+  # --- a lane in a role referenced from another project (dev#701, plans#95) --
 
-  # ai-flow's agent role as cellbound-3d's reference reads it: labels and
-  # job identity at repo scope — the shape of the repo's own lane.
+  # A reference at hand reaches status as the declaring project's own role
+  # (the CLI binds it at the address the reference aliases), so the roles
+  # at hand are AGENT whether the checkout declares or references it. The
+  # lane's borrowed shape alone — what register enrolls — carries no
+  # address and no group.
   REFERENCED_AGENT = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   ).as_referenced
 
-  test "a repo-scoped slot of a referenced role is reported under that role, held against the referenced shape, with its job identity's facts" do
+  test "a repo-scoped lane of a role referenced here is reported under that role, held at repo scope, with its identity's facts" do
     Given "cellbound-3d's agent lane on this host, status run from the referencing checkout"
     ui = RecordingUi.new
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-agent", scope: "d3mlabs/cellbound-3d", name: "box-agent")
     registry = CannedRegistry.new(repos: ["d3mlabs/cellbound-3d"]) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true }, capture_results: cooperative_work_trees(home, "actions-runner-agent"))
-    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => REFERENCED_AGENT }, executor: executor, repo: "d3mlabs/cellbound-3d")
+    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => AGENT }, executor: executor, repo: "d3mlabs/cellbound-3d")
 
     When
     status.report
 
-    Then "the frame is the role's at the repo; the reach is the repo registration's, ok; the identity's facts are in the host frame"
+    Then "the frame is the role's at the repo; the reach is the repo registration's, ok, with no granted line (the lane is the repo's own); the identity's facts are in the host frame"
     rows_from(ui, "agent · 1 slot · d3mlabs/cellbound-3d").take(5) == [
       [:frame, "agent · 1 slot · d3mlabs/cellbound-3d", 0],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/cellbound-3d}}", 1],
@@ -549,31 +573,31 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{v}} box-agent — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
     ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
+    ui.rows.fetch(-2) == [:note, "this checkout (d3mlabs/cellbound-3d) reaches: agent", 0]
   end
 
-  test "a referenced lane whose labels drifted names the referencing checkout as where to re-register: the lane is that repo's" do
+  test "a lane whose labels drifted names the register by the role's address with --repo — the lane is that repo's, from any directory" do
     Given "the slot advertising one agent label short"
     ui = RecordingUi.new
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-agent", scope: "d3mlabs/cellbound-3d", name: "box-agent")
     stale = AGENT_LABELS.take(AGENT_LABELS.length - 1)
     registry = CannedRegistry.new(repos: ["d3mlabs/cellbound-3d"]) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: stale, status: "online") }
-    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => REFERENCED_AGENT }, repo: "d3mlabs/cellbound-3d")
+    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => AGENT }, repo: "d3mlabs/cellbound-3d")
 
     When
     status.report
 
     Then
-    ui.rows.any? { |_kind, text, _depth| text.include?("re-run `dev runner register --role agent` from the checkout whose dev.yml references agent") }
-    ui.rows.none? { |_kind, text, _depth| text.include?("whose dev.yml declares agent") }
+    ui.rows.any? { |_kind, text, _depth| text.include?("(re-run `dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d` to repair, or") }
+    ui.rows.none? { |_kind, text, _depth| text.include?("from the checkout") }
   end
 
-  # dev#999: a reference describes a repo lane, not an org pool. The
-  # declaring project's org family, matched by its labels to the reference
-  # at hand in a referencing checkout, is not held against the reference's
-  # repo-shaped expectation — its group contract is the declaring
-  # project's, which only that checkout has.
-  test "an org family sharing a referenced role's labels is unverified from the referencing checkout, while the repo lane is held against the reference" do
+  # plans#95: a reference is an alias for the role's address, so the
+  # declaring project's org family is held against the group contract read
+  # there — from the referencing checkout as from any directory (dev#999
+  # left it unverified, when the reference carried no contract).
+  test "an org family of a role referenced here is held against the declaring project's contract, while the lane beside it is held at repo scope; a repo of another org gets no granted line" do
     Given "ai-flow's agent family at d3mlabs and snappy's agent lane at the repo, both on this host; status run from snappy, whose agent is a reference"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -582,30 +606,50 @@ class Dev::RunnerStatusTest < Minitest::Test
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/ai-flow"]) do |_scope, _name|
       Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
     end
-    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => REFERENCED_AGENT }, repo: "JPDuchesne/snappy")
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent", "actions-runner-snappy-agent"))
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: { "agent" => AGENT }, repo: "JPDuchesne/snappy")
 
     When
     status.report
 
-    Then "the org family's reach is a ? fact with the clauses as GitHub has them, pointing at the declaring checkout — no drift, no remedy; the repo lane is held against the referenced shape and reads ok"
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(4) == [
+    Then "the org family's reach reads ok against the contract; no granted line, since a d3mlabs group selects d3mlabs repos; the lane reads ok and is what snappy reaches"
+    rows_from(ui, "agent · 1 slot · d3mlabs").take(5) == [
       [:frame, "agent · 1 slot · d3mlabs", 0],
-      [:note, "{{?}} reach: jobs from d3mlabs/ai-flow, d3mlabs/dev — unverified: the agent role is referenced here, not declared, " \
-              "and an org family is held against the declaring project's group contract " \
-              "(run `dev runner status` from the checkout whose dev.yml declares it)", 1],
+      [:note, "{{v}} reach: jobs from d3mlabs/ai-flow, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
+      [:note, "{{v}} box-agent — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
-    ui.rows.none? { |_kind, text, _depth| text.include?("the agent role expects any workflow") }
-    ui.rows.none? { |_kind, text, _depth| text.include?("cause: slots sit in org group `ai-flow`") }
+    ui.rows.none? { |_kind, text, _depth| text.include?("granted") }
     rows_from(ui, "agent · 1 slot · JPDuchesne/snappy").take(3) == [
       [:frame, "agent · 1 slot · JPDuchesne/snappy", 0],
       [:note, "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}", 1],
       [:note, "#{INDENT}via any workflow", 1],
     ]
+    ui.rows.include?([:note, "this checkout (JPDuchesne/snappy) reaches: agent", 0])
   end
 
-  test "the same org family from the declaring checkout is held against its declaration" do
+  test "an org family whose role at hand is a lane's borrowed shape alone is unverified: the remedy is a register by the role's address" do
+    Given "the agent family at d3mlabs, the role at hand as a reference binds it for a lane — no group, no address"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, roles: { "agent" => REFERENCED_AGENT })
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "{{?}} reach: jobs from d3mlabs/dev — unverified: the agent role is at hand as a lane's shape, and an org family is held " \
+                             "against the declaring project's declaration, read at its address (re-run `dev runner register --role owner/repo:agent` " \
+                             "with the role's address records it)", 1])
+    ui.rows.none? { |_kind, text, _depth| text.include?("from the checkout") }
+  end
+
+  test "the same org family from the declaring checkout is held against its declaration, and the checkout reads granted" do
     Given "the agent family at d3mlabs, status run where ai-flow declares the role"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -619,10 +663,100 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
+    rows_from(ui, "agent · 1 slot · d3mlabs").take(5) == [
       [:frame, "agent · 1 slot · d3mlabs", 0],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/ai-flow}}, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
+      [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
+      [:note, "{{v}} granted: {{bold:d3mlabs/ai-flow}} is selected into group `ai-flow`", 1],
+    ]
+  end
+
+  # --- this checkout's access: granted, or `dev runner grant` (plans#95) -----
+
+  test "an org family's frame says whether this checkout is granted its pool — #{what}" do
+    Given "a family at d3mlabs in a group selecting dev and plans, status run from #{repo}"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-slot", scope: "d3mlabs", name: "box", pool: group.name)
+    registry = CannedRegistry.new(group: group, repos: ["d3mlabs/dev", "d3mlabs/plans"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online")
+    end
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-slot"))
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: roles, repo: repo)
+
+    When
+    status.report
+
+    Then "the granted line follows the reach, with grant as the remedy — by the role's address when it is declared, by the group's name when known by its pool; the footer names the role as reached or not"
+    rows_from(ui, "#{frame} · 1 slot · d3mlabs").fetch(4) == [:note, granted, 1]
+    ui.rows.include?([:note, footer, 0])
+
+    Where
+    what                                  | repo                        | roles                             | labels              | group                              | frame          | granted                                                                                                                                                                 | footer
+    "an admitted repo"                    | "d3mlabs/plans"             | { "agent" => AGENT }              | AGENT_LABELS        | CannedRegistry::AI_FLOW_GROUP      | "agent"        | "{{v}} granted: {{bold:d3mlabs/plans}} is selected into group `ai-flow`"                                                                                                | "this checkout (d3mlabs/plans) reaches: agent"
+    "a repo not selected, role declared"  | "d3mlabs/homebrew-d3mlabs"  | { "agent" => AGENT }              | AGENT_LABELS        | CannedRegistry::AI_FLOW_GROUP      | "agent"        | "{{x}} not granted: d3mlabs/homebrew-d3mlabs is not selected into group `ai-flow` — `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it" | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (`dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it)"
+    "a repo not selected, role pooled"    | "d3mlabs/homebrew-d3mlabs"  | {}                                | AGENT_LABELS        | CannedRegistry::AI_FLOW_GROUP      | "ai-flow"      | "{{x}} not granted: d3mlabs/homebrew-d3mlabs is not selected into group `ai-flow` — `dev runner grant d3mlabs/homebrew-d3mlabs --group ai-flow` admits it"               | "{{x}} this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — `dev runner register --repo d3mlabs/homebrew-d3mlabs` enrolls its build host on this host"
+    "an open group"                       | "d3mlabs/homebrew-d3mlabs"  | { "orchestrator" => ORCHESTRATOR } | ["ai-orchestrator"] | CannedRegistry::ORCHESTRATOR_GROUP | "orchestrator" | "{{v}} granted: group `ai-orchestrator` is open to every d3mlabs repo, {{bold:d3mlabs/homebrew-d3mlabs}} among them"                                                    | "this checkout (d3mlabs/homebrew-d3mlabs) reaches: orchestrator"
+  end
+
+  test "a role this checkout demands that no family here holds is read from its pool at GitHub: admission is a definite fact from any directory — #{what}" do
+    Given "no enrollment on this host; a checkout referencing ai-flow's agent (at hand as the declaring project's role), the pool at d3mlabs as GitHub has it"
+    ui = RecordingUi.new
+    registry = CannedRegistry.new(groups: groups, repos: ["d3mlabs/dev", "d3mlabs/plans"])
+    status = build_status(ui: ui, registry: registry, roles: { "agent" => AGENT }, repo: repo)
+
+    When
+    status.report
+
+    Then "one line for the role, then the footer, then the posture"
+    ui.rows.last(3) == [
+      [:note, fact, 0],
+      [:note, footer, 0],
+      [:note, "posture: 0 slots · 2 facts · #{drifted} drifted", 0],
+    ]
+
+    Where
+    what                              | repo                       | groups | fact | footer | drifted
+    "granted"                         | "d3mlabs/plans"            | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP }     | "{{v}} agent: {{bold:d3mlabs/plans}} is selected into group `ai-flow` at d3mlabs (no slot of it on this host)" | "this checkout (d3mlabs/plans) reaches: agent" | 0
+    "not granted"                     | "d3mlabs/homebrew-d3mlabs" | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP }     | "{{x}} agent: d3mlabs/homebrew-d3mlabs is not selected into group `ai-flow` at d3mlabs — `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it"     | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (`dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it)"           | 1
+    "the pool open to every repo"     | "d3mlabs/homebrew-d3mlabs" | { "ai-flow" => CannedRegistry::ORCHESTRATOR_GROUP } | "{{v}} agent: group `ai-orchestrator` at d3mlabs is open to every d3mlabs repo, {{bold:d3mlabs/homebrew-d3mlabs}} among them (no slot of it on this host)"                      | "this checkout (d3mlabs/homebrew-d3mlabs) reaches: agent"                                                                                                               | 0
+    "the pool not registered yet"     | "d3mlabs/homebrew-d3mlabs" | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent`" | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent`)" | 1
+    "the declaring project, pool unregistered" | "d3mlabs/ai-flow" | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool" | "this checkout (d3mlabs/ai-flow) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool)" | 1
+    "a repo of another org" | "JPDuchesne/snappy" | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP } | "{{x}} agent: the pool `ai-flow` is d3mlabs's and JPDuchesne/snappy is not — `dev runner register --role d3mlabs/ai-flow:agent --repo JPDuchesne/snappy` enrolls slots of it" | "this checkout (JPDuchesne/snappy) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent --repo JPDuchesne/snappy` enrolls slots of it)" | 1
+  end
+
+  test "a role this checkout declares without a group has no pool to ask: the repo reaches it through slots of its own alone" do
+    Given "a checkout declaring ue-farm (no group), no enrollment on this host"
+    ui = RecordingUi.new
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]).bind(repo: "d3mlabs/cellbound-3d", version: "3.1.0")
+    status = build_status(ui: ui, registry: CannedRegistry.new, roles: { "ue-farm" => farm }, repo: "d3mlabs/cellbound-3d")
+
+    When
+    status.report
+
+    Then
+    ui.rows.last(3) == [
+      [:note, "{{x}} ue-farm: no slot of it on this host — `dev runner register --role d3mlabs/cellbound-3d:ue-farm` enrolls slots of it", 0],
+      [:note, "this checkout (d3mlabs/cellbound-3d) reaches no family — not ue-farm (`dev runner register --role d3mlabs/cellbound-3d:ue-farm` enrolls slots of it)", 0],
+      [:note, "posture: 0 slots · 2 facts · 1 drifted", 0],
+    ]
+  end
+
+  test "a demanded role whose pool GitHub cannot answer for is a ? fact, not a drift, and the footer does not name it as missing" do
+    Given "a checkout referencing agent, the org's groups unreadable"
+    ui = RecordingUi.new
+    registry = CannedRegistry.new(groups: Dev::RunnerRegistry::QueryError.new("network is unreachable"))
+    status = build_status(ui: ui, registry: registry, roles: { "agent" => AGENT }, repo: "d3mlabs/plans")
+
+    When
+    status.report
+
+    Then
+    ui.rows.last(3) == [
+      [:note, "{{?}} agent: cannot tell whether d3mlabs/plans is granted its pool — network is unreachable", 0],
+      [:note, "this checkout (d3mlabs/plans) reaches no family — agent unverified", 0],
+      [:note, "posture: 0 slots · 2 facts · 0 drifted", 0],
     ]
   end
 
@@ -644,7 +778,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the clean slot holds; the stale one names the hook, with register as the remedy"
     ui.rows.include?([:note, "{{v}} box-orchestrator — online · service installed · runs as #{ME}", 1])
     ui.rows.include?([:note, "{{x}} box-orchestrator-2 (~/actions-runner-orchestrator-2) — job-started hook left from dev 0.9.x (dev-job-started.sh) — " \
-                             "jobs run the checkout's lock, not a head (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
+                             "jobs run the checkout's lock, not a head (#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
 
     Where
     what               | env | script
@@ -684,7 +818,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the carrying slot holds; the bare one names the credential, with register as the remedy"
     ui.rows.include?([:note, "{{v}} box-orchestrator — online · service installed · runs as #{ME}", 1])
     ui.rows.include?([:note, "{{x}} box-orchestrator-2 (~/actions-runner-orchestrator-2) — jobs have no gh credential (no GH_TOKEN in .env; " \
-                             "the keychain login is unreadable from the service) (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
+                             "the keychain login is unreadable from the service) (#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)", 1])
 
     Where
     what                     | env
@@ -721,7 +855,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.include?([:note, "{{x}} reach: jobs from every d3mlabs repo — the agent role expects a selection", 1])
-    ui.rows.include?([:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility all, restricted to 2 workflows) — re-run `dev runner register --role agent` from the checkout whose dev.yml declares agent", 1])
+    ui.rows.include?([:note, "#{INDENT}cause: slots sit in org group `ai-flow` (visibility all, restricted to 2 workflows) — #{REGISTER_AGENT}", 1])
   end
 
   test "a build host found in an org group that pins workflows (dev#471): the via clause drifts and the group is named as the cause" do
@@ -742,7 +876,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "{{x}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE} — the build-host role expects any workflow", 1],
       [:note, "#{INDENT}runs-on ue-engine", 1],
-      [:note, "#{INDENT}cause: slots sit in org group `Default` (visibility selected, restricted to 2 workflows) — re-run `dev runner register` from the repo's checkout", 1],
+      [:note, "#{INDENT}cause: slots sit in org group `Default` (visibility selected, restricted to 2 workflows) — re-run `dev runner register --org --labels ue-engine`", 1],
     ]
   end
 
@@ -863,13 +997,13 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists mac1 (re-run `dev runner register` from the repo's checkout)", 1])
+    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists mac1 (re-run `dev runner register --org --labels x`)", 1])
   end
 
   # dev#657: a slot whose record names a pool no org group lists any more
-  # (the group deleted under it) is known by its pool alone, so the only
-  # checkout that can converge it is the one declaring a role in that group.
-  test "a pooled-role slot no org group lists has no reach: the remedy names the declaring checkout by the pool" do
+  # (the group deleted under it) is known by its pool alone; the register
+  # that converges it is by the address of the role declared in that pool.
+  test "a pooled-role slot no org group lists has no reach: the remedy is a register by the address of the role in the pool" do
     Given "a slot recorded in pool `ue-farm`, no declaration at hand, GitHub listing it in no group"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -881,8 +1015,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists box-ue-farm (re-run `dev runner register --role <role>` " \
-                             "from the checkout whose dev.yml declares the role in group `ue-farm`)", 1])
+    ui.rows.include?([:note, "{{x}} reach: none — no org group at d3mlabs lists box-ue-farm (re-run `dev runner register --role owner/repo:<name>` " \
+                             "with the address of the role declared in group `ue-farm`)", 1])
   end
 
   test "a family GitHub has lost entirely: its role from the pool, no reach, each slot a stale enrollment" do
@@ -899,8 +1033,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "agent · 1 slot · d3mlabs").take(4) == [
       [:frame, "agent · 1 slot · d3mlabs", 0],
-      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register`)", 1],
-      [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
+      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; #{REGISTER_AGENT})", 1],
+      [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (#{REGISTER_AGENT} to repair, or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
     ]
   end
@@ -1050,13 +1184,13 @@ class Dev::RunnerStatusTest < Minitest::Test
       @asked = []
     end
 
-    def roles_of(registration, references:)
-      @asked << [registration, references]
+    def roles_of(registration, remote:)
+      @asked << [registration, remote]
       @roles
     end
   end
 
-  test "the roles a slot is held against come from its recorded checkout, wherever status runs — references read under report, not under --check" do
+  test "the roles a slot is held against come from its record, wherever status runs — GitHub read under report, not under --check" do
     Given "a slot in group ai-flow registered from the plans checkout; status run with no role at hand, the recorded checkout declaring agent"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -1125,31 +1259,32 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then
+    Then "the footer names what the repo reaches; an org family's frame says whether the repo is granted its pool — a repo of another org gets no such line, an org's groups selecting the org's own repos"
     ui.rows.include?([:note, invocation, 0])
     ui.rows.include?([:note, from_clause, 1])
+    ui.rows.select { |_kind, text, _depth| text.include?("granted") }.map { |_kind, text, _depth| text } == granted
 
     Where
-    what                        | repo                   | invocation                                                            | from_clause
-    "an admitted org repo"      | "d3mlabs/dev"          | "this checkout (d3mlabs/dev) reaches: agent, orchestrator"            | "{{v}} reach: jobs from {{bold:d3mlabs/dev}}, d3mlabs/plans"
-    "an org repo not selected"  | "d3mlabs/cellbound-3d" | "this checkout (d3mlabs/cellbound-3d) reaches: orchestrator"          | "{{v}} reach: jobs from d3mlabs/dev, d3mlabs/plans"
-    "the build host's own repo" | "JPDuchesne/Snappy"    | "this checkout (JPDuchesne/Snappy) reaches: orchestrator, build-host" | "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}"
+    what                        | repo                   | invocation                                                                                                                                              | from_clause                                                    | granted
+    "an admitted org repo"      | "d3mlabs/dev"          | "this checkout (d3mlabs/dev) reaches: agent, orchestrator"                                                                                              | "{{v}} reach: jobs from {{bold:d3mlabs/dev}}, d3mlabs/plans"   | ["{{v}} granted: {{bold:d3mlabs/dev}} is selected into group `ai-flow`", "{{v}} granted: group `ai-orchestrator` is open to every d3mlabs repo, {{bold:d3mlabs/dev}} among them"]
+    "an org repo not selected"  | "d3mlabs/cellbound-3d" | "this checkout (d3mlabs/cellbound-3d) reaches: orchestrator — not agent (`dev runner grant d3mlabs/cellbound-3d --role d3mlabs/ai-flow:agent` admits it)" | "{{v}} reach: jobs from d3mlabs/dev, d3mlabs/plans" | ["{{x}} not granted: d3mlabs/cellbound-3d is not selected into group `ai-flow` — `dev runner grant d3mlabs/cellbound-3d --role d3mlabs/ai-flow:agent` admits it", "{{v}} granted: group `ai-orchestrator` is open to every d3mlabs repo, {{bold:d3mlabs/cellbound-3d}} among them"]
+    "the build host's own repo" | "JPDuchesne/Snappy"    | "this checkout (JPDuchesne/Snappy) reaches: build-host — not agent (`dev runner register --role d3mlabs/ai-flow:agent --repo JPDuchesne/Snappy` enrolls slots of it), orchestrator (`dev runner register --role d3mlabs/ai-flow:orchestrator --repo JPDuchesne/Snappy` enrolls slots of it)" | "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}" | []
   end
 
-  test "a checkout no family admits is a ✗ with register as the remedy, counted in the posture" do
+  test "a checkout demanding no role that no family admits is a ✗ naming how its build host is enrolled, counted in the posture" do
     Given
     ui = RecordingUi.new
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["snappy"], status: "online") }
-    status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), repo: "d3mlabs/dev")
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), roles: {}, repo: "d3mlabs/dev")
 
     When
     status.report
 
     Then
     ui.rows.last(2) == [
-      [:note, "{{x}} this checkout (d3mlabs/dev) reaches no family — run `dev runner register` from this checkout", 0],
+      [:note, "{{x}} this checkout (d3mlabs/dev) reaches no family — `dev runner register --repo d3mlabs/dev` enrolls its build host on this host", 0],
       [:note, "posture: 1 slot · 4 facts · 1 drifted", 0],
     ]
   end
@@ -1192,10 +1327,12 @@ class Dev::RunnerStatusTest < Minitest::Test
       ✓ reach: jobs from every d3mlabs repo
                via #{PINS_CLAUSE}
                runs-on ai-orchestrator
+      ✓ granted: group `ai-orchestrator` is open to every d3mlabs repo, d3mlabs/dev among them
       ✓ box-orchestrator — online · service installed · runs as #{ME}
-      ✗ box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)
-      this checkout (d3mlabs/dev) reaches: orchestrator
-      posture: 2 slots · 4 facts · 1 drifted
+      ✗ box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run (#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)
+      ✗ agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`
+      this checkout (d3mlabs/dev) reaches: orchestrator — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`)
+      posture: 2 slots · 6 facts · 2 drifted
     TEXT
     !out.string.include?("{{")
     !out.string.include?("\e[")
@@ -1912,7 +2049,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the host frame carries a failure marker per host fact (user, two memberships, the edge, shared root, engine), the slot one of its own"
-    out.string.include?("✗ box (~/actions-runner-x) — _work tree not cooperative (group dev, setgid) (re-run `dev runner register` to repair, or `dev runner unregister ~/actions-runner-x` to retire it)")
+    out.string.include?("✗ box (~/actions-runner-x) — _work tree not cooperative (group dev, setgid) (#{REGISTER_AGENT} to repair, or `dev runner unregister ~/actions-runner-x` to retire it)")
     out.string.scan("✗ ").length == 7
   end
 

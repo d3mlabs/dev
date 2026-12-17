@@ -33,7 +33,9 @@ module Dev
   # A declared role is **addressed** from any directory as
   # `owner/repo:name[@ref]` (Address): the declaring project's dev.yml is
   # read at its series tag — the ref the role's group pins its workflows
-  # at — and the declaration bound there (AddressedDeclaration). A
+  # at — and the declaration bound there (AddressedDeclaration); a bound
+  # declared role carries its address (#address), so a remedy names the
+  # run that converges it from any directory. A
   # project may instead **reference** a role another project declares
   # (`runner_roles: agent: { from: d3mlabs/ai-flow }`, Reference), an
   # alias for the address `d3mlabs/ai-flow:agent` read at the series the
@@ -218,6 +220,12 @@ module Dev
       # The ref the declaration is read at; nil for the project's series tag.
       sig { returns(T.nilable(String)) }
       attr_reader :ref
+
+      # The declaring project's owner: the org a grouped role's pool is at.
+      sig { returns(String) }
+      def org
+        T.must(@repo.split("/").first)
+      end
 
       # @param repo [String] the declaring project's "owner/repo"
       # @param name [String] the role's name
@@ -422,7 +430,7 @@ module Dev
       def bind(repo:, version:)
         group_name = group
         contract = group_name && RunnerGroupContract.new(name: group_name, workflows: pins(repo, version), visibility: visibility)
-        RunnerRole.declared(name: name, labels: labels, group: contract, confinement: confinement)
+        RunnerRole.declared(name: name, labels: labels, group: contract, confinement: confinement, address: Address.new(repo: repo, name: name))
       end
 
       # The role as another project's reference binds it (Reference): the
@@ -596,18 +604,30 @@ module Dev
     sig { returns(Confinement) }
     attr_reader :confinement
 
+    # Where the role is declared, for a declared role bound to its
+    # project (Declaration#bind): the spelling every verb takes from any
+    # directory, so a remedy can name the run that converges the role
+    # without naming a checkout. nil for the build host, a role known by
+    # its pool alone, and a lane's borrowed shape (as_referenced).
+    sig { returns(T.nilable(Address)) }
+    attr_reader :address
+
     # @param name [String]
     # @param labels [Array<String>]
     # @param group [Dev::RunnerGroupContract, nil]
     # @param confinement [Confinement]
     # @param kind [Kind]
-    sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, kind: Kind).void }
-    def initialize(name:, labels:, group:, confinement:, kind:)
+    # @param address [Address, nil]
+    sig do
+      params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, kind: Kind, address: T.nilable(Address)).void
+    end
+    def initialize(name:, labels:, group:, confinement:, kind:, address: nil)
       @name = name
       @labels = labels
       @group = group
       @confinement = confinement
       @kind = kind
+      @address = address
     end
 
     class << self
@@ -637,10 +657,14 @@ module Dev
       # @param labels [Array<String>]
       # @param group [Dev::RunnerGroupContract, nil]
       # @param confinement [Confinement]
+      # @param address [Address, nil] where the role is declared, when bound to its project
       # @return [Dev::RunnerRole]
       # @raise [DeclarationError]
-      sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement).returns(RunnerRole) }
-      def declared(name:, labels:, group: nil, confinement: Confinement::NONE)
+      sig do
+        params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, address: T.nilable(Address))
+          .returns(RunnerRole)
+      end
+      def declared(name:, labels:, group: nil, confinement: Confinement::NONE, address: nil)
         raise DeclarationError, "runner role '#{name}' is builtin — a dev.yml role needs another name" if name == BUILD_HOST_NAME
         raise DeclarationError, "runner role '#{name}' declares no labels" if labels.empty?
         if group && !group.owned?
@@ -649,7 +673,7 @@ module Dev
               "project's own workflows (workflows: [.github/workflows/<file>.yml]); a human's group is a build host's (--group)"
         end
 
-        new(name: name, labels: labels, group: group, confinement: confinement, kind: Kind::Declared)
+        new(name: name, labels: labels, group: group, confinement: confinement, kind: Kind::Declared, address: address)
       end
 
       # A role known by its pool alone: slots in a runner group whose
@@ -753,7 +777,7 @@ module Dev
     def at_repo_scope
       return self if @group.nil?
 
-      self.class.new(name: @name, labels: @labels, group: nil, confinement: @confinement, kind: @kind)
+      self.class.new(name: @name, labels: @labels, group: nil, confinement: @confinement, kind: @kind, address: @address)
     end
 
     # Whether the role has a pinned runner group of its own — the scope a
@@ -845,7 +869,7 @@ module Dev
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [@name, @labels, @group, @confinement, @kind]
+      [@name, @labels, @group, @confinement, @kind, @address]
     end
   end
 end
