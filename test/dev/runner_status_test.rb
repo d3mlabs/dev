@@ -1911,7 +1911,7 @@ class Dev::RunnerStatusTest < Minitest::Test
         ["stat", "-f", "%Sg %Sp", File.join(runner_dir, "_work")] => "dev drwxrwsr-x\n",
         ["stat", "-f", "%Sg %Sp", shared_root] => "dev drwxrwsr-x\n",
         ["stat", "-f", "%Sg %Sp", "/opt/homebrew/var/homebrew/locks"] => "dev drwxrwsr-x\n",
-        ["ls", "-led", "/opt/homebrew/var/homebrew/locks"] => " 0: group:dev allow read,write,append,file_inherit\n",
+        ["ls", "-led", "/opt/homebrew/var/homebrew/locks"] => " 0: group:dev allow list,add_file,add_subdirectory,file_inherit\n",
         AGENT_SUDO_LIST => AGENT_RULES_HEADER,
       },
     )

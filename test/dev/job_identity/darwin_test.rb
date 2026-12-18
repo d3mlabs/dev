@@ -397,15 +397,36 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
     Expect
     bootstrap(executor, brew_executable: brew).brew_locks_cooperative? == cooperative
 
+    # dev#1090: macOS stores the granted `read,write,append` as the
+    # directory's `list,add_file,add_subdirectory` and `ls -le` prints
+    # those; the file dialect stays one row for an OS that echoes the
+    # names back verbatim.
     Where
-    what                                    | stat                 | ace                                                        | cooperative
-    "in the group, setgid, locks inherit"   | "dev drwxrwsr-x\n"   | " 0: group:dev allow read,write,append,file_inherit\n"     | true
-    "an entry that does not inherit"        | "dev drwxrwsr-x\n"   | " 0: group:dev allow read,write,append\n"                  | false
-    "an entry for another group"            | "dev drwxrwsr-x\n"   | " 0: group:staff allow read,write,append,file_inherit\n"   | false
-    "no entry"                              | "dev drwxrwsr-x\n"   | ""                                                         | false
-    "not setgid"                            | "dev drwxrwxr-x\n"   | " 0: group:dev allow read,write,append,file_inherit\n"     | false
-    "the owner's group"                     | "admin drwxr-xr-x\n" | " 0: group:dev allow read,write,append,file_inherit\n"     | false
-    "missing (stat says nothing)"           | ""                   | ""                                                         | false
+    what                                              | stat                 | ace                                                                   | cooperative
+    "in the group, setgid, locks inherit"             | "dev drwxrwsr-x\n"   | " 0: group:dev allow list,add_file,add_subdirectory,file_inherit\n"   | true
+    "the entry echoed in the file dialect"            | "dev drwxrwsr-x\n"   | " 0: group:dev allow read,write,append,file_inherit\n"                | true
+    "an entry that does not inherit"                  | "dev drwxrwsr-x\n"   | " 0: group:dev allow list,add_file,add_subdirectory\n"                | false
+    "an entry without the write (add_file)"           | "dev drwxrwsr-x\n"   | " 0: group:dev allow list,add_subdirectory,file_inherit\n"            | false
+    "an entry for another group"                      | "dev drwxrwsr-x\n"   | " 0: group:staff allow list,add_file,add_subdirectory,file_inherit\n" | false
+    "no entry"                                        | "dev drwxrwsr-x\n"   | ""                                                                    | false
+    "not setgid"                                      | "dev drwxrwxr-x\n"   | " 0: group:dev allow list,add_file,add_subdirectory,file_inherit\n"   | false
+    "the owner's group"                               | "admin drwxr-xr-x\n" | " 0: group:dev allow list,add_file,add_subdirectory,file_inherit\n"   | false
+    "missing (stat says nothing)"                     | ""                   | ""                                                                    | false
+  end
+
+  # dev#1090: the reader matched the file-dialect names the grant wrote,
+  # never what macOS prints for a directory, so a converged Mac read red
+  # in every status and re-granted the lock dir on every register.
+  test "a converged lock dir — its ACE printed in the directory dialect — gets no second grant: converge! runs no chmod" do
+    Given "a converged host whose lock dir reads back as `ls -le` prints it on a Mac"
+    brew = brew_in(Dir.mktmpdir)
+    executor = converged_identity_executor(brew_executable: brew, capture_results: cooperative_locks(brew))
+
+    When "converging again"
+    bootstrap(executor, brew_executable: brew, tap: nil).converge!
+
+    Then
+    executor.runs.empty?
   end
 
   test "converge! issues no trust step without brew on the host" do
@@ -447,12 +468,13 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   end
 
   # The captures saying a brew's lock dir is already cooperative: in the
-  # group, setgid, every lock open to the group.
+  # group, setgid, every lock open to the group — the ACE in the
+  # directory dialect `ls -le` prints on a Mac (dev#1090).
   def cooperative_locks(brew)
     locks = File.join(File.dirname(File.dirname(brew)), "var", "homebrew", "locks")
     {
       ["stat", "-f", "%Sg %Sp", locks] => "dev drwxrwsr-x\n",
-      ["ls", "-led", locks] => "drwxrwsr-x+ 2 human  dev  64 Dec 11 10:00 #{locks}\n 0: group:dev allow read,write,append,file_inherit\n",
+      ["ls", "-led", locks] => "drwxrwsr-x+ 2 human  dev  64 Dec 11 10:00 #{locks}\n 0: group:dev allow list,add_file,add_subdirectory,file_inherit\n",
     }
   end
 
