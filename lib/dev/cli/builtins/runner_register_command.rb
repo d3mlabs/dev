@@ -500,9 +500,11 @@ module Dev
           selection = select_role(args, context, -> { repo_of.call(override) }, -> { repo_of.call(nil) })
           org = resolve_org(args, selection, ui: context.ui)
           role = scoped(selection.role, args, org: org)
-          # The one-release read of `job_identity:` says so once, up front.
-          deprecation = role.confinement.deprecation(role.name)
-          context.ui.note("{{!}} #{deprecation}") if deprecation
+          # The one-release reads — `job_identity:`, a role's `group:` —
+          # say so once, up front; the placement is the declaration's as
+          # bound, whichever scope this registration lands at.
+          notices = [role.confinement.deprecation(role.name), selection.role.placement_notice].compact
+          notices.each { |notice| context.ui.note("{{!}} #{notice}") }
           # The one repo derivation — the repo this registration is for —
           # the operator pre-flight, the reach and the group's access all
           # read: `--repo`'s; else, for an org pool or outside a checkout,
@@ -1214,17 +1216,20 @@ module Dev
 
         # The address `--role` spells, when it spells one rather than a
         # name — parsed first, since outside a checkout its repo is the
-        # repo the registration is for.
+        # repo the registration is for. The pinned form names no repo and
+        # is the resolver's to refuse (select_role runs before the repo is
+        # derived), so it reads as no address here.
         #
         # @param args [Cli::ParsedArgs]
-        # @return [Dev::RunnerRole::Address, nil] nil without `--role`, or with a bare name
+        # @return [Dev::RunnerRole::Address::AtRepo, nil] nil without `--role`, with a bare name, or with the pinned form
         # @raise [Dev::RunnerRole::Address::MalformedAddressError] a spelling that names a repo but is not an address
-        sig { params(args: Cli::ParsedArgs).returns(T.nilable(RunnerRole::Address)) }
+        sig { params(args: Cli::ParsedArgs).returns(T.nilable(RunnerRole::Address::AtRepo)) }
         def role_address(args)
           text = args.value(ROLE_FLAG)
           return nil unless text && RunnerRole::Address.spelled?(text)
 
-          RunnerRole::Address.parse(text)
+          address = RunnerRole::Address.parse(text)
+          address.is_a?(RunnerRole::Address::AtRepo) ? address : nil
         end
 
         # The role this registration declares, by precedence: `--role` (an

@@ -31,13 +31,22 @@ module Dev
   # is that project's business: dev knows none by name.
   #
   # A declared role is **addressed** from any directory as
-  # `owner/repo:name[@ref]` (Address): the declaring project's dev.yml is
-  # read at its series tag — the ref the role's group pins its workflows
-  # at — and the declaration bound there (AddressedDeclaration); a bound
-  # declared role carries its address (#address), so a remedy names the
-  # run that converges it from any directory, and the project's version
-  # it was read at (#version), so a slot's record can say what it was
-  # registered against and status what the series reads now. A
+  # `owner/repo:name[@ref]` (Address::AtRepo): the declaring project's
+  # dev.yml is read at its series tag — the ref the role's group pins its
+  # workflows at — and the declaration bound there (AddressedDeclaration);
+  # a bound declared role carries its address (#address), so a remedy
+  # names the run that converges it from any directory, and the project's
+  # version it was read at (#version), so a slot's record can say what it
+  # was registered against and status what the series reads now. The
+  # same declaration, **published** by its project as a roles archive
+  # (`<project>-roles-<version>.zip`, one `<name>.yml` per role, plans#105)
+  # and pinned by a consumer's lock, is addressed as
+  # `<project>:<name>[@<version>]` (Address::Pinned) and read from the
+  # archive's tree (Cli::RoleArchiveLoader) into the same read, bound to
+  # the pin's repo and version. A role's placement — `group:` and its
+  # `visibility:` — is moving out of the declaration into the fleet
+  # owner's pools file; a declaration still carrying it is read for one
+  # release with a notice (#placement_notice). A
   # project may instead **reference** a role another project declares
   # (`runner_roles: agent: { from: d3mlabs/ai-flow }`, Reference), an
   # alias for the address `d3mlabs/ai-flow:agent` read at the series the
@@ -82,6 +91,20 @@ module Dev
     # GitHub's default runner group, where a registration naming no group
     # lands; every repo-scoped registration records it.
     DEFAULT_POOL = "Default"
+
+    # The plan moving a role's placement (`group:`, `visibility:`) out of
+    # the declaration and into the fleet owner's pools file, which the
+    # one-release notice names (#placement_notice).
+    FLEET_PLAN = "plans#105"
+
+    # How a lock pins a project whose roles are read: a gh pin — the
+    # project installed as a release's assets (its roles archive among
+    # them) or as a source tree — whose metadata names the repo it came
+    # from. A reference reads its series from such a pin
+    # (Reference#address_for); a pinned address is read from the archive
+    # one installed (Cli::RoleArchiveLoader).
+    PIN_INTEGRATION = :gh
+    PIN_REPO_KEY = "repo"
 
     # Where a project's reusable workflows live; a declared role pins paths
     # under it. GitHub's spelling of a pin is `<owner/repo>/<path>@<ref>`.
@@ -189,56 +212,60 @@ module Dev
       end
     end
 
-    # Where a role is declared, from any directory: `owner/repo:name[@ref]`
-    # — the declaring project's repo, the role's name under its
-    # `runner_roles:`, and optionally the ref its dev.yml is read at. With
-    # no ref the declaration is read at the project's series tag
-    # (`v<major>` of its VERSION), the ref the role's group pins its
-    # workflows at, so a host is held against the released contract; `@ref`
-    # reads an unreleased one (`@main`). The grammar lives here alone:
-    # `--role` parses it, a `from:` reference spells one (Reference#address)
-    # and the registration record keeps one (SlotRegistration#role_address).
+    # Where a role's declaration is read from, from any directory, in one
+    # of two forms the one grammar spells (`<source>:<name>[@<ref>]`):
+    #
+    # - **at a repo** (AtRepo): `owner/repo:name[@ref]` — the declaring
+    #   project's repo, the role's name under its `runner_roles:`, and
+    #   optionally the ref its dev.yml is read at. With no ref the
+    #   declaration is read at the project's series tag (`v<major>` of its
+    #   VERSION), the ref the role's group pins its workflows at, so a host
+    #   is held against the released contract; `@ref` reads an unreleased
+    #   one (`@main`).
+    # - **pinned** (Pinned): `<project>:<name>[@<version>]` — a role inside
+    #   the roles archive a project publishes (`<project>-roles-<version>.zip`,
+    #   plans#105) and a consumer's lock pins: the pin's name, the role's
+    #   file in the archive, and the version pinned. Read from the
+    #   archive's tree (Cli::RoleArchiveLoader), never from GitHub.
+    #
+    # The first segment tells the forms apart: a repo has one `/`, a pin's
+    # name none. The grammar lives here alone: `--role` parses it, a
+    # `from:` reference spells one (Reference#address), the registration
+    # record keeps one (SlotRegistration#role_address) and a fleet's plan
+    # writes the pinned form.
     class Address
       extend T::Sig
+      extend T::Helpers
       include Dev::ValueEquality::Derived
+      abstract!
+      sealed!
 
-      # Not `owner/repo:name[@ref]`.
+      # Not `owner/repo:name[@ref]` nor `<project>:<name>[@<version>]`.
       class MalformedAddressError < ArgumentError; end
 
       EXAMPLE = "d3mlabs/ai-flow:agent"
+      PINNED_EXAMPLE = "ai-flow:agent@1.3.0"
 
-      # The repo an owner and a name, the role's name, each free of the
-      # separators; the ref whatever follows the `@`.
-      PATTERN = %r{\A(?<repo>[^/:@\s]+/[^/:@\s]+):(?<name>[^/:@\s]+)(?:@(?<ref>\S+))?\z}
+      # The source — a repo or a pin's name, free of `:`, `@` and blanks;
+      # how many `/` it carries decides the form — the role's name, and
+      # whatever follows the `@`.
+      PATTERN = /\A(?<source>[^:@\s]+):(?<name>[^\/:@\s]+)(?:@(?<ref>\S+))?\z/
 
-      # The declaring project's repo, "owner/repo".
-      sig { returns(String) }
-      attr_reader :repo
-
-      # The role's name in that project's `runner_roles:`.
+      # The role's name: the key under the declaring project's
+      # `runner_roles:`, the file's stem in a roles archive.
       sig { returns(String) }
       attr_reader :name
 
-      # The ref the declaration is read at; nil for the project's series tag.
+      # Where the declaration is read: a git ref for the repo form (nil
+      # for the project's series tag), the pinned version for the pinned
+      # form (nil for whatever the lock pins).
       sig { returns(T.nilable(String)) }
       attr_reader :ref
 
-      # The declaring project's owner: the org a grouped role's pool is at.
-      sig { returns(String) }
-      def org
-        T.must(@repo.split("/").first)
-      end
-
-      # @param repo [String] the declaring project's "owner/repo"
       # @param name [String] the role's name
-      # @param ref [String, nil] the ref to read at; nil for the series tag
-      # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo is not an owner and a name
-      sig { params(repo: String, name: String, ref: T.nilable(String)).void }
-      def initialize(repo:, name:, ref: nil)
-        # The one owner/repo check dev has; the enrolled runner it derives
-        # is not wanted, the refusal is.
-        EnrolledRunner.for(repo)
-        @repo = repo
+      # @param ref [String, nil] the ref, or the version
+      sig { params(name: String, ref: T.nilable(String)).void }
+      def initialize(name:, ref: nil)
         @name = name
         @ref = ref
       end
@@ -257,66 +284,171 @@ module Dev
           text.include?(":") || text.include?("/")
         end
 
-        # @param text [String] `owner/repo:name[@ref]`
-        # @return [Address]
+        # @param text [String] `owner/repo:name[@ref]` or `<project>:<name>[@<version>]`
+        # @return [Address] AtRepo when the source names a repo, Pinned when it names a pin
         # @raise [MalformedAddressError]
         sig { params(text: String).returns(Address) }
         def parse(text)
           match = PATTERN.match(text)
-          unless match
-            raise MalformedAddressError,
-              "#{text.inspect} is not a role address — owner/repo:name, optionally @ref (#{EXAMPLE}, #{EXAMPLE}@main)"
-          end
+          source = match && T.must(match[:source])
+          raise MalformedAddressError, malformed(text) unless match && source && source.count("/") <= 1
 
-          new(repo: T.must(match[:repo]), name: T.must(match[:name]), ref: match[:ref])
+          name = T.must(match[:name])
+          return Pinned.new(project: source, name: name, ref: match[:ref]) unless source.include?("/")
+
+          AtRepo.new(repo: source, name: name, ref: match[:ref])
+        rescue EnrolledRunner::MalformedRepoError
+          raise MalformedAddressError, malformed(text)
+        end
+
+        private
+
+        # @param text [String] what was typed
+        # @return [String] the refusal, naming both forms
+        sig { params(text: String).returns(String) }
+        def malformed(text)
+          "#{text.inspect} is not a role address — owner/repo:name, optionally @ref (#{EXAMPLE}, #{EXAMPLE}@main), " \
+            "or a role in a pinned roles archive, <project>:<name>, optionally @<version> (#{PINNED_EXAMPLE})"
         end
       end
 
+      # The first segment as spelled: the repo, or the pin's name.
+      sig { abstract.returns(String) }
+      def source; end
+
       # The same role, read at `ref`.
       #
-      # @param ref [String]
-      # @return [Address]
-      sig { params(ref: String).returns(Address) }
-      def at(ref)
-        Address.new(repo: @repo, name: @name, ref: ref)
-      end
+      # @param ref [String] the ref, or the version
+      # @return [Address] the same form
+      sig { abstract.params(ref: String).returns(Address) }
+      def at(ref); end
 
       # The role alone, at no ref: what identifies it wherever it is read.
       #
       # @return [Address] self when it names no ref
-      sig { returns(Address) }
-      def without_ref
-        @ref.nil? ? self : Address.new(repo: @repo, name: @name)
-      end
+      sig { abstract.returns(Address) }
+      def without_ref; end
 
-      # @return [String] `owner/repo:name`, `@ref` appended when one is named
+      # @return [String] `<source>:<name>`, `@<ref>` appended when one is named
       sig { returns(String) }
       def to_s
         ref = @ref
-        ref ? "#{@repo}:#{@name}@#{ref}" : "#{@repo}:#{@name}"
+        ref ? "#{source}:#{@name}@#{ref}" : "#{source}:#{@name}"
       end
 
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@repo, @name, @ref]
+        [source, @name, @ref]
+      end
+
+      # `owner/repo:name[@ref]`: the declaring project's dev.yml, read at a
+      # ref — the form every runner verb takes and a bound role carries.
+      class AtRepo < Address
+        extend T::Sig
+        extend T::Helpers
+        final!
+
+        # The declaring project's repo, "owner/repo".
+        sig(:final) { returns(String) }
+        attr_reader :repo
+
+        # @param repo [String] the declaring project's "owner/repo"
+        # @param name [String] the role's name
+        # @param ref [String, nil] the ref to read at; nil for the series tag
+        # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo is not an owner and a name
+        sig(:final) { params(repo: String, name: String, ref: T.nilable(String)).void }
+        def initialize(repo:, name:, ref: nil)
+          # The one owner/repo check dev has; the enrolled runner it derives
+          # is not wanted, the refusal is.
+          EnrolledRunner.for(repo)
+          @repo = repo
+          super(name: name, ref: ref)
+        end
+
+        # The declaring project's owner: the org a grouped role's pool is at.
+        sig(:final) { returns(String) }
+        def org
+          T.must(@repo.split("/").first)
+        end
+
+        sig(:final) { override.returns(String) }
+        def source
+          @repo
+        end
+
+        sig(:final) { override.params(ref: String).returns(AtRepo) }
+        def at(ref)
+          AtRepo.new(repo: @repo, name: @name, ref: ref)
+        end
+
+        sig(:final) { override.returns(AtRepo) }
+        def without_ref
+          @ref.nil? ? self : AtRepo.new(repo: @repo, name: @name)
+        end
+      end
+
+      # `<project>:<name>[@<version>]`: a role in the roles archive a
+      # consumer's lock pins from the project — the form a fleet's pools
+      # file names a role by and its plan writes with the version pinned.
+      class Pinned < Address
+        extend T::Sig
+        extend T::Helpers
+        final!
+
+        # The pin's name: the publishing project's, as the lock spells it.
+        sig(:final) { returns(String) }
+        attr_reader :project
+
+        # @param project [String] the pin's name
+        # @param name [String] the role's name
+        # @param ref [String, nil] the version pinned; nil for whatever the lock pins
+        sig(:final) { params(project: String, name: String, ref: T.nilable(String)).void }
+        def initialize(project:, name:, ref: nil)
+          @project = project
+          super(name: name, ref: ref)
+        end
+
+        sig(:final) { override.returns(String) }
+        def source
+          @project
+        end
+
+        sig(:final) { override.params(ref: String).returns(Pinned) }
+        def at(ref)
+          Pinned.new(project: @project, name: @name, ref: ref)
+        end
+
+        sig(:final) { override.returns(Pinned) }
+        def without_ref
+          @ref.nil? ? self : Pinned.new(project: @project, name: @name)
+        end
       end
     end
 
-    # A declaration read at an address (Cli::RoleAddressLoader): what the
-    # declaring project's dev.yml states for the role at the ref it was
-    # read at, with the project's version there — bound on demand as the
-    # project's own role (#bind, its pins at the project's repo and series)
-    # or as the shape a lane borrows (#as_referenced).
+    # A declaration read at an address (Cli::RoleAddressLoader from a
+    # dev.yml at a ref, Cli::RoleArchiveLoader from a pinned roles
+    # archive): what the source states for the role at the ref it was
+    # read at, with the declaring project's repo and version there —
+    # bound on demand as the project's own role (#bind, its pins at the
+    # project's repo and series) or as the shape a lane borrows
+    # (#as_referenced). One read type for both sources: what differs is
+    # where the repo comes from — the address's for a dev.yml read, the
+    # pin's for an archive read — and the role bound is the same.
     class AddressedDeclaration
       extend T::Sig
       include Dev::ValueEquality::Derived
 
-      # The address as asked.
+      # The address as asked: where the declaration came from.
       sig { returns(Address) }
       attr_reader :address
 
-      # The ref the dev.yml was read at: the address's, else the series tag.
+      # The declaring project's repo, "owner/repo": what the role binds to.
+      sig { returns(String) }
+      attr_reader :repo
+
+      # The ref the declaration was read at: the address's, else the
+      # series tag; the version pinned for an archive read.
       sig { returns(String) }
       attr_reader :ref
 
@@ -328,25 +460,27 @@ module Dev
       attr_reader :declaration
 
       # @param address [Address]
+      # @param repo [String] the declaring project's "owner/repo"
       # @param ref [String]
       # @param version [String, nil]
       # @param declaration [Declaration]
-      sig { params(address: Address, ref: String, version: T.nilable(String), declaration: Declaration).void }
-      def initialize(address:, ref:, version:, declaration:)
+      sig { params(address: Address, repo: String, ref: String, version: T.nilable(String), declaration: Declaration).void }
+      def initialize(address:, repo:, ref:, version:, declaration:)
         @address = address
+        @repo = repo
         @ref = ref
         @version = version
         @declaration = declaration
       end
 
-      # The project's own role: bound to the address's repo at the
-      # project's series (Declaration#bind).
+      # The project's own role: bound to the declaring project's repo at
+      # its series (Declaration#bind).
       #
       # @return [Dev::RunnerRole]
       # @raise [DeclarationError] when the role pins workflows and the project keeps no semver VERSION
       sig { returns(RunnerRole) }
       def bind
-        @declaration.bind(repo: @address.repo, version: @version)
+        @declaration.bind(repo: @repo, version: @version)
       end
 
       # The shape a lane borrows (Declaration#as_referenced).
@@ -360,7 +494,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@address, @ref, @version, @declaration]
+        [@address, @repo, @ref, @version, @declaration]
       end
     end
 
@@ -435,7 +569,7 @@ module Dev
         group_name = group
         contract = group_name && RunnerGroupContract.new(name: group_name, workflows: pins(repo, version), visibility: visibility)
         RunnerRole.declared(
-          name: name, labels: labels, group: contract, confinement: confinement, address: Address.new(repo: repo, name: name), version: version,
+          name: name, labels: labels, group: contract, confinement: confinement, address: Address::AtRepo.new(repo: repo, name: name), version: version,
         )
       end
 
@@ -524,17 +658,10 @@ module Dev
       # release — so there is no series tag to read the role at.
       class PinNamesNoSeriesError < RuntimeError; end
 
-      # The integration of the pin a reference reads its series from: the
-      # declaring project installed as a gh tree or release.
-      PIN_INTEGRATION = :gh
-
-      # The pin metadata key naming the gh repo it came from.
-      PIN_REPO_KEY = "repo"
-
       # The address the reference is an alias for: the declaring repo's
       # role of this name, at no ref — the role's identity, and the
       # spelling its owner registers the pool by.
-      sig { returns(Address) }
+      sig { returns(Address::AtRepo) }
       attr_reader :address
 
       # @param name [String] the role's name, in both projects' dev.yml
@@ -542,7 +669,7 @@ module Dev
       # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo is not an owner and a name
       sig { params(name: String, declaring_repo: String).void }
       def initialize(name:, declaring_repo:)
-        @address = T.let(Address.new(repo: declaring_repo, name: name), Address)
+        @address = T.let(Address::AtRepo.new(repo: declaring_repo, name: name), Address::AtRepo)
       end
 
       sig { returns(String) }
@@ -563,9 +690,9 @@ module Dev
       # lock pins nothing from it.
       #
       # @param pins [Array<Dev::Deps::Dependency>] the referencing checkout's lock
-      # @return [Address]
+      # @return [Address::AtRepo]
       # @raise [PinNamesNoSeriesError] when the lock pins the project at a version of no series
-      sig { params(pins: T::Array[Deps::Dependency]).returns(Address) }
+      sig { params(pins: T::Array[Deps::Dependency]).returns(Address::AtRepo) }
       def address_for(pins)
         pin = pins.find do |candidate|
           candidate.integration == PIN_INTEGRATION && candidate.metadata[PIN_REPO_KEY].to_s.casecmp?(declaring_repo)
@@ -613,9 +740,12 @@ module Dev
     # Where the role is declared, for a declared role bound to its
     # project (Declaration#bind): the spelling every verb takes from any
     # directory, so a remedy can name the run that converges the role
-    # without naming a checkout. nil for the build host, a role known by
-    # its pool alone, and a lane's borrowed shape (as_referenced).
-    sig { returns(T.nilable(Address)) }
+    # without naming a checkout. Always the repo form — a role read from a
+    # pinned archive binds to the pin's repo, and its identity is that
+    # repo's role; where it was read is the read's (AddressedDeclaration).
+    # nil for the build host, a role known by its pool alone, and a lane's
+    # borrowed shape (as_referenced).
+    sig { returns(T.nilable(Address::AtRepo)) }
     attr_reader :address
 
     # The declaring project's VERSION the role was bound at
@@ -632,12 +762,12 @@ module Dev
     # @param group [Dev::RunnerGroupContract, nil]
     # @param confinement [Confinement]
     # @param kind [Kind]
-    # @param address [Address, nil]
+    # @param address [Address::AtRepo, nil]
     # @param version [String, nil]
     sig do
       params(
         name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, kind: Kind,
-        address: T.nilable(Address), version: T.nilable(String),
+        address: T.nilable(Address::AtRepo), version: T.nilable(String),
       ).void
     end
     def initialize(name:, labels:, group:, confinement:, kind:, address: nil, version: nil)
@@ -677,14 +807,14 @@ module Dev
       # @param labels [Array<String>]
       # @param group [Dev::RunnerGroupContract, nil]
       # @param confinement [Confinement]
-      # @param address [Address, nil] where the role is declared, when bound to its project
+      # @param address [Address::AtRepo, nil] where the role is declared, when bound to its project
       # @param version [String, nil] the declaring project's VERSION the role was bound at
       # @return [Dev::RunnerRole]
       # @raise [DeclarationError]
       sig do
         params(
-          name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement, address: T.nilable(Address),
-          version: T.nilable(String),
+          name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract), confinement: Confinement,
+          address: T.nilable(Address::AtRepo), version: T.nilable(String),
         ).returns(RunnerRole)
       end
       def declared(name:, labels:, group: nil, confinement: Confinement::NONE, address: nil, version: nil)
@@ -787,6 +917,27 @@ module Dev
     sig { returns(T::Boolean) }
     def confined?
       @confinement.confined?
+    end
+
+    # The one-release notice for a declared role still carrying its
+    # placement — `group:` and its `visibility:` — which plans#105 moves
+    # to the fleet owner's pools file: a role says what its jobs need
+    # (labels, workflows, confinement); where its slots go is the owner
+    # of the machines' to say. Read and honoured this release, as
+    # Confinement#deprecation is; nil for a role declaring no group, and
+    # for a build host's `--group`, a human's placement typed on the host
+    # rather than declared. `register` prints it.
+    #
+    # @return [String, nil]
+    sig { returns(T.nilable(String)) }
+    def placement_notice
+      group = @group
+      return nil unless declared? && group
+
+      spelled = group.open? ? "group: { name: #{group.name}, visibility: #{group.visibility} }" : "group: #{group.name}"
+      "runner role '#{@name}' declares `#{spelled}` — a role says what its jobs need (labels, workflows, confined); where " \
+        "its slots go, the group and its visibility, is the fleet owner's, declared in the fleet repo's pools file " \
+        "(#{FLEET_PLAN}); read from the role for one release"
     end
 
     # The role as it enrolls at a repo (a lane, `--repo`): the same labels

@@ -10,14 +10,16 @@ require_relative "runner_role_parser"
 
 module Dev
   module Cli
-    # Loads the declaration a role address names (RunnerRole::Address):
-    # the declaring project's dev.yml, read from its repo through gh at the
-    # address's ref — or, with none, at the project's **series tag**,
-    # `v<major>` of the VERSION on its default branch, the ref the role's
-    # group pins its workflows at — parsed in the one `runner_roles:`
-    # grammar (RunnerRoleParser), its entry of the address's name answered
-    # with the ref it was read at and the project's version there
-    # (RunnerRole::AddressedDeclaration), for the caller to bind.
+    # Loads the declaration a role address in the repo form names
+    # (RunnerRole::Address::AtRepo): the declaring project's dev.yml, read
+    # from its repo through gh at the address's ref — or, with none, at
+    # the project's **series tag**, `v<major>` of the VERSION on its
+    # default branch, the ref the role's group pins its workflows at —
+    # parsed in the one `runner_roles:` grammar (RunnerRoleParser), its
+    # entry of the address's name answered with the ref it was read at and
+    # the project's version there (RunnerRole::AddressedDeclaration), for
+    # the caller to bind. The pinned form reads from an archive instead
+    # (RoleArchiveLoader); the two answer the same read.
     #
     # The series tag is where the released contract is: a host enrolled in
     # the role, or a repo granted its group, is held against what the
@@ -129,20 +131,20 @@ module Dev
 
       # The declaration at the address, with the ref it was read at.
       #
-      # @param address [Dev::RunnerRole::Address]
+      # @param address [Dev::RunnerRole::Address::AtRepo] the repo form: a pinned role is RoleArchiveLoader's
       # @return [Dev::RunnerRole::AddressedDeclaration]
       # @raise [NoSeriesError] no ref named, and the project keeps no semver VERSION on its default branch
       # @raise [QueryError] when the declaring repo's dev.yml cannot be read at the ref
       # @raise [RunnerRoleParser::RunnerRoleError] when that dev.yml's `runner_roles:` is malformed
       # @raise [NotDeclaredError] when it declares no role of the address's name
-      sig { params(address: Dev::RunnerRole::Address).returns(Dev::RunnerRole::AddressedDeclaration) }
+      sig { params(address: Dev::RunnerRole::Address::AtRepo).returns(Dev::RunnerRole::AddressedDeclaration) }
       def load(address)
         repo = address.repo
         version, ref = version_and_ref(address)
         entry = @parser.parse_all(runner_roles_block(read_dev_yml(address, ref)))[address.name]
         case entry
         when Dev::RunnerRole::Declaration
-          Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: ref, version: version, declaration: entry)
+          Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: repo, ref: ref, version: version, declaration: entry)
         when Dev::RunnerRole::Reference
           raise NotDeclaredError,
             "runner role '#{address.name}' is not declared by #{repo}: its #{DEV_YML} at #{ref} references it in turn " \
@@ -163,10 +165,10 @@ module Dev
       # keeps that VERSION: the tag's shares its major, which is all a
       # pin reads, so the tag's own VERSION is not fetched.
       #
-      # @param address [Dev::RunnerRole::Address]
+      # @param address [Dev::RunnerRole::Address::AtRepo]
       # @return [[String, nil], String] the version, the ref
       # @raise [NoSeriesError]
-      sig { params(address: Dev::RunnerRole::Address).returns([T.nilable(String), String]) }
+      sig { params(address: Dev::RunnerRole::Address::AtRepo).returns([T.nilable(String), String]) }
       def version_and_ref(address)
         ref = address.ref
         return [read_version(address.repo, ref), ref] if ref
@@ -195,11 +197,11 @@ module Dev
         text && Lifecycle::ProjectVersion.parse(text)
       end
 
-      # @param address [Dev::RunnerRole::Address]
+      # @param address [Dev::RunnerRole::Address::AtRepo]
       # @param ref [String] the ref the dev.yml is read at
       # @return [String] the file's bytes
       # @raise [QueryError]
-      sig { params(address: Dev::RunnerRole::Address, ref: String).returns(String) }
+      sig { params(address: Dev::RunnerRole::Address::AtRepo, ref: String).returns(String) }
       def read_dev_yml(address, ref)
         repo = address.repo
         text = fetch(RepoFile.new(repo: repo, path: DEV_YML, ref: ref))

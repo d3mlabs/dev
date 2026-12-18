@@ -40,6 +40,22 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     }
   end
 
+  test "workflows without a group are a role as the fleet shapes it (plans#105): the pins are the role's, the group a pool's; it binds with no group of its own" do
+    When
+    declaration = build_parser.parse_all(yaml(<<~YAML)).fetch("agent")
+      agent:
+        labels: [ai-ask, ai-edit]
+        workflows: [.github/workflows/ai-commands.yml]
+        confined: true
+    YAML
+
+    Then
+    declaration.group.nil?
+    declaration.workflows == [".github/workflows/ai-commands.yml"]
+    declaration.bind(repo: "d3mlabs/ai-flow", version: "2.4.1").group.nil?
+    declaration.bind(repo: "d3mlabs/ai-flow", version: nil).labels == %w[ai-ask ai-edit]
+  end
+
   test "a group as a mapping carries its visibility" do
     When
     declaration = build_parser.parse_all(yaml(<<~YAML)).fetch("orchestrator")
@@ -205,7 +221,6 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     "with labels not a list"                | "farm"       | "needs a `labels:` list"        | "farm:\n  labels: ue"
     "not a mapping"                         | "farm"       | "needs a mapping"               | "farm: ue"
     "a group without workflows"             | "farm"       | "pins no `workflows:`"          | "farm:\n  labels: [ue]\n  group: ue-hosted"
-    "workflows without a group"             | "farm"       | "names no `group:`"             | "farm:\n  labels: [ue]\n  workflows: [.github/workflows/x.yml]"
     "a group that is neither name nor map"  | "farm"       | "neither a name nor"            | "farm:\n  labels: [ue]\n  group: [x]\n  workflows: [.github/workflows/x.yml]"
     "a group with an unknown visibility"    | "farm"       | "one of selected | all"         | "farm:\n  labels: [ue]\n  group: { name: g, visibility: public }\n  workflows: [.github/workflows/x.yml]"
     "workflows not a list"                  | "farm"       | "needs `workflows:` as a list"  | "farm:\n  labels: [ue]\n  group: g\n  workflows: .github/workflows/x.yml"

@@ -45,7 +45,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
-  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, repo: AGENT_AT_V2.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   # ai-flow's own agent role, as its address reads it (plans#95): what a
   # reference at hand resolves to, so an org family is held against the
   # declaring project's contract from the referencing checkout too.

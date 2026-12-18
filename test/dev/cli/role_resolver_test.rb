@@ -49,7 +49,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED)
   NO_CHECKOUT = -> { raise "the checkout's repo was asked for" }
@@ -105,7 +105,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
   test "an address with a ref hands the loader the ref and reports the ref read" do
     Given
     at_main = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@main")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, ref: "main", version: "3.0.0", declaration: AGENT_DECLARATION)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, repo: at_main.repo, ref: "main", version: "3.0.0", declaration: AGENT_DECLARATION)
     loader = CannedLoader.new(at_main => read)
 
     When
@@ -115,6 +115,26 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     resolution.address == at_main
     resolution.ref == "main"
     resolution.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
+  end
+
+  test "the pinned form (<project>:<name>[@<version>]) is refused by #{verb} naming the repo form: a pinned role is the fleet plan's to read, and nothing is loaded" do
+    Given
+    loader = CannedLoader.new({})
+
+    When
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).public_send(verb, text, project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
+
+    Then
+    error = raises Dev::Cli::RoleResolver::PinnedRoleError
+    error.message == "--role #{text} names runner role 'agent' in ai-flow's pinned roles archive — the fleet's plan reads roles there " \
+      "(plans#105); the runner verbs read a role from its project's dev.yml: --role owner/ai-flow:agent"
+    loader.loads == []
+
+    Where
+    verb         | text
+    :resolve     | "ai-flow:agent"
+    :resolve     | "ai-flow:agent@1.3.0"
+    :declaring   | "ai-flow:agent@1.3.0"
   end
 
   test "a name the checkout declares is bound to the checkout's repo at its series, read from the tree; its address is the checkout's, no ref" do
@@ -141,7 +161,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
   test "a name the checkout references is read at the address the reference aliases, at the series the checkout's lock pins the project at, and bound as the lane's shape; the address and the tag read ride along" do
     Given "a checkout locked on ai-flow 1.x"
     at_v1 = AGENT_ADDRESS.at("v1")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_v1, ref: "v1", version: "1.9.3", declaration: AGENT_DECLARATION)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_v1, repo: at_v1.repo, ref: "v1", version: "1.9.3", declaration: AGENT_DECLARATION)
     loader = CannedLoader.new(at_v1 => read)
     roots = []
     lock_reader = ->(root) {
@@ -240,7 +260,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     Where
     how          | text
     :resolve     | "d3mlabs/ai-flow"
-    :declaring   | "ai-flow:agent"
+    :declaring   | "d3mlabs/ai-flow:"
   end
 
   # --- declaring: the role as its own project declares it -----------------
