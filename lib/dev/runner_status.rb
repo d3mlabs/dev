@@ -582,20 +582,36 @@ module Dev
       group
     end
 
-    # One family's frame: its reach, then its slots. The title ends with
-    # the scope — `agent · 3 slots · d3mlabs` — because the scope is what
-    # `dev runner unregister` takes and nothing else on screen says it:
-    # the slot dirs are named from history (an org slot in a repo-named
-    # dir), and a lone family has no sibling to be told apart from.
+    # One family's frame: its reach, then its slots.
     #
     # @param family [Dev::RunnerFamily]
     sig { params(family: RunnerFamily).void }
     def report_family(family)
-      @ui.frame("#{family.role.name} · #{plural(family.slots.length, "slot")} · #{family.scope}") do
+      @ui.frame(family_title(family)) do
         report_reach(family)
         report_admission(family)
         report_slots(family)
       end
+    end
+
+    # The frame's title, every value named — `role: agent · slots: 3 ·
+    # org: d3mlabs · group: ai-flow`, `role: build-host · slots: 1 · repo:
+    # owner/repo`. The scope is named by its kind (`org:` / `repo:`),
+    # read rather than inferred from a slash, because the scope is what
+    # `dev runner unregister` takes and nothing else on screen says it:
+    # the slot dirs are named from history (an org slot in a repo-named
+    # dir), and a lone family has no sibling to be told apart from. An
+    # org family adds the group GitHub has its slots in — what tells two
+    # families of one role at one org apart; a repo lane has none.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @return [String]
+    sig { params(family: RunnerFamily).returns(String) }
+    def family_title(family)
+      values = ["role: #{family.role.name}", "slots: #{family.slots.length}", "#{family.org_scoped? ? "org" : "repo"}: #{family.scope}"]
+      group = family.group_name
+      values << "group: #{group}" if group
+      values.join(" · ")
     end
 
     # --- reach ---------------------------------------------------------------
@@ -1053,7 +1069,7 @@ module Dev
       observed = @reaches[family]
       return unless repo && observed && family.org_scoped? && in_org?(repo, family.org)
 
-      group = T.must(family.first_listed).group&.name || family.role.pool_name
+      group = T.must(family.group_name)
       if observed.open?
         line(true, "granted: group `#{group}` is open to every #{family.org} repo, {{bold:#{repo}}} among them")
       elsif observed.admits?(repo)
@@ -1164,7 +1180,7 @@ module Dev
       return Admission::UNVERIFIED unless family
       return Admission.missing(enroll_remedy(role, repo)) unless family.org_scoped? && in_org?(repo, family.org)
 
-      Admission.missing(grant_remedy(repo, role, T.must(family.first_listed).group&.name || role.pool_name))
+      Admission.missing(grant_remedy(repo, role, T.must(family.group_name)))
     end
 
     # The register that enrolls slots of a role for the repo: by the
@@ -1232,15 +1248,16 @@ module Dev
 
     # --- the host ------------------------------------------------------------
 
-    # The host's frame: the Linux host rule's identity and what it can
-    # read, each job identity the host carries, the WSL runner host
-    # inside a distro, the tooling.
+    # The host's frame — titled `host: JPSFF · os: linux · service:
+    # systemd`, every value named as the family titles name theirs: the
+    # Linux host rule's identity and what it can read, each job identity
+    # the host carries, the WSL runner host inside a distro, the tooling.
     #
     # @param families [Array<Dev::RunnerFamily>]
     sig { params(families: T::Array[RunnerFamily]).void }
     def report_host(families)
       manager = SERVICE_MANAGERS.fetch(@host_os, "no service manager")
-      @ui.frame("#{@host} · #{@host_os} · #{manager}") do
+      @ui.frame("host: #{@host} · os: #{@host_os} · service: #{manager}") do
         report_host_reach if report_host_identity
         job_identity_facts(families)
         wsl = @wsl_runner_host

@@ -19,8 +19,9 @@ module Dev
       #   dev runner unregister ~/actions-runner-2    # by dir — always one slot
       #   dev runner unregister                       # lists this host's enrollments by scope and asks which
       #
-      # The scope is the last part of a family's frame title in `dev runner
-      # status` (`agent · 3 slots · d3mlabs`); a dir's name is history and
+      # The scope is the `org:` or `repo:` value of a family's frame title
+      # in `dev runner status` (`role: agent · slots: 3 · org: d3mlabs ·
+      # group: ai-flow`); a dir's name is history and
       # says nothing reliable about its scope, so the bare form lists every
       # enrollment under its scope before asking. Destructive, so it asks —
       # naming scope, runner, dir and whether a service is installed, once
@@ -77,7 +78,8 @@ module Dev
           [
             Cli::Positional.new(
               "scope", optional: true,
-              desc: "an owner or owner/repo, as a family's frame in `dev runner status` ends: every slot this host has there",
+              desc: "an owner or owner/repo — the `org:` or `repo:` value of a family's frame title in `dev runner status`: " \
+                "every slot this host has there",
             ),
             Cli::Positional.new("dir", optional: true, desc: "a runner directory, e.g. ~/actions-runner-2: that one slot"),
           ]

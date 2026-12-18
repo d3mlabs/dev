@@ -245,7 +245,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows == [
-      [:frame, "mac1 · darwin · launchd", 0],
+      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
       [:note, "No runners enrolled on this host (`dev runner register --role owner/repo:<name>` enrolls it in a role from any directory; bare `dev runner register` in a checkout, its build host).", 0],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
@@ -278,18 +278,18 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the family frames are siblings of the host frame, each with its reach and one folded slot line"
-    rows_from(ui, "agent · 3 slots · d3mlabs") == [
-      [:frame, "agent · 3 slots · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 3 · org: d3mlabs · group: ai-flow") == [
+      [:frame, "role: agent · slots: 3 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/dev, d3mlabs/plans", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
       [:note, "{{v}} box-agent, -2, -3 — online · service installed · runs as #{ME} · _work shared with group dev", 1],
-      [:frame, "orchestrator · 2 slots · d3mlabs", 0],
+      [:frame, "role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator", 0],
       [:note, "{{v}} reach: jobs from every d3mlabs repo", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
       [:note, "{{v}} box-orchestrator, -2 — online · service installed · runs as #{ME}", 1],
-      [:frame, "build-host · 1 slot · JPDuchesne/snappy", 0],
+      [:frame, "role: build-host · slots: 1 · repo: JPDuchesne/snappy", 0],
       [:note, "{{v}} reach: jobs from JPDuchesne/snappy", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on snappy", 1],
@@ -298,7 +298,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ]
 
     # the host frame is first, and the org's groups were read once, for every slot
-    ui.rows.fetch(0) == [:frame, "box · linux · systemd", 0]
+    ui.rows.fetch(0) == [:frame, "host: box · os: linux · service: systemd", 0]
     registry.group_asks == [["d3mlabs"]]
   end
 
@@ -328,9 +328,9 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "two families of one slot each, the orchestrator's green against its own role"
     ui.rows.select { |kind, _text, _depth| kind == :frame }.map { |_kind, text, _depth| text }.drop(1) ==
-      ["agent · 1 slot · d3mlabs", "orchestrator · 1 slot · d3mlabs"]
-    rows_from(ui, "orchestrator · 1 slot · d3mlabs").take(5) == [
-      [:frame, "orchestrator · 1 slot · d3mlabs", 0],
+      ["role: agent · slots: 1 · org: d3mlabs · group: ai-flow", "role: orchestrator · slots: 1 · org: d3mlabs · group: ai-orchestrator"]
+    rows_from(ui, "role: orchestrator · slots: 1 · org: d3mlabs · group: ai-orchestrator").take(5) == [
+      [:frame, "role: orchestrator · slots: 1 · org: d3mlabs · group: ai-orchestrator", 0],
       [:note, "{{v}} reach: jobs from every d3mlabs repo", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
@@ -381,7 +381,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "one folded ✗ line, each slot's dir in the remedy, then the family's retire line — not a fact of its own"
-    rows_from(ui, "orchestrator · 2 slots · d3mlabs").drop(4).take(2) == [
+    rows_from(ui, "role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator").drop(4).take(2) == [
       [:note, "{{x}} box-orchestrator (~/actions-runner-orchestrator), box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run " \
               "(#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator`, `dev runner unregister ~/actions-runner-orchestrator-2` to retire them)", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
@@ -417,7 +417,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:frame, "orchestrator · 4 slots · d3mlabs", 0])
+    ui.rows.include?([:frame, "role: orchestrator · slots: 4 · org: d3mlabs · group: ai-orchestrator", 0])
     ui.rows.include?([:note, "{{v}} box-orchestrator, -2 … -4 — online · service installed · runs as #{ME}", 1])
   end
 
@@ -466,8 +466,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(5) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(5) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow — the agent role expects #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
@@ -494,8 +494,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the frame is named for the pool; the reach is unknown, naming the register by address that records the role; the slot facts are the slot's"
-    rows_from(ui, "ue-farm · 1 slot · d3mlabs") == [
-      [:frame, "ue-farm · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: ue-farm · slots: 1 · org: d3mlabs · group: ue-farm") == [
+      [:frame, "role: ue-farm · slots: 1 · org: d3mlabs · group: ue-farm", 0],
       [:note, "{{?}} reach: jobs from d3mlabs/cellbound-3d — unverified: no declaration of a role in group `ue-farm` at hand, and the slots' " \
               "records name no role address (re-run `dev runner register --role owner/repo:<name>` with the address of the role declared in group `ue-farm`)", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
@@ -530,8 +530,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the reach reads ok against the declaration, and the host frame carries the confined identity's facts"
-    rows_from(ui, "ue-farm · 1 slot · d3mlabs").take(5) == [
-      [:frame, "ue-farm · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: ue-farm · slots: 1 · org: d3mlabs · group: ue-farm").take(5) == [
+      [:frame, "role: ue-farm · slots: 1 · org: d3mlabs · group: ue-farm", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
       [:note, "#{INDENT}runs-on ue | gpu", 1],
@@ -565,8 +565,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the frame is the role's at the repo; the reach is the repo registration's, ok, with no granted line (the lane is the repo's own); the identity's facts are in the host frame"
-    rows_from(ui, "agent · 1 slot · d3mlabs/cellbound-3d").take(5) == [
-      [:frame, "agent · 1 slot · d3mlabs/cellbound-3d", 0],
+    rows_from(ui, "role: agent · slots: 1 · repo: d3mlabs/cellbound-3d").take(5) == [
+      [:frame, "role: agent · slots: 1 · repo: d3mlabs/cellbound-3d", 0],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/cellbound-3d}}", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -613,16 +613,16 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the org family's reach reads ok against the contract; no granted line, since a d3mlabs group selects d3mlabs repos; the lane reads ok and is what snappy reaches"
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(5) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(5) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/ai-flow, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
       [:note, "{{v}} box-agent — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
     ui.rows.none? { |_kind, text, _depth| text.include?("granted") }
-    rows_from(ui, "agent · 1 slot · JPDuchesne/snappy").take(3) == [
-      [:frame, "agent · 1 slot · JPDuchesne/snappy", 0],
+    rows_from(ui, "role: agent · slots: 1 · repo: JPDuchesne/snappy").take(3) == [
+      [:frame, "role: agent · slots: 1 · repo: JPDuchesne/snappy", 0],
       [:note, "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}", 1],
       [:note, "#{INDENT}via any workflow", 1],
     ]
@@ -663,8 +663,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(5) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(5) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/ai-flow}}, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -689,7 +689,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the granted line follows the reach, with grant as the remedy — by the role's address when it is declared, by the group's name when known by its pool; the footer names the role as reached or not"
-    rows_from(ui, "#{frame} · 1 slot · d3mlabs").fetch(4) == [:note, granted, 1]
+    rows_from(ui, "role: #{frame} · slots: 1 · org: d3mlabs · group: #{group.name}").fetch(4) == [:note, granted, 1]
     ui.rows.include?([:note, footer, 0])
 
     Where
@@ -871,8 +871,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "build-host · 1 slot · d3mlabs").take(5) == [
-      [:frame, "build-host · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: build-host · slots: 1 · org: d3mlabs · group: Default").take(5) == [
+      [:frame, "role: build-host · slots: 1 · org: d3mlabs · group: Default", 0],
       [:note, "{{x}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE} — the build-host role expects any workflow", 1],
       [:note, "#{INDENT}runs-on ue-engine", 1],
@@ -880,7 +880,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ]
   end
 
-  test "a build host in a human's unpinned org group reaches its selection through any workflow: no drift, no mechanism named" do
+  test "a build host in a human's unpinned org group reaches its selection through any workflow: no drift, no mechanism named under the reach" do
     Given
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -892,9 +892,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then
+    Then "the group is the title's fact alone; the reach's lines carry no cause"
+    ui.rows.include?([:frame, "role: build-host · slots: 1 · org: d3mlabs · group: ue-hosted", 0])
     ui.rows.include?([:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d, d3mlabs/unreal-engine", 1])
-    ui.rows.none? { |_kind, text, _depth| text.include?("ue-hosted") }
+    ui.rows.none? { |_kind, text, _depth| text.include?("cause:") }
+    ui.rows.none? { |kind, text, _depth| kind == :note && text.include?("ue-hosted") }
   end
 
   test "a build host for a public repo: the role refuses, and the ✗ says the repo is exposed" do
@@ -909,8 +911,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "build-host · 1 slot · d3mlabs/dev").take(5) == [
-      [:frame, "build-host · 1 slot · d3mlabs/dev", 0],
+    rows_from(ui, "role: build-host · slots: 1 · repo: d3mlabs/dev").take(5) == [
+      [:frame, "role: build-host · slots: 1 · repo: d3mlabs/dev", 0],
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on dev", 1],
@@ -934,8 +936,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs/cellbound-3d").take(4) == [
-      [:frame, "agent · 1 slot · d3mlabs/cellbound-3d", 0],
+    rows_from(ui, "role: agent · slots: 1 · repo: d3mlabs/cellbound-3d").take(4) == [
+      [:frame, "role: agent · slots: 1 · repo: d3mlabs/cellbound-3d", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
@@ -944,7 +946,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     registry.group_asks.empty?
   end
 
-  test "every family frame names its scope — the argument `dev runner unregister` takes — so two families of one role are told apart without reading the from clause (dev#623)" do
+  test "every family frame names its scope by kind — the argument `dev runner unregister` takes — and an org family its group, so two families of one role are told apart without reading the from clause (dev#623, dev#1060)" do
     Given "the Mac today: three org agent slots and cellbound-3d's repo-scoped agent slot"
     ui = RecordingUi.new
     home = Dir.mktmpdir
@@ -960,7 +962,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.select { |kind, _text, _depth| kind == :frame }.map { |_kind, text, _depth| text }.drop(1) ==
-      ["agent · 3 slots · d3mlabs", "agent · 1 slot · d3mlabs/cellbound-3d"]
+      ["role: agent · slots: 3 · org: d3mlabs · group: ai-flow", "role: agent · slots: 1 · repo: d3mlabs/cellbound-3d"]
   end
 
   test "with the runner found but its group unqueryable, the reach is unknown — neither glyph — and the slot line still lands" do
@@ -977,12 +979,12 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(3) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{?}} reach: cannot tell — HTTP 502 from api.github.com", 1],
       [:note, "{{v}} box-agent — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
-    rows_from(ui, "agent · 1 slot · d3mlabs").none? { |_kind, text, _depth| text.include?("{{x}}") }
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").none? { |_kind, text, _depth| text.include?("{{x}}") }
   end
 
   test "an org slot no group lists has no reach: a ✗ with register as the remedy" do
@@ -1031,8 +1033,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(4) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(4) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; #{REGISTER_AGENT})", 1],
       [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (#{REGISTER_AGENT} to repair, or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
@@ -1065,8 +1067,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "the reach line and the slot line both say where and what to re-run"
-    rows_from(ui, "agent · 1 slot · d3mlabs").take(3) == [
-      [:frame, "agent · 1 slot · d3mlabs", 0],
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(3) == [
+      [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans)", 1],
       [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
               "or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
@@ -1211,8 +1213,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
 
     Then "the family is agent's, not the pool's; the recorded checkout was asked once per run, references only under report"
-    ui.rows.include?([:frame, "agent · 1 slot · d3mlabs", 0])
-    !ui.rows.include?([:frame, "ai-flow · 1 slot · d3mlabs", 0])
+    ui.rows.include?([:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0])
+    !ui.rows.include?([:frame, "role: ai-flow · slots: 1 · org: d3mlabs · group: ai-flow", 0])
     recorded.asked == [[registration, true], [registration, false]]
   end
 
@@ -1228,8 +1230,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "build-host · 1 slot · d3mlabs/cellbound-3d").take(3) == [
-      [:frame, "build-host · 1 slot · d3mlabs/cellbound-3d", 0],
+    rows_from(ui, "role: build-host · slots: 1 · repo: d3mlabs/cellbound-3d").take(3) == [
+      [:frame, "role: build-host · slots: 1 · repo: d3mlabs/cellbound-3d", 0],
       [:note, "{{?}} reach: cannot tell — network is unreachable", 1],
       [:note, "{{?}} mac-box — service installed · runs as #{ME} · GitHub unreachable (network is unreachable)", 1],
     ]
@@ -1321,9 +1323,9 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     out.string == <<~TEXT
-      mac1 · darwin · launchd
+      host: mac1 · os: darwin · service: launchd
       ✓ no org Brewfile shipped (nothing to check)
-      orchestrator · 2 slots · d3mlabs
+      role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator
       ✓ reach: jobs from every d3mlabs repo
                via #{PINS_CLAUSE}
                runs-on ai-orchestrator
@@ -1357,7 +1359,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.fetch(0) == [:frame, "JPSFF · linux · systemd", 0]
+    ui.rows.fetch(0) == [:frame, "host: JPSFF · os: linux · service: systemd", 0]
     ui.rows.include?([:note, expected, 1])
 
     Where
@@ -1688,7 +1690,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.take(2) == [
-      [:frame, "mac1 · darwin · launchd", 0],
+      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
     ]
     ui.rows.include?([:note, "{{v}} mac-box — online · service installed · runs as #{ME}", 1])
@@ -1819,7 +1821,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     _ * wsl.task >> raises(Dev::WslHost::DistroUnknownError, "WSL_DISTRO_NAME is not set")
     _ * wsl.status >> wsl_status(keepalive: nil)
     ui.rows == [
-      [:frame, "box · linux · systemd", 0],
+      [:frame, "host: box · os: linux · service: systemd", 0],
       [:note, "{{v}} systemd running (the runner service is a systemd unit)", 1],
       [:note, "{{?}} logon keepalive: cannot tell from this session (no WSL interop — a service or an ssh login) — run `dev runner status` from a shell opened in the distro on the Windows desktop", 1],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
@@ -1857,7 +1859,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "every agent host fact reads ok inside the host frame"
     ui.rows.take(10) == [
-      [:frame, "mac1 · darwin · launchd", 0],
+      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
       [:note, "{{v}} job identity ai-agent exists", 1],
       [:note, "{{v}} human in the dev group", 1],
       [:note, "{{v}} ai-agent in the dev group", 1],
@@ -2135,7 +2137,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "the ledger is the host frame's facts and the posture; the slots are counted, not inspected"
     ui.rows == [
-      [:frame, "box · linux · systemd", 0],
+      [:frame, "host: box · os: linux · service: systemd", 0],
       [:note, "{{v}} job identity ai-agent exists", 1],
       [:note, "{{v}} runner in the dev group", 1],
       [:note, "{{v}} ai-agent in the dev group", 1],
@@ -2159,7 +2161,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     error = assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
 
     Then "the host frame and the posture were rendered before the raise, and the message names the count"
-    ui.rows.fetch(0) == [:frame, "mac1 · darwin · launchd", 0]
+    ui.rows.fetch(0) == [:frame, "host: mac1 · os: darwin · service: launchd", 0]
     ui.rows.include?([:note, "{{x}} job identity ai-agent exists", 1])
     ui.rows.last == [:note, "posture: 1 slot · 6 facts · 5 drifted", 0]
     error.message == "host posture: 5 of 6 facts drifted — the red lines above name each remedy (`dev runner up` converges the host; `dev up` the tooling)"
@@ -2175,7 +2177,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows == [
-      [:frame, "mac1 · darwin · launchd", 0],
+      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
     ]

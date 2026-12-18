@@ -205,6 +205,37 @@ class Dev::RunnerFamilyTest < Minitest::Test
     Dev::RunnerFamily.of([slot(name: "box", labels: ["x"], scope: "d3mlabs/dev")]).fetch(0).org == "d3mlabs"
   end
 
+  test "group: an org family's is the one GitHub lists its slot in, else the role's pool; a repo family has none — #{what}" do
+    Given
+    member = slot(name: "box-agent", labels: labels, scope: scope, pool: pool, group: github_group && group(github_group))
+
+    Expect
+    Dev::RunnerFamily.of([member], declared: DECLARED).fetch(0).group_name == group_name
+
+    Where
+    what                                        | labels       | scope                  | pool      | github_group      | group_name
+    "the group GitHub has the slot in"          | AGENT_LABELS | "d3mlabs"              | "ai-flow" | "ai-orchestrator" | "ai-orchestrator"
+    "listed, the group unread: the role's pool" | AGENT_LABELS | "d3mlabs"              | "ai-flow" | nil               | "ai-flow"
+    "lost: the role's pool"                     | nil          | "d3mlabs"              | "ai-flow" | nil               | "ai-flow"
+    "a build host at the org: Default"          | ["ue"]       | "d3mlabs"              | "Default" | nil               | "Default"
+    "a repo lane"                               | AGENT_LABELS | "d3mlabs/cellbound-3d" | "Default" | nil               | nil
+  end
+
+  test "group: slot 1 lost, the group is read from slot 2 — the first GitHub lists — not from the role" do
+    Given "slot 2 moved into a group no declaration names; its labels still file it under agent"
+    slots = [
+      slot(name: "box-agent", labels: nil, pool: "ai-flow"),
+      slot(name: "box-agent-2", labels: AGENT_LABELS, pool: "ai-flow", group: group("ai-flow-legacy")),
+    ]
+
+    When
+    family = Dev::RunnerFamily.of(slots, declared: DECLARED).fetch(0)
+
+    Then
+    family.role == AGENT
+    family.group_name == "ai-flow-legacy"
+  end
+
   test "a family's query error is the first of its slots'" do
     Given
     slots = [
@@ -219,13 +250,20 @@ class Dev::RunnerFamilyTest < Minitest::Test
   private
 
   # A slot: an enrollment record and GitHub's answer — a runner carrying
-  # `labels`, or nil (lost, or `query_error` when GitHub could not be asked).
-  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil, registration: nil)
+  # `labels`, or nil (lost, or `query_error` when GitHub could not be asked)
+  # — and, when read, the `group` GitHub has it in.
+  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil, registration: nil, group: nil)
     enrollment = Dev::RunnerDiscovery::Enrollment.new(
       dir: "/home/runner/actions-runner-#{name}", scope: scope, name: name, agent_id: 1,
       service_installed: true, display_dir: "~/actions-runner-#{name}", owner: "runner", pool: pool,
     )
     runner = labels && Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online")
-    Dev::RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: query_error, registration: registration)
+    Dev::RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: query_error, group: group, registration: registration)
+  end
+
+  # An org runner group GitHub lists a slot in, by name.
+  def group(name)
+    Dev::RunnerRegistry::Group.new(id: 7, name: name, visibility: "selected", allows_public_repositories: false,
+      restricted_to_workflows: false, selected_workflows: [])
   end
 end

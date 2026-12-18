@@ -155,6 +155,21 @@ module Dev
       T.must(@scope.split("/").first)
     end
 
+    # The runner group an org family's slots sit in — the one fact that
+    # tells two families of one role apart at one org: the group GitHub
+    # lists the first listed slot in, else the one the role names (its
+    # contract's, the pool a pooled role is known by, Default for a build
+    # host). nil for a repo-scoped family: a repo registration has no
+    # group.
+    #
+    # @return [String, nil]
+    sig { returns(T.nilable(String)) }
+    def group_name
+      return nil unless org_scoped?
+
+      first_listed&.group&.name || @role.pool_name
+    end
+
     # The first slot GitHub lists — whose record speaks for the family's
     # labels and group — or nil when it lists none.
     sig { returns(T.nilable(Slot)) }
