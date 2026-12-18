@@ -34,8 +34,8 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   LANE_PIN = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :build, version: "2.0.0", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
   # The reference read at the series the lock pins ai-flow at, and at ai-flow's own series when the lock pins nothing from it.
   LANE_AT_V2 = LANE.address.at("v2")
-  LANE_READ_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: LANE_AT_V2, ref: "v2", version: "2.0.0", declaration: LANE_DECLARATION)
-  LANE_READ_AT_OWN_SERIES = Dev::RunnerRole::AddressedDeclaration.new(address: LANE.address, ref: "v3", version: "3.1.0", declaration: LANE_DECLARATION)
+  LANE_READ_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: LANE_AT_V2, repo: LANE_AT_V2.repo, ref: "v2", version: "2.0.0", declaration: LANE_DECLARATION)
+  LANE_READ_AT_OWN_SERIES = Dev::RunnerRole::AddressedDeclaration.new(address: LANE.address, repo: LANE.address.repo, ref: "v3", version: "3.1.0", declaration: LANE_DECLARATION)
 
   class << self
     # The runner user a host handed to `ci` resolves (RunnerUser.for_host),

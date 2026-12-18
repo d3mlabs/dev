@@ -67,8 +67,21 @@ module Dev
         address = registration.role_address
         return roles if address.nil? || !remote || roles.key?(address.name)
 
-        ref = registration.role_ref
-        roles.merge(address.name => @role_address_loader.load(ref ? address.at(ref) : address).bind)
+        case address
+        when RunnerRole::Address::AtRepo
+          ref = registration.role_ref
+          roles.merge(address.name => @role_address_loader.load(ref ? address.at(ref) : address).bind)
+        when RunnerRole::Address::Pinned
+          # A slot a fleet deploy enrolled (plans#105) names its role in the
+          # fleet's pinned archive, which this host has no lock to find;
+          # the fleet's record is where such a slot is held. Known by its
+          # pool here, as a slot with no address is.
+          roles
+        else
+          # simplecov:disable — the sealed address has no third form; T.absurd keeps the static proof.
+          T.absurd(address)
+          # simplecov:enable
+        end
       end
 
       private

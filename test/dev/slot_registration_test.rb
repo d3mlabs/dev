@@ -93,6 +93,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     Where
     what                                                                                | role                         | address                 | name
     "the address kept names the role, whatever --role spelled"                          | "agent"                      | "d3mlabs/ai-flow:agent" | "agent"
+    "a pinned address kept (a fleet deploy's record) names the role the same way"       | "ai-flow:agent@1.3.0"        | "ai-flow:agent"         | "agent"
     "no address kept: a bare --role is the name"                                        | "agent"                      | nil                     | "agent"
     "no address kept: a --role spelling an address (a record from before it was kept)"  | "d3mlabs/ai-flow:agent@main" | nil                     | "agent"
     "no address kept: a spelling that is not an address stands as typed"                | "d3mlabs/ai-flow"            | nil                     | "d3mlabs/ai-flow"
@@ -165,6 +166,29 @@ class Dev::SlotRegistrationTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf([dir, older, unversioned, malformed])
+  end
+
+  # plans#105: a slot a fleet deploy enrolls is read at a pinned address,
+  # `<project>:<name>@<version>`; the record keeps that spelling.
+  test "a pinned role address round-trips through the record as spelled" do
+    Given
+    dir = Dir.mktmpdir
+    pinned = Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0")
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent@1.3.0", repo_given: false,
+      confined_as: "ai-agent", dev_version: "1.5.0", role_address: pinned, role_ref: "1.3.0", role_version: "1.3.0",
+    )
+
+    When
+    Dev::SlotRegistration::Writer.new(executor: RecordingRegistrationExecutor.new, as_user: nil).write!(registration, runner_dir: dir)
+
+    Then
+    JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))["role_address"] == "ai-flow:agent@1.3.0"
+    Dev::SlotRegistration.read(dir) == registration
+    Dev::SlotRegistration.read(dir).role_address.is_a?(Dev::RunnerRole::Address::Pinned)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   # plans#95: the record's `job_identity` key became `confined_as`, read

@@ -94,8 +94,8 @@ runner_roles:
 | Key | Meaning |
 |---|---|
 | `labels` | Required. The labels the role's runners advertise. |
-| `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). Goes with `workflows`. |
-| `workflows` | Paths under this repo's `.github/workflows/`. The group is restricted to them at the project's series tag, `v<major>` of the `VERSION` file: a project at `2.3.0` pins `owner/repo/.github/workflows/x.yml@refs/tags/v2`. A grouped role in a checkout with no `VERSION` is refused. |
+| `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). Needs `workflows`. Read for one release, with a notice: where a role's slots go — the group and its visibility — is the fleet owner's fact, declared in the fleet repo's pools file ([plans#105](https://github.com/d3mlabs/plans/issues/105)); a role says what its jobs need. |
+| `workflows` | Paths under this repo's `.github/workflows/`. The group placing the role's slots is restricted to them at the project's series tag, `v<major>` of the `VERSION` file: a project at `2.3.0` pins `owner/repo/.github/workflows/x.yml@refs/tags/v2`. May stand without `group:` — a pool supplies the group. A grouped role in a checkout with no `VERSION` is refused. |
 | `confined` | `true` when the role's work step runs as a separate non-admin identity rather than the enrolling user. The identity is `ai-agent` on every host ([Confined identities](#confined-identities)). `false` (the default) runs jobs as the enrolling user. The retired `job_identity:` key is refused when the dev.yml is read, naming `confined: true`. |
 
 `--role x` that nothing declares is refused naming the three ways to
@@ -130,12 +130,43 @@ no `dev.yml` yet, is refused naming the `@ref` form.
 branch, a tag, a commit — for a declaration not yet released
 (`d3mlabs/ai-flow:agent@main`). The pins still follow the `VERSION` at
 that ref. A spelling that names a repo but is not an address
-(`d3mlabs/ai-flow`, `ai-flow:agent`) is refused naming the grammar before
-anything is read.
+(`d3mlabs/ai-flow`, `d3mlabs/ai-flow:`) is refused naming the grammar
+before anything is read.
 
 Each address costs one read of the project's `VERSION` and one of its
 `dev.yml` per run, whatever asks: two roles of one project, or a
 reference and a status read of the same address, share the fetch.
+
+##### The pinned form
+
+A role address has a second spelling, `<project>:<name>[@<version>]`
+(`ai-flow:agent`, `ai-flow:agent@1.3.0`): the role as a **roles
+archive** publishes it, named by the project the archive is pinned under
+rather than by a repo. The fleet repo of [plans#105](https://github.com/d3mlabs/plans/issues/105)
+pins a project's roles archive as a `gh` dependency (`gh
+"d3mlabs/ai-flow", "^1", assets: "ai-flow-roles-*.zip"`) and reads a
+role from the unpacked archive as the runner verbs read one from a
+`dev.yml` at a ref: the same read type, bound to the pin's repo at the
+pin's version. The two spellings name the same role — `ai-flow:agent@1.3.0`
+is `d3mlabs/ai-flow:agent` at the `v1` series — and a role read either
+way binds to the same address.
+
+A roles archive holds one file per role at its root, `<name>.yml`, whose
+document is the role's mapping exactly as the project's `dev.yml` spells
+it under `runner_roles.<name>` — `labels:`, `workflows:`, `confined:`;
+a reference (`from:`) is not publishable, the role is the declaring
+project's to publish. The same grammar, and the same refusals, read a
+role file and a `dev.yml` entry. A pinned archive that publishes no file
+for the name is refused naming the roles it does publish; a pin that is
+not a `gh` pin of the named project, or one without a `repo`, is refused
+naming the pin form.
+
+The runner verbs — `register`, `grant`, `status` — read a role from its
+project's `dev.yml`, not from an archive this host has no lock to find:
+`--role ai-flow:agent` is refused naming the repo form,
+`--role owner/ai-flow:agent`. A slot a fleet deploy enrolls records the
+pinned address it was read at; on a host reading that record, the slot
+is known by its pool.
 
 #### Referenced roles
 

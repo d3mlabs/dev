@@ -203,7 +203,7 @@ class Dev::RunnerRoleTest < Minitest::Test
 
   test "a reference is an alias for the declaring repo's role: its address names no ref" do
     Expect
-    AGENT_REFERENCE.address == Dev::RunnerRole::Address.new(repo: "d3mlabs/ai-flow", name: "agent")
+    AGENT_REFERENCE.address == Dev::RunnerRole::Address::AtRepo.new(repo: "d3mlabs/ai-flow", name: "agent")
     AGENT_REFERENCE.address.ref.nil?
     AGENT_REFERENCE.address.to_s == "d3mlabs/ai-flow:agent"
   end
@@ -258,14 +258,15 @@ class Dev::RunnerRoleTest < Minitest::Test
 
   # --- the address --------------------------------------------------------
 
-  test "an address parses as owner/repo:name with an optional @ref, and spells itself back — #{text}" do
+  test "an address parses as owner/repo:name with an optional @ref — the repo form — and spells itself back — #{text}" do
     When
     address = Dev::RunnerRole::Address.parse(text)
 
     Then
-    [address.repo, address.name, address.ref] == ["d3mlabs/ai-flow", name, ref]
+    address.is_a?(Dev::RunnerRole::Address::AtRepo)
+    [address.repo, address.org, address.name, address.ref] == ["d3mlabs/ai-flow", "d3mlabs", name, ref]
     address.to_s == text
-    address == Dev::RunnerRole::Address.new(repo: "d3mlabs/ai-flow", name: name, ref: ref)
+    address == Dev::RunnerRole::Address::AtRepo.new(repo: "d3mlabs/ai-flow", name: name, ref: ref)
 
     Where
     text                                 | name           | ref
@@ -275,23 +276,62 @@ class Dev::RunnerRoleTest < Minitest::Test
     "d3mlabs/ai-flow:agent@refs/tags/v1" | "agent"        | "refs/tags/v1"
   end
 
-  test "a spelling that is not owner/repo:name[@ref] is refused naming the grammar — #{text.inspect}" do
+  test "an address parses as <project>:<name> with an optional @<version> — the pinned form, a role in a pinned roles archive — and spells itself back — #{text}" do
+    When
+    address = Dev::RunnerRole::Address.parse(text)
+
+    Then
+    address.is_a?(Dev::RunnerRole::Address::Pinned)
+    [address.project, address.name, address.ref] == ["ai-flow", name, version]
+    address.to_s == text
+    address == Dev::RunnerRole::Address::Pinned.new(project: "ai-flow", name: name, ref: version)
+
+    Where
+    text                         | name           | version
+    "ai-flow:agent"              | "agent"        | nil
+    "ai-flow:agent@1.3.0"        | "agent"        | "1.3.0"
+    "ai-flow:orchestrator@v1.3.0" | "orchestrator" | "v1.3.0"
+  end
+
+  test "the two forms are two identities: a repo's role and a pin's role of one name are not equal, and neither is a different ref" do
+    Given
+    at_repo = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
+    pinned = Dev::RunnerRole::Address.parse("ai-flow:agent")
+
+    Expect
+    at_repo != pinned
+    pinned != at_repo
+    at_repo.hash != pinned.hash
+    pinned != pinned.at("1.3.0")
+    pinned.at("1.3.0") == Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0")
+    pinned.at("1.3.0").without_ref == pinned
+    pinned.without_ref.equal?(pinned)
+    { at_repo => 1, pinned => 2 }.fetch(Dev::RunnerRole::Address.parse("ai-flow:agent")) == 2
+  end
+
+  test "a spelling that is neither owner/repo:name[@ref] nor <project>:<name>[@<version>] is refused naming both grammars — #{text.inspect}" do
     When
     Dev::RunnerRole::Address.parse(text)
 
     Then
     error = raises Dev::RunnerRole::Address::MalformedAddressError
     error.message.include?("is not a role address — owner/repo:name, optionally @ref")
+    error.message.include?("or a role in a pinned roles archive, <project>:<name>, optionally @<version> (ai-flow:agent@1.3.0)")
 
     Where
     text                                 | _
     "agent"                              | nil
     "d3mlabs/ai-flow"                    | nil
-    "ai-flow:agent"                      | nil
     "d3mlabs/ai-flow:"                   | nil
     "d3mlabs/ai-flow:agent@"             | nil
+    "ai-flow:agent@"                     | nil
+    "ai-flow:"                           | nil
+    ":agent"                             | nil
+    "/ai-flow:agent"                     | nil
+    "d3mlabs/:agent"                     | nil
     "d3mlabs/ai-flow/extra:agent"        | nil
     "d3mlabs/ai-flow:agent:orchestrator" | nil
+    "ai-flow:agent:orchestrator"         | nil
     ""                                   | nil
   end
 
@@ -320,9 +360,9 @@ class Dev::RunnerRoleTest < Minitest::Test
     address.at("v1") != address.at("main")
   end
 
-  test "an address refuses a repo that is not an owner/repo, like a reference does" do
+  test "an address in the repo form refuses a repo that is not an owner/repo, like a reference does" do
     When
-    Dev::RunnerRole::Address.new(repo: "ai-flow", name: "agent")
+    Dev::RunnerRole::Address::AtRepo.new(repo: "ai-flow", name: "agent")
 
     Then
     raises Dev::EnrolledRunner::MalformedRepoError
@@ -331,14 +371,51 @@ class Dev::RunnerRoleTest < Minitest::Test
   test "an addressed declaration binds to the address's repo at the project's version, or as the lane's shape" do
     Given "ai-flow's agent declaration read at v2 of a project at 2.4.1"
     address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
 
     Expect
     read.bind == AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
     read.bind.group.workflows == PINS
     read.as_referenced == AGENT_DECLARATION.as_referenced
-    read == Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
-    read != Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "main", version: "2.4.1", declaration: AGENT_DECLARATION)
+    read == Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+    read != Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "main", version: "2.4.1", declaration: AGENT_DECLARATION)
+  end
+
+  test "a declaration read from a pinned archive binds to the pin's repo at the pinned version: the same role a dev.yml read gives, addressed by the pin" do
+    Given "ai-flow's agent as its roles archive publishes it, pinned at 2.4.1 from d3mlabs/ai-flow"
+    pinned = Dev::RunnerRole::Address.parse("ai-flow:agent@2.4.1")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: pinned, repo: "d3mlabs/ai-flow", ref: "2.4.1", version: "2.4.1", declaration: AGENT_DECLARATION)
+
+    Expect "the bound role is the repo's: its address the repo form, its pins at the repo's series"
+    read.bind == AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
+    read.bind.address == AGENT_ADDRESS
+    read.bind.version == "2.4.1"
+    read.bind.group.workflows == PINS
+    read.address == pinned
+    read != Dev::RunnerRole::AddressedDeclaration.new(address: pinned, repo: "d3mlabs/ai-flow-fork", ref: "2.4.1", version: "2.4.1", declaration: AGENT_DECLARATION)
+  end
+
+  # --- placement, for one release (plans#105) ------------------------------
+
+  test "a declared role still carrying its group has the one-release notice, spelled as declared — #{what}" do
+    Expect
+    role.placement_notice.include?("runner role '#{role.name}' declares `#{spelled}`")
+    role.placement_notice.include?("where its slots go, the group and its visibility, is the fleet owner's, declared in the fleet repo's pools file (plans#105)")
+    role.placement_notice.include?("read from the role for one release")
+
+    Where
+    what                  | role         | spelled
+    "a selected group"    | AGENT        | "group: ai-flow"
+    "an open group"       | ORCHESTRATOR | "group: { name: ai-orchestrator, visibility: all }"
+  end
+
+  test "a role declaring no group, a build host in a human's group, a lane's shape and a pooled role carry no placement notice" do
+    Expect
+    FARM.placement_notice.nil?
+    Dev::RunnerRole.build_host(labels: ["ue"], group: Dev::RunnerGroupContract.new(name: "ue-hosted")).placement_notice.nil?
+    AGENT_DECLARATION.as_referenced.placement_notice.nil?
+    Dev::RunnerRole.pooled(pool: "ai-flow", labels: AGENT_LABELS).placement_notice.nil?
+    AGENT.at_repo_scope.placement_notice.nil?
   end
 
   test "a declaration as referenced is the shape a lane borrows at repo scope: labels and job identity, no group" do
