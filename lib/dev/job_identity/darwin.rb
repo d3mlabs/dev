@@ -40,9 +40,22 @@ module Dev
 
       # The inheriting ACE on brew's lock dir (dev#967): the cooperative
       # group, read and write (append is write at the end of a file, which
-      # a lock is opened for), inherited by every file created there.
+      # a lock is opened for), inherited by every file created there. The
+      # names are the file dialect `chmod +a` documents: what the inherited
+      # entry means on each lock.
       ACE_GROUP = T.let("group:#{DataRoot::GROUP}".freeze, String)
       ACE_RIGHTS = "read,write,append,file_inherit"
+
+      # macOS accepts the file-dialect names on a directory but stores the
+      # directory's own, and `ls -le` prints those back (dev#1090): the
+      # granted `read` reads as `list`, `write` as `add_file`, `append` as
+      # `add_subdirectory`. The reader folds the directory dialect onto the
+      # names the grant wrote, so an entry reads the same whichever way the
+      # OS echoes it.
+      DIRECTORY_RIGHT_SYNONYMS = T.let(
+        { "list" => "read", "add_file" => "write", "add_subdirectory" => "append" }.freeze,
+        T::Hash[String, String],
+      )
 
       # @param user [String] the OS user to provision
       # @param runner_user [String] the enrolling user (the sudoers grantor);
@@ -315,7 +328,9 @@ module Dev
       # The dir carries the inheriting ACE: `ls -led` prints the dir's
       # line then each entry as ` N: <who> allow <rights>`; the group's
       # must grant write and `file_inherit`, which is what makes a new
-      # lock carry it whatever umask created it.
+      # lock carry it whatever umask created it. The rights are read in
+      # either dialect (DIRECTORY_RIGHT_SYNONYMS): a converged dir prints
+      # `list,add_file,add_subdirectory,file_inherit`.
       #
       # @param dir [String]
       # @return [Boolean]
@@ -325,12 +340,26 @@ module Dev
           _index, entry = line.strip.split(": ", 2)
           next false unless entry&.start_with?("#{ACE_GROUP} allow ")
 
-          rights = entry.split(" ", 3).fetch(2, "").split(",")
+          rights = canonical_rights(entry)
           rights.include?("write") && rights.include?("file_inherit")
         end
       end
 
-      # `chmod +a` with the inheriting ACE.
+      # An ACE's rights in the file dialect the grant writes, whichever
+      # dialect `ls -le` printed them in.
+      #
+      # @param entry [String] one `ls -le` entry, `<who> allow <rights>`
+      # @return [Array<String>]
+      sig { params(entry: String).returns(T::Array[String]) }
+      def canonical_rights(entry)
+        entry.split(" ", 3).fetch(2, "").split(",").map { |right| DIRECTORY_RIGHT_SYNONYMS.fetch(right, right) }
+      end
+
+      # `chmod +a` with the inheriting ACE. Never run on a dir that already
+      # carries it (#locks_inherit_group_write? gates it through
+      # #ensure_brew_locks!), so no second entry lands; and `chmod +a`
+      # combines an entry with an identity's existing one rather than
+      # appending, so even a repeat would leave one.
       #
       # @param dir [String]
       sig { override.params(dir: String).void }
