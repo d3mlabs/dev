@@ -1,14 +1,14 @@
 ---
 name: dev-plan
 description: >-
-  MUST be used whenever a plan issue is read, discussed, corrected or
-  commented on, or an issue is filed that a plan should own — not only on
-  plan-file verbs. A plan issue is one in the org plans repo (d3mlabs/plans)
-  or any issue whose body carries the plan template (Problem / Opportunity,
-  Success criteria, Tripwires, Implementation plan). Also covers the `dev
-  plan` CLI: canonizing/linking a plan, pulling or pushing, loading an issue
-  as a plan, addressing plan feedback (e.g. "load issue 123 as a plan", "push
-  this plan", "what about this in relation to plans#93").
+  MUST be used whenever a GitHub issue that work will be built from is
+  read, discussed, corrected or commented on — any issue, not only one
+  carrying the plan template: a bug, a chore, a sub-issue, a plan in the
+  org plans repo (d3mlabs/plans) — or when an issue is filed that a plan
+  should own. Also covers the `dev plan` CLI: canonizing/linking a plan,
+  pulling or pushing any issue's body, loading an issue as a plan,
+  addressing feedback (e.g. "load issue 123 as a plan", "push this plan",
+  "fix the text of dev#1061", "what about this in relation to plans#93").
 ---
 
 # dev plan: Cursor plans ⇄ GitHub issues
@@ -75,17 +75,22 @@ in d3mlabs/ai-flow.
 
 ## A correction is an edit, not a comment
 
-When analysis shows a plan's text is wrong or incomplete — a step that
+When analysis shows an issue's text is wrong or incomplete — a step that
 names one issue where two are needed, a tripwire stated too narrowly, a
 background sentence describing intended behavior as current, a missing
-ordering between steps — the fix is an edit to the plan body through
-`dev plan` (pull, edit, push). A comment that says "step 0 should read X"
-leaves the plan saying something else until someone transcribes it.
+ordering between steps, a bug's "what to change" that misses a case — the
+fix is an edit to the issue body through `dev plan` (pull, edit, push).
+This holds for every issue, templated or not: `/build` reads the body and
+the command's own text, never the discussion, so a comment that says
+"step 0 should read X" leaves the issue saying something else until
+someone transcribes it, and the next build never sees it. `dev plan pull`
+and `push` work on any issue, not only plans.
 
-Comments are for what the plan's champion has to decide: a question, a
+Comments are for what the issue's owner has to decide: a question, a
 proposal that changes scope or a Key decision, feedback that argues with
-the plan rather than correcting it. The "new or changed decision" procedure
-below applies to those.
+the issue rather than correcting it. The "new or changed decision"
+procedure below applies to those. Before posting a comment, ask which of
+the two this is.
 
 ## Addressing open feedback
 
