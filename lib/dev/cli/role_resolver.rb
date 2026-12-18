@@ -31,10 +31,11 @@ module Dev
     # name the checkout does not state, or a bare name outside a checkout,
     # is refused naming the three ways to state it.
     #
-    # The answer carries the address and the ref read (Resolution), which
-    # the registration record keeps (SlotRegistration#role_address,
-    # #role_ref) so a slot is held against the same declaration wherever
-    # status runs.
+    # The answer carries the address, the ref read and the declaring
+    # project's version there (Resolution), which the registration record
+    # keeps (SlotRegistration#role_address, #role_ref, #role_version) so a
+    # slot is held against the same declaration wherever status runs, and
+    # status can say what it was registered against.
     #
     # A reference reads two ways. `#resolve` answers the lane's shape (what
     # `register` enrolls at the referencing repo); `#declaring` answers the
@@ -49,9 +50,15 @@ module Dev
       class UndeclaredRoleError < ArgumentError; end
 
       # What `--role` resolved to: the role as declared (bound to its
-      # project, or as a lane's shape), the address it is declared at, and
-      # the ref it was read at — nil for a declaration read from the
-      # checkout's tree. A build host, declared nowhere, has no address
+      # project, or as a lane's shape), the address it is declared at, the
+      # ref it was read at — nil for a declaration read from the
+      # checkout's tree — and the declaring project's version there
+      # (RunnerRole::AddressedDeclaration#version; the tree's VERSION for
+      # a declaration of the checkout's own; nil when the project keeps
+      # none). The version is the resolution's and not only the role's:
+      # a lane's borrowed shape carries none (Declaration#as_referenced),
+      # yet the record says what the lane was registered against. A build
+      # host, declared nowhere, has no address and no version
       # (RunnerRegisterCommand builds that case).
       class Resolution < T::Struct
         extend T::Sig
@@ -60,11 +67,12 @@ module Dev
         const :role, RunnerRole
         const :address, T.nilable(RunnerRole::Address)
         const :ref, T.nilable(String)
+        const :version, T.nilable(String)
 
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [role, address, ref]
+          [role, address, ref, version]
         end
       end
 
@@ -108,7 +116,7 @@ module Dev
         when RunnerRole::Reference
           address = entry.address_for(@lock_reader.call(T.must(project).root))
           read = @loader.load(address)
-          Resolution.new(role: read.as_referenced, address: address, ref: read.ref)
+          Resolution.new(role: read.as_referenced, address: address, ref: read.ref, version: read.version)
         else
           T.absurd(entry)
         end
@@ -167,7 +175,8 @@ module Dev
       end
 
       # A declaration of the checkout's own, bound to its repo at the
-      # series its tree declares; its address is the checkout's.
+      # series its tree declares; its address is the checkout's, its
+      # version the tree's.
       #
       # @param entry [Dev::RunnerRole::Declaration]
       # @param project [ProjectContext]
@@ -177,8 +186,9 @@ module Dev
       sig { params(entry: RunnerRole::Declaration, project: ProjectContext, checkout_repo: CheckoutRepo).returns(Resolution) }
       def declared_here(entry, project:, checkout_repo:)
         repo = checkout_repo.call
-        role = entry.bind(repo: repo, version: Lifecycle::ProjectVersion.declared(project.root))
-        Resolution.new(role: role, address: RunnerRole::Address.new(repo: repo, name: entry.name), ref: nil)
+        version = Lifecycle::ProjectVersion.declared(project.root)
+        role = entry.bind(repo: repo, version: version)
+        Resolution.new(role: role, address: RunnerRole::Address.new(repo: repo, name: entry.name), ref: nil, version: version)
       end
 
       # @param address [Dev::RunnerRole::Address]
@@ -186,7 +196,7 @@ module Dev
       sig { params(address: RunnerRole::Address).returns(Resolution) }
       def at_address(address)
         read = @loader.load(address)
-        Resolution.new(role: read.bind, address: address, ref: read.ref)
+        Resolution.new(role: read.bind, address: address, ref: read.ref, version: read.version)
       end
     end
   end

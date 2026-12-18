@@ -19,11 +19,13 @@ class Dev::RunnerRoleTest < Minitest::Test
   CONFINED = Dev::RunnerRole::Confinement::CONFINED
 
   # A role as ai-flow's dev.yml would declare it, bound to its repo — the
-  # address a bound declaration carries (plans#95) names where.
+  # address a bound declaration carries (plans#95) names where, the
+  # version (dev#1069) at which.
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
-  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS)
+  AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS, version: "2.4.1")
   ORCHESTRATOR = Dev::RunnerRole.declared(
     name: "orchestrator", labels: ["ai-orchestrator"], group: OPEN_GROUP, address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:orchestrator"),
+    version: "2.0.0",
   )
   FARM = Dev::RunnerRole.declared(name: "ue-farm", labels: %w[ue gpu], address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"))
 
@@ -103,9 +105,10 @@ class Dev::RunnerRoleTest < Minitest::Test
     When
     role = declaration.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
 
-    Then "the bound role carries the address it was declared at — what every remedy names"
+    Then "the bound role carries the address it was declared at — what every remedy names — and the version it was read at"
     role == AGENT
     role.address == AGENT_ADDRESS
+    role.version == "2.4.1"
     role.group.workflows == PINS
     role.group.visibility == "selected"
   end
@@ -124,13 +127,14 @@ class Dev::RunnerRoleTest < Minitest::Test
     declaration.bind(repo: "d3mlabs/ai-flow", version: "2.0.0") == ORCHESTRATOR
   end
 
-  test "a declaration without workflows binds to a role in no group, whatever the version — nothing to pin" do
+  test "a declaration without workflows binds to a role in no group, whatever the version — nothing to pin; the version rides along as read" do
     Given
     declaration = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
 
     Expect
     declaration.bind(repo: "d3mlabs/cellbound-3d", version: nil) == FARM
-    declaration.bind(repo: "d3mlabs/cellbound-3d", version: "not-a-version") == FARM
+    declaration.bind(repo: "d3mlabs/cellbound-3d", version: "not-a-version").version == "not-a-version"
+    declaration.bind(repo: "d3mlabs/cellbound-3d", version: "not-a-version").group.nil?
   end
 
   test "a declaration pinning workflows refuses a project with #{description}" do
@@ -551,11 +555,13 @@ class Dev::RunnerRoleTest < Minitest::Test
 
   # --- identity ---------------------------------------------------------------
 
-  test "two roles are equal when their name, labels, group, confinement, kind and address are" do
+  test "two roles are equal when their name, labels, group, confinement, kind, address and version are" do
     Expect
-    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS)
-    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, address: AGENT_ADDRESS)
-    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED)
+    AGENT == Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS, version: "2.4.1")
+    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, address: AGENT_ADDRESS, version: "2.4.1")
+    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, version: "2.4.1")
+    AGENT != Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS, version: "2.4.2")
+    AGENT.at_repo_scope.version == "2.4.1"
     Dev::RunnerRole.build_host(labels: ["x"]) != Dev::RunnerRole.pooled(pool: "Default", labels: ["x"])
   end
 

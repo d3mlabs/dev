@@ -312,10 +312,12 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     box.github.runner_names(ORG) == ["#{HOST}-agent", "#{HOST}-agent-2"]
     box.github.runner_groups(org: ORG).values.map(&:name).uniq == ["ai-flow"]
     box.github.selected(ORG, "ai-flow") == [AI_FLOW]
-    # Each slot keeps its record — the address, the ref read, the confined
-    # identity, no checkout — and the jobs' credential in its .env.
+    # Each slot keeps its record — the address, the ref read, the version
+    # there, the confined identity, no checkout — and the jobs' credential
+    # in its .env.
     box.records.map(&:role_address).uniq == [AGENT_ADDRESS]
     box.records.map(&:role_ref).uniq == ["v2"]
+    box.records.map(&:role_version).uniq == [AI_FLOW_VERSION]
     box.records.map(&:confined_as).uniq == [AGENT_USER]
     box.records.map(&:checkout).uniq == [nil]
     box.records.map(&:org).uniq == [true]
@@ -361,7 +363,8 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     family = rows.drop_while { |row| row != [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0] }
     family.take(7) == [
       [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0],
-      [:note, "  scope: org #{ORG} · group: ai-flow · role: agent · from: #{AI_FLOW}:agent", 1],
+      [:note, "  scope: org #{ORG} · group: ai-flow · role: agent · from: #{AI_FLOW}:agent@v2 — " \
+              "registered at #{AI_FLOW_VERSION}, series now #{AI_FLOW_VERSION}, declaration unchanged", 1],
       [:note, "{{v}} reach: jobs from #{AI_FLOW}, {{bold:#{ADOPTER}}}", 1],
       [:note, "#{" " * 9}via #{AI_FLOW}/ai-commands.yml@v2 only", 1],
       [:note, "#{" " * 9}runs-on #{AGENT_LABELS.join(" | ")}", 1],

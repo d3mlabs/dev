@@ -306,6 +306,66 @@ class Dev::RunnerFamilyTest < Minitest::Test
     Dev::RunnerFamily.of(slots).fetch(0).query_error == "offline"
   end
 
+  # --- the declaration then and now (dev#1069) --------------------------------
+
+  # ai-flow's agent role as its 1.2.6 release declares it — bound at that
+  # version — beside slots registered against 1.2.4.
+  AGENT_AT_1_2_6 = Dev::RunnerRole.declared(
+    name: "agent", labels: AGENT_LABELS, group: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: PINS),
+    confinement: Dev::RunnerRole::Confinement::CONFINED, address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), version: "1.2.6",
+  )
+
+  test "declaration drift names the record's version against the role's and what the slots are behind by — #{what}" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false, confined_as: confined_as, dev_version: "1.0.0",
+      role_address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), role_ref: "v1", role_version: registered_at,
+    )
+    member = slot(name: "box-agent", labels: labels, pool: pool, group: group(pool), registration: registration)
+    family = Dev::RunnerFamily.of([member], declared: { "agent" => AGENT_AT_1_2_6 }).fetch(0)
+
+    When
+    drift = family.declaration_drift
+
+    Then
+    drift == Dev::RunnerFamily::DeclarationDrift.new(registered_at: registered_at, now: "1.2.6", changes: changes)
+    drift.unchanged? == changes.empty?
+    drift.to_s == text
+
+    Where
+    what                                        | registered_at | labels                       | pool      | confined_as | changes                                                             | text
+    "the slots match the declaration"           | "1.2.4"       | AGENT_LABELS                 | "ai-flow" | "ai-agent"  | []                                                                  | "registered at 1.2.4, series now 1.2.6, declaration unchanged"
+    "a label the release added"                 | "1.2.4"       | AGENT_LABELS - ["ai-learn"]  | "ai-flow" | "ai-agent"  | ["label ai-learn added"]                                            | "registered at 1.2.4, series now 1.2.6: label ai-learn added"
+    "a label the release dropped"               | "1.2.4"       | AGENT_LABELS + ["ai-review"] | "ai-flow" | "ai-agent"  | ["label ai-review removed"]                                         | "registered at 1.2.4, series now 1.2.6: label ai-review removed"
+    "the slots GitHub has lost: labels unread"  | "1.2.4"       | nil                          | "ai-flow" | "ai-agent"  | []                                                                  | "registered at 1.2.4, series now 1.2.6, declaration unchanged"
+    "the group the release named"               | "1.2.4"       | AGENT_LABELS                 | "Default" | "ai-agent"  | ["group `ai-flow` now, slots in `Default`"]                         | "registered at 1.2.4, series now 1.2.6: group `ai-flow` now, slots in `Default`"
+    "confinement the release added"             | "1.2.4"       | AGENT_LABELS                 | "ai-flow" | nil         | ["now confined (as ai-agent)"]                                      | "registered at 1.2.4, series now 1.2.6: now confined (as ai-agent)"
+    "several at once, labels first"             | "1.2.4"       | AGENT_LABELS - ["ai-learn"]  | "Default" | "ai-agent"  | ["label ai-learn added", "group `ai-flow` now, slots in `Default`"] | "registered at 1.2.4, series now 1.2.6: label ai-learn added, group `ai-flow` now, slots in `Default`"
+    "a record from before the version was kept" | nil           | AGENT_LABELS                 | "ai-flow" | "ai-agent"  | []                                                                  | "registered at an unrecorded version, series now 1.2.6, declaration unchanged"
+  end
+
+  test "declaration drift reads a role the release no longer confines, and a role bound to a project keeping no VERSION, as what they are" do
+    Given "an unconfined, unversioned farm declaration; a record that named a confined identity"
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]).bind(repo: "d3mlabs/cellbound-3d", version: nil)
+    registration = Dev::SlotRegistration.new(
+      checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false, confined_as: "ai-agent",
+      dev_version: "1.0.0", role_address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), role_version: "3.1.0",
+    )
+    member = slot(name: "mac-ue-farm", labels: %w[ue gpu], scope: "d3mlabs/cellbound-3d", registration: registration)
+
+    When
+    drift = Dev::RunnerFamily.of([member], declared: { "ue-farm" => farm }).fetch(0).declaration_drift
+
+    Then
+    drift == Dev::RunnerFamily::DeclarationDrift.new(registered_at: "3.1.0", now: nil, changes: ["no longer confined"])
+    drift.to_s == "registered at 3.1.0, series now unversioned: no longer confined"
+  end
+
+  test "a family whose slots keep no record has no declaration drift: nothing says what it was registered against" do
+    Expect
+    Dev::RunnerFamily.of([slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow")], declared: DECLARED).fetch(0).declaration_drift.nil?
+  end
+
   private
 
   # A slot: an enrollment record and GitHub's answer — a runner carrying

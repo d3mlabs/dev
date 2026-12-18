@@ -707,8 +707,31 @@ module Dev
       values << "group: #{family.group_name}" if family.group_name
       values << "role: #{family.role.name}"
       address = family.role.address
-      values << (address ? "from: #{address}" : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}")
+      values << (address ? from_clause(family, address) : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}")
       values.join(" · ")
+    end
+
+    # Where the role was read — the address, at the ref the record kept
+    # — and, for a family that keeps its record, the declaration then
+    # against now (RunnerFamily#declaration_drift): `from:
+    # d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6,
+    # declaration unchanged`, or the changes the slots are behind by and
+    # the register that catches them up. The versions name the sides of
+    # a difference the family's red facts already count, so the line is
+    # not a fact of its own; a record without a version is not red for
+    # that alone.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @param address [Dev::RunnerRole::Address] the role's, at no ref
+    # @return [String]
+    sig { params(family: RunnerFamily, address: RunnerRole::Address).returns(String) }
+    def from_clause(family, address)
+      drift = family.declaration_drift
+      return "from: #{address}" unless drift
+
+      ref = family.registration&.role_ref
+      read_at = ref ? address.at(ref) : address
+      drift.unchanged? ? "from: #{read_at} — #{drift}" : "from: #{read_at} — #{drift} → #{remedy(family)}"
     end
 
     # An org family whose slots sit in a group other than the one its

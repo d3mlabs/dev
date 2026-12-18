@@ -7,6 +7,7 @@ require "dev/runner_registry"
 require "dev/runner_role"
 require "dev/runner_slots"
 require "dev/slot_registration"
+require "dev/value_equality"
 
 module Dev
   # This host's slots of one role at one scope, in one runner group — the
@@ -114,6 +115,71 @@ module Dev
       sig { returns([String, Integer]) }
       def order_key
         [RunnerSlots.base_of(enrollment.name), number]
+      end
+    end
+
+    # What a family was registered against and what the declaration reads
+    # now, named by the declaring project's version on each side —
+    # `registered at 1.2.4, series now 1.2.6` — with the changes the slots
+    # are behind by: the differences status already computes (the live
+    # labels, the group and the confinement against the declaration),
+    # phrased as what moved. A registration is a snapshot of the
+    # declaration at the series tag; the tag moves with every release of
+    # the declaring project, and the next release can change the role
+    # under a slot that still carries yesterday's shape. Empty changes
+    # read `declaration unchanged`. A record from before the version was
+    # kept reads `an unrecorded version` — not drift by itself; a role
+    # bound to a project keeping no VERSION reads `unversioned`.
+    class DeclarationDrift
+      extend T::Sig
+      include Dev::ValueEquality::Derived
+
+      UNRECORDED = "an unrecorded version"
+      UNVERSIONED = "unversioned"
+      UNCHANGED = "declaration unchanged"
+
+      # The declaring project's version the record names; nil when it keeps none.
+      sig { returns(T.nilable(String)) }
+      attr_reader :registered_at
+
+      # The declaring project's version the role at hand was bound at; nil when it keeps none.
+      sig { returns(T.nilable(String)) }
+      attr_reader :now
+
+      # What the slots are behind by, one phrase each; empty when nothing is.
+      sig { returns(T::Array[String]) }
+      attr_reader :changes
+
+      # @param registered_at [String, nil]
+      # @param now [String, nil]
+      # @param changes [Array<String>]
+      sig { params(registered_at: T.nilable(String), now: T.nilable(String), changes: T::Array[String]).void }
+      def initialize(registered_at:, now:, changes:)
+        @registered_at = registered_at
+        @now = now
+        @changes = changes
+      end
+
+      # Whether the slots match the declaration as it reads now.
+      sig { returns(T::Boolean) }
+      def unchanged?
+        @changes.empty?
+      end
+
+      # The two versions, then the verdict: `, declaration unchanged`, or
+      # `: ` and the changes — the remedy is the reader's to append.
+      #
+      # @return [String]
+      sig { returns(String) }
+      def to_s
+        versions = "registered at #{@registered_at || UNRECORDED}, series now #{@now || UNVERSIONED}"
+        unchanged? ? "#{versions}, #{UNCHANGED}" : "#{versions}: #{@changes.join(", ")}"
+      end
+
+      # @return [Array] the members that constitute identity
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        [@registered_at, @now, @changes]
       end
     end
 
@@ -234,6 +300,54 @@ module Dev
     sig { returns(T.nilable(SlotRegistration)) }
     def registration
       @slots.filter_map(&:registration).first
+    end
+
+    # The declaration then and now (DeclarationDrift): the record's
+    # version against the role's, and the changes the slots are behind by
+    # — labels the role declares that the first listed slot does not
+    # carry (`label X added`), or carries beyond the role (`label X
+    # removed`), both unread when GitHub lists no slot; the declared group
+    # when the slots sit in another (#in_declared_group?); confinement the
+    # role declares that the record does not, or the reverse. nil when no
+    # slot keeps a record: nothing says what the family was registered
+    # against.
+    #
+    # @return [DeclarationDrift, nil]
+    sig { returns(T.nilable(DeclarationDrift)) }
+    def declaration_drift
+      recorded = registration
+      return nil unless recorded
+
+      DeclarationDrift.new(registered_at: recorded.role_version, now: @role.version, changes: label_changes + group_changes + confinement_changes(recorded))
+    end
+
+    private
+
+    # @return [Array<String>] the labels the role gained or lost since the first listed slot's were written
+    sig { returns(T::Array[String]) }
+    def label_changes
+      live = first_listed&.runner&.custom_labels
+      return [] if live.nil?
+
+      (@role.labels - live).map { |label| "label #{label} added" } + (live - @role.labels).map { |label| "label #{label} removed" }
+    end
+
+    # @return [Array<String>] the group the role now declares, when the slots sit in another
+    sig { returns(T::Array[String]) }
+    def group_changes
+      return [] if in_declared_group?
+
+      ["group `#{T.must(@role.group).name}` now, slots in `#{@group_name}`"]
+    end
+
+    # @param recorded [Dev::SlotRegistration]
+    # @return [Array<String>] the confinement the role declares against the record's
+    sig { params(recorded: SlotRegistration).returns(T::Array[String]) }
+    def confinement_changes(recorded)
+      was_confined = !recorded.confined_as.nil?
+      return [] if was_confined == @role.confined?
+
+      [@role.confined? ? "now confined (as #{RunnerRole::Confinement::USER})" : "no longer confined"]
     end
   end
 end

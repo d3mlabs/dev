@@ -538,10 +538,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the reach reads ok against the declaration, and the host frame carries the confined identity's facts"
+    Then "the reach reads ok against the declaration (the record from before the version was kept reads as unrecorded), and the host frame carries the confined identity's facts"
     rows_from(ui, "d3mlabs:ue-farm:ue-farm · slots: 1").take(6) == [
       [:frame, "d3mlabs:ue-farm:ue-farm · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ue-farm · role: ue-farm · from: d3mlabs/cellbound-3d:ue-farm", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ue-farm · role: ue-farm · from: d3mlabs/cellbound-3d:ue-farm — " \
+              "registered at an unrecorded version, series now 3.1.0, declaration unchanged", 1],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
       [:note, "#{INDENT}runs-on ue | gpu", 1],
@@ -1065,9 +1066,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   # The register run that enrolled a slot, as `dev runner register` writes it
   # beside the slot's `.runner` (SlotRegistration::FILE).
   def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
-                         confined_as: "ai-agent", dev_version: Dev::Version.current)
+                         confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: nil, role_ref: nil, role_version: nil)
     registration = Dev::SlotRegistration.new(
       checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, confined_as: confined_as, dev_version: dev_version,
+      role_address: role_address, role_ref: role_ref, role_version: role_version,
     )
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
     registration
@@ -1085,10 +1087,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the reach line and the slot line both say where and what to re-run"
+    Then "the reach line and the slot line both say where and what to re-run; the record names no version and the role at hand none, neither red"
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(4) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent — " \
+              "registered at an unrecorded version, series now unversioned, declaration unchanged", 1],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans)", 1],
       [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — gone on GitHub — stale enrollment (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
               "or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
@@ -1236,6 +1239,162 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.include?([:frame, "d3mlabs:ai-flow:agent · slots: 1", 0])
     !ui.rows.include?([:frame, "d3mlabs:ai-flow:ai-flow · slots: 1", 0])
     recorded.asked == [[registration, true], [registration, false]]
+  end
+
+  # --- declaration drift named with both versions (dev#1069, plans#95) ------
+
+  # ai-flow's agent declaration as its address reads it today: the tag
+  # moved to 1.2.6 since the slot was registered at 1.2.4.
+  def agent_at(version, labels: AGENT_LABELS)
+    Dev::RunnerRole::Declaration.new(
+      name: "agent", labels: labels, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    ).bind(repo: "d3mlabs/ai-flow", version: version)
+  end
+
+  # A slot registered by address against ai-flow at `version`, no checkout.
+  def write_addressed_registration(dir, version:)
+    write_registration(dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1", role_version: version)
+  end
+
+  # GitHub's side of a slot in ai-flow's group as the v1 series pins it,
+  # the slot online with `labels`.
+  def ai_flow_v1_registry(labels:)
+    group = Dev::RunnerRegistry::Group.new(id: 7, name: "ai-flow", visibility: "selected", allows_public_repositories: false,
+      restricted_to_workflows: true, selected_workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"])
+    CannedRegistry.new(group: group, repos: ["d3mlabs/plans"]) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online") }
+  end
+
+  # The family's frame and what follows it, red rows only.
+  def red_rows_from(ui, frame_title)
+    rows_from(ui, frame_title).select { |_kind, text, _depth| text.include?("{{x}}") }
+  end
+
+  test "a slot registered at 1.2.4 whose series tag now reads 1.2.6 with a label added: the from: line names both versions and the label, then the register" do
+    Given "the slot's GitHub labels are 1.2.4's (no ai-learn); the declaration read at the address today is 1.2.6's"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registration = write_addressed_registration(dir, version: "1.2.4")
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS - ["ai-learn"]), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "both versions and the added label on the from: line, the register that catches the slot up; the label facts status already counts — the reach's runs-on clause, the slot's labels — are the red rows, the line itself counts for nothing"
+    rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(5) == [
+      [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6: " \
+              "label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory", 1],
+      [:note, "{{x}} reach: jobs from d3mlabs/plans", 1],
+      [:note, "#{INDENT}via d3mlabs/ai-flow/ai-commands.yml@v1 only", 1],
+      [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build — the agent role expects ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
+    ]
+    red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == [
+      [:note, "{{x}} reach: jobs from d3mlabs/plans", 1],
+      [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — labels ai-ask | ai-edit | ai-split | ai-build, not the role's " \
+              "ai-ask | ai-edit | ai-split | ai-build | ai-learn (re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory " \
+              "to repair, or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
+    ]
+    recorded.asked == [[registration, true]]
+  end
+
+  test "the same slot once register has run — the record at 1.2.6, GitHub carrying the label — reads declaration unchanged" do
+    Given
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_addressed_registration(dir, version: "1.2.6")
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
+                             "registered at 1.2.6, series now 1.2.6, declaration unchanged", 1])
+    red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
+  end
+
+  test "a slot registered at 1.2.4 against a declaration the 1.2.6 release left as it was: the from: line names both versions and says so, nothing red" do
+    Given
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_addressed_registration(dir, version: "1.2.4")
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
+                             "registered at 1.2.4, series now 1.2.6, declaration unchanged", 1])
+    red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
+  end
+
+  test "a record without a role version — written by an earlier dev — reads as registered at an unrecorded version, and is not red for that alone" do
+    Given "a record naming the address and the ref, no version (dev#1034's shape)"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_addressed_registration(dir, version: nil)
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
+                             "registered at an unrecorded version, series now 1.2.6, declaration unchanged", 1])
+    red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
+  end
+
+  test "a build host's frame has no from: line and reads no declaration: its record names no address, nothing to hold it against" do
+    Given "a build host slot whose record says `--repo d3mlabs/cellbound-3d`; a recorded-roles reader that answers nothing for it"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
+    registration = write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil)
+    recorded = RecordedRolesFake.new({})
+    registry = CannedRegistry.new { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["cellbound-3d"], status: "online") }
+    status = build_status(ui: ui, home: home, registry: registry, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "labels:, not from:; the record carries no address or version for the reader to follow"
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d", 1])
+    ui.rows.none? { |_kind, text, _depth| text.include?("from:") || text.include?("registered at") }
+    recorded.asked == [[registration, true]]
+    registration.role_address.nil?
+    registration.role_version.nil?
+  end
+
+  test "--check reads the host alone: a slot registered by address asks GitHub nothing, under a record with or without a version" do
+    Given "an addressed record at 1.2.4; a registry and a recorded-roles reader that would notice a remote read"
+    out = StringIO.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registration = write_addressed_registration(dir, version: "1.2.4")
+    recorded = RecordedRolesFake.new({})
+    registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
+    status = build_status(out: out, home: home, registry: registry, roles: {}, recorded_roles: recorded)
+
+    When "checking (the bare host's identity facts drift; the verdict is not the point)"
+    assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
+
+    Then "the record was read for the host alone; no frame, no from: line"
+    recorded.asked == [[registration, false]]
+    !out.string.include?("from:")
+    !out.string.include?("registered at")
   end
 
   test "with GitHub unreachable every GitHub-side fact is unknown — neither glyph — and the host's own facts still land" do

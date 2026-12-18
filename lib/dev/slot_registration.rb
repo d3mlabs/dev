@@ -22,10 +22,12 @@ module Dev
   # thing nothing on the host or at GitHub can re-derive — which checkout
   # declared the role, under which flags — and it is exactly what a
   # remedy needs to name: `re-run \`dev runner register --role agent\`
-  # from /home/jp/src/ai-flow`. The role's address and the ref
-  # read (RunnerRole::Address) name the declaration the slot was enrolled
-  # against — the released contract at the project's series tag — so a
-  # host is held against it wherever status runs. The confined identity
+  # from /home/jp/src/ai-flow`. The role's address, the ref read
+  # (RunnerRole::Address) and the declaring project's version there name
+  # the declaration the slot was enrolled against — the released contract
+  # at the project's series tag — so a host is held against it wherever
+  # status runs, and when the tag has since moved, status can say from
+  # which version to which (RunnerFamily#declaration_drift). The confined identity
   # (`confined_as`) says the slot's work step is confined and as whom —
   # one name on every host (RunnerRole::Confinement::USER), kept in the
   # record so a job's `--check`, which holds no declaration, still knows
@@ -75,6 +77,15 @@ module Dev
     # the `@ref` typed); nil when it was read from the checkout's tree.
     const :role_ref, T.nilable(String), default: nil
 
+    # The declaring project's VERSION at the ref read
+    # (RunnerRole::AddressedDeclaration#version; the tree's for a
+    # declaration read from the checkout): what the slot was registered
+    # against, which `dev runner status` names beside what the series
+    # reads now (RunnerFamily#declaration_drift). nil for a build host, a
+    # project keeping no VERSION, and a record from before it was kept —
+    # which reads as an unrecorded version, not as drift.
+    const :role_version, T.nilable(String), default: nil
+
     # The record's key for the confined identity, and the key a record
     # written before the rename carries (read for one release; delete the
     # alias with the next).
@@ -87,8 +98,8 @@ module Dev
       # The registration a slot dir records; nil when the dir has none, or
       # what is there is not one (a slot enrolled before the record, or a
       # file something else wrote). A record from before the role address
-      # was kept reads with none; one from before the confined identity's
-      # key was renamed reads it under the old key.
+      # or the role version was kept reads with none; one from before the
+      # confined identity's key was renamed reads it under the old key.
       #
       # @param runner_dir [String]
       # @return [SlotRegistration, nil]
@@ -109,6 +120,7 @@ module Dev
           dev_version: record.fetch("dev_version"),
           role_address: address.is_a?(String) ? RunnerRole::Address.parse(address) : nil,
           role_ref: record["role_ref"]&.to_s,
+          role_version: record["role_version"]&.to_s,
         )
       rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES, RunnerRole::Address::MalformedAddressError
         nil
@@ -191,14 +203,14 @@ module Dev
       JSON.pretty_generate(
         "checkout" => checkout, "repo" => repo, "org" => org, "role" => role, "repo_given" => repo_given,
         CONFINED_AS_KEY => confined_as, "dev_version" => dev_version,
-        "role_address" => role_address&.to_s, "role_ref" => role_ref,
+        "role_address" => role_address&.to_s, "role_ref" => role_ref, "role_version" => role_version,
       ) + "\n"
     end
 
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [checkout, repo, org, role, repo_given, confined_as, dev_version, role_address, role_ref]
+      [checkout, repo, org, role, repo_given, confined_as, dev_version, role_address, role_ref, role_version]
     end
 
     # Writes a registration into a slot dir: with the operator's own

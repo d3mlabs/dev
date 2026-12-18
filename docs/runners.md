@@ -392,8 +392,9 @@ fixes. `--role <address>` and `--org --labels` need no checkout; bare
    carries one from dev 0.9.x ([What a slot runs](#what-a-slot-runs)).
 7. **The registration record**, per slot: `.dev-registration` beside the
    slot's `.runner`, written as the enrollment's owner — the role's
-   address and the ref it was read at (`role_address:
-   d3mlabs/ai-flow:agent`, `role_ref: v2`; none for a build host), the
+   address, the ref it was read at and the declaring project's `VERSION`
+   at that ref (`role_address: d3mlabs/ai-flow:agent`, `role_ref: v2`,
+   `role_version: 1.2.4`; none of the three for a build host), the
    checkout register ran from when there was one, the repo, the scope,
    `--role` as typed, whether `--repo` was given, the confined identity
    when the role has one (`confined_as: ai-agent`), and the dev that
@@ -688,11 +689,11 @@ the id's segments named one by one on the first line:
 
 ```text
 d3mlabs:ai-flow:agent · slots: 3
-  scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent
+  scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6: label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory
 JPDuchesne/snappy:agent · slots: 1
-  scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent
+  scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.6, series now 1.2.6, declaration unchanged
 d3mlabs:ai-orchestrator:orchestrator · slots: 10
-  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator
+  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator@v1 — registered at 1.2.4, series now 1.2.6, declaration unchanged
 d3mlabs/cellbound-3d:build-host · slots: 1
   scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d
 ```
@@ -705,8 +706,20 @@ kind, so an org pool and a repo's lane are read apart rather than
 inferred from a slash; an org family's `group:` is the runner group
 GitHub has its slots in — the one fact that tells two families of one
 role at one org apart — and a repo lane, which joins none, shows none. A
-role read at an address says where (`from:`); a build host, or a role
-known by its pool alone, says what its slots advertise (`labels:`). An
+role read at an address says where (`from:`), the ref the slots were
+registered at after `@`, and names both sides of the declaration the
+slots are held against: the declaring project's version the record was
+written at and the version the series tag reads today. When nothing
+between the two moved the role — a release that touched other things —
+the line says `declaration unchanged`; when something did, the line
+names it (`label ai-learn added`, `label ai-ask removed`, `group
+\`ai-flow\` now, slots in \`Default\``, `now confined (as ai-agent)`, `no
+longer confined`) and the `dev runner register` that catches the slots
+up, the same difference the facts below it count red. A record written
+before dev kept the version reads `registered at an unrecorded version`
+and is not red for that alone; a build host, or a role known by its
+pool alone, says what its slots advertise (`labels:`) and reads no
+declaration. An
 org family whose slots sit in another group than the one its role
 declares — a slot `register` has not yet placed — reads under the group
 it is in, and a red line follows the scope line: `✗ declared in group
@@ -884,8 +897,9 @@ family frames — reach, online, labels, the runner group — need the org
 token and stay the human's `dev runner status`. Which roles are enrolled
 is read from each enrollment's own records: the registration record's
 confined identity and recorded checkout (its declarations, bound to the
-recorded repo; its references and the record's role address are a read
-of GitHub and are left out), and the `.runner` record's runner group. Run
+recorded repo; its references and the record's role address — and so
+the `from:` line's registered-at against series-now — are a read of
+GitHub and are left out), and the `.runner` record's runner group. Run
 as the job's own identity, facts that identity cannot probe read `?`, not
 `✗` — the runner user's gh login from a reader who cannot sudo as it, the
 keepalive from a service without interop — and only a `✗` fails the
