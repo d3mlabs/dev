@@ -55,7 +55,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     installed == [true, false]
   end
 
-  test "a discovery that also looks under another user's home sees that user's enrollments, dir-ordered, displayed absolute (dev#310)" do
+  test "a discovery that also looks under another user's home sees that user's enrollments, dir-ordered, displayed `~<user>`-relative (dev#310, dev#1065)" do
     Given "the operator's home and the runner user's, each with an enrollment"
     home = Dir.mktmpdir
     runner_home = Dir.mktmpdir
@@ -63,14 +63,26 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     write_runner(runner_home, "actions-runner-cellbound-3d", scope: "d3mlabs/cellbound-3d", name: "JPSFF")
 
     When "discovering over both"
-    enrollments = Dev::RunnerDiscovery.new(home: home).also_under(runner_home).enrollments
+    enrollments = Dev::RunnerDiscovery.new(home: home).also_under(runner_home, user: "runner").enrollments
 
-    Then "both, the runner user's by absolute dir; the original discovery is unchanged"
+    Then "both, the runner user's under its `~runner`, so the home says whose enrollment it is; the original discovery is unchanged"
     enrollments.map { |e| [e.scope, e.display_dir] }.sort == [
       ["JPDuchesne/snappy", "~/actions-runner-snappy"],
-      ["d3mlabs/cellbound-3d", File.join(runner_home, "actions-runner-cellbound-3d")],
+      ["d3mlabs/cellbound-3d", "~runner/actions-runner-cellbound-3d"],
     ].sort
     Dev::RunnerDiscovery.new(home: home).enrollments.map(&:scope) == ["JPDuchesne/snappy"]
+  end
+
+  test "a job running as the runner user is told its own home twice and scans it once, `~`-relative: the operator's home wins the display" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    enrollments = Dev::RunnerDiscovery.new(home: home).also_under(home, user: "runner").enrollments
+
+    Then
+    enrollments.map(&:display_dir) == ["~/actions-runner-snappy"]
   end
 
   test "an enrollment knows its owner — the user whose dir it is, which is the user its service runs as" do
@@ -125,19 +137,24 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     Dev::RunnerDiscovery.new(home: home).enrollments.empty?
   end
 
-  test "display_dir is the dir relative to home with a ~, or absolute when outside home" do
-    Given "an enrollment under home and one elsewhere"
+  test "display_dir is the dir relative to home with a ~, `~<user>`-relative under another scanned user's home, or absolute when under neither" do
+    Given "an enrollment under home, one under the runner user's home, one elsewhere"
     home = Dir.mktmpdir
-    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    runner_home = Dir.mktmpdir
     elsewhere = Dir.mktmpdir
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    write_runner(runner_home, "actions-runner-agent", scope: "d3mlabs", name: "JPSFF-agent")
     write_runner(elsewhere, "actions-runner-ue", scope: "d3mlabs/unreal-engine", name: "box")
+    discovery = Dev::RunnerDiscovery.new(home: home).also_under(runner_home, user: "runner")
 
     When "reading each"
-    under_home = Dev::RunnerDiscovery.new(home: home).enrollments.fetch(0)
-    outside = Dev::RunnerDiscovery.read(File.join(elsewhere, "actions-runner-ue"), home: home)
+    under_home = discovery.at(File.join(home, "actions-runner-snappy"))
+    under_runner = discovery.at(File.join(runner_home, "actions-runner-agent"))
+    outside = discovery.at(File.join(elsewhere, "actions-runner-ue"))
 
     Then
     under_home.display_dir == "~/actions-runner-snappy"
+    under_runner.display_dir == "~runner/actions-runner-agent"
     outside.display_dir == File.join(elsewhere, "actions-runner-ue")
   end
 
@@ -196,7 +213,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     File.write(File.join(dir, ".runner"), "not json")
 
     Expect "garbage reads as unconfigured, never raises"
-    Dev::RunnerDiscovery.read(dir).nil?
+    Dev::RunnerDiscovery.new(home: home).at(dir).nil?
     Dev::RunnerDiscovery.new(home: home).enrollments == []
   end
 
@@ -234,18 +251,71 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     Dev::RunnerDiscovery.new(home: home).orphans.map(&:dir) == [download]
   end
 
-  test "orphans under another user's home are found too, displayed absolute, owned by whoever owns the dir" do
+  test "orphans under another user's home are found too, displayed under its `~<user>`, owned by whoever owns the dir" do
     Given "an operator home with nothing, a runner home with a leftover"
     home = Dir.mktmpdir
     runner_home = Dir.mktmpdir
     leftover = write_download(runner_home, "actions-runner-old")
 
     When
-    orphans = Dev::RunnerDiscovery.new(home: home).also_under(runner_home).orphans
+    orphans = Dev::RunnerDiscovery.new(home: home).also_under(runner_home, user: "runner").orphans
 
     Then
     orphans.map(&:dir) == [leftover]
-    orphans.first.display_dir == leftover
+    orphans.first.display_dir == "~runner/actions-runner-old"
+  end
+
+  test "an orphan names the repo its _work last served, read from the tree (dev#1065) — #{what}" do
+    Given
+    home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner-old")
+    tracked.each_with_index do |repo, i|
+      tracking = File.join(leftover, "_work", "_PipelineMapping", repo, "PipelineFolder.json")
+      FileUtils.mkdir_p(File.dirname(tracking))
+      File.write(tracking, "{}")
+      # The runner rewrites the tracking file on each job: the newest is the repo last served.
+      File.utime(Time.now, Time.now - 1000 + i, tracking)
+    end
+    if checked_out
+      config = File.join(leftover, "_work", checked_out.split("/").fetch(1), checked_out.split("/").fetch(1), ".git", "config")
+      FileUtils.mkdir_p(File.dirname(config))
+      File.write(config, "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = #{remote % checked_out}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
+    end
+
+    Expect
+    [Dev::RunnerDiscovery.new(home: home).orphans.fetch(0).checkout] == [checkout]
+
+    Where
+    what                                              | tracked                                 | checked_out         | remote                          | checkout
+    "no _work at all"                                 | []                                      | nil                 | ""                              | nil
+    "one repo tracked"                                | ["JPDuchesne/snappy"]                   | nil                 | ""                              | "JPDuchesne/snappy"
+    "two tracked: the one last served"                | ["d3mlabs/plans", "d3mlabs/dev"]        | nil                 | ""                              | "d3mlabs/dev"
+    "the tracking wins over the checkout"             | ["JPDuchesne/snappy"]                   | "d3mlabs/dev"       | "https://github.com/%s"         | "JPDuchesne/snappy"
+    "nothing tracked: the checkout's https remote"    | []                                      | "JPDuchesne/snappy" | "https://github.com/%s"         | "JPDuchesne/snappy"
+    "nothing tracked: the checkout's .git remote"     | []                                      | "JPDuchesne/snappy" | "https://github.com/%s.git"     | "JPDuchesne/snappy"
+    "nothing tracked: the checkout's ssh remote"      | []                                      | "JPDuchesne/snappy" | "git@github.com:%s.git"         | "JPDuchesne/snappy"
+    "a checkout from elsewhere names no GitHub repo"  | []                                      | "JPDuchesne/snappy" | "https://gitlab.com/%s.git"     | nil
+  end
+
+  test "an orphan whose _work this account cannot read names no repo: the status reader raises nothing (dev#1065)" do
+    Given "a leftover with a job checkout whose git config denies reading"
+    skip "chmod is advisory for root" if Process.uid.zero?
+    home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner-old")
+    config = File.join(leftover, "_work", "snappy", "snappy", ".git", "config")
+    FileUtils.mkdir_p(File.dirname(config))
+    File.write(config, "[remote \"origin\"]\n\turl = https://github.com/JPDuchesne/snappy\n")
+    File.chmod(0o000, config)
+
+    When
+    orphans = Dev::RunnerDiscovery.new(home: home).orphans
+
+    Then "the orphan is listed, its checkout unknown"
+    orphans.map(&:dir) == [leftover]
+    orphans.fetch(0).checkout.nil?
+
+    Cleanup
+    File.chmod(0o644, config)
   end
 
   test "an unregistered slot's dir is an orphan once its family is gone, and not while a sibling slot is enrolled" do

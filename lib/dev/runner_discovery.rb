@@ -5,6 +5,7 @@ require "etc"
 require "json"
 
 require "dev/runner_slots"
+require "dev/runner_work_tree"
 
 module Dev
   # This machine's runner enrollments, inspected — never recorded: the
@@ -24,10 +25,12 @@ module Dev
   # it with its size and the dir to delete (dev#1061).
   #
   # On a Linux host the enrollments live under the runner user's home, not
-  # the operator's; `also_under` widens the scan to it. Each
-  # enrollment knows its owner — the user whose dir it is, which is the
-  # user its service runs as — so register can tell an enrollment running
-  # as the wrong identity.
+  # the operator's; `also_under` widens the scan to it, and a dir there
+  # displays `~<user>`-relative (`~runner/actions-runner-snappy`) so the
+  # home says whose enrollment it is — `~/` is the operator's alone
+  # (dev#1065). Each enrollment knows its owner — the user whose dir it
+  # is, which is the user its service runs as — so register can tell an
+  # enrollment running as the wrong identity.
   class RunnerDiscovery
     extend T::Sig
 
@@ -60,7 +63,8 @@ module Dev
       # which dir owns it is this fact.
       const :service_installed, T::Boolean
 
-      # The dir as a human types it: `~`-relative when under home, else
+      # The dir as a human types it: `~`-relative under the operator's
+      # home, `~<user>`-relative under another scanned user's, else
       # absolute. What unregister completes and register's remedy prints.
       const :display_dir, String
 
@@ -88,6 +92,10 @@ module Dev
 
       # The user whose dir it is — whose hands delete it.
       const :owner, String
+
+      # The repo its `_work` last served, `owner/repo`
+      # (RunnerWorkTree.checkout_of); nil when the tree holds no checkout.
+      const :checkout, T.nilable(String)
     end
 
     # GitHub's default runner group, what a record naming no pool is in.
@@ -107,22 +115,24 @@ module Dev
     # configured.
     DIR_GLOBS = T.let([DIR_STEM, "#{DIR_STEM}-*"].freeze, T::Array[String])
 
-    # @param home [String] the home dir to scan (injectable for tests); the
-    #   one display dirs are relative to
-    # @param homes [Array<String>] every home to scan (home included)
-    sig { params(home: String, homes: T::Array[String]).void }
-    def initialize(home: Dir.home, homes: [home])
+    # @param home [String] the operator's home dir to scan (injectable for
+    #   tests); the one display dirs are `~`-relative to
+    # @param others [Hash{String => String}] other users' homes also
+    #   scanned, by user name — each displayed `~<user>`-relative
+    sig { params(home: String, others: T::Hash[String, String]).void }
+    def initialize(home: Dir.home, others: {})
       @home = home
-      @homes = homes
+      @others = others
     end
 
     # The same discovery, also scanning another user's home.
     #
     # @param home [String] the other home
+    # @param user [String] whose it is — the `~<user>` its dirs display under
     # @return [RunnerDiscovery]
-    sig { params(home: String).returns(RunnerDiscovery) }
-    def also_under(home)
-      RunnerDiscovery.new(home: @home, homes: (@homes + [home]).uniq)
+    sig { params(home: String, user: String).returns(RunnerDiscovery) }
+    def also_under(home, user:)
+      RunnerDiscovery.new(home: @home, others: @others.merge(user => home))
     end
 
     # Every configured enrollment on this host, in dir order per home.
@@ -132,38 +142,59 @@ module Dev
     # @return [Array<Enrollment>]
     sig { returns(T::Array[Enrollment]) }
     def enrollments
-      @homes.flat_map do |home|
-        runner_dirs(home).filter_map { |dir| self.class.read(dir, home: @home) }
+      homes.flat_map do |home|
+        runner_dirs(home).filter_map { |dir| read(dir) }
       end
     end
 
     # Every orphaned runner dir on this host, in dir order per home: a
     # download (BINARIES present, `.runner` absent) that no enrollment
-    # names as a slot of its family. A further slot's dir mid-`register`
-    # — or kept for the next `--slots N` — sits beside an enrolled slot
-    # of the same stem and is not one; a dir with a `.runner` nothing
-    # reads is garbage, not a download, and is not one either.
+    # names as a slot of its family, with the repo its `_work` last
+    # served. A further slot's dir mid-`register` — or kept for the next
+    # `--slots N` — sits beside an enrolled slot of the same stem and is
+    # not one; a dir with a `.runner` nothing reads is garbage, not a
+    # download, and is not one either.
     #
     # @return [Array<OrphanedDir>]
     sig { returns(T::Array[OrphanedDir]) }
     def orphans
       enrolled = enrollments.map(&:dir)
-      @homes.flat_map do |home|
+      homes.flat_map do |home|
         runner_dirs(home).select { |dir| self.class.download?(dir) && enrolled.none? { |slot| RunnerSlots.sibling_dirs?(slot, dir) } }
-          .map { |dir| OrphanedDir.new(dir: dir, display_dir: self.class.display_dir(dir, @home), owner: self.class.owner(dir)) }
+          .map do |dir|
+            OrphanedDir.new(dir: dir, display_dir: display_dir(dir), owner: self.class.owner(dir), checkout: RunnerWorkTree.checkout_of(dir))
+          end
       end
     end
 
     # The enrollment in one dir the operator named (`--dir`, resolved by
     # the setup to the enrollment owner's home), whatever home it is
     # under; nil when the dir is not configured. Displayed relative to
-    # this discovery's home.
+    # this discovery's homes.
     #
     # @param dir [String] a runner install dir
     # @return [Enrollment, nil]
     sig { params(dir: String).returns(T.nilable(Enrollment)) }
     def at(dir)
-      self.class.read(File.expand_path(dir), home: @home)
+      read(File.expand_path(dir))
+    end
+
+    # The dir as a human types it: `~/<rest>` under the operator's home,
+    # `~<user>/<rest>` under another scanned user's, the dir itself
+    # otherwise.
+    #
+    # @param dir [String] an absolute dir
+    # @return [String]
+    sig { params(dir: String).returns(String) }
+    def display_dir(dir)
+      under_home = self.class.relative_to(dir, @home)
+      return "~/#{under_home}" if under_home
+
+      @others.each do |user, home|
+        under = self.class.relative_to(dir, home)
+        return "~#{user}/#{under}" if under
+      end
+      dir
     end
 
     # Every local enrollment serving a scope, in dir order. More than one
@@ -199,6 +230,15 @@ module Dev
 
     private
 
+    # Every home scanned, the operator's first, each once (a job running
+    # as the runner user is told its own home twice).
+    #
+    # @return [Array<String>]
+    sig { returns(T::Array[String]) }
+    def homes
+      ([@home] + @others.values).uniq
+    end
+
     # The runner install dirs under a home, sorted.
     #
     # @param home [String]
@@ -206,6 +246,38 @@ module Dev
     sig { params(home: String).returns(T::Array[String]) }
     def runner_dirs(home)
       DIR_GLOBS.flat_map { |pattern| Dir.glob(File.join(home, pattern)) }.sort
+    end
+
+    # Parse a runner dir's .runner record. config.sh writes the file with
+    # a UTF-8 BOM, so read with "bom|utf-8" or JSON.parse chokes on the
+    # first byte. nil when absent or unreadable — an unconfigured dir —
+    # and when the record names no registration id: config.sh always
+    # writes one, so a record without it is not config.sh's.
+    #
+    # @param dir [String] a runner install dir
+    # @return [Enrollment, nil]
+    sig { params(dir: String).returns(T.nilable(Enrollment)) }
+    def read(dir)
+      raw = File.read(File.join(dir, ".runner"), encoding: "bom|utf-8")
+      record = JSON.parse(raw)
+      url = record["gitHubUrl"].to_s
+      scope = url.sub(%r{\Ahttps://github\.com/}, "").chomp("/")
+      name = record["agentName"].to_s
+      agent_id = record["agentId"]
+      return nil if scope.empty? || scope == url || name.empty? || !agent_id.is_a?(Integer)
+
+      Enrollment.new(
+        dir: dir,
+        scope: scope,
+        name: name,
+        agent_id: agent_id,
+        service_installed: File.exist?(File.join(dir, ".service")),
+        display_dir: display_dir(dir),
+        owner: self.class.owner(dir),
+        pool: record["poolName"].to_s.empty? ? DEFAULT_POOL : record["poolName"].to_s,
+      )
+    rescue JSON::ParserError, Errno::ENOENT
+      nil
     end
 
     class << self
@@ -221,39 +293,6 @@ module Dev
         File.executable?(File.join(dir, BINARIES)) && !File.exist?(File.join(dir, ".runner"))
       end
 
-      # Parse a runner dir's .runner record. config.sh writes the file with
-      # a UTF-8 BOM, so read with "bom|utf-8" or JSON.parse chokes on the
-      # first byte. nil when absent or unreadable — an unconfigured dir —
-      # and when the record names no registration id: config.sh always
-      # writes one, so a record without it is not config.sh's.
-      #
-      # @param dir [String] a runner install dir
-      # @param home [String] the home the display dir is relative to
-      # @return [Enrollment, nil]
-      sig { params(dir: String, home: String).returns(T.nilable(Enrollment)) }
-      def read(dir, home: Dir.home)
-        raw = File.read(File.join(dir, ".runner"), encoding: "bom|utf-8")
-        record = JSON.parse(raw)
-        url = record["gitHubUrl"].to_s
-        scope = url.sub(%r{\Ahttps://github\.com/}, "").chomp("/")
-        name = record["agentName"].to_s
-        agent_id = record["agentId"]
-        return nil if scope.empty? || scope == url || name.empty? || !agent_id.is_a?(Integer)
-
-        Enrollment.new(
-          dir: dir,
-          scope: scope,
-          name: name,
-          agent_id: agent_id,
-          service_installed: File.exist?(File.join(dir, ".service")),
-          display_dir: display_dir(dir, home),
-          owner: owner(dir),
-          pool: record["poolName"].to_s.empty? ? DEFAULT_POOL : record["poolName"].to_s,
-        )
-      rescue JSON::ParserError, Errno::ENOENT
-        nil
-      end
-
       # The dir's owner by name; the uid when it has no passwd entry.
       #
       # @param dir [String]
@@ -264,15 +303,15 @@ module Dev
         Etc.getpwuid(uid)&.name || uid.to_s
       end
 
-      # `~/<rest>` for a dir under home, the dir itself otherwise.
+      # The dir's path under a home; nil when it is not under it.
       #
       # @param dir [String]
       # @param home [String]
-      # @return [String]
-      sig { params(dir: String, home: String).returns(String) }
-      def display_dir(dir, home)
+      # @return [String, nil]
+      sig { params(dir: String, home: String).returns(T.nilable(String)) }
+      def relative_to(dir, home)
         prefix = "#{home.chomp("/")}/"
-        dir.start_with?(prefix) ? "~/#{dir.delete_prefix(prefix)}" : dir
+        dir.start_with?(prefix) ? dir.delete_prefix(prefix) : nil
       end
     end
   end

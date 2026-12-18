@@ -170,6 +170,26 @@ module Dev
       first_listed&.group&.name || @role.pool_name
     end
 
+    # The naming the family's slots follow when they are the series one
+    # `register --slots N` makes (RunnerSlots): slot k named `<base>`
+    # for k = 1 and `<base>-<k>` after, in `<dir>` and `<dir>-<k>`, for
+    # every k in 1..N — so the family reads as `<base>[-<n>]` in
+    # `<dir>[-<n>]`. nil when any slot departs from it: a `--name`d
+    # slot, a name inherited from before slots, a dir of another stem, a
+    # gap in the series. Names and dirs are held together because
+    # register makes them together.
+    #
+    # @return [Dev::RunnerSlots, nil]
+    sig { returns(T.nilable(RunnerSlots)) }
+    def naming
+      first = T.must(@slots.first).enrollment
+      series = RunnerSlots.new(base: first.name, dir: first.dir)
+      follows = @slots.each_with_index.all? do |slot, index|
+        slot.enrollment.name == series.slot_name(index + 1) && slot.enrollment.dir == series.slot_dir(index + 1)
+      end
+      follows ? series : nil
+    end
+
     # The first slot GitHub lists — whose record speaks for the family's
     # labels and group — or nil when it lists none.
     sig { returns(T.nilable(Slot)) }

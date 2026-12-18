@@ -236,6 +236,47 @@ class Dev::RunnerFamilyTest < Minitest::Test
     family.group_name == "ai-flow-legacy"
   end
 
+  # --- naming (dev#1065) --------------------------------------------------------
+
+  test "naming: a family whose slots are register's series — `<base>[-<n>]` in `<dir>[-<n>]` for 1..N — is named by it" do
+    Given "three agent slots as `register --slots 3` makes them, read in any order"
+    slots = [
+      slot(name: "box-agent-3", labels: AGENT_LABELS, pool: "ai-flow", dir: "/home/runner/actions-runner-agent-3"),
+      slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow", dir: "/home/runner/actions-runner-agent"),
+      slot(name: "box-agent-2", labels: AGENT_LABELS, pool: "ai-flow", dir: "/home/runner/actions-runner-agent-2"),
+    ]
+
+    When
+    naming = Dev::RunnerFamily.of(slots, declared: DECLARED).fetch(0).naming
+
+    Then "slot 1's name and dir are the series' stems"
+    naming.base == "box-agent"
+    naming.dir == "/home/runner/actions-runner-agent"
+  end
+
+  test "naming: a family of one slot is a series of one, whatever it is called" do
+    Expect
+    Dev::RunnerFamily.of([slot(name: "JPSFF", labels: ["snappy"], dir: "/home/runner/actions-runner")]).fetch(0).naming.base == "JPSFF"
+  end
+
+  test "naming: a family that departs from register's series is not named by it — #{what}" do
+    Given
+    slots = [
+      slot(name: first_name, labels: ["ai-orchestrator"], pool: "ai-orchestrator", dir: first_dir),
+      slot(name: second_name, labels: ["ai-orchestrator"], pool: "ai-orchestrator", dir: second_dir),
+    ]
+
+    Expect
+    Dev::RunnerFamily.of(slots, declared: DECLARED).fetch(0).naming.nil?
+
+    Where
+    what                                   | first_name  | first_dir                             | second_name    | second_dir
+    "a --name'd slot"                      | "box-orch"  | "/home/runner/actions-runner-orch"    | "mac1"         | "/home/runner/actions-runner-orch-2"
+    "a dir of another stem"                | "box-orch"  | "/home/runner/actions-runner-orch"    | "box-orch-2"   | "/home/runner/actions-runner-orchestrator-2"
+    "a gap in the series (slot 1 retired)" | "box-orch-2" | "/home/runner/actions-runner-orch-2" | "box-orch-3"   | "/home/runner/actions-runner-orch-3"
+    "names inherited from before slots"    | "box" | "/home/jp/actions-runner" | "box-2" | "/home/runner/actions-runner-agent-2"
+  end
+
   test "a family's query error is the first of its slots'" do
     Given
     slots = [
@@ -252,10 +293,11 @@ class Dev::RunnerFamilyTest < Minitest::Test
   # A slot: an enrollment record and GitHub's answer — a runner carrying
   # `labels`, or nil (lost, or `query_error` when GitHub could not be asked)
   # — and, when read, the `group` GitHub has it in.
-  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil, registration: nil, group: nil)
+  def slot(name:, labels:, scope: "d3mlabs", pool: "Default", query_error: nil, registration: nil, group: nil,
+           dir: "/home/runner/actions-runner-#{name}")
     enrollment = Dev::RunnerDiscovery::Enrollment.new(
-      dir: "/home/runner/actions-runner-#{name}", scope: scope, name: name, agent_id: 1,
-      service_installed: true, display_dir: "~/actions-runner-#{name}", owner: "runner", pool: pool,
+      dir: dir, scope: scope, name: name, agent_id: 1,
+      service_installed: true, display_dir: dir.sub("/home/runner", "~"), owner: "runner", pool: pool,
     )
     runner = labels && Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online")
     Dev::RunnerFamily::Slot.new(enrollment: enrollment, runner: runner, query_error: query_error, group: group, registration: registration)

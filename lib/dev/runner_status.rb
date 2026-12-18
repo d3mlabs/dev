@@ -84,7 +84,12 @@ module Dev
   # Mac rule the jobs' gh token in its `.env` (JobGhToken), and for a
   # slot whose role has a job identity its `_work` tree — identical across a
   # family's slots → one line naming the slots; a slot that deviates
-  # breaks out as its own ✗ line with its dir.
+  # breaks out as its own ✗ line with its dir. A family named by
+  # register's rule reads as its pattern, `<base>[-<n>]`, the title's
+  # `slots: N` giving the range; one that departs from it is listed in
+  # full. Under the slot lines, the family's `dir:` line names where it
+  # lives, `~<user>`-relative, since the dir is what every remedy asks
+  # the operator to type (dev#1065).
   #
   # The host frame holds host-level subjects only: the Linux host rule's
   # runner user (its existence, toolchain, gh login and token expiry, and
@@ -96,7 +101,8 @@ module Dev
   #
   # After the frames: every **orphaned runner dir** — binaries and no
   # enrollment, named by no family (RunnerDiscovery#orphans) — with its
-  # size and the two things an operator does with one (dev#1061); then,
+  # size, the repo its `_work` last served and the live family serving
+  # it, and the two things an operator does with one (dev#1061); then,
   # in a checkout, for each role the checkout's dev.yml
   # demands that no family here reaches, whether the repo is granted the
   # role's pool — asked of GitHub, since the pool's slots may be on
@@ -183,6 +189,10 @@ module Dev
 
     # Slot suffixes `-2 … -N` collapse from this many consecutive ones.
     SUFFIX_RUN_COLLAPSE = 3
+
+    # What a family named by register's rule reads as, after slot 1's
+    # name or dir: `JPSFF-ai-ask[-<n>]`, `~runner/actions-runner-ai-ask[-<n>]`.
+    SERIES_SUFFIX = "[-<n>]"
 
     # The roles a slot's registration record names — its recorded
     # checkout's declarations (SlotRegistration#checkout), the declaration
@@ -293,7 +303,7 @@ module Dev
       @pins = pins
       @repo = repo
       @reach_factory = reach_factory
-      @discovery = T.let(host_identity ? discovery.also_under(host_identity.home) : discovery, Dev::RunnerDiscovery)
+      @discovery = T.let(host_identity ? discovery.also_under(host_identity.home, user: host_identity.name) : discovery, Dev::RunnerDiscovery)
       @registry = registry
       @ui = ui
       @executor = executor
@@ -344,7 +354,7 @@ module Dev
       report_host(families)
       families.each { |family| report_family(family) }
       @ui.note(NONE_ENROLLED) if families.empty?
-      report_orphans
+      report_orphans(families)
       report_invocation(families)
       report_posture(families)
     end
@@ -883,10 +893,13 @@ module Dev
 
     # Each slot's facts folded: slots whose facts read the same share one
     # line naming them; a slot that deviates is its own ✗ line, its dir
-    # beside its name and its remedy. When every slot is red the family
-    # adds the one command that retires it whole — a red slot is as
-    # likely a slot to retire as one to repair, and the scope is the
-    # argument nothing else on the line names.
+    # beside its name and its remedy. Under the slot lines the family's
+    # `dir:` line names where it lives (#family_dirs) — the one value
+    # every remedy asks the operator to type, `~<user>`-relative so the
+    # home says whose enrollment it is (dev#1065). When every slot is red
+    # the family adds the one command that retires it whole — a red slot
+    # is as likely a slot to retire as one to repair, and the scope is
+    # the argument nothing else on the line names.
     #
     # @param family [Dev::RunnerFamily]
     sig { params(family: RunnerFamily).void }
@@ -894,14 +907,39 @@ module Dev
       verdicts = family.slots.group_by { |slot| slot_verdict(slot, family) }
       verdicts.each do |(ok, text), slots|
         case ok
-        when true then line(true, "#{slot_names(slots)} — #{text}")
-        when false then line(false, "#{slot_names(slots, dirs: true)} — #{text} (#{slot_remedy(slots, family)})")
-        else unknown("#{slot_names(slots)} — #{text}")
+        when true then line(true, "#{slot_names(slots, family)} — #{text}")
+        when false then line(false, "#{slot_names(slots, family, dirs: true)} — #{text} (#{slot_remedy(slots, family)})")
+        else unknown("#{slot_names(slots, family)} — #{text}")
         end
       end
+      clause("dir: #{family_dirs(family)}")
       return unless verdicts.keys.all? { |ok, _text| ok == false }
 
       @ui.note("#{FACT_INDENT}every slot red — `dev runner unregister #{family.scope}` retires the family")
+    end
+
+    # Where the family lives: its dirs as the series `<dir>[-<n>]` when
+    # the slots follow register's naming (RunnerFamily#naming, the
+    # header's `slots: N` giving the range), else every dir in slot order.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @return [String]
+    sig { params(family: RunnerFamily).returns(String) }
+    def family_dirs(family)
+      dirs = family.slots.map { |slot| slot.enrollment.display_dir }
+      family.naming ? series(T.must(dirs.first), dirs.length) : dirs.join(", ")
+    end
+
+    # A series of `count` slots as its pattern: the first's label alone
+    # for one, `<label>[-<n>]` for more — slot 1 unsuffixed, 2..N
+    # carrying `-<n>`, as register names them.
+    #
+    # @param label [String] slot 1's name or dir
+    # @param count [Integer] the slots in the series
+    # @return [String]
+    sig { params(label: String, count: Integer).returns(String) }
+    def series(label, count)
+      count == 1 ? label : "#{label}#{SERIES_SUFFIX}"
     end
 
     # A red slot line's remedy: register repairs — the recorded run when
@@ -1031,16 +1069,26 @@ module Dev
       findings << "labels #{labels_clause(Set.new(runner.custom_labels))}, not the role's #{labels_clause(expected)}"
     end
 
-    # The slots' names, the first in full and the rest as their `-<n>`
-    # suffix where they share its base; a run of consecutive suffixes
-    # collapses to its ends (`-2 … -10`). With `dirs:`, each name carries
-    # its dir — the evidence a ✗ line needs.
+    # The slots' names. The whole family on one line, named by register's
+    # rule (RunnerFamily#naming), is its pattern — `<base>[-<n>]`, the
+    # header's `slots: N` giving the range. Otherwise — a family whose
+    # names do not follow the rule, or the slots of one line among
+    # several — the names are listed: the first in full and the rest as
+    # their `-<n>` suffix where they share its base, a run of consecutive
+    # suffixes collapsed to its ends (`-2 … -10`). With `dirs:`, each
+    # name carries its dir — the evidence a ✗ line needs.
     #
-    # @param slots [Array<Dev::RunnerFamily::Slot>]
+    # @param slots [Array<Dev::RunnerFamily::Slot>] the slots of one line
+    # @param family [Dev::RunnerFamily] theirs
     # @param dirs [Boolean]
     # @return [String]
-    sig { params(slots: T::Array[RunnerFamily::Slot], dirs: T::Boolean).returns(String) }
-    def slot_names(slots, dirs: false)
+    sig { params(slots: T::Array[RunnerFamily::Slot], family: RunnerFamily, dirs: T::Boolean).returns(String) }
+    def slot_names(slots, family, dirs: false)
+      first = T.must(slots.first).enrollment
+      if slots.length == family.slots.length && family.naming
+        pattern = series(first.name, slots.length)
+        return dirs ? "#{pattern} (#{series(first.display_dir, slots.length)})" : pattern
+      end
       return slots.map { |slot| "#{slot.enrollment.name} (#{slot.enrollment.display_dir})" }.join(", ") if dirs
 
       names = slots.map { |slot| slot.enrollment.name }
@@ -1061,26 +1109,69 @@ module Dev
 
     # Every runner dir no family names (RunnerDiscovery#orphans): what
     # `unregister` leaves once its family is gone, or a dir a rename or a
-    # `--replace` superseded. Each is a red fact with its size and the
-    # two things an operator does with one: delete it, as its owner, or
-    # re-enroll it in place with `register --dir`, which keeps its
-    # `_work`. Sized as its owner — the operator's own dir bare, the
-    # runner user's through the probe seam — and `{{?}}` when that
-    # account cannot read it. Not a job's posture (`--check` skips it):
-    # nothing runs on a dir nothing is enrolled in.
-    sig { void }
-    def report_orphans
+    # `--replace` superseded. Each is a red fact with its size, then
+    # under it what its `_work` holds — the repo it last served and,
+    # when a live family here serves that repo, where that family lives
+    # (dev#1065) — and the two things an operator does with one: delete
+    # it (#delete_command), or re-enroll it in place with `register
+    # --dir`, which keeps its `_work`. Sized as its owner — the
+    # operator's own dir bare, the runner user's through the probe seam —
+    # and `{{?}}` when that account cannot read it. Not a job's posture
+    # (`--check` skips it): nothing runs on a dir nothing is enrolled in.
+    #
+    # @param families [Array<Dev::RunnerFamily>] this host's live families
+    sig { params(families: T::Array[RunnerFamily]).void }
+    def report_orphans(families)
       @discovery.orphans.each do |orphan|
-        delete = orphan.owner == @operator ? "rm -rf #{orphan.dir}" : "sudo -u #{orphan.owner} rm -rf #{orphan.dir}"
-        remedy = "delete it (`#{delete}`), or `#{REGISTER} --dir #{orphan.dir} …` re-enrolls it in place, its #{RunnerWorkTree::DIR_NAME} kept"
         what = "orphaned runner dir #{orphan.display_dir}"
         size = orphan_size(orphan)
         if size
-          line(false, "#{what} (#{size}): binaries and no enrollment, named by no family — #{remedy}")
+          line(false, "#{what} (#{size}): binaries and no enrollment, named by no family")
         else
-          unknown("#{what} (size: cannot tell as #{@operator}): binaries and no enrollment, named by no family — #{remedy}")
+          unknown("#{what} (size: cannot tell as #{@operator}): binaries and no enrollment, named by no family")
         end
+        checkout = orphan.checkout
+        @ui.note("#{FACT_INDENT}#{checkout_clause(checkout, families)}") if checkout
+        @ui.note("#{FACT_INDENT}delete it (`#{delete_command(orphan)}`), or `#{REGISTER} --dir #{orphan.dir} …` re-enrolls it in place, " \
+                 "its #{RunnerWorkTree::DIR_NAME} kept")
       end
+    end
+
+    # What an orphan's `_work` holds — a checkout of the repo it last
+    # served — and, for each live family serving that repo, the family's
+    # slot dirs: the answer to "is this the current registration's dir?".
+    # A family serves the repo when it is registered at it, or when its
+    # reach admits it (#reaches?).
+    #
+    # @param repo [String] "owner/repo", the checkout's
+    # @param families [Array<Dev::RunnerFamily>]
+    # @return [String]
+    sig { params(repo: String, families: T::Array[RunnerFamily]).returns(String) }
+    def checkout_clause(repo, families)
+      held = "its #{RunnerWorkTree::DIR_NAME} holds a #{repo} checkout"
+      live = families.select { |family| (!family.org_scoped? && family.scope.casecmp?(repo)) || reaches?(family, repo) }
+      return held if live.empty?
+
+      slots = live.map do |family|
+        "the live #{family.role.name} slot#{family.slots.length == 1 ? " is" : "s are"} #{family_dirs(family)}"
+      end
+      "#{held} — #{slots.join("; ")}"
+    end
+
+    # The one command that deletes an orphan whole. Bare `rm -rf` only
+    # when every file under the tree is the operator's own: another
+    # user's dir needs sudo, and so does the operator's own when a build
+    # that ran in a container left files under another uid — an
+    # unprivileged `rm -rf` stops on them halfway with `Permission
+    # denied`. One `find -not -user` tells; its first hit is enough.
+    #
+    # @param orphan [Dev::RunnerDiscovery::OrphanedDir]
+    # @return [String]
+    sig { params(orphan: RunnerDiscovery::OrphanedDir).returns(String) }
+    def delete_command(orphan)
+      operators_own = orphan.owner == @operator &&
+        @executor.capture("find", orphan.dir, "-not", "-user", @operator, "-print", "-quit").empty?
+      operators_own ? "rm -rf #{orphan.dir}" : "sudo rm -rf #{orphan.dir}"
     end
 
     # The dir's size as a report reads it (`1.3 GiB`), asked of du as the

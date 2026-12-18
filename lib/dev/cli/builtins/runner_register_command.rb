@@ -557,7 +557,7 @@ module Dev
           # other registration is refused there like anywhere else. The
           # runner user's home is where the rule puts enrollments; the
           # operator's is where the ones from before it are.
-          discovery = runner_user ? @discovery.also_under(runner_user.home) : @discovery
+          discovery = runner_user ? @discovery.also_under(runner_user.home, user: runner_user.name) : @discovery
           at_scope = config.dir ? [] : discovery.enrollments_for(scope)
           picked = config.dir ? [discovery.at(setup.resolve_dir)].compact.select { |enrollment| enrollment.scope == scope } : []
           # GitHub's record of each, looked up once: what tells the families

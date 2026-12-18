@@ -217,7 +217,7 @@ module Dev
     # @return [Array<String>]
     sig { params(runner_user: T.nilable(RunnerUser)).returns(T::Array[String]) }
     def recorded_identities(runner_user)
-      discovery = runner_user ? @discovery.also_under(runner_user.home) : @discovery
+      discovery = runner_user ? @discovery.also_under(runner_user.home, user: runner_user.name) : @discovery
       confined = discovery.enrollments.any? { |enrollment| SlotRegistration.read(enrollment.dir)&.confined_as }
       confined ? [RunnerRole::Confinement::USER] : []
     end

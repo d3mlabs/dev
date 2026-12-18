@@ -359,13 +359,15 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     rows = status_ui.rows
     rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
     family = rows.drop_while { |row| row != [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0] }
-    family.take(6) == [
+    # The slots register made read as its series — names and dirs alike.
+    family.take(7) == [
       [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from #{AI_FLOW}, {{bold:#{ADOPTER}}}", 1],
       [:note, "#{" " * 9}via #{AI_FLOW}/ai-commands.yml@v2 only", 1],
       [:note, "#{" " * 9}runs-on #{AGENT_LABELS.join(" | ")}", 1],
       [:note, "{{v}} granted: {{bold:#{ADOPTER}}} is selected into group `ai-flow`", 1],
-      [:note, "{{v}} #{HOST}-agent, -2 — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "{{v}} #{HOST}-agent[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "#{" " * 9}dir: ~/actions-runner-agent[-<n>]", 1],
     ]
     rows.include?([:note, "this checkout (#{ADOPTER}) reaches: agent", 0])
     rows.last.fetch(1).end_with?("· 0 drifted")
