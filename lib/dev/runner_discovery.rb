@@ -4,7 +4,10 @@
 require "etc"
 require "json"
 
+require "dev/runner_family/id"
+require "dev/runner_role"
 require "dev/runner_slots"
+require "dev/slot_registration"
 
 module Dev
   # This machine's runner enrollments, inspected — never recorded: the
@@ -15,6 +18,16 @@ module Dev
   # deliberately NOT here — GitHub is their single home; Dev::RunnerRegistry
   # reads them. Offline by construction, so register and status can find
   # this host's enrollments without the network.
+  #
+  # Every enrollment has a **slot id** here (RunnerFamily::Id, #id_of):
+  # its scope and pool from `.runner`, its role from the registration
+  # record beside it (SlotRegistration#role_name; the pool's name for a
+  # slot in a group with no record, the build host for one in none), its
+  # ordinal from its name. An id or any prefix of one selects enrollments
+  # (#matching); a command-line reference — an id, a prefix, or a dir for
+  # a dir nothing names — resolves here (#resolve), offline, for
+  # `unregister` and the completions; nothing above discovery reads a
+  # path.
   #
   # A runner dir holding the binaries and no `.runner` is a download, not
   # an enrollment — what `unregister` leaves for the next `register
@@ -30,6 +43,19 @@ module Dev
   # as the wrong identity.
   class RunnerDiscovery
     extend T::Sig
+
+    # A reference (#resolve) names nothing this host can act on. A
+    # RuntimeError so the CLI boundary prints the message and exits 1.
+    class Error < RuntimeError; end
+
+    # A slot id several local enrollments share (two dirs under one name,
+    # what `config.sh --replace` leaves behind): naming it does not name
+    # one enrollment. The message lists the dirs, which do.
+    class AmbiguousEnrollmentError < Error; end
+
+    # Nothing on this host is enrolled under that id or lives in that
+    # dir.
+    class NoSuchEnrollmentError < Error; end
 
     # One local enrollment: where it lives and what its .runner records.
     class Enrollment < T::Struct
@@ -154,6 +180,90 @@ module Dev
       end
     end
 
+    # The slot id of an enrollment, read offline: the `.runner` record's
+    # scope and pool (the group an org slot was registered into; a repo
+    # slot has none), the role the registration record beside it names
+    # — the pool's name for a slot in a group that keeps no record, the
+    # build host for one in no group — and the ordinal its name carries.
+    # `dev runner status`, which asks GitHub, reads the group the slot
+    # sits in today; a slot `register` moved between groups after
+    # config.sh wrote its record reads under the recorded one here.
+    #
+    # @param enrollment [Enrollment]
+    # @return [RunnerFamily::Id] a slot id
+    sig { params(enrollment: Enrollment).returns(RunnerFamily::Id) }
+    def id_of(enrollment)
+      registration = SlotRegistration.read(enrollment.dir)
+      role = if registration
+        registration.role_name
+      else
+        enrollment.pool == DEFAULT_POOL ? RunnerRole::BUILD_HOST_NAME : enrollment.pool
+      end
+      RunnerFamily::Id.new(
+        scope: enrollment.scope,
+        group: enrollment.scope.include?("/") ? nil : enrollment.pool,
+        role: role,
+        slot: RunnerSlots.number_of(enrollment.name),
+      )
+    end
+
+    # Every enrollment with its slot id, in discovery order.
+    #
+    # @return [Hash{Enrollment => RunnerFamily::Id}]
+    sig { returns(T::Hash[Enrollment, RunnerFamily::Id]) }
+    def ids
+      enrollments.to_h { |enrollment| [enrollment, id_of(enrollment)] }
+    end
+
+    # The enrollments an id selects: every slot whose id the given one
+    # covers (RunnerFamily::Id#covers?) — a scope's, a group's, a
+    # family's, or the one slot — family by family, slot order within.
+    # Two dirs enrolled under one name (what `config.sh --replace` leaves
+    # behind) share a slot id and are both selected; a caller acting on
+    # one slot refuses that plurality itself.
+    #
+    # @param id [RunnerFamily::Id] an id or a prefix of one
+    # @return [Array<Enrollment>]
+    sig { params(id: RunnerFamily::Id).returns(T::Array[Enrollment]) }
+    def matching(id)
+      ids.select { |_enrollment, slot_id| id.covers?(slot_id) }
+        .sort_by { |enrollment, slot_id| [slot_id.family.to_s, T.must(slot_id.slot), enrollment.dir] }
+        .map { |enrollment, _slot_id| enrollment }
+    end
+
+    # The enrollments a command-line reference names, family by family
+    # and in slot order within. A reference starting with `/` or `~` is a
+    # dir — always exactly one enrollment, for a dir nothing names.
+    # Anything else is a family id or a prefix of one: every slot it
+    # covers (#matching) — a family with three slots as a whole, the way
+    # register enrolled it; an org or a group, every family under it. A
+    # slot id two dirs answer to (what `config.sh --replace` leaves
+    # behind) names nothing: the dir does.
+    #
+    # @param reference [String] an id, a prefix, or a dir
+    # @return [Array<Enrollment>] never empty
+    # @raise [RunnerFamily::Id::MalformedIdError] a reference that is neither a dir nor an id
+    # @raise [AmbiguousEnrollmentError] when a slot id names several dirs
+    # @raise [NoSuchEnrollmentError] when nothing matches
+    sig { params(reference: String).returns(T::Array[Enrollment]) }
+    def resolve(reference)
+      return [resolve_dir(reference)] if reference.start_with?("/", "~")
+
+      id = RunnerFamily::Id.parse(reference)
+      matches = matching(id)
+      if matches.empty?
+        families = ids.values.map { |slot_id| slot_id.family.to_s }.uniq
+        has = families.empty? ? "this host has no enrollment" : "this host has #{families.join(", ")}"
+        raise NoSuchEnrollmentError, "no slot on this host matches #{id} (#{has})"
+      end
+      if id.slot? && matches.length > 1
+        raise AmbiguousEnrollmentError,
+          "#{matches.length} dirs on this host hold slot #{id} — name the dir instead: #{matches.map(&:display_dir).join(", ")}"
+      end
+
+      matches
+    end
+
     # The enrollment in one dir the operator named (`--dir`, resolved by
     # the setup to the enrollment owner's home), whatever home it is
     # under; nil when the dir is not configured. Displayed relative to
@@ -198,6 +308,19 @@ module Dev
     end
 
     private
+
+    # @param reference [String] an absolute or `~`-relative dir
+    # @return [Enrollment]
+    # @raise [NoSuchEnrollmentError] when no enrollment lives there
+    sig { params(reference: String).returns(Enrollment) }
+    def resolve_dir(reference)
+      # File.expand_path reads `~` from $HOME; this discovery's home is the
+      # one that counts (and the one tests redirect).
+      dir = reference.start_with?("~") ? File.join(@home, reference.delete_prefix("~")) : reference
+      dir = File.expand_path(dir).chomp("/")
+      enrollment = enrollments.find { |candidate| candidate.dir == dir }
+      enrollment || raise(NoSuchEnrollmentError, "no enrollment lives in #{reference}")
+    end
 
     # The runner install dirs under a home, sorted.
     #

@@ -854,9 +854,9 @@ module Dev
             children: {
               "up" => Builtins::RunnerUpCommand.new(runner_host_factory:, runner_user_factory:),
               "register" => Builtins::RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:),
-              "grant" => Builtins::RunnerGrantCommand.new,
-              "status" => Builtins::RunnerStatusCommand.new,
-              "unregister" => Builtins::RunnerUnregisterCommand.new,
+              "grant" => Builtins::RunnerGrantCommand.new(runner_user_factory:),
+              "status" => Builtins::RunnerStatusCommand.new(runner_user_factory:),
+              "unregister" => Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
             },
           ),
         }

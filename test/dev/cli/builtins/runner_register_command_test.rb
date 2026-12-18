@@ -1226,8 +1226,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     what                                | words                                                                              | context                                     | remedy
     "a role from its checkout"          | ["--org", "--role", "agent", "--repo", "d3mlabs/homebrew-d3mlabs"]                 | ->(harness) { harness.agent_context }       | "dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/cellbound-3d:agent"
     "a role by address, no checkout"    | ["--org", "--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/homebrew-d3mlabs"] | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent"
-    "a human's pool"                    | ["--org", "--labels", "ue-engine", "--repo", "d3mlabs/unreal-engine"]              | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine --group Default"
-    "a human's pool in a named group"   | ["--org", "--labels", "ue-engine", "--group", "ue-hosted", "--repo", "d3mlabs/unreal-engine"] | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine --group ue-hosted"
+    "a human's pool"                    | ["--org", "--labels", "ue-engine", "--repo", "d3mlabs/unreal-engine"]              | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine d3mlabs:Default"
+    "a human's pool in a named group"   | ["--org", "--labels", "ue-engine", "--group", "ue-hosted", "--repo", "d3mlabs/unreal-engine"] | ->(harness) { harness.projectless_context } | "dev runner grant d3mlabs/unreal-engine d3mlabs:ue-hosted"
   end
 
   test "a public repo admitted to the pinned ai-flow group turns on allows_public_repositories first — the pin is what makes that safe" do
@@ -1692,6 +1692,46 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Then
     harness.wirings.first.first.group.nil?
     registry.group_writes == [[:select, "d3mlabs", 1, ["d3mlabs/unreal-engine".sum]]]
+  end
+
+  test "a human's pool is keyed by its group: a second --labels set into the same group amends the enrolled slot's labels, no second family (dev#1068)" do
+    Given "a ue-hosted slot enrolled with labels ue-engine, registered again into ue-hosted with labels gpu alone — nothing in common"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-ue", scope: "d3mlabs", name: "mac1", agent_id: 42, pool: "ue-hosted")
+    registry = FakeRegistry.new(
+      runners: { ["d3mlabs", "mac1"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["ue-engine"], status: "online") },
+      groups: { ["d3mlabs", "ue-hosted"] => FakeRegistry.group(id: 3, name: "ue-hosted") },
+    )
+    harness = build_harness(home: home, registry: registry, scope: "d3mlabs", repo: "d3mlabs/unreal-engine")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--labels", "gpu", "--group", "ue-hosted"]), context: harness.projectless_context)
+
+    Then "the slot is amended in place; nothing enrolls beside it, nothing is retired"
+    registry.amends == [["d3mlabs", 42, ["gpu"]]]
+    harness.enrollments == []
+    harness.torn_down == []
+    harness.out.string.include?(dir) == false
+  end
+
+  test "two human pools in two groups are two families: a register into the second leaves the first's slot alone, sharing labels or not (dev#1068)" do
+    Given "a ue-hosted slot with labels ue-engine; a register of the same labels into group builders"
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-ue", scope: "d3mlabs", name: "mac1-ue", agent_id: 42, pool: "ue-hosted")
+    registry = FakeRegistry.new(
+      runners: { ["d3mlabs", "mac1-ue"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["ue-engine"], status: "online") },
+      groups: { ["d3mlabs", "builders"] => FakeRegistry.group(id: 9, name: "builders") },
+    )
+    harness = build_harness(home: home, registry: registry, scope: "d3mlabs", repo: "d3mlabs/unreal-engine")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--org", "--labels", "ue-engine", "--group", "builders"]), context: harness.projectless_context)
+
+    Then "a fresh enrollment for the builders family; the ue-hosted slot neither amended nor retired"
+    registry.amends == []
+    harness.enrollments.length == 1
+    harness.wirings.first.first.group == "builders"
+    harness.torn_down == []
   end
 
   test "#{words.join(" ")} is a usage error: #{why}" do
@@ -2731,7 +2771,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       cache[dir] = RecordingSetup.new(dir: dir || "/tmp/runner-dir", hostname: hostname, scope: scope, events: events)
     end
     discovery = Dev::RunnerDiscovery.new(home: home)
-    teardown = Dev::RunnerTeardown.new(discovery: discovery, executor: nil, home: home)
+    teardown = Dev::RunnerTeardown.new(executor: nil)
     teardown.define_singleton_method(:teardown!) { |enrollment, ui:| torn_down << enrollment }
     ui = RecordingUi.new(out: out)
     # The host rule's seam: nil is a Mac (no runner user); a test on the

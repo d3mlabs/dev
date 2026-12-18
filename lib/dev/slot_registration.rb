@@ -143,6 +143,26 @@ module Dev
       role.nil?
     end
 
+    # The name of the role the run enrolled, read offline from the record
+    # alone: the address's when one is kept, else `--role` as typed (a
+    # bare name, or an address a record from before the address was kept
+    # spells), else the build host's. The role segment of the slot's
+    # family id (RunnerFamily::Id) when GitHub is not asked.
+    #
+    # @return [String]
+    sig { returns(String) }
+    def role_name
+      address = role_address
+      return address.name if address
+
+      typed = role
+      return RunnerRole::BUILD_HOST_NAME if typed.nil?
+
+      RunnerRole::Address.spelled?(typed) ? RunnerRole::Address.parse(typed).name : typed
+    rescue RunnerRole::Address::MalformedAddressError
+      T.must(typed)
+    end
+
     # The remedy a drifted fact names: the command and where to run it.
     #
     # @return [String]

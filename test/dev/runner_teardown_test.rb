@@ -47,135 +47,6 @@ class Dev::RunnerTeardownTest < Minitest::Test
     end
   end
 
-  # --- resolution -------------------------------------------------------
-
-  test "resolve by scope finds the one enrollment serving it" do
-    Given "one enrollment per scope"
-    home = Dir.mktmpdir
-    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-    write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "JPSFF")
-
-    When "resolving the scope"
-    enrollment = build_teardown(home: home).resolve("JPDuchesne/snappy")
-
-    Then
-    enrollment.dir == dir
-  end
-
-  test "resolve by dir — #{form} — names the enrollment living there, scope-blind" do
-    Given "two enrollments for one scope in two dirs"
-    home = Dir.mktmpdir
-    write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
-    expected = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-    reference = form == "absolute" ? expected : "~/actions-runner-snappy"
-
-    When "resolving the dir"
-    enrollment = build_teardown(home: home).resolve(reference)
-
-    Then
-    enrollment.dir == expected
-
-    Where
-    form         | _
-    "absolute"   | nil
-    "~-relative" | nil
-  end
-
-  test "resolve_all by scope names every slot this host has there, in slot order, whatever order discovery found them in (dev#470)" do
-    Given "three slots of mac1 at the org and an unrelated repo enrollment"
-    home = Dir.mktmpdir
-    three = write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3")
-    one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1")
-    two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2")
-    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-
-    When
-    enrollments = build_teardown(home: home).resolve_all("d3mlabs")
-
-    Then
-    enrollments.map(&:dir) == [one, two, three]
-  end
-
-  test "resolve_all by dir is one slot; by a scope one enrollment serves, that one" do
-    Given
-    home = Dir.mktmpdir
-    one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1")
-    two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2")
-    snappy = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-    teardown = build_teardown(home: home)
-
-    Expect
-    teardown.resolve_all("~/actions-runner-ai-ask-2").map(&:dir) == [two]
-    teardown.resolve_all(one).map(&:dir) == [one]
-    teardown.resolve_all("JPDuchesne/snappy").map(&:dir) == [snappy]
-  end
-
-  test "resolve_all refuses a scope whose enrollments are not one set of slots: #{why}" do
-    Given
-    home = Dir.mktmpdir
-    names.each_with_index { |name, i| write_runner(home, "actions-runner-#{i}", scope: "d3mlabs", name: name) }
-
-    When
-    build_teardown(home: home).resolve_all("d3mlabs")
-
-    Then
-    error = raises Dev::RunnerTeardown::AmbiguousEnrollmentError
-    error.message.include?("~/actions-runner-0, ~/actions-runner-1")
-
-    Where
-    names                | why
-    %w[mac1 mac1]        | "two dirs under one name (a --replace leftover)"
-    %w[mac1 old-box]     | "two different bases"
-    %w[mac1-2 other-2]   | "two slot-2s of different bases"
-  end
-
-  test "resolve by scope refuses several slots: it names one enrollment" do
-    Given
-    home = Dir.mktmpdir
-    write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1")
-    write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2")
-
-    When
-    build_teardown(home: home).resolve("d3mlabs")
-
-    Then
-    error = raises Dev::RunnerTeardown::AmbiguousEnrollmentError
-    error.message.include?("2 slots on this host serve d3mlabs — name the dir instead: ~/actions-runner-ai-ask, ~/actions-runner-ai-ask-2")
-  end
-
-  test "resolve refuses an ambiguous scope, listing the dirs so the operator can name one" do
-    Given "two enrollments for one scope"
-    home = Dir.mktmpdir
-    write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
-    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-
-    When "resolving the scope"
-    build_teardown(home: home).resolve("JPDuchesne/snappy")
-
-    Then
-    error = raises Dev::RunnerTeardown::AmbiguousEnrollmentError
-    error.message.include?("~/actions-runner, ~/actions-runner-snappy")
-  end
-
-  test "resolve raises when nothing on this host matches #{reference.inspect}" do
-    Given "one enrollment"
-    home = Dir.mktmpdir
-    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-
-    When "resolving something else"
-    build_teardown(home: home).resolve(reference)
-
-    Then
-    error = raises Dev::RunnerTeardown::NoSuchEnrollmentError
-    error.message.include?(reference)
-
-    Where
-    reference                | _
-    "d3mlabs"                | nil
-    "~/actions-runner-fresh" | nil
-    "/opt/nope"              | nil
-  end
-
   # --- teardown ---------------------------------------------------------
 
   test "teardown! stops + uninstalls the service, deregisters at the enrollment's own scope, clears the four files" do
@@ -187,10 +58,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     File.write(File.join(dir, "config.sh"), "#!/bin/sh\n")
     exec = RecordingExecutor.new(&minting_responder)
     ui = RecordingUi.new
-    teardown = build_teardown(home: home, executor: exec)
+    teardown = build_teardown(executor: exec)
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("~/actions-runner"), ui: ui)
+    teardown.teardown!(resolve_one(home, "~/actions-runner"), ui: ui)
 
     Then "service first (sudo on Linux), then a remove-token at the repo scope, then config.sh remove — all in the dir; " \
          "the enrollment files are gone, the binaries are not; the Ui frames the enrollment, steps the service (a child), " \
@@ -218,9 +89,8 @@ class Dev::RunnerTeardownTest < Minitest::Test
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF.service\n")
     exec = RecordingExecutor.new(&minting_responder)
-    teardown = Dev::RunnerTeardown.new(discovery: Dev::RunnerDiscovery.new(home: home), executor: exec,
-      host_platform: "linux-x64", home: home, current_user: "jpduchesne")
-    enrollment = teardown.resolve("~/actions-runner-snappy")
+    teardown = Dev::RunnerTeardown.new(executor: exec, host_platform: "linux-x64", current_user: "jpduchesne")
+    enrollment = resolve_one(home, "~/actions-runner-snappy")
     enrollment = Dev::RunnerDiscovery::Enrollment.new(dir: enrollment.dir, scope: enrollment.scope, name: enrollment.name,
       agent_id: enrollment.agent_id, service_installed: true, display_dir: enrollment.display_dir, owner: "runner", pool: enrollment.pool)
 
@@ -246,10 +116,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     exec = RecordingExecutor.new(&minting_responder)
     ui = RecordingUi.new
-    teardown = build_teardown(home: home, executor: exec)
+    teardown = build_teardown(executor: exec)
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("JPDuchesne/snappy"), ui: ui)
+    teardown.teardown!(resolve_one(home, "JPDuchesne/snappy"), ui: ui)
 
     Then "no svc.sh call; config.sh remove still runs"
     exec.calls.map { |c| c[:argv].first(2) } == [%w[gh api], ["./config.sh", "remove"]]
@@ -263,10 +133,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-ai", scope: "d3mlabs", name: "mac-box")
     exec = RecordingExecutor.new(&minting_responder)
-    teardown = build_teardown(home: home, executor: exec)
+    teardown = build_teardown(executor: exec)
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("d3mlabs"), ui: quiet)
+    teardown.teardown!(resolve_one(home, "d3mlabs"), ui: quiet)
 
     Then
     exec.calls.fetch(0)[:argv].fetch(4) == "orgs/d3mlabs/actions/runners/remove-token"
@@ -278,10 +148,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     dir = write_runner(home, "actions-runner-ai", scope: "d3mlabs", name: "mac-box")
     File.write(File.join(dir, ".service"), "actions.runner.d3mlabs.mac-box.plist\n")
     exec = RecordingExecutor.new(&minting_responder)
-    teardown = build_teardown(home: home, executor: exec, host_platform: "osx-arm64")
+    teardown = build_teardown(executor: exec, host_platform: "osx-arm64")
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("d3mlabs"), ui: quiet)
+    teardown.teardown!(resolve_one(home, "d3mlabs"), ui: quiet)
 
     Then
     exec.calls.first(2).map { |c| c[:argv] } == [["./svc.sh", "stop"], ["./svc.sh", "uninstall"]]
@@ -299,10 +169,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
       ["", "", true]
     end
     ui = RecordingUi.new
-    teardown = build_teardown(home: home, executor: RecordingExecutor.new(&responder))
+    teardown = build_teardown(executor: RecordingExecutor.new(&responder))
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("~/actions-runner"), ui: ui)
+    teardown.teardown!(resolve_one(home, "~/actions-runner"), ui: ui)
 
     Then "no raise; the files are gone; the note says the registration was already gone"
     !File.exist?(File.join(dir, ".runner"))
@@ -320,10 +190,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
       ["", "", true]
     end
-    teardown = build_teardown(home: home, executor: RecordingExecutor.new(&responder))
+    teardown = build_teardown(executor: RecordingExecutor.new(&responder))
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("JPDuchesne/snappy"), ui: quiet)
+    teardown.teardown!(resolve_one(home, "JPDuchesne/snappy"), ui: quiet)
 
     Then
     error = raises Dev::RunnerTeardown::TeardownFailedError
@@ -341,10 +211,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
       @calls << { argv: argv, chdir: chdir }
       argv.last != "uninstall"
     end
-    teardown = build_teardown(home: home, executor: exec)
+    teardown = build_teardown(executor: exec)
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("~/actions-runner"), ui: quiet)
+    teardown.teardown!(resolve_one(home, "~/actions-runner"), ui: quiet)
 
     Then "it stops at the service; config.sh remove never ran; the enrollment is intact"
     error = raises Dev::RunnerTeardown::TeardownFailedError
@@ -358,10 +228,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     responder = ->(_argv) { ["", "HTTP 404: Not Found (repo deleted)", false] }
-    teardown = build_teardown(home: home, executor: RecordingExecutor.new(&responder))
+    teardown = build_teardown(executor: RecordingExecutor.new(&responder))
 
     When "tearing it down"
-    teardown.teardown!(teardown.resolve("JPDuchesne/snappy"), ui: quiet)
+    teardown.teardown!(resolve_one(home, "JPDuchesne/snappy"), ui: quiet)
 
     Then
     error = raises Dev::RunnerTeardown::TeardownFailedError
@@ -379,10 +249,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     work = write_work_tree(dir)
     exec = RecordingExecutor.new(&minting_responder)
     ui = RecordingUi.new
-    teardown = build_teardown(home: home, executor: exec)
+    teardown = build_teardown(executor: exec)
 
     When
-    teardown.teardown!(teardown.resolve("~/actions-runner-x"), ui: ui)
+    teardown.teardown!(resolve_one(home, "~/actions-runner-x"), ui: ui)
 
     Then "du sized the tree before it went; the spin names what the family keeps there and the size; the tree and the record are gone, the binaries are not"
     exec.calls.include?({ argv: ["du", "-sk", work], chdir: nil })
@@ -406,10 +276,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_work_tree(dir)
     ui = RecordingUi.new
-    teardown = build_teardown(home: home)
+    teardown = build_teardown
 
     When
-    teardown.teardown!(teardown.resolve("d3mlabs"), ui: ui)
+    teardown.teardown!(resolve_one(home, "d3mlabs"), ui: ui)
 
     Then
     ui.rows.include?([:spin, "Removing ~/actions-runner-agent/_work: #{Dev::RunnerWorkTree::SCRATCH} (3.0 GiB)", 1])
@@ -427,10 +297,10 @@ class Dev::RunnerTeardownTest < Minitest::Test
       ["", "", true]
     end
     ui = RecordingUi.new
-    teardown = build_teardown(home: home, executor: RecordingExecutor.new(&responder))
+    teardown = build_teardown(executor: RecordingExecutor.new(&responder))
 
     When
-    teardown.teardown!(teardown.resolve("JPDuchesne/snappy"), ui: ui)
+    teardown.teardown!(resolve_one(home, "JPDuchesne/snappy"), ui: ui)
 
     Then
     ui.rows.include?([:spin, "Removing ~/actions-runner-snappy/_work: #{Dev::RunnerWorkTree::BUILD_CACHE} (size unknown)", 1])
@@ -443,15 +313,9 @@ class Dev::RunnerTeardownTest < Minitest::Test
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
-    exec = RecordingExecutor.new(&minting_responder)
-    exec.define_singleton_method(:system) do |*argv, chdir: nil|
-      @calls << { argv: argv, chdir: chdir }
-      FileUtils.rm_rf(argv.last) if argv.include?("rm") && argv.include?("-rf")
-      true
-    end
-    teardown = Dev::RunnerTeardown.new(discovery: Dev::RunnerDiscovery.new(home: home), executor: exec,
-      host_platform: "linux-x64", home: home, current_user: "jpduchesne")
-    enrollment = owned_by("runner", teardown.resolve("~/actions-runner-snappy"))
+    exec = removing_executor
+    teardown = Dev::RunnerTeardown.new(executor: exec, host_platform: "linux-x64", current_user: "jpduchesne")
+    enrollment = owned_by("runner", resolve_one(home, "~/actions-runner-snappy"))
 
     When
     teardown.teardown!(enrollment, ui: quiet)
@@ -462,14 +326,82 @@ class Dev::RunnerTeardownTest < Minitest::Test
     !Dir.exist?(work)
   end
 
+  test "the tree's ownership is read per file, as the owner: find reports nothing foreign, so the owner's rm removes it" do
+    Given "another user's _work tree whose files are all the owner's"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    exec = removing_executor
+    teardown = Dev::RunnerTeardown.new(executor: exec, host_platform: "linux-x64", current_user: "jpduchesne")
+
+    When
+    teardown.teardown!(owned_by("runner", resolve_one(home, "~/actions-runner-snappy")), ui: quiet)
+
+    Then "find ran as the owner, asking for the first file not the owner's; rm ran as the owner, never as root"
+    exec.calls.include?({ argv: ["sudo", "-u", "runner", "-H", "find", work, "-not", "-user", "runner", "-print", "-quit"], chdir: nil })
+    exec.calls.include?({ argv: ["sudo", "-u", "runner", "-H", "rm", "-rf", work], chdir: nil })
+    exec.calls.none? { |c| c[:argv].first(3) == ["sudo", "rm", "-rf"] }
+  end
+
+  test "a _work tree holding a file of another owner is removed as root, and the spin says so — #{why}" do
+    Given "a _work tree under which find #{why}"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    exec = removing_executor do |argv|
+      next ["RMTOKEN\n", "", true] if argv.any? { |arg| arg.include?("remove-token") }
+      next ["#{3 * 1024 * 1024}\t#{argv.last}\n", "", true] if argv.include?("du")
+      next find_answer if argv.include?("find")
+
+      ["", "", true]
+    end
+    ui = RecordingUi.new
+    teardown = Dev::RunnerTeardown.new(executor: exec, host_platform: "linux-x64", current_user: "jpduchesne")
+
+    When
+    teardown.teardown!(owned_by("runner", resolve_one(home, "~/actions-runner-snappy")), ui: ui)
+
+    Then "root's rm, not the owner's; the spin names why"
+    exec.calls.include?({ argv: ["sudo", "rm", "-rf", work], chdir: nil })
+    exec.calls.none? { |c| c[:argv] == ["sudo", "-u", "runner", "-H", "rm", "-rf", work] }
+    ui.rows.include?([:spin, "Removing ~/actions-runner-snappy/_work: #{Dev::RunnerWorkTree::BUILD_CACHE} (3.0 GiB, files of another owner in it: as root)", 1])
+    !Dir.exist?(work)
+
+    Where
+    why                                               | find_answer
+    "prints a file written by a container's uid"      | ["#{Dir.mktmpdir}/_work/snappy/Intermediate/state.bin\n", "", true]
+    "cannot walk a subtree the owner cannot read"     | ["", "find: Permission denied", false]
+  end
+
+  test "the operator's own _work tree with a foreign file in it is removed as root too" do
+    Given "the operator's enrollment; find prints a foreign path"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    exec = removing_executor do |argv|
+      next ["RMTOKEN\n", "", true] if argv.any? { |arg| arg.include?("remove-token") }
+      next ["#{work}/_temp/x\n", "", true] if argv.include?("find")
+
+      ["", "", true]
+    end
+    teardown = build_teardown(executor: exec)
+    enrollment = resolve_one(home, "~/actions-runner-snappy")
+
+    When
+    teardown.teardown!(enrollment, ui: quiet)
+
+    Then "find ran bare (the operator is the owner); rm ran as root"
+    exec.calls.include?({ argv: ["find", work, "-not", "-user", enrollment.owner, "-print", "-quit"], chdir: nil })
+    exec.calls.include?({ argv: ["sudo", "rm", "-rf", work], chdir: nil })
+  end
+
   test "a _work tree that is still there after the removal is a TeardownFailedError naming it — the enrollment itself is gone" do
     Given "another user's enrollment whose sudo rm does nothing"
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
-    teardown = Dev::RunnerTeardown.new(discovery: Dev::RunnerDiscovery.new(home: home), executor: RecordingExecutor.new(&minting_responder),
-      host_platform: "linux-x64", home: home, current_user: "jpduchesne")
-    enrollment = owned_by("runner", teardown.resolve("~/actions-runner-snappy"))
+    teardown = Dev::RunnerTeardown.new(executor: RecordingExecutor.new(&minting_responder), host_platform: "linux-x64", current_user: "jpduchesne")
+    enrollment = owned_by("runner", resolve_one(home, "~/actions-runner-snappy"))
 
     When
     teardown.teardown!(enrollment, ui: quiet)
@@ -481,6 +413,19 @@ class Dev::RunnerTeardownTest < Minitest::Test
   end
 
   private
+
+  # A RecordingExecutor whose `rm -rf` — as whoever — really removes the
+  # tree, so the readback after the removal sees it gone; captures
+  # answered by the responder (the minting one by default).
+  def removing_executor(&responder)
+    exec = RecordingExecutor.new(&(responder || minting_responder))
+    exec.define_singleton_method(:system) do |*argv, chdir: nil|
+      @calls << { argv: argv, chdir: chdir }
+      FileUtils.rm_rf(argv.last) if argv.include?("rm") && argv.include?("-rf")
+      true
+    end
+    exec
+  end
 
   # The enrollment as another user's: the dir's owner is who the teardown
   # acts as.
@@ -508,13 +453,14 @@ class Dev::RunnerTeardownTest < Minitest::Test
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
   end
 
-  def build_teardown(home:, executor: RecordingExecutor.new(&minting_responder), host_platform: "linux-x64")
-    Dev::RunnerTeardown.new(
-      discovery: Dev::RunnerDiscovery.new(home: home),
-      executor: executor,
-      host_platform: host_platform,
-      home: home,
-    )
+  def build_teardown(executor: RecordingExecutor.new(&minting_responder), host_platform: "linux-x64")
+    Dev::RunnerTeardown.new(executor: executor, host_platform: host_platform)
+  end
+
+  # The one enrollment a reference names on the host under `home`
+  # (RunnerDiscovery#resolve: the caller's, never the teardown's).
+  def resolve_one(home, reference)
+    Dev::RunnerDiscovery.new(home: home).resolve(reference).fetch(0)
   end
 
   # The Ui a teardown speaks through when the test is about what ran.

@@ -19,10 +19,12 @@ dev runner register --org --labels ue-engine --group ue-hosted   # a human's poo
 dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent   # let a repo use the role's pool, from anywhere
 dev runner grant                                # from a checkout referencing one role: this repo, that pool
 dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent --revoke
+dev runner grant d3mlabs/homebrew-d3mlabs d3mlabs:ue-hosted             # let a repo use a human's pool, by the group's id
 dev runner status                               # the host converged? slots enrolled, and where? this repo granted?
+dev runner status d3mlabs:ai-flow:agent         # one family, by its id (the frame's title); any prefix of an id selects
 dev runner status --check                       # the host's posture alone, no GitHub; exit 1 on drift (every job runs it)
-dev runner unregister d3mlabs                   # by scope (the last part of a family's title in status) …
-dev runner unregister ~/actions-runner          # … or by directory (Tab completes both)
+dev runner unregister d3mlabs:ai-flow:agent     # a family by its id — or a slot (…:agent:2), or everything at a scope (d3mlabs)
+dev runner unregister ~/actions-runner          # … or one slot by its directory (Tab completes ids and dirs)
 ```
 
 Enrollment is a machine fact, not a repo one: nothing is recorded in
@@ -30,6 +32,35 @@ Enrollment is a machine fact, not a repo one: nothing is recorded in
 runner group live in the runner directory's own `.runner` record; the run
 that enrolled a slot lives in its `.dev-registration` record. `dev runner
 status` reads them all back.
+
+#### Family ids
+
+Every family of slots on a host has an **id**, `<scope>[:<group>]:<role>`,
+and every slot of it the id with its ordinal, `…:<role>:<n>`:
+
+```text
+d3mlabs:ai-flow:agent          # an org family: org, runner group, role
+d3mlabs:ai-flow:agent:2        # its second slot
+d3mlabs:Default:build-host     # a human's pool at the org, in GitHub's Default group
+JPDuchesne/snappy:build-host   # a repo family: repo, role — a repo's slots join no group
+d3mlabs/cellbound-3d:agent:1   # the first slot of a lane at a repo
+```
+
+A scope with a `/` is a repo and the next segment is the role; a scope
+without one is an org and the next segment is its runner group (an org
+runner is always in one — `Default` at minimum), then the role. The id is
+the title of the family's frame in `dev runner status`, and the argument
+`status`, `unregister` and `grant` take back: every prefix of an id
+selects what it covers — `d3mlabs` every family at the org,
+`d3mlabs:ai-flow` every family in the group, `d3mlabs:ai-flow:agent` the
+family, `d3mlabs:ai-flow:agent:2` one slot — and Tab completes them
+offline from the host's records. The id names where the slots *are*:
+a slot GitHub holds in `Default` while its role declares `ai-flow` reads
+under `d3mlabs:Default:agent`, red, with the register that places it. An
+id is not a [role address](#role-addresses): the address
+(`d3mlabs/ai-flow:agent`) says where a role is declared, the id where
+its slots are enrolled; `register --role` takes the address, the other
+verbs the id.
 
 ### Roles
 
@@ -580,7 +611,7 @@ online. Busy counts; offline does not. See
 ### dev runner grant
 
 ```bash
-dev runner grant [<owner/repo>] [--role <address> | --group <name>] [--revoke]
+dev runner grant [<owner/repo>] [<org>:<group> | --role <address>] [--revoke]
 ```
 
 Lets a repository use a runner group — the access an org pool gates on
@@ -590,24 +621,26 @@ checkout.
 
 ```bash
 dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent   # a role's pool, from anywhere
-dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted              # a human-made group at the repo's org
+dev runner grant d3mlabs/homebrew-d3mlabs d3mlabs:ue-hosted              # a human-made group, by its id
 dev runner grant                                                         # from an adopter's checkout
 dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent --revoke
-dev runner grant d3mlabs/homebrew-d3mlabs --group ue-hosted --revoke
+dev runner grant d3mlabs/homebrew-d3mlabs d3mlabs:ue-hosted --revoke
 ```
 
 | Flag | Meaning |
 |---|---|
 | `<owner/repo>` | The repository. Default: the enclosing checkout's. |
 | `--role <address>` | The declared role whose group is granted: an [address](#role-addresses), `owner/repo:<name>[@ref]`, or a name this checkout's `dev.yml` declares or references. The group is the declaring project's, at its org. Default: the one role this checkout references (`from:`). |
-| `--group <name>` | A runner group at the repo's own org, by name: a human-made pool (`register --org --labels … --group <name>`), which no `dev.yml` declares. The group must already exist. Not with `--role`. |
+| `<org>:<group>` | A runner group by its [id](#family-ids) — the first two segments of a family id, as `dev runner status` titles it (`d3mlabs:ue-hosted:build-host` is the family, `d3mlabs:ue-hosted` its group): a human-made pool (`register --org --labels … --group <name>`), which no `dev.yml` declares. The group must already exist and the repo must be the org's. Not with `--role`; in either order with the repo. Tab completes the groups this host's enrollments sit in. |
 | `--revoke` | Take the repository out of the group's selection instead. |
 
 Bare `dev runner grant` in an adopter's checkout is that repo's access to
 the pool its one reference names: the repo defaults to the checkout's,
 the role to its single `from:` reference. A checkout referencing none, or
 several, is refused naming them; outside a checkout one of `--role` and
-`--group` is required, and the two together are refused.
+a group id is required, and the two together are refused. `--group
+<name>`, the group's former spelling, is refused naming the id form
+(one release).
 
 A role's group must already exist at the declaring project's org: a host
 makes it with `dev runner register --role <address>`, which also admits
@@ -619,8 +652,11 @@ group the org lacks is refused naming the org's settings, where a human
 makes one. A group declared `visibility: all` is open to every repo:
 there is nothing to grant, and `--revoke` is refused since a selection
 cannot narrow it. A role without a group has no access to grant, and a
-grouped role declared by a user account's project — or a `--group` for a
-user account's repo — has no org to hold the group; all are refused.
+grouped role declared by a user account's project — or a group id at a
+user account — has no org to hold the group; all are refused, as is a
+repo of another owner than the id's org (an org's group selects the
+org's own repositories alone) and an id that is not a group's (a
+family's, a slot's).
 
 Both forms write through the same path and the same public-repo rule: a
 public repository may only join a group pinned to workflows. A role's
@@ -646,24 +682,47 @@ the lines after the frames for roles this checkout demands, and the
 
 The machine's view is framed by subject at a terminal and plain through a
 pipe: one frame for the **host** (`host: JPSFF · os: linux · service:
-systemd`), then one per **role family** — this host's slots sharing a
-scope and a role — with every value in the title named:
+systemd`), then one per **family** — this host's slots sharing a scope,
+a runner group and a role — titled by its [id](#family-ids) and its size,
+the id's segments named one by one on the first line:
 
 ```text
-role: agent · slots: 3 · org: d3mlabs · group: ai-flow
-role: agent · slots: 1 · repo: JPDuchesne/snappy
-role: orchestrator · slots: 10 · org: d3mlabs · group: ai-orchestrator
-role: build-host · slots: 1 · repo: d3mlabs/cellbound-3d
+d3mlabs:ai-flow:agent · slots: 3
+  scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent
+JPDuchesne/snappy:agent · slots: 1
+  scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent
+d3mlabs:ai-orchestrator:orchestrator · slots: 10
+  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator
+d3mlabs/cellbound-3d:build-host · slots: 1
+  scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d
 ```
 
-`org:` or `repo:` names the scope by its kind, so an org pool and a
-repo's lane are read apart rather than inferred from a slash; an org
-family adds `group:`, the runner group GitHub has its slots in — the one
-fact that tells two families of one role at one org apart — and a repo
-lane, which has no group, shows none. The scope is the argument `dev
-runner unregister` takes, and the title is the one place that says it.
-Every line is a fact with a verdict (`✓`, `✗`, or `?` when GitHub could
-not be asked), and the box and a Mac render the same shape.
+The title is the argument `dev runner status`, `dev runner unregister`
+and (its group prefix) `dev runner grant` take, and the one place that
+says it — slot directories are named from history, and a lone family has
+no sibling to be told apart from. The scope line names the scope by its
+kind, so an org pool and a repo's lane are read apart rather than
+inferred from a slash; an org family's `group:` is the runner group
+GitHub has its slots in — the one fact that tells two families of one
+role at one org apart — and a repo lane, which joins none, shows none. A
+role read at an address says where (`from:`); a build host, or a role
+known by its pool alone, says what its slots advertise (`labels:`). An
+org family whose slots sit in another group than the one its role
+declares — a slot `register` has not yet placed — reads under the group
+it is in, and a red line follows the scope line: `✗ declared in group
+ai-flow, not Default — re-run dev runner register --role
+d3mlabs/ai-flow:agent places the slots`. Every line is a fact with a
+verdict (`✓`, `✗`, or `?` when GitHub could not be asked), and the box
+and a Mac render the same shape.
+
+`dev runner status <id>` shows that alone: a family's frame, a slot's
+(titled by the slot's id, that slot's row alone), every family at a
+scope or in a group — a group prefix (`d3mlabs:ai-flow`) opens with the
+group's own frame, its selection as `grant` edits it (`✓ granted:
+d3mlabs/dev, d3mlabs/plans`, `✓ open to every d3mlabs repo`, or `✗
+selects no repo — dev runner grant <d3mlabs/repo> d3mlabs:ai-flow admits
+one`) — then the posture of what was shown. An id nothing on this host
+answers to says so, naming the families here. `--check` takes no id.
 
 The host frame carries what is true of the machine regardless of its
 slots: the runner user and its gh login with the token's expiry, who owns
@@ -713,11 +772,12 @@ family's slots run, compared with what the role expects — as one fact in
 three clauses:
 
 ```text
-role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator
+d3mlabs:ai-orchestrator:orchestrator · slots: 2
+  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator
 ✓ reach: jobs from every d3mlabs repo
          via d3mlabs/ai-flow/ai-commands.yml@v1, d3mlabs/ai-flow/origin-firing.yml@v1 only
          runs-on ai-orchestrator
-✓ box-orchestrator, -2 — online · service installed · runs as runner
+✓ slots 1–2: box-orchestrator[-<n>] · ~/actions-runner-orchestrator[-<n>] — online · service installed · runs as runner
 ```
 
 The mechanism behind the reach — the group's name, its visibility, its
@@ -734,7 +794,7 @@ d3mlabs/plans is selected into group ai-flow`, `✓ granted: group
 ai-orchestrator is open to every d3mlabs repo, d3mlabs/dev among them`,
 or `✗ not granted: d3mlabs/homebrew-d3mlabs is not selected into group
 ai-flow — dev runner grant d3mlabs/homebrew-d3mlabs --role
-d3mlabs/ai-flow:agent admits it` (by the group's name, `--group ai-flow`,
+d3mlabs/ai-flow:agent admits it` (by the group's id, `d3mlabs:ai-flow`,
 when the family is known by its pool alone). The reach is register's
 fact and the grant is the repo's, so a pool reaching the right repos
 through the right pins reads `✓` on the reach and `✗` on the grant when
@@ -744,17 +804,23 @@ org's groups select the org's own repos, and a lane is that repo's way
 
 Slot facts (online, service installed, who it runs as, no leftover hook,
 the jobs' token on a Mac, the `_work` grant for confined roles) fold into
-one line while uniform, and a deviating slot breaks out on its own ✗ line
-with its directory and the findings. A slot still carrying the
+one row keyed by the slots' ordinals while uniform — `✓ slots 1–3:
+JPSFF-ai-ask[-<n>] · ~runner/actions-runner-ai-ask[-<n>] — online · …`,
+the names and directories folded to their shape (slot 1 bare, slot n
+`-<n>`), listed when they are not one base's — and a deviating slot
+breaks out on its own ✗ row keyed by its ordinal, `✗ slot 2:
+JPSFF-ai-ask-2 · ~runner/actions-runner-ai-ask-2 — …`, with the
+findings. A slot still carrying the
 job-started hook ([What a slot runs](#what-a-slot-runs)) breaks out with
 `job-started hook left from dev 0.9.x (dev-job-started.sh)`; on a Mac, a
 slot whose `.env` carries no `GH_TOKEN` breaks out with `jobs have no gh
 credential`; the next `dev runner register` fixes both. A red slot's
 remedy names both ways out — `re-run dev runner register --role agent
-from /Users/me/src/plans to repair, or dev runner unregister <dir> to
-retire it` — since a slot offline on GitHub is as likely one nobody wants
-anymore as one to repair; when every slot of a family is red, the family
-adds `dev runner unregister <scope> retires the family`.
+from /Users/me/src/plans to repair, or dev runner unregister
+d3mlabs:ai-flow:agent:2 to retire it` — the slot's id — since a slot
+offline on GitHub is as likely one nobody wants anymore as one to
+repair; when every slot of a family is red, the family adds `dev runner
+unregister d3mlabs:ai-flow:agent retires the family`, its id.
 
 After the frames, a runner directory holding the binaries and no
 enrollment that no family names as one of its slots is an **orphan**,
@@ -768,7 +834,9 @@ A further slot's directory beside an enrolled
 slot of the same stem — mid-`register`, or kept for the next `--slots N`
 — is the family's, not an orphan; `--check` reports none (nothing runs
 on a directory nothing is enrolled in). The size is read as the
-directory's owner, `?` when this account cannot ask.
+directory's owner, `?` when this account cannot ask; a directory holding
+a file of another owner (a job's) is deleted as root, and the remedy says
+so (`sudo rm -rf …, files of another owner in it`).
 
 Then, in a checkout, admission is a definite fact for every
 role the checkout's `dev.yml` demands — declares or references — whether
@@ -842,24 +910,32 @@ footer says which of the two is missing.
 ### dev runner unregister
 
 ```bash
-dev runner unregister [<scope> | <dir>] [--yes]
+dev runner unregister [<id> | <dir>] [--yes]
 ```
 
-Names an enrollment by scope (`d3mlabs`, `JPDuchesne/snappy` — every slot
-this host has there) or by directory (one slot). The scope is the `org:`
-or `repo:` value of the family's frame title in `dev runner status`
-(`role: agent · slots: 3 · org: d3mlabs · group: ai-flow`); a directory's
-name says nothing reliable about its scope.
-With no argument it lists this host's enrollments grouped by scope and
-asks which scope or directory — the same candidates Tab completes;
-`--yes` with no argument is refused, since a yes names nothing. It asks,
-then stops and uninstalls the service, removes the registration with a
-token minted at the enrollment's scope, clears the enrollment files
-(`.runner`, `.credentials`, `.service`, `.dev-registration`), and
-removes the slot's `_work` tree — saying first, per slot, what the tree
-held and its size (`Removing ~/actions-runner-snappy/_work: the build
-cache — the job checkout and its build state, warm only at this path
-(3.2 GiB)`), with `--yes` too. The runner binaries stay, so a later
+Names what to remove by [id](#family-ids) — the id is the frame's title
+in `dev runner status`: a family (`d3mlabs:ai-flow:agent`, every slot of
+it), one slot (`d3mlabs:ai-flow:agent:2`), every family in a group
+(`d3mlabs:ai-flow`) or at a scope (`d3mlabs`, `JPDuchesne/snappy`) — or
+one slot by its directory (`~/actions-runner-agent-2`; a directory's
+name says nothing reliable about what is enrolled in it). Enrollments
+under the runner user's home are found as under the operator's, and
+each is torn down as its owner. With no argument it lists this host's
+enrollments — by scope, then family with its slot count, then each slot's
+id with its name, directory and service — and asks which id; the same
+ids Tab completes, offline. `--yes` with no argument is refused, since a
+yes names nothing. An id nothing here answers to is refused naming what
+this host holds; a slot id two directories hold (an enrollment moved by
+hand) is refused naming the directories. It asks, then stops and
+uninstalls the service, removes the registration with a token minted at
+the enrollment's scope, clears the enrollment files (`.runner`,
+`.credentials`, `.service`, `.dev-registration`), and removes the slot's
+`_work` tree — saying first, per slot, what the tree held and its size
+(`Removing ~/actions-runner-snappy/_work: the build cache — the job
+checkout and its build state, warm only at this path (3.2 GiB)`), with
+`--yes` too. The tree is removed as the slot's owner; one holding a file
+of another owner (a job's) is removed as root, and the line says so
+(`…, files of another owner in it: as root`). The runner binaries stay, so a later
 `register --dir` reuses the download; `dev runner status` lists the
 directory as an orphan until something does.
 

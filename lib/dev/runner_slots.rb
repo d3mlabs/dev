@@ -40,6 +40,18 @@ module Dev
         match ? T.must(match[:base]) : name
       end
 
+      # The slot a runner name denotes among its base's: 1 for `<base>`,
+      # n for `<base>-<n>` — the ordinal a family id ends in
+      # (RunnerFamily::Id#slot).
+      #
+      # @param name [String] a runner's GitHub-side name
+      # @return [Integer]
+      sig { params(name: String).returns(Integer) }
+      def number_of(name)
+        match = SLOT_NAME.match(name)
+        match ? Integer(T.must(match[:slot])) : 1
+      end
+
       # Whether two install dirs are slots of one family: slot 1's
       # `<dir>` and every `<dir>-<n>` share the stem `<dir>`. What tells a
       # dir an enrolled family names (a further slot, mid-register or
