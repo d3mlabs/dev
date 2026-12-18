@@ -133,6 +133,16 @@ module Dev
       (["dev runner register"] + flags).join(" ")
     end
 
+    # Whether the run enrolled a build host: `--role` named nothing, so
+    # the slots are the repo's own runner (or a human's pool) — the family
+    # whose `_work` tree is the build cache (RunnerWorkTree).
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def build_host?
+      role.nil?
+    end
+
     # The remedy a drifted fact names: the command and where to run it.
     #
     # @return [String]

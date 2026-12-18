@@ -56,6 +56,21 @@ class Dev::SlotRegistrationTest < Minitest::Test
     "a repo-scoped role, no checkout"                                             | nil                    | false | "ue-farm"               | true       | "dev runner register --role ue-farm --repo d3mlabs/ai-flow"     | "re-run `dev runner register --role ue-farm --repo d3mlabs/ai-flow` from any directory"
   end
 
+  test "a run that named no --role enrolled a build host — #{what} (dev#1061)" do
+    Given
+    registration = Dev::SlotRegistration.new(checkout: nil, repo: "d3mlabs/snappy", org: org, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.45")
+
+    Expect
+    registration.build_host? == build_host
+
+    Where
+    what                              | org   | role                    | build_host
+    "the repo's own runner"           | false | nil                     | true
+    "a human's pool (--org --labels)" | true  | nil                     | true
+    "a declared role at the org"      | true  | "d3mlabs/ai-flow:agent" | false
+    "a lane at the repo"              | false | "agent"                 | false
+  end
+
   test "the registration names the dev it was made under, and whether this dev is another" do
     Expect
     Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, confined_as: nil, dev_version: Dev::Version.current).registered_under.nil?

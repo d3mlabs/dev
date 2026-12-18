@@ -1340,6 +1340,74 @@ class Dev::RunnerStatusTest < Minitest::Test
     !out.string.include?("\e[")
   end
 
+  # --- orphaned runner dirs (dev#1061) ------------------------------------
+
+  test "a runner dir with binaries and no enrollment that no family names is an orphan: red, sized, with the dir to delete and the --dir that re-enrolls it; a further slot's dir mid-register is not" do
+    Given "an agent slot enrolled, its slot 2 downloading (binaries, no .runner yet), and a leftover dir of an older naming generation on the Mac"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "mac1-agent")
+    write_download(home, "actions-runner-agent-2")
+    leftover = write_download(home, "actions-runner-mac1-ai-ask")
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
+    registry = CannedRegistry.new(groups_by_runner: { 1 => CannedRegistry::AI_FLOW_GROUP }, repos: ["d3mlabs/dev"], &responder)
+    captures = cooperative_work_trees(home, "actions-runner-agent").merge(["du", "-sk", leftover] => "1363148\t#{leftover}\n")
+    executor = CannedStatusExecutor.new(probe_results: ALL_GREEN_PROBES, capture_results: captures)
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor)
+
+    When
+    status.report
+
+    Then "one red line after the family frames, before the posture; slot 2's dir is named by the family and not listed"
+    ui.rows.fetch(-2) == [:note, "{{x}} orphaned runner dir ~/actions-runner-mac1-ai-ask (1.3 GiB): binaries and no enrollment, named by no family — " \
+                                 "delete it (`rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0]
+    ui.rows.last.fetch(1).start_with?("posture: 1 slot · ")
+    ui.rows.none? { |_kind, text, _depth| text.include?("actions-runner-agent-2") }
+  end
+
+  test "a leftover under the runner user's home is sized as the runner user and deleted as it — #{what}" do
+    Given "a Linux host whose runner user (this test's user, who owns the dirs it writes) holds a leftover in its home; the operator someone else"
+    ui = RecordingUi.new
+    runner_home = Dir.mktmpdir
+    leftover = write_download(runner_home, "actions-runner-JPSFF-ai-ask")
+    executor = CannedStatusExecutor.new(
+      probe_results: { ["id", "-u", ME] => true, as_runner("true", user: ME) => reachable, as_runner("gh", "auth", "status", user: ME) => true },
+      capture_results: {
+        as_runner("gh", "api", "user", "--jq", ".login", user: ME) => "d3mlabs-buildhost\n",
+        as_runner("gh", "api", "user", "-i", user: ME) => "HTTP/2.0 200 OK\n\n{}",
+        as_runner("du", "-sk", leftover, user: ME) => "#{3 * 1024 * 1024}\t#{leftover}\n",
+      },
+    )
+    status = build_status(ui: ui, executor: executor, host_identity: host_identity(ME, home: runner_home), operator: "human", host: "JPSFF", host_os: "linux")
+
+    When
+    status.report
+
+    Then "the dir is absolute (another home), the delete runs as its owner, the size is the runner user's answer or unknown"
+    ui.rows.include?([:note, "#{glyph} orphaned runner dir #{leftover} (#{size}): binaries and no enrollment, named by no family — " \
+                             "delete it (`sudo -u #{ME} rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0])
+
+    Where
+    what                                  | reachable | glyph   | size
+    "sudo lets the operator ask"          | true      | "{{x}}" | "3.0 GiB"
+    "sudo needs a password: size unknown" | false     | "{{?}}" | "size: cannot tell as human"
+  end
+
+  test "--check reports no orphan: a dir nothing is enrolled in is no job's posture" do
+    Given "a leftover and nothing enrolled"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_download(home, "actions-runner-old")
+    status = build_status(ui: ui, home: home)
+
+    When
+    status.check
+
+    Then
+    ui.rows.none? { |_kind, text, _depth| text.include?("orphaned") }
+    ui.rows.last == [:note, "posture: 0 slots · 1 fact · 0 drifted", 0]
+  end
+
   # --- the host frame: the host rule --------------------------------------
 
   test "the host frame carries the runner user's facts: it exists, is logged in to GitHub as someone, and its token's expiry is read — #{what}" do
@@ -2327,6 +2395,16 @@ class Dev::RunnerStatusTest < Minitest::Test
     File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
     File.write(File.join(dir, ".service"), "actions.runner.#{scope.tr("/", "-")}.#{name}.service") if service
     File.write(File.join(dir, ".env"), env) if env
+    dir
+  end
+
+  # A runner download the way `register` leaves one before config.sh, or
+  # `unregister` after: the executable entry script, no `.runner`.
+  def write_download(home, dir_name)
+    dir = File.join(home, dir_name)
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, "config.sh"), "#!/bin/sh\n")
+    File.chmod(0o755, File.join(dir, "config.sh"))
     dir
   end
 

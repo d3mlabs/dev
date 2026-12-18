@@ -22,15 +22,33 @@ module Dev
 
     BLOCK = 1024
 
+    # How a tree's size is asked of du: one total, in KiB blocks. The
+    # argv is shared with the probes made as another user (a runner dir
+    # the operator cannot read is sized through `sudo -u`), which parse
+    # the answer with .parse_size.
+    SIZE_ARGV = T.let(%w[du -sk].freeze, T::Array[String])
+
+    class << self
+      extend T::Sig
+
+      # The bytes a `du -sk` answer reports; nil when the output is not
+      # du's (an error, an empty capture).
+      #
+      # @param out [String] du's stdout
+      # @return [Integer, nil]
+      sig { params(out: String).returns(T.nilable(Integer)) }
+      def parse_size(out)
+        blocks = out.split("\t").first.to_s.strip
+        blocks.match?(/\A\d+\z/) ? Integer(blocks) * BLOCK : nil
+      end
+    end
+
     # @param path [Pathname] a directory
     # @return [Integer, nil] bytes under it, nil when du could not say
     sig { params(path: Pathname).returns(T.nilable(Integer)) }
     def size(path)
-      out = capture("du", "-sk", path.to_s)
-      return nil if out.nil?
-
-      blocks = out.split("\t").first.to_s.strip
-      blocks.match?(/\A\d+\z/) ? Integer(blocks) * BLOCK : nil
+      out = capture(*T.unsafe(SIZE_ARGV), path.to_s)
+      out.nil? ? nil : self.class.parse_size(out)
     end
 
     # @param path [Pathname] a directory

@@ -358,6 +358,15 @@ module Dev
             role an enrollment plays is read from GitHub's labels, or for one GitHub
             has lost from the pool its .runner record names — never from its name or dir.
 
+            --dir <an existing dir> re-enrolls that dir in place: its service and
+            registration are removed and remade there, and its _work — the job
+            checkout and, on a build host, the build state the workflow keeps in it
+            (`clean: false`) — is kept and reused. That is the one warm path: the
+            state is bound to its absolute path, so an mv of _work is cold, and `dev
+            runner unregister` removes _work with the enrollment. Re-enrolling or
+            renaming a slot warm is `register --dir <its dir> [--name <new name>]`,
+            never unregister then register.
+
             Concurrency is the runner layer's: a self-hosted runner runs one job at a
             time, so a host that should run N jobs at once at a scope enrolls N slots
             (--slots N) — <name>, <name>-2 .. <name>-N, one dir and service each, the
@@ -468,7 +477,7 @@ module Dev
             Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host; default: the repo's name"),
             Cli::Flag.new(SLOTS_FLAG, takes_value: true, desc: "how many jobs this host runs at once at this scope: N runners, <name>, <name>-2 .. <name>-N; default: what is enrolled, else 1"),
             Cli::Flag.new(GROUP_FLAG, takes_value: true, desc: "--org --labels: the runner group a human's pool joins (made once in the org's settings); a declared role's group is its own; default: #{DEFAULT_GROUP}"),
-            Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot"),
+            Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot. An existing dir is re-enrolled in place, its _work — the job checkout and its build state — kept and reused: the warm way to re-enroll or rename a slot (`dev runner unregister` removes _work; the state is bound to its path, so an mv is cold)"),
             Cli::Flag.new(NAME_FLAG, takes_value: true, desc: "the runner's name on GitHub (slot 1; further slots are <name>-<n>); default: <hostname>-<role>, the bare hostname for a build host. A name another family holds at the scope is refused, never replaced"),
             Cli::Flag.new(REPO_FLAG, takes_value: true, desc: "enroll owner/repo's own lane instead of the enclosing checkout's: the slots are that repo's, in the role's shape, whatever the role. Never beside --org: a repo's access to an org pool is `dev runner grant`"),
             Cli::Flag.new(YES_FLAG, desc: "answer yes without asking: unregister superseded enrollments and surplus slots, leave the org's pool"),

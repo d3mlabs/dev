@@ -13,7 +13,9 @@ module Dev
       # `dev runner unregister [<scope>|<dir>] [--yes]` — the exit of the
       # enrollment lifecycle register enters and status inspects: remove
       # one of this host's runner enrollments (service, GitHub registration,
-      # enrollment files; binaries stay — see Dev::RunnerTeardown).
+      # enrollment files and the slot's `_work` tree, said with its size
+      # before it goes; binaries stay — see Dev::RunnerTeardown). A slot
+      # to re-enroll warm is `register --dir <its dir>`, not this.
       #
       #   dev runner unregister d3mlabs               # by scope: the enrollment — or every slot this host has there
       #   dev runner unregister ~/actions-runner-2    # by dir — always one slot
@@ -58,7 +60,7 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Remove one of this host's runner enrollments, or every slot it has at a scope"
+          "Remove one of this host's runner enrollments, or every slot it has at a scope — its _work tree with it"
         end
 
         sig { override.returns(Command::Category) }
@@ -87,7 +89,7 @@ module Dev
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          [Cli::Flag.new(YES_FLAG, desc: "skip the confirmation; needs the enrollment named")]
+          [Cli::Flag.new(YES_FLAG, desc: "skip the confirmation; needs the enrollment named. What each slot's _work held and its size is still said as it goes")]
         end
 
         # What the enrollment argument can be, from discovery alone (offline;

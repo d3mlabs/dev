@@ -328,7 +328,7 @@ fixes. `--role <address>` and `--org --labels` need no checkout; bare
 | `--labels` | A build host with these labels instead of the repo's name. |
 | `--org` | With `--labels`: a human's pool at the checkout's org instead of the repo's build host, in `--group` (`Default` without it). A declared role needs no scope flag; its scope is its declaration's. |
 | `--group` | With `--org --labels`: the runner group the pool joins, made once in the org's settings. A declared role's group is its own. |
-| `--dir`, `--name` | Slot 1's directory and runner name; further slots are `-<n>` of each. |
+| `--dir`, `--name` | Slot 1's directory and runner name; further slots are `-<n>` of each. `--dir <an existing dir>` re-enrolls that dir in place, its `_work` kept ([The `_work` tree](#the-_work-tree)). |
 | `--yes` | Answer yes without asking: retire superseded enrollments and surplus slots. |
 
 #### What register does
@@ -490,7 +490,10 @@ Runner names are `<hostname>-<role>` for declared and referenced roles
 (`mac1-agent`, `mac1-agent-2`, `mac1-orchestrator`) and the bare hostname
 for a build host; directories are `~/actions-runner-<role>[-n]`. A family
 that is already enrolled keeps the names it has; `--name` and `--dir`
-override slot 1's. Which role an enrollment plays is read from the runner
+override slot 1's. `--dir <an existing dir>` is the in-place
+re-enrollment: the dir's service and registration are removed and
+remade there, and its `_work` tree is kept
+([The `_work` tree](#the-_work-tree)). Which role an enrollment plays is read from the runner
 group GitHub has it in (an org slot) and its labels on GitHub — an
 enrollment sharing a label with the role is the role's, so a label set
 that drifted is amended in place and one with nothing in common is
@@ -753,7 +756,21 @@ retire it` — since a slot offline on GitHub is as likely one nobody wants
 anymore as one to repair; when every slot of a family is red, the family
 adds `dev runner unregister <scope> retires the family`.
 
-After the frames, in a checkout, admission is a definite fact for every
+After the frames, a runner directory holding the binaries and no
+enrollment that no family names as one of its slots is an **orphan**,
+one red line each with its size and the two things to do with one:
+
+```text
+✗ orphaned runner dir /home/runner/actions-runner-JPSFF-ai-ask (1.3 GiB): binaries and no enrollment, named by no family — delete it (`sudo -u runner rm -rf /home/runner/actions-runner-JPSFF-ai-ask`), or `dev runner register --dir /home/runner/actions-runner-JPSFF-ai-ask …` re-enrolls it in place, its _work kept
+```
+
+A further slot's directory beside an enrolled
+slot of the same stem — mid-`register`, or kept for the next `--slots N`
+— is the family's, not an orphan; `--check` reports none (nothing runs
+on a directory nothing is enrolled in). The size is read as the
+directory's owner, `?` when this account cannot ask.
+
+Then, in a checkout, admission is a definite fact for every
 role the checkout's `dev.yml` demands — declares or references — whether
 or not this host holds a slot of it. A role no family here holds gets a
 line read from its pool at GitHub, since the pool's slots may be on
@@ -837,9 +854,34 @@ With no argument it lists this host's enrollments grouped by scope and
 asks which scope or directory — the same candidates Tab completes;
 `--yes` with no argument is refused, since a yes names nothing. It asks,
 then stops and uninstalls the service, removes the registration with a
-token minted at the enrollment's scope, and clears the enrollment files.
-The runner binaries stay, so a later `register --dir` reuses the
-download.
+token minted at the enrollment's scope, clears the enrollment files
+(`.runner`, `.credentials`, `.service`, `.dev-registration`), and
+removes the slot's `_work` tree — saying first, per slot, what the tree
+held and its size (`Removing ~/actions-runner-snappy/_work: the build
+cache — the job checkout and its build state, warm only at this path
+(3.2 GiB)`), with `--yes` too. The runner binaries stay, so a later
+`register --dir` reuses the download; `dev runner status` lists the
+directory as an orphan until something does.
+
+#### The `_work` tree
+
+`_work` is the Actions runner's job workspace in each slot's directory:
+the job checkout (`_work/<repo>/<repo>`), `_temp`, `_tool`, `_actions`.
+What it holds depends on the family. An agent slot's is scratch — the
+identity's durable state is its own (ai-flow's persistent workspaces
+under its home, the data root). A build host's is the build cache: the
+repo's workflow checks out with `clean: false` and keeps its build state
+in the job checkout (snappy's `Intermediate/`, cellbound-3d's `Saved/`),
+tens of minutes to hours of state bound to its absolute path
+([dev#756](https://github.com/d3mlabs/dev/issues/756)), so it is warm
+only in place.
+
+Two verbs meet it. `unregister` removes it with the enrollment, loudly.
+`register --dir <its dir>` re-enrolls the directory in place and keeps
+it — the one warm path, and how a slot is re-enrolled or renamed
+(`--name`) without losing its build: never `unregister` then `register`,
+and never an `mv` of `_work` elsewhere, which is cold for the same
+reason.
 
 ## Build hosts, cold to warm
 

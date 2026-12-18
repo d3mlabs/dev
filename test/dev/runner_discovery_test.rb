@@ -200,7 +200,84 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     Dev::RunnerDiscovery.new(home: home).enrollments == []
   end
 
+  # --- orphaned dirs (dev#1061) --------------------------------------------
+
+  test "orphans are the downloads no enrolled family names: binaries, no .runner, no enrolled slot of the same stem" do
+    Given "an agent family of two with slot 3 downloading (binaries, no .runner yet), a leftover dir of a retired naming, an empty dir and garbage"
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
+    write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2")
+    write_download(home, "actions-runner-agent-3")
+    leftover = write_download(home, "actions-runner-JPSFF-ai-ask")
+    FileUtils.mkdir_p(File.join(home, "actions-runner-empty"))
+    garbage = File.join(home, "actions-runner-broken")
+    FileUtils.mkdir_p(garbage)
+    File.write(File.join(garbage, "config.sh"), "#!/bin/sh\n")
+    File.chmod(0o755, File.join(garbage, "config.sh"))
+    File.write(File.join(garbage, ".runner"), "not json")
+
+    When
+    orphans = Dev::RunnerDiscovery.new(home: home).orphans
+
+    Then "the leftover alone: slot 3 is the family's, the empty dir is no download, the garbage has a record nothing reads"
+    orphans.map(&:dir) == [leftover]
+    orphans.first.display_dir == "~/actions-runner-JPSFF-ai-ask"
+    orphans.first.owner == Etc.getpwuid(Process.uid).name
+  end
+
+  test "a download beside no enrollment at all is an orphan — the first slot's dir mid-register is one for the seconds config.sh takes" do
+    Given
+    home = Dir.mktmpdir
+    download = write_download(home, "actions-runner-snappy")
+
+    Expect
+    Dev::RunnerDiscovery.new(home: home).orphans.map(&:dir) == [download]
+  end
+
+  test "orphans under another user's home are found too, displayed absolute, owned by whoever owns the dir" do
+    Given "an operator home with nothing, a runner home with a leftover"
+    home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    leftover = write_download(runner_home, "actions-runner-old")
+
+    When
+    orphans = Dev::RunnerDiscovery.new(home: home).also_under(runner_home).orphans
+
+    Then
+    orphans.map(&:dir) == [leftover]
+    orphans.first.display_dir == leftover
+  end
+
+  test "an unregistered slot's dir is an orphan once its family is gone, and not while a sibling slot is enrolled" do
+    Given "slot 1 unregistered (binaries left), slot 2 still enrolled"
+    home = Dir.mktmpdir
+    unregistered = write_download(home, "actions-runner-agent")
+    write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2")
+    discovery = Dev::RunnerDiscovery.new(home: home)
+
+    When "read while slot 2 is enrolled, then after slot 2 goes too"
+    while_enrolled = discovery.orphans
+    FileUtils.rm_f(File.join(home, "actions-runner-agent-2", ".runner"))
+    File.write(File.join(home, "actions-runner-agent-2", "config.sh"), "#!/bin/sh\n")
+    File.chmod(0o755, File.join(home, "actions-runner-agent-2", "config.sh"))
+    after = discovery.orphans
+
+    Then "named by the family while slot 2 is enrolled; both orphans after"
+    while_enrolled == []
+    after.map(&:dir) == [unregistered, File.join(home, "actions-runner-agent-2")]
+  end
+
   private
+
+  # A runner download the way `register` leaves one before config.sh, or
+  # `unregister` after: the executable entry script, no `.runner`.
+  def write_download(home, dir_name)
+    dir = File.join(home, dir_name)
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, "config.sh"), "#!/bin/sh\n")
+    File.chmod(0o755, File.join(dir, "config.sh"))
+    dir
+  end
 
   # A .runner record the way config.sh writes it: UTF-8 BOM + JSON with
   # agentId/agentName/poolName/gitHubUrl (scope "owner" or "owner/repo").

@@ -9,6 +9,7 @@ require "tempfile"
 require "dev/data_root"
 require "dev/platform"
 require "dev/runner_user"
+require "dev/runner_work_tree"
 require "dev/tap_trust"
 require "dev/ui"
 
@@ -493,7 +494,7 @@ module Dev
     # @return [Boolean]
     sig { params(runner_dir: String).returns(T::Boolean) }
     def work_tree_cooperative?(runner_dir)
-      cooperative_dir?(File.join(runner_dir, "_work"))
+      cooperative_dir?(File.join(runner_dir, RunnerWorkTree::DIR_NAME))
     end
 
     # Inspection: whether the identity's container engine is in place,
@@ -596,7 +597,7 @@ module Dev
     # @param runner_dir [String]
     sig { params(runner_dir: String).void }
     def grant_work_tree!(runner_dir)
-      work = File.join(runner_dir, "_work")
+      work = File.join(runner_dir, RunnerWorkTree::DIR_NAME)
       @ui.step("Granting the #{DataRoot::GROUP} group cooperative access to #{work}") do
         step!("sudo", "install", "-d", "-o", @runner_user, "-g", DataRoot::GROUP, "-m", "2775", work)
         step!("sudo", "chgrp", "-R", DataRoot::GROUP, work)
