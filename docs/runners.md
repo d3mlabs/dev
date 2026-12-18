@@ -717,7 +717,8 @@ role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator
 ✓ reach: jobs from every d3mlabs repo
          via d3mlabs/ai-flow/ai-commands.yml@v1, d3mlabs/ai-flow/origin-firing.yml@v1 only
          runs-on ai-orchestrator
-✓ box-orchestrator, -2 — online · service installed · runs as runner
+✓ box-orchestrator[-<n>] — online · service installed · runs as runner
+         dir: ~runner/actions-runner-orchestrator[-<n>]
 ```
 
 The mechanism behind the reach — the group's name, its visibility, its
@@ -745,7 +746,18 @@ org's groups select the org's own repos, and a lane is that repo's way
 Slot facts (online, service installed, who it runs as, no leftover hook,
 the jobs' token on a Mac, the `_work` grant for confined roles) fold into
 one line while uniform, and a deviating slot breaks out on its own ✗ line
-with its directory and the findings. A slot still carrying the
+with its directory and the findings. A family whose slots are named as
+`register` names them — slot 1 `<name>`, slots 2..N `<name>-<n>`, each
+in the matching directory — reads as its pattern, `JPSFF-ai-ask[-<n>]`,
+the title's `slots: N` giving the range; a family that departs from it
+(a `--name`d slot, names inherited from before slots, a directory of
+another stem) is listed in full. Under the slot lines, every family
+carries a `dir:` line naming where it lives, in the same pattern
+(`dir: ~runner/actions-runner-ai-ask[-<n>]`) or in full: the directory
+is what `dev runner unregister <dir>` and `dev runner register --dir
+<dir>` take, and it is written `~<user>`-relative — `~runner/…` for the
+runner user's home, `~/…` for the operator's own — so the home says
+whose enrollment it is. A slot still carrying the
 job-started hook ([What a slot runs](#what-a-slot-runs)) breaks out with
 `job-started hook left from dev 0.9.x (dev-job-started.sh)`; on a Mac, a
 slot whose `.env` carries no `GH_TOKEN` breaks out with `jobs have no gh
@@ -757,18 +769,33 @@ anymore as one to repair; when every slot of a family is red, the family
 adds `dev runner unregister <scope> retires the family`.
 
 After the frames, a runner directory holding the binaries and no
-enrollment that no family names as one of its slots is an **orphan**,
-one red line each with its size and the two things to do with one:
+enrollment that no family names as one of its slots is an **orphan**:
+one red line each with its size, then what its `_work` holds and the
+two things to do with one:
 
 ```text
-✗ orphaned runner dir /home/runner/actions-runner-JPSFF-ai-ask (1.3 GiB): binaries and no enrollment, named by no family — delete it (`sudo -u runner rm -rf /home/runner/actions-runner-JPSFF-ai-ask`), or `dev runner register --dir /home/runner/actions-runner-JPSFF-ai-ask …` re-enrolls it in place, its _work kept
+✗ orphaned runner dir ~jpduchesne/actions-runner (2.5 GiB): binaries and no enrollment, named by no family
+  its _work holds a JPDuchesne/snappy checkout — the live build-host slot is ~runner/actions-runner-snappy
+  delete it (`sudo rm -rf /home/jpduchesne/actions-runner`), or `dev runner register --dir /home/jpduchesne/actions-runner …` re-enrolls it in place, its _work kept
 ```
 
-A further slot's directory beside an enrolled
-slot of the same stem — mid-`register`, or kept for the next `--slots N`
-— is the family's, not an orphan; `--check` reports none (nothing runs
-on a directory nothing is enrolled in). The size is read as the
-directory's owner, `?` when this account cannot ask.
+The checkout is the repo the directory last served, read from the
+runner's own tracking under `_work/_PipelineMapping/<owner>/<repo>/`
+(or the job checkout's `origin` when nothing is tracked); when a family
+on this host serves that repo — registered at it, or an org family
+whose reach admits it — the line points at that family's directories,
+spelled as its `dir:` line spells them, which answers "is that the
+current registration's directory?" without reading `.runner` files.
+The delete is `sudo rm -rf` whenever anything under the tree is not the
+operator's — another user's directory, or the operator's own holding
+files a build that ran in a container left under another uid, which
+stop an unprivileged `rm -rf` halfway on `Permission denied` — and bare
+`rm -rf` only when every file is the operator's. A further slot's
+directory beside an enrolled slot of the same stem — mid-`register`, or
+kept for the next `--slots N` — is the family's, not an orphan;
+`--check` reports none (nothing runs on a directory nothing is enrolled
+in). The size is read as the directory's owner, `?` when this account
+cannot ask.
 
 Then, in a checkout, admission is a definite fact for every
 role the checkout's `dev.yml` demands — declares or references — whether

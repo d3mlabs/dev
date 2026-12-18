@@ -277,23 +277,26 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the family frames are siblings of the host frame, each with its reach and one folded slot line"
+    Then "the family frames are siblings of the host frame, each with its reach, one folded slot line naming the series as register's pattern, and its dir line"
     rows_from(ui, "role: agent · slots: 3 · org: d3mlabs · group: ai-flow") == [
       [:frame, "role: agent · slots: 3 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from d3mlabs/dev, d3mlabs/plans", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
-      [:note, "{{v}} box-agent, -2, -3 — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "{{v}} box-agent[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-agent[-<n>]", 1],
       [:frame, "role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator", 0],
       [:note, "{{v}} reach: jobs from every d3mlabs repo", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
-      [:note, "{{v}} box-orchestrator, -2 — online · service installed · runs as #{ME}", 1],
+      [:note, "{{v}} box-orchestrator[-<n>] — online · service installed · runs as #{ME}", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-orchestrator[-<n>]", 1],
       [:frame, "role: build-host · slots: 1 · repo: JPDuchesne/snappy", 0],
       [:note, "{{v}} reach: jobs from JPDuchesne/snappy", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on snappy", 1],
       [:note, "{{v}} box — online · service installed · runs as #{ME}", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-snappy", 1],
       [:note, "posture: 6 slots · 13 facts · 0 drifted", 0],
     ]
 
@@ -380,10 +383,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "one folded ✗ line, each slot's dir in the remedy, then the family's retire line — not a fact of its own"
-    rows_from(ui, "role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator").drop(4).take(2) == [
-      [:note, "{{x}} box-orchestrator (~/actions-runner-orchestrator), box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run " \
+    Then "one folded ✗ line — the whole family, so the series as its pattern — each slot's dir in full in the remedy, the dir line, then the family's retire line — not a fact of its own"
+    rows_from(ui, "role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator").drop(4).take(3) == [
+      [:note, "{{x}} box-orchestrator[-<n>] (~/actions-runner-orchestrator[-<n>]) — offline on GitHub — the registration is not being run " \
               "(#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator`, `dev runner unregister ~/actions-runner-orchestrator-2` to retire them)", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-orchestrator[-<n>]", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
     ]
     ui.rows.last == [:note, "posture: 2 slots · 3 facts · 1 drifted", 0]
@@ -404,12 +408,56 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.none? { |_kind, text, _depth| text.include?("retires the family") }
   end
 
-  test "a run of consecutive slot suffixes collapses to its ends" do
-    Given "four orchestrator slots"
+  test "the slots of one line among several are listed, a run of consecutive suffixes collapsed to its ends; the dir line still reads the family's series" do
+    Given "five orchestrator slots as register names them, the fifth offline"
     ui = RecordingUi.new
     home = Dir.mktmpdir
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
-    (2..4).each { |n| write_runner(home, "actions-runner-orchestrator-#{n}", scope: "d3mlabs", name: "box-orchestrator-#{n}") }
+    (2..5).each { |n| write_runner(home, "actions-runner-orchestrator-#{n}", scope: "d3mlabs", name: "box-orchestrator-#{n}") }
+    responder = ->(_scope, name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: name == "box-orchestrator-5" ? "offline" : "online") }
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP, &responder))
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:frame, "role: orchestrator · slots: 5 · org: d3mlabs · group: ai-orchestrator", 0])
+    ui.rows.include?([:note, "{{v}} box-orchestrator, -2 … -4 — online · service installed · runs as #{ME}", 1])
+    ui.rows.include?([:note, "#{INDENT}dir: ~/actions-runner-orchestrator[-<n>]", 1])
+  end
+
+  # --- the series as a pattern, and the dir line (dev#1065) ------------------
+
+  test "a family named by register's rule reads as its pattern — `<base>[-<n>]`, the title's `slots: N` giving the range — and its dir line the matching one" do
+    Given "three ai-ask slots under the runner user's home, as `register --slots 3` makes them, status run as the operator"
+    ui = RecordingUi.new
+    runner_home = Dir.mktmpdir
+    write_runner(runner_home, "actions-runner-ai-ask", scope: "d3mlabs", name: "JPSFF-ai-ask", pool: "ai-flow")
+    write_runner(runner_home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "JPSFF-ai-ask-2", pool: "ai-flow")
+    write_runner(runner_home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "JPSFF-ai-ask-3", pool: "ai-flow")
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev"], &responder)
+    captures = cooperative_work_trees(runner_home, "actions-runner-ai-ask", "actions-runner-ai-ask-2", "actions-runner-ai-ask-3")
+    executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", ME] => true, ["id", "-u", "ai-agent"] => true }, capture_results: captures)
+    status = build_status(ui: ui, home: Dir.mktmpdir, registry: registry, executor: executor, host_identity: host_identity(ME, home: runner_home),
+      operator: "human", host: "JPSFF", host_os: "linux")
+
+    When
+    status.report
+
+    Then "the slot line names the series, the dir line the matching series under `~<runner user>`, since the home is not the operator's"
+    rows_from(ui, "role: agent · slots: 3 · org: d3mlabs · group: ai-flow").drop(4).take(2) == [
+      [:note, "{{v}} JPSFF-ai-ask[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "#{INDENT}dir: ~#{ME}/actions-runner-ai-ask[-<n>]", 1],
+    ]
+  end
+
+  test "a family that departs from register's rule is listed in full, names and dirs — #{what}" do
+    Given "two orchestrator slots, the second #{what}"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
+    write_runner(home, second_dir, scope: "d3mlabs", name: second_name)
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP, &responder))
 
@@ -417,8 +465,13 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:frame, "role: orchestrator · slots: 4 · org: d3mlabs · group: ai-orchestrator", 0])
-    ui.rows.include?([:note, "{{v}} box-orchestrator, -2 … -4 — online · service installed · runs as #{ME}", 1])
+    ui.rows.include?([:note, "{{v}} #{names} — online · service installed · runs as #{ME}", 1])
+    ui.rows.include?([:note, "#{INDENT}dir: ~/actions-runner-orchestrator, ~/#{second_dir}", 1])
+
+    Where
+    what                        | second_name          | second_dir                          | names
+    "--name'd"                  | "mac1"               | "actions-runner-orchestrator-2"     | "box-orchestrator, mac1"
+    "in a dir of another stem"  | "box-orchestrator-2" | "actions-runner-orch-2"             | "box-orchestrator, -2"
   end
 
   test "under the host rule a slot owned by anyone but the runner user is drift, named with register as the remedy" do
@@ -501,6 +554,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
       [:note, "#{INDENT}runs-on ue | gpu", 1],
       [:note, "{{v}} box-ue-farm — online · service installed · runs as #{ME}", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-ue-farm", 1],
       [:note, "posture: 1 slot · 3 facts · 0 drifted", 0],
     ]
   end
@@ -1033,10 +1087,11 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(4) == [
+    rows_from(ui, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow").take(5) == [
       [:frame, "role: agent · slots: 1 · org: d3mlabs · group: ai-flow", 0],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; #{REGISTER_AGENT})", 1],
       [:note, "{{x}} box-agent (~/actions-runner-agent) — gone on GitHub — stale enrollment (#{REGISTER_AGENT} to repair, or `dev runner unregister ~/actions-runner-agent` to retire it)", 1],
+      [:note, "#{INDENT}dir: ~/actions-runner-agent", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs` retires the family", 1],
     ]
   end
@@ -1332,6 +1387,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       ✓ granted: group `ai-orchestrator` is open to every d3mlabs repo, d3mlabs/dev among them
       ✓ box-orchestrator — online · service installed · runs as #{ME}
       ✗ box-orchestrator-2 (~/actions-runner-orchestrator-2) — offline on GitHub — the registration is not being run (#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister ~/actions-runner-orchestrator-2` to retire it)
+               dir: ~/actions-runner-orchestrator[-<n>]
       ✗ agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`
       this checkout (d3mlabs/dev) reaches: orchestrator — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`)
       posture: 2 slots · 6 facts · 2 drifted
@@ -1358,14 +1414,14 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "one red line after the family frames, before the posture; slot 2's dir is named by the family and not listed"
-    ui.rows.fetch(-2) == [:note, "{{x}} orphaned runner dir ~/actions-runner-mac1-ai-ask (1.3 GiB): binaries and no enrollment, named by no family — " \
-                                 "delete it (`rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0]
+    Then "one red line after the family frames, its remedy under it, before the posture; an empty _work names no checkout; slot 2's dir is named by the family and not listed"
+    ui.rows.fetch(-3) == [:note, "{{x}} orphaned runner dir ~/actions-runner-mac1-ai-ask (1.3 GiB): binaries and no enrollment, named by no family", 0]
+    ui.rows.fetch(-2) == [:note, "#{FACT_INDENT}delete it (`rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0]
     ui.rows.last.fetch(1).start_with?("posture: 1 slot · ")
     ui.rows.none? { |_kind, text, _depth| text.include?("actions-runner-agent-2") }
   end
 
-  test "a leftover under the runner user's home is sized as the runner user and deleted as it — #{what}" do
+  test "a leftover under the runner user's home is sized as the runner user, displayed under its `~<user>`, and deleted with sudo — #{what}" do
     Given "a Linux host whose runner user (this test's user, who owns the dirs it writes) holds a leftover in its home; the operator someone else"
     ui = RecordingUi.new
     runner_home = Dir.mktmpdir
@@ -1383,14 +1439,86 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the dir is absolute (another home), the delete runs as its owner, the size is the runner user's answer or unknown"
-    ui.rows.include?([:note, "#{glyph} orphaned runner dir #{leftover} (#{size}): binaries and no enrollment, named by no family — " \
-                             "delete it (`sudo -u #{ME} rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0])
+    Then "the dir reads `~<runner user>`-relative (another home), the delete is sudo's — the tree is not the operator's — and the size is the runner user's answer or unknown"
+    ui.rows.include?([:note, "#{glyph} orphaned runner dir ~#{ME}/actions-runner-JPSFF-ai-ask (#{size}): binaries and no enrollment, named by no family", 0])
+    ui.rows.include?([:note, "#{FACT_INDENT}delete it (`sudo rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0])
 
     Where
     what                                  | reachable | glyph   | size
     "sudo lets the operator ask"          | true      | "{{x}}" | "3.0 GiB"
     "sudo needs a password: size unknown" | false     | "{{?}}" | "size: cannot tell as human"
+  end
+
+  test "an orphan of the operator's own holding files of another uid (a build that ran in a container) is deleted with sudo: an unprivileged rm -rf stops halfway" do
+    Given "a leftover the operator owns, with a file under it `find -not -user` reports"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner-snappy")
+    executor = CannedStatusExecutor.new(capture_results: {
+      ["du", "-sk", leftover] => "1024\t#{leftover}\n",
+      ["find", leftover, "-not", "-user", ME, "-print", "-quit"] => "#{leftover}/_work/snappy/snappy/Intermediate\n",
+    })
+    status = build_status(ui: ui, home: home, executor: executor)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}delete it (`sudo rm -rf #{leftover}`), or `dev runner register --dir #{leftover} …` re-enrolls it in place, its _work kept", 0])
+  end
+
+  test "an orphan whose _work holds a checkout names the repo and the live slot serving it — #{what}" do
+    Given "a pre-runner snappy enrollment's dir left under the operator's home, its _work holding a snappy checkout; the live snappy family under the runner user's"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner")
+    tracking = File.join(leftover, "_work", "_PipelineMapping", "JPDuchesne", "snappy", "PipelineFolder.json")
+    FileUtils.mkdir_p(File.dirname(tracking))
+    File.write(tracking, "{}")
+    live_dirs.each_with_index { |dir, i| write_runner(runner_home, dir, scope: "JPDuchesne/snappy", name: i.zero? ? "JPSFF" : "JPSFF-#{i + 1}") }
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") }
+    executor = CannedStatusExecutor.new(
+      probe_results: { ["id", "-u", ME] => true },
+      capture_results: { ["du", "-sk", leftover] => "#{(2.5 * 1024 * 1024).to_i}\t#{leftover}\n" },
+    )
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), executor: executor,
+      host_identity: host_identity(ME, home: runner_home), operator: ME, host: "JPSFF", host_os: "linux")
+
+    When
+    status.report
+
+    Then "the line under the fact names what the tree holds and where the live family lives, as the family's dir line spells it"
+    ui.rows.include?([:note, "{{x}} orphaned runner dir ~/actions-runner (2.5 GiB): binaries and no enrollment, named by no family", 0])
+    ui.rows.include?([:note, "#{FACT_INDENT}its _work holds a JPDuchesne/snappy checkout#{live}", 0])
+
+    Where
+    what                                   | live_dirs                                                              | live
+    "one live slot"                        | ["actions-runner-snappy"]                                              | " — the live build-host slot is ~#{ME}/actions-runner-snappy"
+    "a live series"                        | ["actions-runner-snappy", "actions-runner-snappy-2", "actions-runner-snappy-3"] | " — the live build-host slots are ~#{ME}/actions-runner-snappy[-<n>]"
+    "no live family serving the repo"      | [] | ""
+  end
+
+  test "an orphan's checkout is matched to an org family through its reach: the live agent slots serve the repo the orphan's _work holds" do
+    Given "a leftover of a pre-slots agent enrollment holding a d3mlabs/dev checkout; the agent family's group selects d3mlabs/dev"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner-mac1-ai-ask")
+    tracking = File.join(leftover, "_work", "_PipelineMapping", "d3mlabs", "dev", "PipelineFolder.json")
+    FileUtils.mkdir_p(File.dirname(tracking))
+    File.write(tracking, "{}")
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "mac1-agent")
+    write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "mac1-agent-2")
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
+    registry = CannedRegistry.new(groups_by_runner: { 1 => CannedRegistry::AI_FLOW_GROUP }, repos: ["d3mlabs/dev"], &responder)
+    captures = cooperative_work_trees(home, "actions-runner-agent", "actions-runner-agent-2").merge(["du", "-sk", leftover] => "1024\t#{leftover}\n")
+    status = build_status(ui: ui, home: home, registry: registry, executor: CannedStatusExecutor.new(probe_results: ALL_GREEN_PROBES, capture_results: captures))
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}its _work holds a d3mlabs/dev checkout — the live agent slots are ~/actions-runner-agent[-<n>]", 0])
   end
 
   test "--check reports no orphan: a dir nothing is enrolled in is no job's posture" do

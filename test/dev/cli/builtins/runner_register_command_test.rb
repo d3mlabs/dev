@@ -1005,7 +1005,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     0 * harness.ui.confirm
     raises Dev::Cli::Builtins::RunnerRegisterCommand::RegistrationHeldError
     harness.out.string.include?("'mac1' at d3mlabs is registered by another host under this family's name")
-    harness.out.string.include?("this host's #{Dev::RunnerDiscovery.read(dir, home: home).display_dir} records a registration GitHub no longer holds — dev runner unregister it, then re-run")
+    harness.out.string.include?("this host's #{Dev::RunnerDiscovery.new(home: home).at(dir).display_dir} records a registration GitHub no longer holds — dev runner unregister it, then re-run")
     harness.torn_down == []
     harness.enrollments == []
     registry.amends == []
