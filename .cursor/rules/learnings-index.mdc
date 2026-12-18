@@ -35,6 +35,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  explicitly; a fixture default derived from the process user flips with
  the machine (hosted CI runs as `runner`).
  → .cursor/skills/learnings/test-identity-is-named-not-inherited/
+- [testing/canned-answer-is-a-captured-sample] A canned boundary answer
+ (an `ls -le` or `getfacl` listing, a stat line) is a sample the real
+ system printed, never the string dev wrote into it echoed back: the
+ system may answer in another vocabulary, and a fixture derived from the
+ write passes against a reader that shares its assumption.
+ → .cursor/skills/learnings/canned-answer-is-a-captured-sample/
 
 ## process
 
