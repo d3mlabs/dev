@@ -71,10 +71,10 @@ module Dev
       # @raise [MalformedIdError] a segment that cannot be, or one named below a missing one
       sig { params(scope: String, group: T.nilable(String), role: T.nilable(String), slot: T.nilable(Integer)).void }
       def initialize(scope:, group: nil, role: nil, slot: nil)
-        self.class.check_segment!("scope", scope)
-        self.class.check_segment!("group", group) if group
-        self.class.check_segment!("role", role) if role
-        self.class.check_repo!(scope) if scope.include?("/")
+        check_segment!("scope", scope)
+        check_segment!("group", group) if group
+        check_segment!("role", role) if role
+        check_repo!(scope) if scope.include?("/")
         raise MalformedIdError, "a repo-scoped id (#{scope}) names no group — a repo registration joins none" if group && scope.include?("/")
         raise MalformedIdError, "an org-scoped family id names its group before the role (#{scope}:<group>:#{role})" if role && !group && !scope.include?("/")
         raise MalformedIdError, "a slot ordinal names a slot of a family — role missing in #{scope}#{SEPARATOR}#{slot}" if slot && role.nil?
@@ -112,31 +112,6 @@ module Dev
           end
 
           new(scope: scope, group: group, role: role, slot: ordinal && Integer(ordinal, 10))
-        end
-
-        # A segment holds no separator and is not empty.
-        #
-        # @param what [String] the segment's name, for the message
-        # @param value [String]
-        # @raise [MalformedIdError]
-        sig { params(what: String, value: String).void }
-        def check_segment!(what, value)
-          return unless value.empty? || value.include?(SEPARATOR) || value.match?(/\s/)
-
-          raise MalformedIdError, "#{value.inspect} cannot be a family id's #{what} (empty, or holding `#{SEPARATOR}` or whitespace)"
-        end
-
-        # A repo scope is an owner and a name — the one owner/repo check
-        # dev has (EnrolledRunner); the runner it derives is not wanted,
-        # the refusal is.
-        #
-        # @param scope [String]
-        # @raise [MalformedIdError]
-        sig { params(scope: String).void }
-        def check_repo!(scope)
-          EnrolledRunner.for(scope)
-        rescue EnrolledRunner::MalformedRepoError => e
-          raise MalformedIdError, "#{scope.inspect} is not a family id's scope — #{e.message}"
         end
       end
 
@@ -267,6 +242,33 @@ module Dev
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
         [@scope, @group, @role, @slot]
+      end
+
+      private
+
+      # A segment holds no separator and is not empty.
+      #
+      # @param what [String] the segment's name, for the message
+      # @param value [String]
+      # @raise [MalformedIdError]
+      sig { params(what: String, value: String).void }
+      def check_segment!(what, value)
+        return unless value.empty? || value.include?(SEPARATOR) || value.match?(/\s/)
+
+        raise MalformedIdError, "#{value.inspect} cannot be a family id's #{what} (empty, or holding `#{SEPARATOR}` or whitespace)"
+      end
+
+      # A repo scope is an owner and a name — the one owner/repo check
+      # dev has (EnrolledRunner); the runner it derives is not wanted,
+      # the refusal is.
+      #
+      # @param scope [String]
+      # @raise [MalformedIdError]
+      sig { params(scope: String).void }
+      def check_repo!(scope)
+        EnrolledRunner.for(scope)
+      rescue EnrolledRunner::MalformedRepoError => e
+        raise MalformedIdError, "#{scope.inspect} is not a family id's scope — #{e.message}"
       end
     end
   end
