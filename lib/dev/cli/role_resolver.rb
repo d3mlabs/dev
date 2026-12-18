@@ -49,6 +49,12 @@ module Dev
       # usage refusal at the CLI boundary.
       class UndeclaredRoleError < ArgumentError; end
 
+      # `--role` spells the pinned form (`<project>:<name>[@<version>]`):
+      # a role in a roles archive some lock pins, which the runner verbs
+      # do not read — they read a project's dev.yml at its address. The
+      # fleet's plan reads pinned roles (plans#105).
+      class PinnedRoleError < ArgumentError; end
+
       # What `--role` resolved to: the role as declared (bound to its
       # project, or as a lane's shape), the address it is declared at, the
       # ref it was read at — nil for a declaration read from the
@@ -65,7 +71,7 @@ module Dev
         include Dev::ValueEquality::Derived
 
         const :role, RunnerRole
-        const :address, T.nilable(RunnerRole::Address)
+        const :address, T.nilable(RunnerRole::Address::AtRepo)
         const :ref, T.nilable(String)
         const :version, T.nilable(String)
 
@@ -98,6 +104,7 @@ module Dev
       # @param checkout_repo [Proc] the checkout's "owner/repo"
       # @return [Resolution]
       # @raise [Dev::RunnerRole::Address::MalformedAddressError] a spelling that names a repo but is not an address
+      # @raise [PinnedRoleError] an address in the pinned form, which the runner verbs do not read
       # @raise [UndeclaredRoleError] a name the checkout does not state, or a name outside a checkout
       # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and its project keeps no semver VERSION
       # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError] a reference whose project the lock pins at a version of no series
@@ -107,7 +114,7 @@ module Dev
       # @raise [RunnerRoleParser::RunnerRoleError] a declaring project's `runner_roles:` that is malformed
       sig { params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
       def resolve(text, project:, checkout_repo:)
-        return at_address(RunnerRole::Address.parse(text)) if RunnerRole::Address.spelled?(text)
+        return at_address(address_of(text)) if RunnerRole::Address.spelled?(text)
 
         entry = entry_of(text, project)
         case entry
@@ -134,6 +141,7 @@ module Dev
       # @param checkout_repo [Proc] the checkout's "owner/repo"
       # @return [Resolution]
       # @raise [Dev::RunnerRole::Address::MalformedAddressError] a spelling that names a repo but is not an address
+      # @raise [PinnedRoleError] an address in the pinned form, which the runner verbs do not read
       # @raise [UndeclaredRoleError] a name the checkout does not state, or a name outside a checkout
       # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and its project keeps no semver VERSION
       # @raise [RoleAddressLoader::NoSeriesError] an address of a project with no series tag to read at
@@ -142,7 +150,7 @@ module Dev
       # @raise [RunnerRoleParser::RunnerRoleError] a declaring project's `runner_roles:` that is malformed
       sig { params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
       def declaring(text, project:, checkout_repo:)
-        return at_address(RunnerRole::Address.parse(text)) if RunnerRole::Address.spelled?(text)
+        return at_address(address_of(text)) if RunnerRole::Address.spelled?(text)
 
         entry = entry_of(text, project)
         case entry
@@ -156,6 +164,33 @@ module Dev
       end
 
       private
+
+      # The address `--role` spells, in the form the runner verbs read: a
+      # project's dev.yml at a ref. The pinned form names a role in an
+      # archive some lock pins, which no verb here has a lock to find it
+      # by — the fleet's plan reads those — so it is refused naming the
+      # repo form.
+      #
+      # @param text [String] the `--role` value, spelled as an address
+      # @return [Dev::RunnerRole::Address::AtRepo]
+      # @raise [Dev::RunnerRole::Address::MalformedAddressError]
+      # @raise [PinnedRoleError]
+      sig { params(text: String).returns(RunnerRole::Address::AtRepo) }
+      def address_of(text)
+        address = RunnerRole::Address.parse(text)
+        case address
+        when RunnerRole::Address::AtRepo then address
+        when RunnerRole::Address::Pinned
+          raise PinnedRoleError,
+            "--role #{address} names runner role '#{address.name}' in #{address.project}'s pinned roles archive — the fleet's " \
+              "plan reads roles there (#{RunnerRole::FLEET_PLAN}); the runner verbs read a role from its project's dev.yml: " \
+              "--role owner/#{address.project}:#{address.name}"
+        else
+          # simplecov:disable — the sealed address has no third form; T.absurd keeps the static proof.
+          T.absurd(address)
+          # simplecov:enable
+        end
+      end
 
       # The checkout's `runner_roles:` entry of that name.
       #
@@ -188,12 +223,12 @@ module Dev
         repo = checkout_repo.call
         version = Lifecycle::ProjectVersion.declared(project.root)
         role = entry.bind(repo: repo, version: version)
-        Resolution.new(role: role, address: RunnerRole::Address.new(repo: repo, name: entry.name), ref: nil, version: version)
+        Resolution.new(role: role, address: RunnerRole::Address::AtRepo.new(repo: repo, name: entry.name), ref: nil, version: version)
       end
 
-      # @param address [Dev::RunnerRole::Address]
+      # @param address [Dev::RunnerRole::Address::AtRepo]
       # @return [Resolution] the project's own role, bound at the address
-      sig { params(address: RunnerRole::Address).returns(Resolution) }
+      sig { params(address: RunnerRole::Address::AtRepo).returns(Resolution) }
       def at_address(address)
         read = @loader.load(address)
         Resolution.new(role: read.bind, address: address, ref: read.ref, version: read.version)

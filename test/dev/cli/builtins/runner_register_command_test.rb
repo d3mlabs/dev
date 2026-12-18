@@ -182,8 +182,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
-  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
+  ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, repo: AGENT_AT_V2.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   REFERENCED_AGENT = AI_FLOW_AGENT_DECLARATION.as_referenced
 
   # Class methods, defined ahead of the tests: Where tables are evaluated
@@ -1463,10 +1463,47 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     )]
   end
 
+  test "a role still declaring its group registers as declared, with the one-release notice naming the fleet's pools file — #{where}" do
+    Given
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]) })
+    loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    harness = build_harness(registry: registry, scope: scope, repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, argv), context: harness.projectless_context)
+
+    Then "the notice is printed once, before the work, whichever scope the slots land at"
+    harness.ui.rows.first == [:note, "{{!}} runner role 'agent' declares `group: ai-flow` — a role says what its jobs need (labels, workflows, " \
+                                     "confined); where its slots go, the group and its visibility, is the fleet owner's, declared in the fleet " \
+                                     "repo's pools file (plans#105); read from the role for one release", 0]
+    harness.ui.rows.count { |kind, text, _depth| kind == :note && text.include?("pools file") } == 1
+
+    Where
+    where                   | scope             | argv
+    "the pool at the org"   | "d3mlabs"         | ["--role", "d3mlabs/ai-flow:agent"]
+    "a lane at a repo"      | "d3mlabs/snappy"  | ["--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/snappy"]
+  end
+
+  test "--role <project>:<name> — the pinned form — is refused naming the repo form: the runner verbs read a role from its project's dev.yml" do
+    Given
+    loader = FakeRoleAddressLoader.new({})
+    harness = build_harness(repo_resolver: ->(_override) { raise("gh was asked") }, role_address_loader: loader)
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ai-flow:agent@1.3.0"]), context: harness.projectless_context)
+
+    Then
+    error = raises Dev::Cli::RoleResolver::PinnedRoleError
+    error.message.include?("--role ai-flow:agent@1.3.0 names runner role 'agent' in ai-flow's pinned roles archive")
+    error.message.include?("--role owner/ai-flow:agent")
+    loader.loads == []
+    harness.events == []
+  end
+
   test "--role owner/repo:name@ref reads the declaration at that ref; the record keeps the address as typed and the ref read apart" do
     Given "ai-flow's agent read at main, a 3.0.0 not yet released"
     at_main = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@main")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, ref: "main", version: "3.0.0", declaration: AI_FLOW_AGENT_DECLARATION)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, repo: at_main.repo, ref: "main", version: "3.0.0", declaration: AI_FLOW_AGENT_DECLARATION)
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true, pins: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]) })
     loader = FakeRoleAddressLoader.new(at_main => read)
     harness = build_harness(registry: registry, scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: loader)
@@ -1536,7 +1573,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "an address whose role has no group registers at the address's repo from outside a checkout: nothing fixes an org slot's reach" do
     Given "the org probe would be refused if made"
     farm_address = Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, ref: "v2", version: "2.3.0", declaration: FARM)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, repo: farm_address.repo, ref: "v2", version: "2.3.0", declaration: FARM)
     registry = FakeRegistry.new(refused: ["d3mlabs"])
     harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: FakeRoleAddressLoader.new(farm_address => read))
 
@@ -1555,7 +1592,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "--org with an address whose role has no group is refused like a checkout's: org scope needs the role's group" do
     Given
     farm_address = Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, ref: "v2", version: "2.3.0", declaration: FARM)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: farm_address, repo: farm_address.repo, ref: "v2", version: "2.3.0", declaration: FARM)
     harness = build_harness(scope: "d3mlabs", repo_resolver: ->(override) { override || raise("no checkout") }, role_address_loader: FakeRoleAddressLoader.new(farm_address => read))
 
     When
@@ -1584,7 +1621,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Where
     text                    | _
     "d3mlabs/ai-flow"       | nil
-    "ai-flow:agent"         | nil
+    "d3mlabs/:agent"        | nil
     "d3mlabs/ai-flow:"      | nil
   end
 
