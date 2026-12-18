@@ -9,11 +9,13 @@ require "stringio"
 
 require "dev/data_root"
 require "dev/deps/dependency"
+require "dev/disk_usage"
 require "dev/host_reach"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
 require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
+require "dev/lifecycle/byte_size"
 require "dev/platform"
 require "dev/reach"
 require "dev/reach_fact"
@@ -26,6 +28,7 @@ require "dev/runner_role"
 require "dev/runner_slots"
 require "dev/job_gh_token"
 require "dev/runner_user"
+require "dev/runner_work_tree"
 require "dev/settings"
 require "dev/slot_registration"
 require "dev/ui"
@@ -91,7 +94,10 @@ module Dev
   # WSL runner host (WslRunnerHost, inside a WSL2 distro), and the host
   # tooling against the org Brewfile.
   #
-  # After the frames, in a checkout: for each role the checkout's dev.yml
+  # After the frames: every **orphaned runner dir** — binaries and no
+  # enrollment, named by no family (RunnerDiscovery#orphans) — with its
+  # size and the two things an operator does with one (dev#1061); then,
+  # in a checkout, for each role the checkout's dev.yml
   # demands that no family here reaches, whether the repo is granted the
   # role's pool — asked of GitHub, since the pool's slots may be on
   # another host — then the `reaches:` footer naming what the repo's jobs
@@ -338,6 +344,7 @@ module Dev
       report_host(families)
       families.each { |family| report_family(family) }
       @ui.note(NONE_ENROLLED) if families.empty?
+      report_orphans
       report_invocation(families)
       report_posture(families)
     end
@@ -1048,6 +1055,53 @@ module Dev
       return "#{first}, #{suffixes.first} … #{suffixes.last}" if consecutive
 
       [first, *suffixes].join(", ")
+    end
+
+    # --- orphaned runner dirs ----------------------------------------------
+
+    # Every runner dir no family names (RunnerDiscovery#orphans): what
+    # `unregister` leaves once its family is gone, or a dir a rename or a
+    # `--replace` superseded. Each is a red fact with its size and the
+    # two things an operator does with one: delete it, as its owner, or
+    # re-enroll it in place with `register --dir`, which keeps its
+    # `_work`. Sized as its owner — the operator's own dir bare, the
+    # runner user's through the probe seam — and `{{?}}` when that
+    # account cannot read it. Not a job's posture (`--check` skips it):
+    # nothing runs on a dir nothing is enrolled in.
+    sig { void }
+    def report_orphans
+      @discovery.orphans.each do |orphan|
+        delete = orphan.owner == @operator ? "rm -rf #{orphan.dir}" : "sudo -u #{orphan.owner} rm -rf #{orphan.dir}"
+        remedy = "delete it (`#{delete}`), or `#{REGISTER} --dir #{orphan.dir} …` re-enrolls it in place, its #{RunnerWorkTree::DIR_NAME} kept"
+        what = "orphaned runner dir #{orphan.display_dir}"
+        size = orphan_size(orphan)
+        if size
+          line(false, "#{what} (#{size}): binaries and no enrollment, named by no family — #{remedy}")
+        else
+          unknown("#{what} (size: cannot tell as #{@operator}): binaries and no enrollment, named by no family — #{remedy}")
+        end
+      end
+    end
+
+    # The dir's size as a report reads it (`1.3 GiB`), asked of du as the
+    # dir's owner: bare for the operator's own, as the runner user for
+    # its own when that probe can be made; nil for a dir neither account
+    # can size.
+    #
+    # @param orphan [Dev::RunnerDiscovery::OrphanedDir]
+    # @return [String, nil]
+    sig { params(orphan: RunnerDiscovery::OrphanedDir).returns(T.nilable(String)) }
+    def orphan_size(orphan)
+      argv = [*DiskUsage::SIZE_ARGV, orphan.dir]
+      out = if orphan.owner == @operator
+        @executor.capture(*argv)
+      elsif orphan.owner == runner_user_name && runner_user_reachable?
+        @executor.capture(*as_runner_user(*T.unsafe(argv)))
+      end
+      return nil if out.nil?
+
+      bytes = DiskUsage.parse_size(out)
+      bytes.nil? ? nil : Lifecycle::ByteSize.new(bytes: bytes).approximate
     end
 
     # --- access: this checkout's, to each pool ---------------------------------

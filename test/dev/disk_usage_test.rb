@@ -68,4 +68,16 @@ class Dev::DiskUsageTest < Minitest::Test
     ENV["PATH"] = original_path
     FileUtils.rm_rf(dir)
   end
+
+  test "parse_size reads a du -sk answer — #{why}" do
+    Expect
+    Dev::DiskUsage.parse_size(out) == bytes
+
+    Where
+    out                                   | bytes       | why
+    "3072\t/home/runner/actions-runner\n" | 3072 * 1024 | "KiB blocks become bytes"
+    "0\t/empty\n"                         | 0           | "an empty tree is zero, not unknown"
+    ""                                    | nil         | "an empty capture is unknown"
+    "du: cannot read directory\n"         | nil         | "du's error text is unknown"
+  end
 end

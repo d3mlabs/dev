@@ -39,6 +39,20 @@ module Dev
         match = SLOT_NAME.match(name)
         match ? T.must(match[:base]) : name
       end
+
+      # Whether two install dirs are slots of one family: slot 1's
+      # `<dir>` and every `<dir>-<n>` share the stem `<dir>`. What tells a
+      # dir an enrolled family names (a further slot, mid-register or
+      # kept for the next `--slots N`) from one no enrollment claims
+      # (RunnerDiscovery#orphans).
+      #
+      # @param one [String] an absolute install dir
+      # @param other [String] another
+      # @return [Boolean]
+      sig { params(one: String, other: String).returns(T::Boolean) }
+      def sibling_dirs?(one, other)
+        base_of(one) == base_of(other)
+      end
     end
 
     # @param base [String] slot 1's runner name

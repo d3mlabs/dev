@@ -23,7 +23,7 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     command.hidden? == false
     command.category == Dev::Cli::Command::Category::Environment
     command.stamps? == false
-    command.desc == "Remove one of this host's runner enrollments, or every slot it has at a scope"
+    command.desc == "Remove one of this host's runner enrollments, or every slot it has at a scope — its _work tree with it"
     command.synopsis == "[<scope>|<dir>]"
     command.positionals.map(&:placeholder) == ["<scope>", "<dir>"]
     command.flags.map(&:name) == ["--yes"]

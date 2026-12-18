@@ -4,6 +4,8 @@
 require "etc"
 require "json"
 
+require "dev/runner_slots"
+
 module Dev
   # This machine's runner enrollments, inspected — never recorded: the
   # actions-runner install dirs under $HOME (suffixless or
@@ -13,6 +15,13 @@ module Dev
   # deliberately NOT here — GitHub is their single home; Dev::RunnerRegistry
   # reads them. Offline by construction, so register and status can find
   # this host's enrollments without the network.
+  #
+  # A runner dir holding the binaries and no `.runner` is a download, not
+  # an enrollment — what `unregister` leaves for the next `register
+  # --dir`, and what `register` has mid-flight before config.sh writes
+  # the record. One that no enrolled family names as a slot of its own
+  # (RunnerSlots.sibling_dirs?) is an orphan (#orphans): status reports
+  # it with its size and the dir to delete (dev#1061).
   #
   # On a Linux host the enrollments live under the runner user's home, not
   # the operator's; `also_under` widens the scan to it. Each
@@ -67,8 +76,27 @@ module Dev
       const :pool, String
     end
 
+    # A runner dir nothing is enrolled in: the binaries are there, no
+    # `.runner` is, and no enrollment on the host names it as a slot of
+    # its family.
+    class OrphanedDir < T::Struct
+      # Absolute dir.
+      const :dir, String
+
+      # The dir as a human types it (Enrollment#display_dir's rule).
+      const :display_dir, String
+
+      # The user whose dir it is — whose hands delete it.
+      const :owner, String
+    end
+
     # GitHub's default runner group, what a record naming no pool is in.
     DEFAULT_POOL = T.let("Default", String)
+
+    # The runner's entry script: what a download leaves in a dir, beside
+    # svc.sh and the binaries, and what RunnerSetup checks before
+    # downloading again.
+    BINARIES = "config.sh"
 
     # The name every runner install dir starts with.
     DIR_STEM = T.let("actions-runner", String)
@@ -105,8 +133,24 @@ module Dev
     sig { returns(T::Array[Enrollment]) }
     def enrollments
       @homes.flat_map do |home|
-        dirs = DIR_GLOBS.flat_map { |pattern| Dir.glob(File.join(home, pattern)) }
-        dirs.sort.filter_map { |dir| self.class.read(dir, home: @home) }
+        runner_dirs(home).filter_map { |dir| self.class.read(dir, home: @home) }
+      end
+    end
+
+    # Every orphaned runner dir on this host, in dir order per home: a
+    # download (BINARIES present, `.runner` absent) that no enrollment
+    # names as a slot of its family. A further slot's dir mid-`register`
+    # — or kept for the next `--slots N` — sits beside an enrolled slot
+    # of the same stem and is not one; a dir with a `.runner` nothing
+    # reads is garbage, not a download, and is not one either.
+    #
+    # @return [Array<OrphanedDir>]
+    sig { returns(T::Array[OrphanedDir]) }
+    def orphans
+      enrolled = enrollments.map(&:dir)
+      @homes.flat_map do |home|
+        runner_dirs(home).select { |dir| self.class.download?(dir) && enrolled.none? { |slot| RunnerSlots.sibling_dirs?(slot, dir) } }
+          .map { |dir| OrphanedDir.new(dir: dir, display_dir: self.class.display_dir(dir, @home), owner: self.class.owner(dir)) }
       end
     end
 
@@ -153,8 +197,29 @@ module Dev
       matches.length == 1 ? matches.fetch(0) : nil
     end
 
+    private
+
+    # The runner install dirs under a home, sorted.
+    #
+    # @param home [String]
+    # @return [Array<String>]
+    sig { params(home: String).returns(T::Array[String]) }
+    def runner_dirs(home)
+      DIR_GLOBS.flat_map { |pattern| Dir.glob(File.join(home, pattern)) }.sort
+    end
+
     class << self
       extend T::Sig
+
+      # Whether a dir holds the runner binaries and no `.runner`: a
+      # download, configured by nothing.
+      #
+      # @param dir [String] a runner install dir
+      # @return [Boolean]
+      sig { params(dir: String).returns(T::Boolean) }
+      def download?(dir)
+        File.executable?(File.join(dir, BINARIES)) && !File.exist?(File.join(dir, ".runner"))
+      end
 
       # Parse a runner dir's .runner record. config.sh writes the file with
       # a UTF-8 BOM, so read with "bom|utf-8" or JSON.parse chokes on the
@@ -198,8 +263,6 @@ module Dev
         uid = File.stat(dir).uid
         Etc.getpwuid(uid)&.name || uid.to_s
       end
-
-      private
 
       # `~/<rest>` for a dir under home, the dir itself otherwise.
       #

@@ -4,6 +4,8 @@
 require "test_helper"
 require "dev/runner_discovery"
 require "dev/runner_teardown"
+require "dev/runner_work_tree"
+require "dev/slot_registration"
 require "fileutils"
 require "json"
 require "stringio"
@@ -34,10 +36,12 @@ class Dev::RunnerTeardownTest < Minitest::Test
     end
   end
 
-  # gh mints a remove token; everything else succeeds.
+  # gh mints a remove token; du sizes a `_work` tree at 3 GiB; everything
+  # else succeeds.
   def minting_responder
     lambda do |argv|
       next ["RMTOKEN\n", "", true] if argv.any? { |arg| arg.include?("remove-token") }
+      next ["#{3 * 1024 * 1024}\t#{argv.last}\n", "", true] if argv.include?("du")
 
       ["", "", true]
     end
@@ -204,7 +208,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
       [:frame, "Unregistering JPSFF from JPDuchesne/snappy (~/actions-runner)", 0],
       [:step, "Stopping + uninstalling the runner service", 1],
       [:spin, "Deregistering at JPDuchesne/snappy", 1],
-      [:note, "{{v}} service stopped and uninstalled, registration removed, enrollment files cleared; binaries left in place", 1],
+      [:note, "{{v}} service stopped and uninstalled, registration removed, enrollment files cleared, no _work tree; binaries left in place", 1],
     ]
   end
 
@@ -231,6 +235,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
         chdir: nil },
       { argv: ["sudo", "-u", "runner", "-H", "./config.sh", "remove", "--token", "RMTOKEN"], chdir: dir },
       { argv: ["sudo", "-u", "runner", "-H", "rm", "-f", ".runner", ".credentials", ".credentials_rsaparams", ".service"], chdir: dir },
+      { argv: ["sudo", "-u", "runner", "-H", "rm", "-f", ".dev-registration"], chdir: dir },
     ]
     File.exist?(File.join(dir, ".runner"))
   end
@@ -249,7 +254,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
     Then "no svc.sh call; config.sh remove still runs"
     exec.calls.map { |c| c[:argv].first(2) } == [%w[gh api], ["./config.sh", "remove"]]
     ui.rows.none? { |kind, _text, _depth| kind == :step }
-    ui.rows.include?([:note, "{{v}} no service installed, registration removed, enrollment files cleared; binaries left in place", 1])
+    ui.rows.include?([:note, "{{v}} no service installed, registration removed, enrollment files cleared, no _work tree; binaries left in place", 1])
     !File.exist?(File.join(dir, ".runner"))
   end
 
@@ -302,7 +307,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
     Then "no raise; the files are gone; the note says the registration was already gone"
     !File.exist?(File.join(dir, ".runner"))
     !File.exist?(File.join(dir, ".credentials"))
-    ui.rows.last == [:note, "{{v}} no service installed, registration already gone from the server, enrollment files cleared; binaries left in place", 1]
+    ui.rows.last == [:note, "{{v}} no service installed, registration already gone from the server, enrollment files cleared, no _work tree; binaries left in place", 1]
   end
 
   test "any other config.sh remove failure is a TeardownFailedError carrying config.sh's output, files untouched" do
@@ -363,7 +368,145 @@ class Dev::RunnerTeardownTest < Minitest::Test
     error.message.include?("remove-token")
   end
 
+  # --- the _work tree (dev#1061) -----------------------------------------
+
+  test "teardown! removes the slot's _work tree with the enrollment, saying what it drops and its size first — #{family}" do
+    Given "an enrollment whose runner has run jobs (a _work tree), with its registration record"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-x", scope: "JPDuchesne/snappy", name: "JPSFF")
+    File.write(File.join(dir, "config.sh"), "#!/bin/sh\n")
+    write_registration(dir, role: role) if role != :none
+    work = write_work_tree(dir)
+    exec = RecordingExecutor.new(&minting_responder)
+    ui = RecordingUi.new
+    teardown = build_teardown(home: home, executor: exec)
+
+    When
+    teardown.teardown!(teardown.resolve("~/actions-runner-x"), ui: ui)
+
+    Then "du sized the tree before it went; the spin names what the family keeps there and the size; the tree and the record are gone, the binaries are not"
+    exec.calls.include?({ argv: ["du", "-sk", work], chdir: nil })
+    ui.rows.include?([:spin, "Removing ~/actions-runner-x/_work: #{holds} (3.0 GiB)", 1])
+    ui.rows.last == [:note, "{{v}} no service installed, registration removed, enrollment files cleared, _work removed (3.0 GiB); binaries left in place", 1]
+    !Dir.exist?(work)
+    !File.exist?(File.join(dir, ".dev-registration"))
+    File.exist?(File.join(dir, "config.sh"))
+
+    Where
+    family                                             | role                    | holds
+    "a build host (no --role in its record)"           | nil                     | Dev::RunnerWorkTree::BUILD_CACHE
+    "an agent slot (a declared role in its record)"    | "d3mlabs/ai-flow:agent" | Dev::RunnerWorkTree::SCRATCH
+    "a lane at the repo (a role name in its record)"   | "agent"                 | Dev::RunnerWorkTree::SCRATCH
+    "a slot from before the record, in no pool"        | :none                   | Dev::RunnerWorkTree::BUILD_CACHE
+  end
+
+  test "a slot from before the record in a runner group is another role's: its _work is scratch" do
+    Given "a .runner naming a pool and no registration record"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_work_tree(dir)
+    ui = RecordingUi.new
+    teardown = build_teardown(home: home)
+
+    When
+    teardown.teardown!(teardown.resolve("d3mlabs"), ui: ui)
+
+    Then
+    ui.rows.include?([:spin, "Removing ~/actions-runner-agent/_work: #{Dev::RunnerWorkTree::SCRATCH} (3.0 GiB)", 1])
+  end
+
+  test "a _work tree du cannot size is still removed, its size told as unknown" do
+    Given "a du that fails"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    responder = lambda do |argv|
+      next ["RMTOKEN\n", "", true] if argv.any? { |arg| arg.include?("remove-token") }
+      next ["", "du: cannot read directory", false] if argv.include?("du")
+
+      ["", "", true]
+    end
+    ui = RecordingUi.new
+    teardown = build_teardown(home: home, executor: RecordingExecutor.new(&responder))
+
+    When
+    teardown.teardown!(teardown.resolve("JPDuchesne/snappy"), ui: ui)
+
+    Then
+    ui.rows.include?([:spin, "Removing ~/actions-runner-snappy/_work: #{Dev::RunnerWorkTree::BUILD_CACHE} (size unknown)", 1])
+    ui.rows.last == [:note, "{{v}} no service installed, registration removed, enrollment files cleared, _work removed (size unknown); binaries left in place", 1]
+    !Dir.exist?(work)
+  end
+
+  test "another user's _work tree is sized and removed as that user, through sudo" do
+    Given "an enrollment owned by the runner user, with a _work tree; the operator's sudo rm is what removes it"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    exec = RecordingExecutor.new(&minting_responder)
+    exec.define_singleton_method(:system) do |*argv, chdir: nil|
+      @calls << { argv: argv, chdir: chdir }
+      FileUtils.rm_rf(argv.last) if argv.include?("rm") && argv.include?("-rf")
+      true
+    end
+    teardown = Dev::RunnerTeardown.new(discovery: Dev::RunnerDiscovery.new(home: home), executor: exec,
+      host_platform: "linux-x64", home: home, current_user: "jpduchesne")
+    enrollment = owned_by("runner", teardown.resolve("~/actions-runner-snappy"))
+
+    When
+    teardown.teardown!(enrollment, ui: quiet)
+
+    Then "du and rm run as the owner; nothing is removed with the operator's hands"
+    exec.calls.include?({ argv: ["sudo", "-u", "runner", "-H", "du", "-sk", work], chdir: nil })
+    exec.calls.include?({ argv: ["sudo", "-u", "runner", "-H", "rm", "-rf", work], chdir: nil })
+    !Dir.exist?(work)
+  end
+
+  test "a _work tree that is still there after the removal is a TeardownFailedError naming it — the enrollment itself is gone" do
+    Given "another user's enrollment whose sudo rm does nothing"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    work = write_work_tree(dir)
+    teardown = Dev::RunnerTeardown.new(discovery: Dev::RunnerDiscovery.new(home: home), executor: RecordingExecutor.new(&minting_responder),
+      host_platform: "linux-x64", home: home, current_user: "jpduchesne")
+    enrollment = owned_by("runner", teardown.resolve("~/actions-runner-snappy"))
+
+    When
+    teardown.teardown!(enrollment, ui: quiet)
+
+    Then
+    error = raises Dev::RunnerTeardown::TeardownFailedError
+    error.message.include?(work)
+    Dir.exist?(work)
+  end
+
   private
+
+  # The enrollment as another user's: the dir's owner is who the teardown
+  # acts as.
+  def owned_by(owner, enrollment)
+    Dev::RunnerDiscovery::Enrollment.new(dir: enrollment.dir, scope: enrollment.scope, name: enrollment.name,
+      agent_id: enrollment.agent_id, service_installed: false, display_dir: enrollment.display_dir, owner: owner, pool: enrollment.pool)
+  end
+
+  # A `_work` tree the way the runner leaves one after a job: the job
+  # checkout and its temp dir.
+  def write_work_tree(dir)
+    work = File.join(dir, "_work")
+    FileUtils.mkdir_p(File.join(work, "snappy", "snappy", "Intermediate"))
+    FileUtils.mkdir_p(File.join(work, "_temp"))
+    File.write(File.join(work, "snappy", "snappy", "Intermediate", "state.bin"), "x" * 1024)
+    work
+  end
+
+  # The registration record register writes beside `.runner`: `role` is
+  # `--role` as typed, nil for a build host.
+  def write_registration(dir, role:)
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "JPDuchesne/snappy", org: false, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.45",
+    )
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
+  end
 
   def build_teardown(home:, executor: RecordingExecutor.new(&minting_responder), host_platform: "linux-x64")
     Dev::RunnerTeardown.new(
@@ -380,10 +523,11 @@ class Dev::RunnerTeardownTest < Minitest::Test
   end
 
   # A .runner record the way config.sh writes it (UTF-8 BOM + JSON).
-  def write_runner(home, dir_name, scope:, name:)
+  def write_runner(home, dir_name, scope:, name:, pool: nil)
     dir = File.join(home, dir_name)
     FileUtils.mkdir_p(dir)
     record = { "agentId" => 1, "agentName" => name, "gitHubUrl" => "https://github.com/#{scope}" }
+    record["poolName"] = pool if pool
     File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
     dir
   end

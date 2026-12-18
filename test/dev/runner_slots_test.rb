@@ -59,4 +59,19 @@ class Dev::RunnerSlotsTest < Minitest::Test
     slots.slot_dir(2) == "/Users/op/actions-runner-ai-ask-2"
     slots(dir: "/home/runner/actions-runner").slot_dir(3) == "/home/runner/actions-runner-3"
   end
+
+  test "sibling_dirs? — #{one} and #{other}: #{why} (dev#1061)" do
+    Expect "the relation is symmetric"
+    Dev::RunnerSlots.sibling_dirs?(one, other) == siblings
+    Dev::RunnerSlots.sibling_dirs?(other, one) == siblings
+
+    Where
+    one                              | other                              | siblings | why
+    "/home/r/actions-runner-agent"   | "/home/r/actions-runner-agent"     | true     | "the same dir"
+    "/home/r/actions-runner-agent"   | "/home/r/actions-runner-agent-2"   | true     | "slot 1's dir and slot 2's"
+    "/home/r/actions-runner-agent-2" | "/home/r/actions-runner-agent-3"   | true     | "two further slots of one family"
+    "/home/r/actions-runner-agent"   | "/home/r/actions-runner-snappy"    | false    | "two families"
+    "/home/r/actions-runner-agent"   | "/home/r/actions-runner-agent-old" | false    | "a suffix that is not a slot"
+    "/home/r/actions-runner"         | "/home/r/actions-runner-2"         | true     | "the suffixless legacy dir and its slot 2"
+  end
 end
