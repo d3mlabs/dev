@@ -10,6 +10,7 @@ require "dev/operator_access"
 require "dev/cli/project_manifest"
 require "dev/cli/role_resolver"
 require "dev/runner_discovery"
+require "dev/runner_family/id"
 require "dev/runner_host"
 require "dev/runner_slots"
 require "dev/runner_group_contract"
@@ -221,7 +222,7 @@ module Dev
           # The GitHub boundary (#find/#amend!); T.untyped so tests fake it.
           registry: Dev::RunnerRegistry.new,
           # `dev runner unregister`'s implementation, for superseded enrollments.
-          teardown: Dev::RunnerTeardown.new(discovery: discovery),
+          teardown: Dev::RunnerTeardown.new,
           # The host rule (Linux: a runner user; elsewhere nil), for the usage.
           runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
           # `dev runner up`'s implementation, this host's seams at their defaults.
@@ -375,7 +376,7 @@ module Dev
             their runner group, and the repo this registration is for — the declaring
             project's for a grouped role, the checkout's for a human's pool — is
             admitted to it; every other repo's access is `dev runner grant <owner/repo>
-            --role <address>` (`--group <name>` for a human's pool), from anywhere. A
+            --role <address>` (`<org>:<group>`, the group's id, for a human's pool), from anywhere. A
             declared role's group is dev's: created when missing, pinned to the
             project's workflows at its series, healed when the console drifted — nothing
             to remember; a selected group's selection is each repo's build concurrency
@@ -563,7 +564,7 @@ module Dev
           # GitHub's record of each, looked up once: what tells the families
           # apart below, and what the amend path reads.
           known = (at_scope + picked).to_h { |enrollment| [enrollment.name, @registry.find(scope: scope, name: enrollment.name)] }
-          enrollments, _others = partition_family(at_scope, known, role)
+          enrollments, _others = partition_family(at_scope, known, role, org: org)
           # Before anything is retired or enrolled: an enrollment of this
           # host's whose record GitHub holds under another registration id
           # is a look-alike, not this host's — refused here, with nothing
@@ -728,31 +729,40 @@ module Dev
         end
 
         # The scope's enrollments split into this family's and the other
-        # families'. A family is `(scope, host, role)`: the slots one
-        # `register` enrolls. An enrollment GitHub still lists is this
-        # role's when the role claims its labels (RunnerRole#claims?): they
-        # share a label with the role's — drift within the family is
-        # amended in place; a set with nothing in common is another role's
-        # family. One GitHub has lost is told by the pool its own `.runner`
-        # record names: this role's pool is this family's; Default (a
+        # families'. A family is `(scope, group, role)` — the id
+        # (RunnerFamily::Id) one `register` enrolls under. A human's pool
+        # at an org (`--org --labels … --group`) is keyed by its group
+        # alone: the enrollments in the group are the family whatever
+        # labels they advertise — a second `--labels` set into the same
+        # group amends the family's labels in place — and two pools in
+        # two groups are two families with a label in common or not. A
+        # role's enrollment GitHub still lists is this role's when the
+        # role claims its labels (RunnerRole#claims?): they share a label
+        # with the role's — drift within the family is amended in place;
+        # a set with nothing in common is another role's family. One
+        # GitHub has lost is told by the pool its own `.runner` record
+        # names: this role's pool is this family's; Default (a
         # registration placed in no group) is any role's to take over;
-        # another role's pool is another family's.
-        # Neither the dir's name nor the runner's is parsed for this. An
-        # enrollment of another role is never sized, amended or retired
-        # here.
+        # another role's pool is another family's. Neither the dir's name
+        # nor the runner's is parsed for this. An enrollment of another
+        # family is never sized, amended or retired here.
         #
         # @param enrollments [Array<Dev::RunnerDiscovery::Enrollment>] every enrollment at the scope
         # @param known [Hash{String => Runner, nil}] GitHub's record by name; nil where lost
         # @param role [Dev::RunnerRole] this family's role
+        # @param org [Boolean] whether the scope is an org — where a build host's family is its group's
         # @return [[Array<Enrollment>, Array<Enrollment>]] this family's, the others'
         sig do
           params(
             enrollments: T::Array[Dev::RunnerDiscovery::Enrollment],
             known: T::Hash[String, T.nilable(Dev::RunnerRegistry::Runner)],
             role: RunnerRole,
+            org: T::Boolean,
           ).returns([T::Array[Dev::RunnerDiscovery::Enrollment], T::Array[Dev::RunnerDiscovery::Enrollment]])
         end
-        def partition_family(enrollments, known, role)
+        def partition_family(enrollments, known, role, org:)
+          return enrollments.partition { |enrollment| enrollment.pool == role.pool_name } if org && role.build_host?
+
           enrollments.partition do |enrollment|
             runner = known[enrollment.name]
             if runner
@@ -1152,7 +1162,8 @@ module Dev
         # role's pool from a registration, refused now that `dev runner
         # grant` is the repo's access. For a role the remedy is the grant
         # by address; for a human's pool (`--org --labels`), which admits
-        # the checkout's repo, the grant by group name.
+        # the checkout's repo, the grant by the group's id
+        # (`<org>:<group>`, RunnerFamily::Id).
         #
         # @param lane [String] `--repo`'s value
         # @param selection [RoleResolver::Resolution] the role as declared; a build host carries no address
@@ -1167,11 +1178,11 @@ module Dev
                 "`#{REPO_FLAG} #{lane}` without #{ORG_FLAG} is #{lane}'s own lane in the role — drop one"
           end
 
-          group = selection.role.group&.name || DEFAULT_GROUP
+          group_id = Dev::RunnerFamily::Id.new(scope: T.must(lane.split("/").first), group: selection.role.group&.name || DEFAULT_GROUP)
           raise ScopeContradictionError,
             "#{ORG_FLAG} makes #{LABELS_FLAG} a human's pool at the org, and #{REPO_FLAG} #{lane} names a repo's own lane at the " \
               "repo — drop one (a human's pool admits the checkout's repo; #{lane}'s access to it is " \
-              "`dev runner grant #{lane} #{GROUP_FLAG} #{group}`)"
+              "`dev runner grant #{lane} #{group_id}`)"
         end
 
         # An org registration at a repo no org holds: a user account has

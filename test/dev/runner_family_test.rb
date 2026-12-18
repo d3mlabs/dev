@@ -136,7 +136,7 @@ class Dev::RunnerFamilyTest < Minitest::Test
 
   # --- grouping ----------------------------------------------------------------
 
-  test "slots group into one family per (scope, role), roles by name with the build host last, then by scope, slot 1 first within" do
+  test "slots group into one family per (scope, group, role), roles by name with the build host last, then by scope, slot 1 first within" do
     Given "three roles across two scopes, listed out of order"
     slots = [
       slot(name: "box-agent-2", labels: AGENT_LABELS, scope: "d3mlabs", pool: "ai-flow"),
@@ -221,19 +221,78 @@ class Dev::RunnerFamilyTest < Minitest::Test
     "a repo lane"                               | AGENT_LABELS | "d3mlabs/cellbound-3d" | "Default" | nil               | nil
   end
 
-  test "group: slot 1 lost, the group is read from slot 2 — the first GitHub lists — not from the role" do
-    Given "slot 2 moved into a group no declaration names; its labels still file it under agent"
+  test "group: a slot GitHub lists in another group than its siblings is another family — the id names where the slots are (dev#1068)" do
+    Given "slot 1 lost (its record in ai-flow), slot 2 moved into a group no declaration names; the labels file both under agent"
     slots = [
       slot(name: "box-agent", labels: nil, pool: "ai-flow"),
       slot(name: "box-agent-2", labels: AGENT_LABELS, pool: "ai-flow", group: group("ai-flow-legacy")),
     ]
 
     When
-    family = Dev::RunnerFamily.of(slots, declared: DECLARED).fetch(0)
+    families = Dev::RunnerFamily.of(slots, declared: DECLARED)
+
+    Then "two families of the agent role, one per group, the declared one's slots in their group and the other's not"
+    families.map { |family| [family.id.to_s, family.slots.map { |slot| slot.enrollment.name }, family.in_declared_group?] } == [
+      ["d3mlabs:ai-flow:agent", ["box-agent"], true],
+      ["d3mlabs:ai-flow-legacy:agent", ["box-agent-2"], false],
+    ]
+    families.all? { |family| family.role == AGENT }
+  end
+
+  # --- ids ---------------------------------------------------------------------
+
+  test "a family's id is <scope>[:<group>]:<role>, a slot's the family's with the slot's ordinal — #{what}" do
+    Given
+    members = names.map { |name| slot(name: name, labels: labels, scope: scope, pool: pool) }
+
+    When
+    family = Dev::RunnerFamily.of(members, declared: DECLARED).fetch(0)
 
     Then
-    family.role == AGENT
-    family.group_name == "ai-flow-legacy"
+    family.id == Dev::RunnerFamily::Id.parse(id)
+    family.id.to_s == id
+    family.slots.map { |slot| family.slot_id(slot).to_s } == slot_ids
+
+    Where
+    what                                   | names                          | labels       | scope                  | pool      | id                             | slot_ids
+    "an org family of two slots"           | ["box-agent-2", "box-agent"]   | AGENT_LABELS | "d3mlabs"              | "ai-flow" | "d3mlabs:ai-flow:agent"        | ["d3mlabs:ai-flow:agent:1", "d3mlabs:ai-flow:agent:2"]
+    "a build host at the org, in Default"  | ["box"]                        | ["ue"]       | "d3mlabs"              | "Default" | "d3mlabs:Default:build-host"   | ["d3mlabs:Default:build-host:1"]
+    "a repo lane: no group segment"        | ["box"]                        | AGENT_LABELS | "d3mlabs/cellbound-3d" | "Default" | "d3mlabs/cellbound-3d:agent"   | ["d3mlabs/cellbound-3d:agent:1"]
+    "a repo build host"                    | ["box", "box-3"]               | ["snappy"]   | "JPDuchesne/snappy"    | "Default" | "JPDuchesne/snappy:build-host" | ["JPDuchesne/snappy:build-host:1", "JPDuchesne/snappy:build-host:3"]
+  end
+
+  test "in_declared_group? — #{what}" do
+    Given
+    member = slot(name: "box-agent", labels: labels, scope: scope, pool: pool, group: github_group && group(github_group))
+
+    Expect
+    Dev::RunnerFamily.of([member], declared: declared).fetch(0).in_declared_group? == answer
+
+    Where
+    what                                                      | labels       | scope                  | pool      | github_group | declared | answer
+    "in the group the role declares"                          | AGENT_LABELS | "d3mlabs"              | "ai-flow" | "ai-flow"    | DECLARED | true
+    "GitHub holds the slot in Default: not yet placed"        | AGENT_LABELS | "d3mlabs"              | "Default" | "Default"    | DECLARED | false
+    "a repo lane has no group to sit in"                      | AGENT_LABELS | "d3mlabs/cellbound-3d" | "Default" | nil          | DECLARED | true
+    "a build host declares no group"                          | ["ue"]       | "d3mlabs"              | "Default" | "Default"    | DECLARED | true
+    "a role known by its pool alone declares none"            | AGENT_LABELS | "d3mlabs"              | "ai-flow" | "ai-flow"    | {}       | true
+  end
+
+  test "two human pools in two groups are two families, one per group, whatever their labels; one group's slots are one family (dev#1068)" do
+    Given "ue labels in ue-hosted and in builders, gpu labels in ue-hosted too"
+    slots = [
+      slot(name: "box-ue", labels: ["ue"], pool: "ue-hosted"),
+      slot(name: "box-ue-2", labels: ["gpu"], pool: "ue-hosted"),
+      slot(name: "box-builder", labels: ["ue"], pool: "builders"),
+    ]
+
+    When
+    families = Dev::RunnerFamily.of(slots)
+
+    Then
+    families.map { |family| [family.id.to_s, family.slots.map { |slot| slot.enrollment.name }] } == [
+      ["d3mlabs:builders:builders", ["box-builder"]],
+      ["d3mlabs:ue-hosted:ue-hosted", ["box-ue", "box-ue-2"]],
+    ]
   end
 
   test "a family's query error is the first of its slots'" do

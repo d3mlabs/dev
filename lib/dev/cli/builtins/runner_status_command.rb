@@ -6,9 +6,13 @@ require "dev/cli/recorded_role_loader"
 require "dev/cli/role_address_loader"
 require "dev/deps/lockfile_store"
 require "dev/lifecycle/project_version"
+require "dev/runner_discovery"
+require "dev/runner_family/id"
+require "dev/runner_host"
 require "dev/runner_role"
 require "dev/runner_setup"
 require "dev/runner_status"
+require "dev/runner_user"
 require "dev/ui"
 
 module Dev
@@ -27,14 +31,21 @@ module Dev
       # status judges both from any directory. Each slot's registration
       # record names the checkout it was registered from and the address
       # its role was read at, and both are read too (RecordedRoleLoader),
-      # so the directory status runs from stops mattering. `--check` is
-      # the host's posture alone, GitHub not asked, exiting 1 on any red
-      # fact — what a job runs after `dev up`, naming `dev runner up` as the
-      # remedy. A leaf of the `runner` group (RunnerUpCommand,
-      # RunnerRegisterCommand, RunnerGrantCommand and RunnerUnregisterCommand
-      # are the others).
+      # so the directory status runs from stops mattering. An optional
+      # family id — a frame's title, or any prefix of one
+      # (RunnerFamily::Id) — narrows the report to what it covers; Tab
+      # completes the ids this host's enrollments answer to, offline.
+      # `--check` is the host's posture alone, GitHub not asked, exiting
+      # 1 on any red fact — what a job runs after `dev up`, naming `dev
+      # runner up` as the remedy. A leaf of the `runner` group
+      # (RunnerUpCommand, RunnerRegisterCommand, RunnerGrantCommand and
+      # RunnerUnregisterCommand are the others).
       class RunnerStatusCommand < BuiltinCommand
         extend T::Sig
+
+        # `--check` and an id ask different questions: the host's posture
+        # is the whole host's, a family's frame is GitHub's.
+        class CheckWithIdError < ArgumentError; end
 
         CHECK_FLAG = "--check"
 
@@ -53,10 +64,22 @@ module Dev
 
         # @param role_address_loader [RoleAddressLoader] reads a referenced role's declaration at its address
         # @param recorded_role_loader [Dev::RunnerStatus::RecordedRoles] reads the roles a slot's recorded checkout declares
+        # @param discovery [Dev::RunnerDiscovery] this host's enrollments under the operator's home, for the completions
+        # @param runner_user_factory [Dev::RunnerHost::RunnerUserFactory] the host rule's user, whose home the completions also scan; nil off Linux
         # @param runner_status_factory [StatusFactory]
-        sig { params(role_address_loader: RoleAddressLoader, recorded_role_loader: Dev::RunnerStatus::RecordedRoles, runner_status_factory: StatusFactory).void }
+        sig do
+          params(
+            role_address_loader: RoleAddressLoader,
+            recorded_role_loader: Dev::RunnerStatus::RecordedRoles,
+            discovery: Dev::RunnerDiscovery,
+            runner_user_factory: Dev::RunnerHost::RunnerUserFactory,
+            runner_status_factory: StatusFactory,
+          ).void
+        end
         def initialize(role_address_loader: RoleAddressLoader.new,
                        recorded_role_loader: RecordedRoleLoader.new(role_address_loader: role_address_loader),
+                       discovery: Dev::RunnerDiscovery.new,
+                       runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
                        runner_status_factory: ->(container_required, project_root, entries, ui) {
           # The lock is what the host identity's reach is checked over and
           # what names the series each referenced project is read at, and
@@ -74,6 +97,8 @@ module Dev
           Dev::RunnerStatus.new(container_required:, pins:, repo:, roles:, recorded_roles: recorded_role_loader, ui:)
         })
           super()
+          @discovery = discovery
+          @runner_user_factory = runner_user_factory
           @runner_status_factory = runner_status_factory
         end
 
@@ -194,6 +219,22 @@ module Dev
           Command::Category::Environment
         end
 
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "[<id>]"
+        end
+
+        sig { override.returns(T::Array[Cli::Positional]) }
+        def positionals
+          [
+            Cli::Positional.new(
+              "id", optional: true,
+              desc: "a family id — a frame's title, `<scope>[:<group>]:<role>[:<n>]` — or any prefix of one: only what it covers " \
+                "(#{Dev::RunnerFamily::Id::EXAMPLE} the family, #{Dev::RunnerFamily::Id::EXAMPLE}:2 one slot, d3mlabs:ai-flow the group and its families, d3mlabs the org's)",
+            ),
+          ]
+        end
+
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
           [
@@ -201,16 +242,40 @@ module Dev
           ]
         end
 
-        # The full report, or with `--check` the host's posture alone
-        # (Dev::RunnerStatus#check raises on drift; the boundary exits 1).
-        # `--check` asks GitHub nothing, so a referenced role — read from
-        # its declaring repo — is not among the roles it holds slots against.
+        # What the id can be, from discovery alone (offline; never gh):
+        # every id and prefix this host's enrollments answer to, in
+        # discovery order — so typing an org narrows to its groups, a
+        # group to its roles, a role to its slots. Nothing once one is
+        # named.
+        sig { override.params(words: T::Array[String]).returns(T::Array[String]) }
+        def completions(words)
+          return [] if words.any? { |word| !word.start_with?("--") }
+
+          # Only the runner user's home is read of it; it speaks for nothing.
+          runner_user = @runner_user_factory.call(Dev::NoUi.new(out: $stderr))
+          discovery = runner_user ? @discovery.also_under(runner_user.home) : @discovery
+          discovery.ids.values.flat_map(&:prefixes).uniq.map(&:to_s)
+        end
+
+        # The full report, narrowed to an id when one is given, or with
+        # `--check` the host's posture alone (Dev::RunnerStatus#check
+        # raises on drift; the boundary exits 1). `--check` asks GitHub
+        # nothing, so a referenced role — read from its declaring repo — is
+        # not among the roles it holds slots against.
         #
+        # @raise [CheckWithIdError] `--check` with an id
+        # @raise [Dev::RunnerFamily::Id::MalformedIdError] an id that is not one
         # @raise [Dev::RunnerStatus::PostureDriftError] `--check`, with a red fact
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
           project = context.project
           check = args.flag?(CHECK_FLAG)
+          reference = args.positionals.first
+          raise CheckWithIdError, "#{CHECK_FLAG} reads the whole host's posture — it takes no id" if check && reference
+
+          # Parsed before the inspector is built: a malformed id is a usage
+          # error, not a reason to open the sudo session.
+          selector = reference && Dev::RunnerFamily::Id.parse(reference)
           entries = project&.runner_roles || {}
           entries = entries.select { |_name, entry| entry.is_a?(Dev::RunnerRole::Declaration) } if check
           status = @runner_status_factory.call(
@@ -219,7 +284,7 @@ module Dev
             entries,
             context.ui,
           )
-          check ? status.check : status.report
+          check ? status.check : status.report(selector)
         end
       end
     end

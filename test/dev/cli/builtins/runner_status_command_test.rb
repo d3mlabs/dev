@@ -10,8 +10,15 @@ require "dev/deps/image_integration"
 require "dev/deps/lockfile_store"
 require "dev/environment_image"
 require "dev/lifecycle/project_version"
+require "dev/runner_discovery"
+require "dev/runner_family/id"
 require "dev/runner_role"
+require "dev/runner_user"
+require "dev/slot_registration"
+require "fileutils"
+require "json"
 require "pathname"
+require "stringio"
 require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
@@ -64,7 +71,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     end
   end
 
-  test "traits: lifecycle section, guarded like any read command, never stamps" do
+  test "traits: lifecycle section, guarded like any read command, never stamps; one optional id" do
     Given "the builtin"
     command = Dev::Cli::Builtins::RunnerStatusCommand.new
 
@@ -73,6 +80,70 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     command.staleness_exempt? == false
     command.stamps? == false
     command.flags.map(&:name) == ["--check"]
+    command.synopsis == "[<id>]"
+    command.positionals.map(&:placeholder) == ["<id>"]
+    command.positionals.all?(&:optional?)
+  end
+
+  # dev#1068: the frame's title is the argument — a family id, a slot's,
+  # or any prefix of one.
+  test "an id positional narrows the report to it, parsed as a family id" do
+    Given
+    status = typed_mock(Dev::RunnerStatus)
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(runner_status_factory: ->(_container, _root, _declarations, _ui) { status })
+
+    When
+    command.call(args: parsed_args(command, ["d3mlabs:ai-flow:agent:2"]), context: Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui)))
+
+    Then
+    1 * status.report(Dev::RunnerFamily::Id.parse("d3mlabs:ai-flow:agent:2"))
+  end
+
+  test "a malformed id is the id's own refusal before the inspector is built" do
+    Given
+    built = []
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(runner_status_factory: ->(*wiring) { built << wiring })
+
+    When
+    command.call(args: parsed_args(command, ["d3mlabs:"]), context: Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui)))
+
+    Then
+    raises Dev::RunnerFamily::Id::MalformedIdError
+    built == []
+  end
+
+  test "--check with an id is refused: the check is the whole host's posture" do
+    Given
+    built = []
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(runner_status_factory: ->(*wiring) { built << wiring })
+
+    When
+    command.call(args: parsed_args(command, ["--check", "d3mlabs:ai-flow:agent"]), context: Dev::Cli::ExecutionContext.new(ui: typed_mock(Dev::Ui)))
+
+    Then
+    error = raises Dev::Cli::Builtins::RunnerStatusCommand::CheckWithIdError
+    error.message.include?("--check reads the whole host's posture — it takes no id")
+    built == []
+  end
+
+  test "tab completes every id and prefix of this host's enrollments offline, the runner user's home scanned too; nothing once a word is typed" do
+    Given "an agent slot under the operator's home (its registration record naming the role) and a repo build host under the runner user's"
+    home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    registration = Dev::SlotRegistration.new(checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false, confined_as: nil, dev_version: "0.9.45")
+    File.write(File.join(agent_dir, Dev::SlotRegistration::FILE), registration.to_json)
+    write_runner(runner_home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    runner_user = Dev::RunnerUser.new(name: "runner", home_of: ->(_user) { runner_home }, brew: nil, path: "/usr/bin", tap: nil, operator: "human", ui: Dev::NoUi.new(out: StringIO.new))
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new(discovery: Dev::RunnerDiscovery.new(home: home), runner_user_factory: ->(_ui) { runner_user })
+
+    Expect
+    command.completions([]).sort == [
+      "JPDuchesne/snappy", "JPDuchesne/snappy:build-host", "JPDuchesne/snappy:build-host:1",
+      "d3mlabs", "d3mlabs:ai-flow", "d3mlabs:ai-flow:agent", "d3mlabs:ai-flow:agent:1",
+    ]
+    command.completions(["--check"]).empty? == false
+    command.completions(["d3mlabs"]) == []
   end
 
   # dev#571: a job runs `--check` after every `dev up`; the inspector's
@@ -328,5 +399,16 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     )
     Dev::Deps::LockfileStore.new(dir: Pathname(root)).write(Dev::Deps::ImageIntegration.new(ui: RecordingUi.new, repository: nil, store: nil).lock(Dev::Deps::Lockfile.new([pin])))
     root
+  end
+
+  # A `.runner` record the way config.sh writes it, naming its pool — what
+  # the completions read ids from.
+  def write_runner(home, dir_name, scope:, name:, pool: nil)
+    dir = File.join(home, dir_name)
+    FileUtils.mkdir_p(dir)
+    record = { "agentId" => 1, "agentName" => name, "gitHubUrl" => "https://github.com/#{scope}" }
+    record["poolName"] = pool if pool
+    File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
+    dir
   end
 end

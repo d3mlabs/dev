@@ -26,6 +26,7 @@ require "dev/runner_family"
 require "dev/runner_registry"
 require "dev/runner_role"
 require "dev/runner_slots"
+require "dev/runner_teardown"
 require "dev/job_gh_token"
 require "dev/runner_user"
 require "dev/runner_work_tree"
@@ -61,8 +62,12 @@ module Dev
   # remedy names a checkout to run from.
   #
   # The report is framed by **subject**: the host first, then one frame
-  # per **family** — this host's slots of one role at one scope
-  # (RunnerFamily) — roles by name, the build host last. Every line is a fact: a
+  # per **family** — this host's slots of one role at one scope in one
+  # group (RunnerFamily) — roles by name, the build host last, each
+  # titled by its **id** (`d3mlabs:ai-flow:agent · slots: 3`,
+  # RunnerFamily::Id): what `status`, `unregister` and `grant` take
+  # back, so a remedy about a family or a slot spells the id and never a
+  # dir. Every line is a fact: a
   # subject, a property, what is expected of it and by whom (GitHub, the
   # slot's role, the host rule), what was observed, and the remedy when
   # they differ. `{{v}}` when they agree, `{{x}}` when they do not,
@@ -180,9 +185,6 @@ module Dev
     # The indent of a family's own line after its slot facts: the width
     # of the glyph and its space, so it reads under the facts' text.
     FACT_INDENT = T.let(" " * "✓ ".length, String)
-
-    # Slot suffixes `-2 … -N` collapse from this many consecutive ones.
-    SUFFIX_RUN_COLLAPSE = 3
 
     # The roles a slot's registration record names — its recorded
     # checkout's declarations (SlotRegistration#checkout), the declaration
@@ -334,13 +336,23 @@ module Dev
     # `reaches:` footer, and the posture line bare. The terminal frames
     # and colours them; a pipe reads the same facts plain.
     #
+    # With a selector — a family id or a prefix of one, read off a
+    # frame's title — only what it covers: the families under it, a slot
+    # id its one slot (the frame titled by the slot's id); a group prefix
+    # adds the group's own frame — which repos GitHub selects into it
+    # (#report_group). The host frame, the orphans and the checkout's
+    # footer are the whole host's and are left out.
+    #
+    # @param selector [Dev::RunnerFamily::Id, nil] what to report; nil for everything
     # @return [void]
-    sig { void }
-    def report
+    sig { params(selector: T.nilable(RunnerFamily::Id)).void }
+    def report(selector = nil)
       open_sudo_session
       slots = @discovery.enrollments.map { |enrollment| slot_of(enrollment) }
       families = RunnerFamily.of(slots, declared: roles_at_hand(slots, remote: true))
       @registration = families.filter_map(&:registration).first
+      return report_selection(families, selector) if selector
+
       report_host(families)
       families.each { |family| report_family(family) }
       @ui.note(NONE_ENROLLED) if families.empty?
@@ -589,36 +601,128 @@ module Dev
       group
     end
 
-    # One family's frame: its reach, then its slots.
+    # What a selector covers, and nothing else: the family frames under
+    # it — a slot id, its one slot — a group prefix's own frame first,
+    # then the posture of what was shown. A selector nothing here
+    # answers to says so, naming what this host has.
+    #
+    # @param families [Array<Dev::RunnerFamily>] this host's
+    # @param selector [Dev::RunnerFamily::Id]
+    sig { params(families: T::Array[RunnerFamily], selector: RunnerFamily::Id).void }
+    def report_selection(families, selector)
+      report_group(selector) if selector.group_prefix?
+      selected = families.filter_map { |family| select_family(family, selector) }
+      if selected.empty?
+        has = families.empty? ? "no family" : families.map { |family| family.id.to_s }.join(", ")
+        @ui.note("{{x}} nothing on this host answers to #{selector} (this host has #{has})")
+        return
+      end
+
+      selected.each { |family| report_family(family, title: family.slots.length == 1 && selector.slot? ? family.slot_id(T.must(family.slots.first)).to_s : nil) }
+      report_posture(selected)
+    end
+
+    # The family as the selector sees it: whole when the selector covers
+    # its id, cut to the one slot when the selector is a slot of it, nil
+    # when the selector names neither.
     #
     # @param family [Dev::RunnerFamily]
-    sig { params(family: RunnerFamily).void }
-    def report_family(family)
-      @ui.frame(family_title(family)) do
+    # @param selector [Dev::RunnerFamily::Id]
+    # @return [Dev::RunnerFamily, nil]
+    sig { params(family: RunnerFamily, selector: RunnerFamily::Id).returns(T.nilable(RunnerFamily)) }
+    def select_family(family, selector)
+      return family if selector.covers?(family.id)
+      return nil unless selector.slot? && selector.family.covers?(family.id)
+
+      slot = family.slots.find { |candidate| candidate.number == selector.slot }
+      slot && RunnerFamily.new(scope: family.scope, role: family.role, slots: [slot], group_name: family.group_name)
+    end
+
+    # A group's own frame, for a group prefix: whether the group exists
+    # at the org and which repos it selects — the selection `grant`
+    # edits — or that it is open to every repo of the org.
+    #
+    # @param group_id [Dev::RunnerFamily::Id] `<org>:<group>`
+    sig { params(group_id: RunnerFamily::Id).void }
+    def report_group(group_id)
+      org = group_id.org
+      name = T.must(group_id.group)
+      @ui.frame("group: #{group_id}") do
+        group = @registry.group(org: org, name: name)
+        if group.nil?
+          line(false, "no runner group `#{name}` at #{org} — `#{REGISTER} --role <address>` on a host makes a declared role's")
+        elsif !group.selected?
+          line(true, "open to every #{org} repo")
+        else
+          selected = @registry.group_repositories(org: org, group_id: group.id).map(&:full_name).sort
+          granted = selected.empty? ? "selects no repo — `#{GRANT} <#{org}/repo> #{group_id}` admits one" : "granted: #{selected.join(", ")}"
+          line(!selected.empty?, granted)
+        end
+      rescue RunnerRegistry::QueryError => e
+        unknown("cannot read group `#{name}` at #{org} — #{e.message}")
+      end
+    end
+
+    # One family's frame: what it is, its reach, then its slots.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @param title [String, nil] a title in place of the family's own — a slot's id
+    sig { params(family: RunnerFamily, title: T.nilable(String)).void }
+    def report_family(family, title: nil)
+      @ui.frame(title || family_title(family)) do
+        @ui.note("#{FACT_INDENT}#{family_scope_line(family)}")
+        report_group_drift(family)
         report_reach(family)
         report_admission(family)
         report_slots(family)
       end
     end
 
-    # The frame's title, every value named — `role: agent · slots: 3 ·
-    # org: d3mlabs · group: ai-flow`, `role: build-host · slots: 1 · repo:
-    # owner/repo`. The scope is named by its kind (`org:` / `repo:`),
-    # read rather than inferred from a slash, because the scope is what
-    # `dev runner unregister` takes and nothing else on screen says it:
-    # the slot dirs are named from history (an org slot in a repo-named
-    # dir), and a lone family has no sibling to be told apart from. An
-    # org family adds the group GitHub has its slots in — what tells two
-    # families of one role at one org apart; a repo lane has none.
+    # The frame's title: the family's id and its size — `d3mlabs:ai-flow:agent
+    # · slots: 3`, `JPDuchesne/snappy:build-host · slots: 1`. The id is
+    # what `status`, `unregister` and `grant` take back, and nothing else
+    # on screen says it: the slot dirs are named from history (an org
+    # slot in a repo-named dir), and a lone family has no sibling to be
+    # told apart from.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
     sig { params(family: RunnerFamily).returns(String) }
     def family_title(family)
-      values = ["role: #{family.role.name}", "slots: #{family.slots.length}", "#{family.org_scoped? ? "org" : "repo"}: #{family.scope}"]
-      group = family.group_name
-      values << "group: #{group}" if group
+      "#{family.id} · slots: #{family.slots.length}"
+    end
+
+    # The frame's first line, the id's segments named one by one —
+    # `scope: org d3mlabs · group: ai-flow · role: agent · from:
+    # d3mlabs/ai-flow:agent@v1` — so a reader new to the id learns its
+    # grammar from the title above it. A role read at an address says
+    # where (`from:`); a build host, or a role known by its pool alone,
+    # says what its slots advertise (`labels:`).
+    #
+    # @param family [Dev::RunnerFamily]
+    # @return [String]
+    sig { params(family: RunnerFamily).returns(String) }
+    def family_scope_line(family)
+      values = ["scope: #{family.org_scoped? ? "org" : "repo"} #{family.scope}"]
+      values << "group: #{family.group_name}" if family.group_name
+      values << "role: #{family.role.name}"
+      address = family.role.address
+      values << (address ? "from: #{address}" : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}")
       values.join(" · ")
+    end
+
+    # An org family whose slots sit in a group other than the one its
+    # role's declaration names — a slot `register` has not yet placed
+    # (RunnerGroups#place!), or moved by hand — is drift: the id names
+    # where the slots are, and this line where they should be. The
+    # register that enrolled the family places them.
+    #
+    # @param family [Dev::RunnerFamily]
+    sig { params(family: RunnerFamily).void }
+    def report_group_drift(family)
+      return if family.in_declared_group?
+
+      line(false, "declared in group `#{T.must(family.role.group).name}`, not `#{family.group_name}` — #{remedy(family)} places the slots")
     end
 
     # --- reach ---------------------------------------------------------------
@@ -882,11 +986,12 @@ module Dev
     # --- slots ---------------------------------------------------------------
 
     # Each slot's facts folded: slots whose facts read the same share one
-    # line naming them; a slot that deviates is its own ✗ line, its dir
-    # beside its name and its remedy. When every slot is red the family
-    # adds the one command that retires it whole — a red slot is as
-    # likely a slot to retire as one to repair, and the scope is the
-    # argument nothing else on the line names.
+    # row keyed by their ordinals (`slots 1–3: <names> · <dirs>`), the
+    # names and dirs collapsed to their shape when uniform; a slot that
+    # deviates is its own row, its remedy naming its slot id. When every
+    # slot is red the family adds the one command that retires it whole
+    # — a red slot is as likely a slot to retire as one to repair, and
+    # the family's id is the argument.
     #
     # @param family [Dev::RunnerFamily]
     sig { params(family: RunnerFamily).void }
@@ -894,29 +999,29 @@ module Dev
       verdicts = family.slots.group_by { |slot| slot_verdict(slot, family) }
       verdicts.each do |(ok, text), slots|
         case ok
-        when true then line(true, "#{slot_names(slots)} — #{text}")
-        when false then line(false, "#{slot_names(slots, dirs: true)} — #{text} (#{slot_remedy(slots, family)})")
-        else unknown("#{slot_names(slots)} — #{text}")
+        when true then line(true, "#{slot_row(slots)} — #{text}")
+        when false then line(false, "#{slot_row(slots)} — #{text} (#{slot_remedy(slots, family)})")
+        else unknown("#{slot_row(slots)} — #{text}")
         end
       end
       return unless verdicts.keys.all? { |ok, _text| ok == false }
 
-      @ui.note("#{FACT_INDENT}every slot red — `dev runner unregister #{family.scope}` retires the family")
+      @ui.note("#{FACT_INDENT}every slot red — `dev runner unregister #{family.id}` retires the family")
     end
 
-    # A red slot line's remedy: register repairs — the recorded run when
+    # A red slot row's remedy: register repairs — the recorded run when
     # a slot keeps one, else the family's inferred run (#remedy) —
-    # unregister with the slot's dir — the exact argument — retires.
-    # Several slots folded into one line each get their own unregister.
+    # unregister with the slot's id retires. Several slots folded into
+    # one row each get their own unregister.
     #
-    # @param slots [Array<Dev::RunnerFamily::Slot>] the red slots of one line
+    # @param slots [Array<Dev::RunnerFamily::Slot>] the red slots of one row
     # @param family [Dev::RunnerFamily] theirs
     # @return [String]
     sig { params(slots: T::Array[RunnerFamily::Slot], family: RunnerFamily).returns(String) }
     def slot_remedy(slots, family)
       registration = slots.filter_map(&:registration).first
       repair = registration ? register_remedy(registration) : remedy(family)
-      retire = slots.map { |slot| "`dev runner unregister #{slot.enrollment.display_dir}`" }.join(", ")
+      retire = slots.map { |slot| "`dev runner unregister #{family.slot_id(slot)}`" }.join(", ")
       "#{repair} to repair, or #{retire} to retire #{slots.length == 1 ? "it" : "them"}"
     end
 
@@ -1031,30 +1136,47 @@ module Dev
       findings << "labels #{labels_clause(Set.new(runner.custom_labels))}, not the role's #{labels_clause(expected)}"
     end
 
-    # The slots' names, the first in full and the rest as their `-<n>`
-    # suffix where they share its base; a run of consecutive suffixes
-    # collapses to its ends (`-2 … -10`). With `dirs:`, each name carries
-    # its dir — the evidence a ✗ line needs.
+    # A row's key and its evidence: the slots' ordinals (`slot 2`, `slots
+    # 1–3`, `slots 1, 3`), then their names and their dirs — each
+    # collapsed to its shape (`box-agent[-<n>]`, `~/actions-runner-agent[-<n>]`)
+    # when the slots are one base's and listed one by one otherwise.
     #
-    # @param slots [Array<Dev::RunnerFamily::Slot>]
-    # @param dirs [Boolean]
+    # @param slots [Array<Dev::RunnerFamily::Slot>] in slot order
     # @return [String]
-    sig { params(slots: T::Array[RunnerFamily::Slot], dirs: T::Boolean).returns(String) }
-    def slot_names(slots, dirs: false)
-      return slots.map { |slot| "#{slot.enrollment.name} (#{slot.enrollment.display_dir})" }.join(", ") if dirs
+    sig { params(slots: T::Array[RunnerFamily::Slot]).returns(String) }
+    def slot_row(slots)
+      ordinals = slots.map(&:number)
+      key = if ordinals.length == 1
+        "slot #{ordinals.first}"
+      elsif ordinals.each_cons(2).all? { |pair| pair.fetch(1) == pair.fetch(0) + 1 }
+        "slots #{ordinals.first}–#{ordinals.last}"
+      else
+        "slots #{ordinals.join(", ")}"
+      end
+      names = collapsed_shape(slots.map { |slot| slot.enrollment.name }, ordinals)
+      dirs = collapsed_shape(slots.map { |slot| slot.enrollment.display_dir }, ordinals)
+      "#{key}: #{names} · #{dirs}"
+    end
 
-      names = slots.map { |slot| slot.enrollment.name }
-      first = T.must(names.first)
-      base = RunnerSlots.base_of(first)
-      rest = names.drop(1)
-      return names.join(", ") unless rest.all? { |name| name.start_with?("#{base}-") }
+    # Several names of one base folded to their shape — `base[-<n>]`
+    # when slot 1 is among them, `base-<n>` when not — or listed when
+    # they are not one base's (RunnerSlots' rule: slot 1 bare, slot n
+    # `-<n>`); one name as it is.
+    #
+    # @param names [Array<String>] runner names or dirs
+    # @param ordinals [Array<Integer>] the slots', in the same order
+    # @return [String]
+    sig { params(names: T::Array[String], ordinals: T::Array[Integer]).returns(String) }
+    def collapsed_shape(names, ordinals)
+      return T.must(names.first) if names.length == 1
 
-      suffixes = rest.map { |name| name.delete_prefix(base) }
-      numbers = slots.drop(1).map(&:number)
-      consecutive = numbers.length >= SUFFIX_RUN_COLLAPSE && numbers.each_cons(2).all? { |pair| pair.fetch(1) == pair.fetch(0) + 1 }
-      return "#{first}, #{suffixes.first} … #{suffixes.last}" if consecutive
+      base = RunnerSlots.base_of(T.must(names.first))
+      shaped = names.zip(ordinals).all? do |name, ordinal|
+        ordinal == 1 ? name == base : name == "#{base}-#{ordinal}"
+      end
+      return names.join(", ") unless shaped
 
-      [first, *suffixes].join(", ")
+      ordinals.include?(1) ? "#{base}[-<n>]" : "#{base}-<n>"
     end
 
     # --- orphaned runner dirs ----------------------------------------------
@@ -1062,16 +1184,25 @@ module Dev
     # Every runner dir no family names (RunnerDiscovery#orphans): what
     # `unregister` leaves once its family is gone, or a dir a rename or a
     # `--replace` superseded. Each is a red fact with its size and the
-    # two things an operator does with one: delete it, as its owner, or
-    # re-enroll it in place with `register --dir`, which keeps its
-    # `_work`. Sized as its owner — the operator's own dir bare, the
-    # runner user's through the probe seam — and `{{?}}` when that
-    # account cannot read it. Not a job's posture (`--check` skips it):
-    # nothing runs on a dir nothing is enrolled in.
+    # two things an operator does with one: delete it — as its owner,
+    # or as root when a file in it is another owner's (a build that ran
+    # in a container writes as another uid, and the owner's `rm -rf`
+    # stops there; RunnerTeardown's rule) — or re-enroll it in place
+    # with `register --dir`, which keeps its `_work`. Sized as its owner
+    # — the operator's own dir bare, the runner user's through the probe
+    # seam — and `{{?}}` when that account cannot read it. Not a job's
+    # posture (`--check` skips it): nothing runs on a dir nothing is
+    # enrolled in.
     sig { void }
     def report_orphans
       @discovery.orphans.each do |orphan|
-        delete = orphan.owner == @operator ? "rm -rf #{orphan.dir}" : "sudo -u #{orphan.owner} rm -rf #{orphan.dir}"
+        delete = if foreign_files?(orphan)
+          "sudo rm -rf #{orphan.dir}, files of another owner in it"
+        elsif orphan.owner == @operator
+          "rm -rf #{orphan.dir}"
+        else
+          "sudo -u #{orphan.owner} rm -rf #{orphan.dir}"
+        end
         remedy = "delete it (`#{delete}`), or `#{REGISTER} --dir #{orphan.dir} …` re-enrolls it in place, its #{RunnerWorkTree::DIR_NAME} kept"
         what = "orphaned runner dir #{orphan.display_dir}"
         size = orphan_size(orphan)
@@ -1092,16 +1223,41 @@ module Dev
     # @return [String, nil]
     sig { params(orphan: RunnerDiscovery::OrphanedDir).returns(T.nilable(String)) }
     def orphan_size(orphan)
-      argv = [*DiskUsage::SIZE_ARGV, orphan.dir]
-      out = if orphan.owner == @operator
-        @executor.capture(*argv)
-      elsif orphan.owner == runner_user_name && runner_user_reachable?
-        @executor.capture(*as_runner_user(*T.unsafe(argv)))
-      end
+      out = as_owner(orphan, [*DiskUsage::SIZE_ARGV, orphan.dir])
       return nil if out.nil?
 
       bytes = DiskUsage.parse_size(out)
       bytes.nil? ? nil : Lifecycle::ByteSize.new(bytes: bytes).approximate
+    end
+
+    # Whether the dir holds a file of another owner, asked of `find` as
+    # the owner (RunnerTeardown.foreign_files_argv): any path printed is
+    # one. A dir the owner's account cannot be asked about reads as the
+    # owner's own — the remedy is a hint, and unregister reads the fact
+    # itself before it removes anything.
+    #
+    # @param orphan [Dev::RunnerDiscovery::OrphanedDir]
+    # @return [Boolean]
+    sig { params(orphan: RunnerDiscovery::OrphanedDir).returns(T::Boolean) }
+    def foreign_files?(orphan)
+      out = as_owner(orphan, RunnerTeardown.foreign_files_argv(orphan.dir, orphan.owner))
+      !out.nil? && !out.strip.empty?
+    end
+
+    # A probe of the dir made as its owner: bare for the operator's own,
+    # through the runner-user seam for its own when that probe can be
+    # made; nil for a dir neither account can be asked about.
+    #
+    # @param orphan [Dev::RunnerDiscovery::OrphanedDir]
+    # @param argv [Array<String>]
+    # @return [String, nil] the probe's stdout
+    sig { params(orphan: RunnerDiscovery::OrphanedDir, argv: T::Array[String]).returns(T.nilable(String)) }
+    def as_owner(orphan, argv)
+      if orphan.owner == @operator
+        @executor.capture(*argv)
+      elsif orphan.owner == runner_user_name && runner_user_reachable?
+        @executor.capture(*as_runner_user(*T.unsafe(argv)))
+      end
     end
 
     # --- access: this checkout's, to each pool ---------------------------------
@@ -1129,21 +1285,21 @@ module Dev
       elsif observed.admits?(repo)
         line(true, "granted: {{bold:#{repo}}} is selected into group `#{group}`")
       else
-        line(false, "not granted: #{repo} is not selected into group `#{group}` — #{grant_remedy(repo, family.role, group)}")
+        line(false, "not granted: #{repo} is not selected into group `#{group}` — #{grant_remedy(repo, family.role, T.must(family.id.group_prefix))}")
       end
     end
 
     # The grant that admits the repo to a pool: by the role's address
-    # when it has one, else by the group's name at the repo's org.
+    # when it has one, else by the group's id (`<org>:<group>`).
     #
     # @param repo [String] "owner/repo"
     # @param role [Dev::RunnerRole] the pool's role
-    # @param group [String] the group's name
+    # @param group_id [Dev::RunnerFamily::Id] the group's prefix
     # @return [String]
-    sig { params(repo: String, role: RunnerRole, group: String).returns(String) }
-    def grant_remedy(repo, role, group)
+    sig { params(repo: String, role: RunnerRole, group_id: RunnerFamily::Id).returns(String) }
+    def grant_remedy(repo, role, group_id)
       address = role.address
-      "`#{GRANT} #{repo} #{address ? "--role #{address}" : "--group #{group}"}` admits it"
+      "`#{GRANT} #{repo} #{address ? "--role #{address}" : group_id}` admits it"
     end
 
     # Whether the repo is the org's: the only repos a group of the org
@@ -1234,7 +1390,7 @@ module Dev
       return Admission::UNVERIFIED unless family
       return Admission.missing(enroll_remedy(role, repo)) unless family.org_scoped? && in_org?(repo, family.org)
 
-      Admission.missing(grant_remedy(repo, role, T.must(family.group_name)))
+      Admission.missing(grant_remedy(repo, role, T.must(family.id.group_prefix)))
     end
 
     # The register that enrolls slots of a role for the repo: by the
@@ -1290,7 +1446,7 @@ module Dev
       elsif @registry.group_repositories(org: address.org, group_id: group.id).any? { |selected| selected.full_name.casecmp?(repo) }
         line(true, "#{role.name}: {{bold:#{repo}}} is selected into group `#{group.name}` at #{address.org} (no slot of it on this host)")
       else
-        grant = grant_remedy(repo, role, group.name)
+        grant = grant_remedy(repo, role, RunnerFamily::Id.new(scope: address.org, group: group.name))
         line(false, "#{role.name}: #{repo} is not selected into group `#{group.name}` at #{address.org} — #{grant}")
         return Admission.missing(grant)
       end

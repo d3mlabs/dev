@@ -3,6 +3,8 @@
 
 require "test_helper"
 require "dev/runner_discovery"
+require "dev/runner_family/id"
+require "dev/slot_registration"
 require "etc"
 require "tmpdir"
 require "fileutils"
@@ -267,7 +269,207 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     after.map(&:dir) == [unregistered, File.join(home, "actions-runner-agent-2")]
   end
 
+  # --- slot ids (dev#1068) ------------------------------------------------
+
+  test "id_of reads a slot id offline — #{why}" do
+    Given "a .runner record and, when the slot keeps one, its registration record"
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-x", scope: scope, name: name, pool: pool)
+    write_registration(dir, role: role, org: !scope.include?("/")) unless role == :none
+
+    When
+    discovery = Dev::RunnerDiscovery.new(home: home)
+    id = discovery.id_of(discovery.enrollments.fetch(0))
+
+    Then
+    id.to_s == expected
+
+    Where
+    scope               | pool      | name           | role                    | expected                                 | why
+    "d3mlabs"           | "ai-flow" | "box-agent"    | "d3mlabs/ai-flow:agent" | "d3mlabs:ai-flow:agent:1"                | "an org slot: scope, the record's pool, the role the address names, ordinal 1 unsuffixed"
+    "d3mlabs"           | "ai-flow" | "box-agent-3"  | "d3mlabs/ai-flow:agent" | "d3mlabs:ai-flow:agent:3"                | "the ordinal is the name's suffix"
+    "d3mlabs"           | "Default" | "box"          | nil                     | "d3mlabs:Default:build-host:1"           | "an org build host (no --role) sits in Default, which the id spells"
+    "d3mlabs"           | "ue-farm" | "box"          | nil                     | "d3mlabs:ue-farm:build-host:1"           | "a human pool: the build host in its group"
+    "d3mlabs"           | "ai-flow" | "box-agent"    | :none                   | "d3mlabs:ai-flow:ai-flow:1"              | "no record in a group: the pool's name stands for the role"
+    "d3mlabs"           | "Default" | "box"          | :none                   | "d3mlabs:Default:build-host:1"           | "no record in no group: a build host"
+    "JPDuchesne/snappy" | "Default" | "JPSFF"        | nil                     | "JPDuchesne/snappy:build-host:1"         | "a repo build host: no group segment"
+    "JPDuchesne/snappy" | "Default" | "JPSFF-agent"  | "d3mlabs/ai-flow:agent" | "JPDuchesne/snappy:agent:1"              | "a lane at a repo: the role, no group"
+    "JPDuchesne/snappy" | "Default" | "JPSFF-agent"  | "agent"                 | "JPDuchesne/snappy:agent:1"              | "a role by the name the checkout declared"
+  end
+
+  test "ids maps every enrollment to its slot id, in discovery order" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-a", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_runner(home, "actions-runner-b", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    ids = Dev::RunnerDiscovery.new(home: home).ids
+
+    Then
+    ids.keys.map(&:name) == %w[box-agent JPSFF]
+    ids.values.map(&:to_s) == ["d3mlabs:ai-flow:ai-flow:1", "JPDuchesne/snappy:build-host:1"]
+  end
+
+  test "matching selects every slot the id covers — #{selector} → #{expected.inspect}" do
+    Given "three agent slots and an orchestrator at d3mlabs, a slot in a human pool there (no record: the pool names its role), and a repo build host"
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent-3", scope: "d3mlabs", name: "box-agent-3", pool: "ai-flow")
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2", pool: "ai-flow")
+    write_runner(home, "actions-runner-orch", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
+    write_runner(home, "actions-runner-farm", scope: "d3mlabs", name: "box", pool: "ue-farm")
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    matches = Dev::RunnerDiscovery.new(home: home).matching(Dev::RunnerFamily::Id.parse(selector))
+
+    Then "family by family, slot order within — whatever order discovery found them in"
+    matches.map(&:name) == expected
+
+    Where
+    selector                          | expected
+    "d3mlabs:ai-flow:ai-flow"         | %w[box-agent box-agent-2 box-agent-3]
+    "d3mlabs:ai-flow:ai-flow:2"       | %w[box-agent-2]
+    "d3mlabs:ai-flow"                 | %w[box-agent box-agent-2 box-agent-3]
+    "d3mlabs:ue-farm:ue-farm"         | %w[box]
+    "d3mlabs"                         | %w[box-agent box-agent-2 box-agent-3 box-orchestrator box]
+    "D3MLABS"                         | %w[box-agent box-agent-2 box-agent-3 box-orchestrator box]
+    "JPDuchesne/snappy"               | %w[JPSFF]
+    "JPDuchesne/snappy:build-host:1"  | %w[JPSFF]
+    "d3mlabs:Default"                 | []
+    "d3mlabs:ai-flow:agent"           | []
+  end
+
+  test "matching sorts families by id, so d3mlabs lists ai-flow's slots before ai-orchestrator's and ue-farm's" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-z", scope: "d3mlabs", name: "box", pool: "ue-farm")
+    write_runner(home, "actions-runner-y", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
+    write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+
+    When
+    matches = Dev::RunnerDiscovery.new(home: home).matching(Dev::RunnerFamily::Id.parse("d3mlabs"))
+
+    Then
+    matches.map(&:name) == %w[box-agent box-orchestrator box]
+  end
+
+  test "resolve names enrollments by id, by prefix, or by dir — #{reference}" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3", pool: "ai-flow")
+    write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", pool: "ai-flow")
+    write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", pool: "ai-flow")
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+    %w[actions-runner-ai-ask actions-runner-ai-ask-2 actions-runner-ai-ask-3].each do |dir|
+      write_registration(File.join(home, dir), role: "d3mlabs/ai-flow:agent", org: true)
+    end
+
+    When
+    resolved = Dev::RunnerDiscovery.new(home: home).resolve(reference.sub("HOME", home))
+
+    Then
+    resolved.map(&:name) == expected
+
+    Where
+    reference                          | expected
+    "d3mlabs:ai-flow:agent"            | %w[mac1 mac1-2 mac1-3]
+    "d3mlabs:ai-flow:agent:2"          | %w[mac1-2]
+    "d3mlabs:ai-flow"                  | %w[mac1 mac1-2 mac1-3]
+    "d3mlabs"                          | %w[mac1 mac1-2 mac1-3]
+    "JPDuchesne/snappy"                | %w[JPSFF]
+    "JPDuchesne/snappy:build-host"     | %w[JPSFF]
+    "~/actions-runner-ai-ask-2"        | %w[mac1-2]
+    "HOME/actions-runner-ai-ask-2"     | %w[mac1-2]
+  end
+
+  test "resolve refuses a slot id two dirs answer to (a --replace leftover), naming the dirs that do" do
+    Given "two dirs enrolled under one name"
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    Dev::RunnerDiscovery.new(home: home).resolve("JPDuchesne/snappy:build-host:1")
+
+    Then
+    error = raises Dev::RunnerDiscovery::AmbiguousEnrollmentError
+    error.message.include?("2 dirs on this host hold slot JPDuchesne/snappy:build-host:1 — name the dir instead: ~/actions-runner, ~/actions-runner-snappy")
+  end
+
+  test "the family id two such dirs share names them both — the family goes whole" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    Expect
+    Dev::RunnerDiscovery.new(home: home).resolve("JPDuchesne/snappy:build-host").length == 2
+  end
+
+  test "resolve raises when nothing on this host matches #{reference.inspect}, naming what the host has" do
+    Given "one enrollment"
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    Dev::RunnerDiscovery.new(home: home).resolve(reference)
+
+    Then
+    error = raises Dev::RunnerDiscovery::NoSuchEnrollmentError
+    error.message.include?(reference)
+    error.message.include?(has)
+
+    Where
+    reference                        | has
+    "d3mlabs"                        | "this host has JPDuchesne/snappy:build-host"
+    "JPDuchesne/snappy:agent"        | "this host has JPDuchesne/snappy:build-host"
+    "JPDuchesne/snappy:build-host:2" | "this host has JPDuchesne/snappy:build-host"
+    "~/actions-runner-fresh"         | "no enrollment lives in"
+    "/opt/nope"                      | "no enrollment lives in"
+  end
+
+  test "resolve refuses a reference that is neither a dir nor an id" do
+    Given
+    home = Dir.mktmpdir
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
+
+    When
+    Dev::RunnerDiscovery.new(home: home).resolve("d3mlabs:ai-flow:agent:two")
+
+    Then
+    raises Dev::RunnerFamily::Id::MalformedIdError
+  end
+
+  test "ids and resolve span the runner user's home too: a host whose slots all live there is not empty (dev#1068)" do
+    Given "an enrollment under the runner user's home alone"
+    operator_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    write_runner(runner_home, "actions-runner-ai-ask", scope: "d3mlabs", name: "JPSFF-ai-ask", pool: "ai-flow")
+    write_registration(File.join(runner_home, "actions-runner-ai-ask"), role: "d3mlabs/ai-flow:agent", org: true)
+
+    When
+    narrow = Dev::RunnerDiscovery.new(home: operator_home)
+    wide = narrow.also_under(runner_home)
+
+    Then
+    narrow.ids.empty?
+    wide.ids.values.map(&:to_s) == ["d3mlabs:ai-flow:agent:1"]
+    wide.resolve("d3mlabs:ai-flow:agent").map(&:dir) == [File.join(runner_home, "actions-runner-ai-ask")]
+    wide.resolve(File.join(runner_home, "actions-runner-ai-ask")).map(&:name) == ["JPSFF-ai-ask"]
+  end
+
   private
+
+  # The registration record register writes beside `.runner`: `role` is
+  # `--role` as typed, nil for a build host.
+  def write_registration(dir, role:, org:)
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "JPDuchesne/snappy", org: org, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.45",
+    )
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
+  end
 
   # A runner download the way `register` leaves one before config.sh, or
   # `unregister` after: the executable entry script, no `.runner`.

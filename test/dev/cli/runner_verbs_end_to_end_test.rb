@@ -358,14 +358,15 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # three facts green: the host, the slots, the grant.
     rows = status_ui.rows
     rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
-    family = rows.drop_while { |row| row != [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0] }
-    family.take(6) == [
-      [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0],
+    family = rows.drop_while { |row| row != [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0] }
+    family.take(7) == [
+      [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0],
+      [:note, "  scope: org #{ORG} · group: ai-flow · role: agent · from: #{AI_FLOW}:agent", 1],
       [:note, "{{v}} reach: jobs from #{AI_FLOW}, {{bold:#{ADOPTER}}}", 1],
       [:note, "#{" " * 9}via #{AI_FLOW}/ai-commands.yml@v2 only", 1],
       [:note, "#{" " * 9}runs-on #{AGENT_LABELS.join(" | ")}", 1],
       [:note, "{{v}} granted: {{bold:#{ADOPTER}}} is selected into group `ai-flow`", 1],
-      [:note, "{{v}} #{HOST}-agent, -2 — online · service installed · runs as #{ME} · _work shared with group dev", 1],
+      [:note, "{{v}} slots 1–2: #{HOST}-agent[-<n>] · ~/actions-runner-agent[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
     rows.include?([:note, "this checkout (#{ADOPTER}) reaches: agent", 0])
     rows.last.fetch(1).end_with?("· 0 drifted")
@@ -499,7 +500,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
         repo_resolver: ->(override) { override || raise("no checkout to resolve a repo from") },
         discovery: @discovery,
         registry: @github,
-        teardown: Dev::RunnerTeardown.new(discovery: @discovery, executor: nil, home: @home),
+        teardown: Dev::RunnerTeardown.new(executor: nil),
         runner_user_factory: ->(_ui) { nil },
         runner_host_factory: method(:runner_host).to_proc,
         pins_reader: ->(_root) { [] },

@@ -9,10 +9,14 @@ require "dev/cli/role_resolver"
 require "dev/enrolled_runner"
 require "dev/lifecycle/project_version"
 require "dev/operator_access"
+require "dev/runner_discovery"
+require "dev/runner_family/id"
 require "dev/runner_groups"
 require "dev/runner_registry"
 require "dev/runner_role"
+require "dev/runner_user"
 require "fileutils"
+require "json"
 require "pathname"
 require "stringio"
 require "support/recording_ui"
@@ -125,7 +129,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   # --- traits -------------------------------------------------------------
 
-  test "traits: a visible Environment leaf that never stamps, one optional repo, --role, --group and --revoke, each described" do
+  test "traits: a visible Environment leaf that never stamps, an optional repo and an optional group id, --role and --revoke (and the retired --group), each described" do
     Given
     command = Dev::Cli::Builtins::RunnerGrantCommand.new
 
@@ -134,11 +138,27 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     command.category == Dev::Cli::Command::Category::Environment
     command.stamps? == false
     command.desc.lines.first.strip == "Let a repository use a runner group, or take it out (--revoke)"
-    command.synopsis == "[<owner/repo>]"
-    command.positionals.map(&:placeholder) == ["<repo>"]
+    command.synopsis == "[<owner/repo>] [<org>:<group>]"
+    command.positionals.map(&:placeholder) == ["<repo>", "<group>"]
     command.positionals.all?(&:optional?)
     command.flags.map(&:name) == ["--role", "--group", "--revoke"]
     command.flags.none? { |flag| flag.desc.empty? }
+  end
+
+  test "tab completes the group positional offline from this host's enrollments: each org and each org group, the runner user's home scanned too; nothing once an id is typed" do
+    Given "an agent slot in ai-flow under the operator's home, a human pool's slot in builders under the runner user's, a repo-scoped slot beside them"
+    home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir
+    write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_runner(runner_home, "actions-runner-builders", scope: "d3mlabs", name: "box-builders", pool: "builders")
+    write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
+    runner_user = Dev::RunnerUser.new(name: "runner", home_of: ->(_user) { runner_home }, brew: nil, path: "/usr/bin", tap: nil, operator: "human", ui: Dev::NoUi.new(out: StringIO.new))
+    command = Dev::Cli::Builtins::RunnerGrantCommand.new(discovery: Dev::RunnerDiscovery.new(home: home), runner_user_factory: ->(_ui) { runner_user })
+
+    Expect
+    command.completions([]).sort == ["d3mlabs", "d3mlabs:ai-flow", "d3mlabs:builders"]
+    command.completions(["d3mlabs/plans"]).sort == ["d3mlabs", "d3mlabs:ai-flow", "d3mlabs:builders"]
+    command.completions(["d3mlabs:ai-flow"]) == []
   end
 
   # --- the grant ------------------------------------------------------------
@@ -288,9 +308,9 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     registry.writes == []
   end
 
-  # --- a named group --------------------------------------------------------
+  # --- a group by its id ----------------------------------------------------
 
-  test "grant <repo> --group <name> from no checkout: the group at the repo's own org, no declaration read, the login probed first, the repo selected" do
+  test "grant <repo> <org>:<group> from no checkout: the group at its org, no declaration read, the login probed first, the repo selected" do
     Given "a human's pool 'builders' at d3mlabs, made in the org's settings and selecting forge alone"
     registry = GroupRegistry.new(
       groups: { ["d3mlabs", "builders"] => self.class.builders_group },
@@ -299,7 +319,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/homebrew-d3mlabs", "--group", "builders"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/homebrew-d3mlabs", "d3mlabs:builders"]), context: harness.projectless_context)
 
     Then "one write; the repo's kind read before the probe; no address loaded, the checkout never asked, no drift said"
     registry.writes == [[:select, "d3mlabs", 9, [200, "d3mlabs/homebrew-d3mlabs".sum]]]
@@ -313,13 +333,13 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("drifted") }
   end
 
-  test "--group from a checkout referencing a role: the named group wins over the reference, the repo still the checkout's" do
+  test "a group id from a checkout referencing a role: the id wins over the reference, the repo still the checkout's; the id may come first" do
     Given
     registry = GroupRegistry.new(groups: { ["d3mlabs", "builders"] => self.class.builders_group })
     harness = build_harness(registry: registry, loader: CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT), repo: "d3mlabs/plans")
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--group", "builders"]), context: harness.checkout(runner_roles: { "agent" => AGENT_REFERENCE }))
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs:builders"]), context: harness.checkout(runner_roles: { "agent" => AGENT_REFERENCE }))
 
     Then
     registry.writes == [[:select, "d3mlabs", 9, ["d3mlabs/plans".sum]]]
@@ -327,7 +347,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness.repo_asked == [:asked]
   end
 
-  test "--group --revoke takes the repo out of the named group's selection" do
+  test "<org>:<group> --revoke takes the repo out of the named group's selection, the id before the repo as well" do
     Given
     registry = GroupRegistry.new(
       groups: { ["d3mlabs", "builders"] => self.class.builders_group },
@@ -339,7 +359,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "--group", "builders", "--revoke"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs:builders", "d3mlabs/plans", "--revoke"]), context: harness.projectless_context)
 
     Then
     registry.writes == [[:select, "d3mlabs", 9, [200]]]
@@ -355,7 +375,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/dev", "--group", "builders"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/dev", "d3mlabs:builders"]), context: harness.projectless_context)
 
     Then
     error = raises Dev::RunnerGroups::UnpinnedGroupError
@@ -373,19 +393,19 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/dev", "--group", "builders"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/dev", "d3mlabs:builders"]), context: harness.projectless_context)
 
     Then
     registry.writes == [[:update, "d3mlabs", 9, nil, true, BUILDER_PINS], [:select, "d3mlabs", 9, [100]]]
   end
 
-  test "--group naming a group the org lacks is RunnerGroups' refusal — a human's pool is made in the org's settings; nothing written" do
+  test "an id naming a group the org lacks is RunnerGroups' refusal — a human's pool is made in the org's settings; nothing written" do
     Given
     registry = GroupRegistry.new
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "--group", "builders"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "d3mlabs:builders"]), context: harness.projectless_context)
 
     Then
     error = raises Dev::RunnerGroups::NoSuchGroupError
@@ -394,7 +414,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     registry.writes == []
   end
 
-  test "--group for a user account's repo is refused before the login is probed: no org holds a group" do
+  test "a group id at a user account is refused before the login is probed: no org holds a group" do
     Given
     registry = GroupRegistry.new(
       repositories: { "JPDuchesne/snappy" => Dev::RunnerRegistry::Repository.new(id: 3, full_name: "JPDuchesne/snappy", visibility: "private", owner_type: "User") },
@@ -402,7 +422,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness(registry: registry)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["JPDuchesne/snappy", "--group", "builders"]), context: harness.projectless_context)
+    harness.command.call(args: parsed_args(harness.command, ["JPDuchesne/snappy", "JPDuchesne:builders"]), context: harness.projectless_context)
 
     Then
     error = raises Dev::Cli::Builtins::RunnerGrantCommand::UserAccountError
@@ -410,21 +430,66 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     registry.reads == [[:repository, "JPDuchesne/snappy"]]
   end
 
-  test "--role and --group together are refused — one group, two spellings; nothing read" do
+  test "--role and a group id together are refused — one group, two spellings; nothing read" do
     Given
     harness = build_harness(loader: CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT))
 
     When
     harness.command.call(
-      args: parsed_args(harness.command, ["d3mlabs/plans", "--role", "d3mlabs/ai-flow:agent", "--group", "builders"]),
+      args: parsed_args(harness.command, ["d3mlabs/plans", "--role", "d3mlabs/ai-flow:agent", "d3mlabs:builders"]),
       context: harness.projectless_context,
     )
 
     Then
     error = raises Dev::Cli::Builtins::RunnerGrantCommand::RoleAndGroupError
-    error.message.include?("--role d3mlabs/ai-flow:agent and --group builders both name the group")
+    error.message.include?("--role d3mlabs/ai-flow:agent and d3mlabs:builders both name the group")
     harness.registry.reads == []
     harness.loader.loads == []
+  end
+
+  test "a repo of another owner than the id's org is refused before anything is read: an org's group selects its own repos" do
+    Given
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["JPDuchesne/snappy", "d3mlabs:builders"]), context: harness.projectless_context)
+
+    Then
+    error = raises Dev::Cli::Builtins::RunnerGrantCommand::RepoNotInOrgError
+    error.message.include?("JPDuchesne/snappy is not d3mlabs's")
+    harness.registry.reads == []
+  end
+
+  test "an id that is not a group's is refused naming its kind — #{what}; nothing read" do
+    Given
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", id]), context: harness.projectless_context)
+
+    Then
+    error = raises Dev::Cli::Builtins::RunnerGrantCommand::NotAGroupIdError
+    error.message.include?(says)
+    harness.registry.reads == []
+
+    Where
+    what                | id                              | says
+    "a family id"       | "d3mlabs:ai-flow:agent"         | "d3mlabs:ai-flow:agent names a family — grant takes a group, `<org>:<group>` (d3mlabs:ai-flow)"
+    "a slot id"         | "d3mlabs:ai-flow:agent:2"       | "d3mlabs:ai-flow:agent:2 names a slot — grant takes a group, `<org>:<group>` (d3mlabs:ai-flow)"
+    "a repo-scoped one" | "d3mlabs/ai-flow:agent"         | "d3mlabs/ai-flow:agent names a family — grant takes a group, `<org>:<group>`"
+  end
+
+  test "--group <name>, the id's former spelling, is refused naming the id form; nothing read" do
+    Given
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "--group", "builders"]), context: harness.projectless_context)
+
+    Then
+    error = raises Dev::Cli::Builtins::RunnerGrantCommand::GroupFlagRetiredError
+    error.message.include?("--group builders is retired — the group is its id, `<org>:<group>`, in the positionals: dev runner grant <owner/repo> <org>:builders")
+    harness.registry.reads == []
   end
 
   # --- refusals --------------------------------------------------------------
@@ -527,7 +592,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness.loader.loads == []
   end
 
-  test "no --role or --group is refused when nothing implies a group — #{what}; nothing read" do
+  test "no --role or group id is refused when nothing implies a group — #{what}; nothing read" do
     Given
     harness = build_harness
     context = runner_roles ? harness.checkout(runner_roles: runner_roles) : harness.projectless_context
@@ -538,7 +603,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     Then
     error = raises Dev::Cli::Builtins::RunnerGrantCommand::UnnamedRoleError
     error.message.include?(names)
-    error.message.include?("--group <name>") == names_group
+    error.message.include?("<org>:<group>") == names_group
     harness.registry.reads == []
     harness.loader.loads == []
 
@@ -549,7 +614,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     "a checkout referencing two"     | { "agent" => AGENT_REFERENCE, "builder" => BUILDER_REFERENCE } | "references 2 roles (d3mlabs/ai-flow:agent, d3mlabs/forge:builder)"  | false
   end
 
-  test "a repo that is not owner/repo, and a second positional, are refused before anything is read" do
+  test "a repo that is not owner/repo, and a second repo or id, are refused before anything is read" do
     Given
     harness = build_harness(loader: CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT))
 
@@ -564,7 +629,9 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     Where
     words                                                          | error
     ["plans", "--role", "d3mlabs/ai-flow:agent"]                   | Dev::EnrolledRunner::MalformedRepoError
-    ["d3mlabs/plans", "d3mlabs/ai-flow:agent"]                     | ArgumentError
+    ["d3mlabs/plans", "d3mlabs/dev", "--role", "d3mlabs/ai-flow:agent"] | ArgumentError
+    ["d3mlabs/plans", "d3mlabs:builders", "d3mlabs:ai-flow"]       | ArgumentError
+    ["d3mlabs/plans", "d3mlabs:"]                                  | Dev::RunnerFamily::Id::MalformedIdError
   end
 
   test "a --role name the checkout does not state is the resolver's refusal" do
@@ -613,6 +680,17 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     def projectless_context
       Dev::Cli::ExecutionContext.new(ui: ui)
     end
+  end
+
+  # A `.runner` record the way config.sh writes it, naming its pool — what
+  # the completions read ids from.
+  def write_runner(home, dir_name, scope:, name:, pool: nil)
+    dir = File.join(home, dir_name)
+    FileUtils.mkdir_p(dir)
+    record = { "agentId" => 1, "agentName" => name, "gitHubUrl" => "https://github.com/#{scope}" }
+    record["poolName"] = pool if pool
+    File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
+    dir
   end
 
   # The command over recording seams: the registry fake, the loader an
