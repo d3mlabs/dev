@@ -642,13 +642,25 @@ the lines after the frames for roles this checkout demands, and the
 `reaches:` footer — and a repo that is not names `dev runner grant`.
 
 The machine's view is framed by subject at a terminal and plain through a
-pipe: one frame for the **host**, then one per **role family** — this
-host's slots sharing a scope and a role, the title ending with the scope
-(`agent · 3 slots · d3mlabs`, `agent · 1 slot · d3mlabs/cellbound-3d`,
-`build-host · 1 slot · JPDuchesne/snappy`). The scope is the argument
-`dev runner unregister` takes, and the title is the one place that says
-it. Every line is a fact with a verdict (`✓`, `✗`, or `?` when GitHub
-could not be asked), and the box and a Mac render the same shape.
+pipe: one frame for the **host** (`host: JPSFF · os: linux · service:
+systemd`), then one per **role family** — this host's slots sharing a
+scope and a role — with every value in the title named:
+
+```text
+role: agent · slots: 3 · org: d3mlabs · group: ai-flow
+role: agent · slots: 1 · repo: JPDuchesne/snappy
+role: orchestrator · slots: 10 · org: d3mlabs · group: ai-orchestrator
+role: build-host · slots: 1 · repo: d3mlabs/cellbound-3d
+```
+
+`org:` or `repo:` names the scope by its kind, so an org pool and a
+repo's lane are read apart rather than inferred from a slash; an org
+family adds `group:`, the runner group GitHub has its slots in — the one
+fact that tells two families of one role at one org apart — and a repo
+lane, which has no group, shows none. The scope is the argument `dev
+runner unregister` takes, and the title is the one place that says it.
+Every line is a fact with a verdict (`✓`, `✗`, or `?` when GitHub could
+not be asked), and the box and a Mac render the same shape.
 
 The host frame carries what is true of the machine regardless of its
 slots: the runner user and its gh login with the token's expiry, who owns
@@ -698,7 +710,7 @@ family's slots run, compared with what the role expects — as one fact in
 three clauses:
 
 ```text
-orchestrator · 2 slots · d3mlabs
+role: orchestrator · slots: 2 · org: d3mlabs · group: ai-orchestrator
 ✓ reach: jobs from every d3mlabs repo
          via d3mlabs/ai-flow/ai-commands.yml@v1, d3mlabs/ai-flow/origin-firing.yml@v1 only
          runs-on ai-orchestrator
@@ -817,9 +829,10 @@ dev runner unregister [<scope> | <dir>] [--yes]
 ```
 
 Names an enrollment by scope (`d3mlabs`, `JPDuchesne/snappy` — every slot
-this host has there) or by directory (one slot). The scope is the last
-part of the family's frame title in `dev runner status` (`agent · 3 slots
-· d3mlabs`); a directory's name says nothing reliable about its scope.
+this host has there) or by directory (one slot). The scope is the `org:`
+or `repo:` value of the family's frame title in `dev runner status`
+(`role: agent · slots: 3 · org: d3mlabs · group: ai-flow`); a directory's
+name says nothing reliable about its scope.
 With no argument it lists this host's enrollments grouped by scope and
 asks which scope or directory — the same candidates Tab completes;
 `--yes` with no argument is refused, since a yes names nothing. It asks,

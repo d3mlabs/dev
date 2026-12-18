@@ -357,10 +357,10 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # the adopter's reference and the slots' records alike — and reads the
     # three facts green: the host, the slots, the grant.
     rows = status_ui.rows
-    rows.first == [:frame, "#{HOST} · darwin · launchd", 0]
-    family = rows.drop_while { |row| row != [:frame, "agent · 2 slots · #{ORG}", 0] }
+    rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
+    family = rows.drop_while { |row| row != [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0] }
     family.take(6) == [
-      [:frame, "agent · 2 slots · #{ORG}", 0],
+      [:frame, "role: agent · slots: 2 · org: #{ORG} · group: ai-flow", 0],
       [:note, "{{v}} reach: jobs from #{AI_FLOW}, {{bold:#{ADOPTER}}}", 1],
       [:note, "#{" " * 9}via #{AI_FLOW}/ai-commands.yml@v2 only", 1],
       [:note, "#{" " * 9}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -418,7 +418,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     check_ui = box.status!(nil, check: true)
 
     Then "the host frame carries the identity's facts, every one green; no family frame, no declaration read"
-    check_ui.rows.first == [:frame, "#{HOST} · darwin · launchd", 0]
+    check_ui.rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
     check_ui.rows.include?([:note, "{{v}} job identity #{AGENT_USER} exists", 1])
     check_ui.rows.include?([:note, "{{v}} runner → #{AGENT_USER} sudoers edge (#{ME} → #{AGENT_USER}, NOPASSWD:SETENV)", 1])
     check_ui.rows.none? { |kind, text, _depth| kind == :frame && text.start_with?("agent") }
