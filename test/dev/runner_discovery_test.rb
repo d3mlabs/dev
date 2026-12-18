@@ -297,6 +297,27 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
     "a checkout from elsewhere names no GitHub repo"  | []                                      | "JPDuchesne/snappy" | "https://gitlab.com/%s.git"     | nil
   end
 
+  test "an orphan whose _work this account cannot read names no repo: the status reader raises nothing (dev#1065)" do
+    Given "a leftover with a job checkout whose git config denies reading"
+    skip "chmod is advisory for root" if Process.uid.zero?
+    home = Dir.mktmpdir
+    leftover = write_download(home, "actions-runner-old")
+    config = File.join(leftover, "_work", "snappy", "snappy", ".git", "config")
+    FileUtils.mkdir_p(File.dirname(config))
+    File.write(config, "[remote \"origin\"]\n\turl = https://github.com/JPDuchesne/snappy\n")
+    File.chmod(0o000, config)
+
+    When
+    orphans = Dev::RunnerDiscovery.new(home: home).orphans
+
+    Then "the orphan is listed, its checkout unknown"
+    orphans.map(&:dir) == [leftover]
+    orphans.fetch(0).checkout.nil?
+
+    Cleanup
+    File.chmod(0o644, config)
+  end
+
   test "an unregistered slot's dir is an orphan once its family is gone, and not while a sibling slot is enrolled" do
     Given "slot 1 unregistered (binaries left), slot 2 still enrolled"
     home = Dir.mktmpdir
