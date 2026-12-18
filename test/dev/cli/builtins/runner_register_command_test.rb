@@ -1338,7 +1338,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # --- a role referenced from another project (dev#701) -------------------------
 
-  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read at the address the reference aliases at the series the lock pins ai-flow at, repo-scoped, no group, its identity converged, the record naming the address and the tag read" do
+  test "--role <referenced> from the referencing checkout enrolls this repo's lane: the role read at the address the reference aliases at the series the lock pins ai-flow at, repo-scoped, no group, its identity converged, the record naming the address, the tag read and the version there" do
     Given "cellbound-3d references ai-flow's agent role and its lock pins ai-flow 2.4.1; the org probe would be refused if made"
     registry = FakeRegistry.new(refused: ["d3mlabs"])
     loader = FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2)
@@ -1361,7 +1361,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.registrations == [["/tmp/runner-dir", Dev::SlotRegistration.new(
       checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
-      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2", role_version: "2.4.1",
     )]]
   end
 
@@ -1459,7 +1459,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     registry.group_writes == [[:select, "d3mlabs", 7, ["d3mlabs/ai-flow".sum]]]
     harness.registrations.map(&:last).uniq == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
-      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2", role_version: "2.4.1",
     )]
   end
 
@@ -1479,7 +1479,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent@main", repo_given: false,
-      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main", role_version: "3.0.0",
     )]
   end
 
@@ -1507,7 +1507,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: "/tmp/runner-test", repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false,
-      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2", role_version: "2.4.1",
     )]
   end
 
@@ -1529,7 +1529,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("implied") }
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/snappy", org: false, role: "d3mlabs/ai-flow:agent", repo_given: true,
-      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2",
+      confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "v2", role_version: "2.4.1",
     )]
   end
 
@@ -1954,12 +1954,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm", "--slots", "2"]), context: context)
 
-    Then "one writer served the family, built for the enrollments' owner; each dir got the same record — the role's address at this checkout, read from the tree (no ref), the confined identity — after its hook and token"
+    Then "one writer served the family, built for the enrollments' owner; each dir got the same record — the role's address at this checkout, read from the tree (no ref) at its version, the confined identity — after its hook and token"
     fresh = File.join(home, "actions-runner-ue-farm-2")
     expected = Dev::SlotRegistration.new(
       checkout: root, repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
       confined_as: "ai-agent", dev_version: Dev::Version.current,
-      role_address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), role_ref: nil,
+      role_address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), role_ref: nil, role_version: "2.3.0",
     )
     harness.registrations == [[existing, expected], [fresh, expected]]
     harness.registration_users == [nil]

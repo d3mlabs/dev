@@ -89,9 +89,9 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     When
     resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow:agent", project: project, checkout_repo: NO_CHECKOUT)
 
-    Then "the role is ai-flow's, pinned at its series; the address and the tag read ride along"
+    Then "the role is ai-flow's, pinned at its series; the address, the tag read and the version there ride along"
     resolution == Dev::Cli::RoleResolver::Resolution.new(
-      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2",
+      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2", version: "2.4.1",
     )
     resolution.role.declared?
     loader.loads == [AGENT_ADDRESS]
@@ -130,7 +130,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     Then
     resolution == Dev::Cli::RoleResolver::Resolution.new(
       role: FARM.bind(repo: "d3mlabs/cellbound-3d", version: "2.3.0"),
-      address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), ref: nil,
+      address: Dev::RunnerRole::Address.parse("d3mlabs/cellbound-3d:ue-farm"), ref: nil, version: "2.3.0",
     )
     loader.loads == []
 
@@ -152,9 +152,9 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     When
     resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: lock_reader).resolve("agent", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
 
-    Then "the checkout's lock was read, the loader asked for the role at v1, and v1 is the ref the record will keep"
+    Then "the checkout's lock was read, the loader asked for the role at v1, and v1 is the ref the record will keep, 1.9.3 the version there"
     roots == [Pathname.new("/tmp/elsewhere")]
-    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: at_v1, ref: "v1")
+    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: at_v1, ref: "v1", version: "1.9.3")
     resolution.role.referenced?
     resolution.address.without_ref == AGENT_ADDRESS
     loader.loads == [at_v1]
@@ -168,7 +168,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: ->(_root) { [] }).resolve("agent", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
 
     Then
-    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: AGENT_ADDRESS, ref: "v2")
+    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: AGENT_ADDRESS, ref: "v2", version: "2.4.1")
     loader.loads == [AGENT_ADDRESS]
   end
 
@@ -253,9 +253,9 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     When
     resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: project, checkout_repo: NO_CHECKOUT)
 
-    Then "ai-flow's role, its group pinned at ai-flow's series; the same address and ref as #resolve reports"
+    Then "ai-flow's role, its group pinned at ai-flow's series; the same address, ref and version as #resolve reports"
     resolution == Dev::Cli::RoleResolver::Resolution.new(
-      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2",
+      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2", version: "2.4.1",
     )
     resolution.role.declared?
     resolution.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]

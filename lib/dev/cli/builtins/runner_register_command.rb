@@ -606,11 +606,12 @@ module Dev
           job_token = runner_user ? nil : @job_token_factory.call(context.ui)
           # What this run is, for every slot it touches: the remedy `dev
           # runner status` names when one drifts, and the declaration the
-          # slot was enrolled against (SlotRegistration).
+          # slot was enrolled against — where, at which ref, at which
+          # version of the declaring project (SlotRegistration).
           registration = Dev::SlotRegistration.new(
             checkout: context.project&.root&.to_s, repo: repo, org: org, role: args.value(ROLE_FLAG),
             repo_given: !args.value(REPO_FLAG).nil?, confined_as: confined_as, dev_version: Dev::Version.current,
-            role_address: selection.address&.without_ref, role_ref: selection.ref,
+            role_address: selection.address&.without_ref, role_ref: selection.ref, role_version: selection.version,
           )
           registration_writer = @registration_writer_factory.call(runner_user)
           (1..count).each do |slot|
@@ -1286,7 +1287,7 @@ module Dev
             end
             RunnerRole.build_host(labels: [Dev::EnrolledRunner.for(label_repo.call).label])
           end
-          RoleResolver::Resolution.new(role: role, address: nil, ref: nil)
+          RoleResolver::Resolution.new(role: role, address: nil, ref: nil, version: nil)
         end
 
         # The role as it registers at the scope resolve_org derived: at
