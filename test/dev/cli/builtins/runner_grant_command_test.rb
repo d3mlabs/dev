@@ -161,6 +161,20 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     command.completions(["d3mlabs:ai-flow"]) == []
   end
 
+  test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
+    Given "grant with every default, discovery over an empty home, the host rule intercepted at its platform seam"
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    command = Dev::Cli::Builtins::RunnerGrantCommand.new
+
+    When
+    candidates = command.completions([])
+
+    Then "no runner user resolved (a Mac): the operator's home alone is scanned, and it is empty"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
+    candidates == []
+  end
+
   # --- the grant ------------------------------------------------------------
 
   test "grant <repo> --role <address> from no checkout: the declaration read at its series tag, the login probed at the org first, the repo selected into the role's group" do

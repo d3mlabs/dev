@@ -71,6 +71,25 @@ class Dev::SlotRegistrationTest < Minitest::Test
     "a lane at the repo"              | false | "agent"                 | false
   end
 
+  test "the role's name is read offline from the record alone — #{what}" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.45",
+      role_address: address && Dev::RunnerRole::Address.parse(address),
+    )
+
+    Expect
+    registration.role_name == name
+
+    Where
+    what                                                                                | role                         | address                 | name
+    "the address kept names the role, whatever --role spelled"                          | "agent"                      | "d3mlabs/ai-flow:agent" | "agent"
+    "no address kept: a bare --role is the name"                                        | "agent"                      | nil                     | "agent"
+    "no address kept: a --role spelling an address (a record from before it was kept)"  | "d3mlabs/ai-flow:agent@main" | nil                     | "agent"
+    "no address kept: a spelling that is not an address stands as typed"                | "d3mlabs/ai-flow"            | nil                     | "d3mlabs/ai-flow"
+    "no --role: the build host"                                                         | nil                          | nil                     | Dev::RunnerRole::BUILD_HOST_NAME
+  end
+
   test "the registration names the dev it was made under, and whether this dev is another" do
     Expect
     Dev::SlotRegistration.new(checkout: nil, repo: "o/r", org: false, role: nil, repo_given: false, confined_as: nil, dev_version: Dev::Version.current).registered_under.nil?

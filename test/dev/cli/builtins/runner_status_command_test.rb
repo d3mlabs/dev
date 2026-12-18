@@ -146,6 +146,20 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     command.completions(["d3mlabs"]) == []
   end
 
+  test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
+    Given "status with every default, discovery over an empty home, the host rule intercepted at its platform seam"
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new
+
+    When
+    candidates = command.completions([])
+
+    Then "no runner user resolved (a Mac): the operator's home alone is scanned, and it is empty"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
+    candidates == []
+  end
+
   # dev#571: a job runs `--check` after every `dev up`; the inspector's
   # check is the host's posture alone and raises on drift (the boundary
   # exits 1).

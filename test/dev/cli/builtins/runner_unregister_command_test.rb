@@ -311,15 +311,17 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
   end
 
   test "the default wiring is discovery over this user's home widened by the host rule, and nothing else — unregister never asks gh" do
-    Given "a bare unregister with default wiring, discovery over an empty home, no host rule"
+    Given "a bare unregister with every default, discovery over an empty home, the host rule intercepted at its platform seam"
     empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    context = projectless_context
 
     When "running with no reference"
-    command = Dev::Cli::Builtins::RunnerUnregisterCommand.new(runner_user_factory: ->(_ui) {})
-    command.call(args: no_args, context: projectless_context)
+    command = Dev::Cli::Builtins::RunnerUnregisterCommand.new
+    command.call(args: no_args, context: context)
 
-    Then "the empty host has nothing to pick from"
+    Then "the host rule is asked through the context's Ui and names no runner user (a Mac); the empty host has nothing to pick from"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     raises Dev::Cli::Builtins::RunnerUnregisterCommand::NothingEnrolledError
   end
 
