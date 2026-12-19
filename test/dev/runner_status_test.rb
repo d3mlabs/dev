@@ -1064,9 +1064,13 @@ class Dev::RunnerStatusTest < Minitest::Test
   # --- the registration record (dev#959) --------------------------------------
 
   # The register run that enrolled a slot, as `dev runner register` writes it
-  # beside the slot's `.runner` (SlotRegistration::FILE).
+  # beside the slot's `.runner` (SlotRegistration::FILE). A role's record
+  # carries the role's address — the record's repo declaring it, as a
+  # declaration read from the checkout's tree records — unless `addressed:
+  # false` writes the shape from before dev kept one (dev#1042: drift).
   def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
-                         confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: nil, role_ref: nil, role_version: nil)
+                         confined_as: "ai-agent", dev_version: Dev::Version.current, addressed: true,
+                         role_address: role && addressed ? Dev::RunnerRole::Address.new(repo: repo, name: role) : nil, role_ref: nil, role_version: nil)
     registration = Dev::SlotRegistration.new(
       checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, confined_as: confined_as, dev_version: dev_version,
       role_address: role_address, role_ref: role_ref, role_version: role_version,
@@ -1239,6 +1243,41 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.include?([:frame, "d3mlabs:ai-flow:agent · slots: 1", 0])
     !ui.rows.include?([:frame, "d3mlabs:ai-flow:ai-flow · slots: 1", 0])
     recorded.asked == [[registration, true], [registration, false]]
+  end
+
+  # dev#1042: the spelling that knew a role by `--role` as typed and the
+  # checkout alone is retired. A role's record naming no address lends no
+  # role — its checkout is not read — and the slot is drift, the recorded
+  # run its remedy; a build host's record names no role and is not.
+  test "a role's record without an address is drift naming the recorded register run; its checkout lends no role and the slot is known by its pool" do
+    Given "an org slot in group ai-flow whose record names --role agent from the plans checkout and no address; a build host whose record names neither"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir, addressed: false)
+    build = write_runner(home, "actions-runner-cellbound", scope: "d3mlabs/cellbound-3d", name: "box")
+    write_registration(build, checkout: "/Users/me/src/cellbound", repo: "d3mlabs/cellbound-3d", org: false, role: nil, confined_as: nil)
+    # The build host's checkout declares no role: were the agent slot's
+    # checkout read, its roles would be at hand and the family named `agent`.
+    recorded = RecordedRolesFake.new({})
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: name == "box" ? ["plans"] : AGENT_LABELS, status: "online")
+    end
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "the agent slot's checkout was never asked — only the build host's record was — and its family is the pool's; " \
+         "the slot is red for the missing address, the recorded run its remedy; the build host's slot is not"
+    recorded.asked.map { |registration, _remote| registration.role } == [nil]
+    ui.rows.include?([:frame, "d3mlabs:ai-flow:ai-flow · slots: 1", 0])
+    !ui.rows.include?([:frame, "d3mlabs:ai-flow:agent · slots: 1", 0])
+    ui.rows.include?([:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — record names role agent but no address (registered before dev kept one; " \
+                             "the slot is held against no declaration) (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
+                             "or `dev runner unregister d3mlabs:ai-flow:ai-flow:1` to retire it)", 1])
+    ui.rows.include?([:note, "{{v}} slot 1: box · ~/actions-runner-cellbound — online · service installed · runs as #{ME}", 1])
   end
 
   # --- declaration drift named with both versions (dev#1069, plans#95) ------

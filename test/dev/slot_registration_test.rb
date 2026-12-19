@@ -158,28 +158,50 @@ class Dev::SlotRegistrationTest < Minitest::Test
     FileUtils.rm_rf([dir, older, unversioned, malformed])
   end
 
-  # plans#95: the record's `job_identity` key became `confined_as`; a record
-  # an earlier dev wrote is read as it was meant for one release.
-  test "the confined identity is written as `confined_as` and read back from a record still spelling `job_identity`" do
+  # plans#95: the record's `job_identity` key became `confined_as`, read
+  # under the old key for one release; dev#1042 dropped that read. A record
+  # still spelling it names no identity — and, written before the address
+  # was kept, is the drift status reports (#role_without_address?).
+  test "the confined identity is written as `confined_as`; a record still spelling `job_identity` reads with none" do
     Given
     registration = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
-      confined_as: "ue-builder", dev_version: "1.2.0",
+      confined_as: "ai-agent", dev_version: "1.2.0",
     )
     dir = Dir.mktmpdir
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
     written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
     older = Dir.mktmpdir
-    File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key == "confined_as" }.merge("job_identity" => "ue-builder")))
+    File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key == "confined_as" }.merge("job_identity" => "ai-agent")))
 
     Expect
     written.key?("confined_as")
     !written.key?("job_identity")
     Dev::SlotRegistration.read(dir) == registration
-    Dev::SlotRegistration.read(older) == registration
+    Dev::SlotRegistration.read(older).confined_as.nil?
+    Dev::SlotRegistration.read(older).role_without_address?
 
     Cleanup
     FileUtils.rm_rf([dir, older])
+  end
+
+  # dev#1042: a role is known by its address; a record naming a role and no
+  # address is the shape before it, and nothing lends a role to it.
+  test "a record names a role without an address only when it names a role and no address — #{what}" do
+    Expect
+    Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: org, role: role, repo_given: false, confined_as: nil, dev_version: "1.0.0",
+      role_address: address && Dev::RunnerRole::Address.parse(address), role_ref: ref,
+    ).role_without_address? == drift
+
+    Where
+    what                                              | org   | role                    | address                 | ref  | drift
+    "a role by address, the ref read"                 | true  | "d3mlabs/ai-flow:agent" | "d3mlabs/ai-flow:agent" | "v2" | false
+    "a role from its checkout (the tree is the ref)"  | true  | "agent"                 | "d3mlabs/ai-flow:agent" | nil  | false
+    "a role recorded before the address was kept"     | true  | "agent"                 | nil                     | nil  | true
+    "a lane recorded before the address was kept"     | false | "agent"                 | nil                     | nil  | true
+    "a build host: no role, no address"               | false | nil                     | nil                     | nil  | false
+    "a human's pool: no role, no address"             | true  | nil                     | nil                     | nil  | false
   end
 
   test "a record that is not one — malformed, or another shape's JSON — reads as none" do
