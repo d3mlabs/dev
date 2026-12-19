@@ -183,6 +183,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  the verdict: a `{{v}}` prints the fact read back, never a count of what
  the step did, and a missing fact raises naming the path.
  → .cursor/skills/learnings/success-fact-is-read-back/
+- [architecture/fact-at-the-contracts-grain] A fact that drifts from the
+ contract it stands for (a lock pin's 2.3.9 against pins at `v2`, a
+ digest against a release) is at the wrong grain, not from the wrong
+ party: cut it to the contract's grain (the major, the build id) before
+ reading it from another party, whose view answers for them, not the
+ adopter. → .cursor/skills/learnings/fact-at-the-contracts-grain/
 
 ## toolchain
 
