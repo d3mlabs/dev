@@ -1613,19 +1613,46 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     "the role not declared"     | Dev::Cli::RoleAddressLoader::NotDeclaredError
   end
 
-  test "a referenced role from a public repo's checkout is refused like a build host — the lane is repo-scoped — and the refusal names the scope rules" do
-    Given "dev, public, referencing ai-flow's agent"
+  # plans#95: a public repo reaches a role through its org pool alone, so
+  # the refusal of its lane names the grant that admits it — by address,
+  # from anywhere — rather than the scope rules a build host's does.
+  test "a lane at a public repo is refused naming `dev runner grant` by address — #{what}" do
+    Given "dev, public; ai-flow's agent read at its address"
     dev = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "d3mlabs/dev", visibility: "public")
     loader = FakeRoleAddressLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
-    harness = build_harness(registry: FakeRegistry.new(repositories: { "d3mlabs/dev" => dev }), scope: "d3mlabs/dev", repo: "d3mlabs/dev", role_address_loader: loader)
-    context = harness.build_context(name: "dev", runner_roles: { "agent" => AGENT_REFERENCE })
+    registry = FakeRegistry.new(repositories: { "d3mlabs/dev" => dev }, refused: ["d3mlabs"])
+    harness = build_harness(registry: registry, scope: "d3mlabs/dev", repo: "d3mlabs/dev", role_address_loader: loader)
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: context)
+    harness.command.call(args: parsed_args(harness.command, argv), context: context.call(harness))
+
+    Then
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::PublicLaneError
+    error.message.include?("d3mlabs/dev is public")
+    error.message.include?("`dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`")
+    error.message.include?("docs/runners.md#scope")
+    registry.group_writes == []
+    harness.events == []
+    harness.wirings == []
+
+    Where
+    what                                                  | argv                                                          | context
+    "a referenced role from the public repo's checkout"   | ["--role", "agent"]                                           | ->(harness) { harness.build_context(name: "dev", runner_roles: { "agent" => AGENT_REFERENCE }) }
+    "a role by address with --repo, no checkout"          | ["--role", "d3mlabs/ai-flow:agent", "--repo", "d3mlabs/dev"]  | ->(harness) { harness.projectless_context }
+  end
+
+  test "a role without a group at a public repo has no pool to grant: the refusal is the reach's, naming the scope rules" do
+    Given "cellbound-3d, public, declaring the ungrouped ue-farm"
+    cellbound = Dev::RunnerRegistry::Repository.new(id: 100, full_name: "d3mlabs/cellbound-3d", visibility: "public")
+    harness = build_harness(registry: FakeRegistry.new(repositories: { "d3mlabs/cellbound-3d" => cellbound }), scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d")
+    context = harness.build_context(name: "cellbound-3d", runner_roles: { "ue-farm" => FARM })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
     Then
     error = raises Dev::Reach::ExposedError
-    error.message.include?("d3mlabs/dev is public")
+    error.message.include?("d3mlabs/cellbound-3d is public")
     error.message.include?("docs/runners.md#scope")
     harness.events == []
   end

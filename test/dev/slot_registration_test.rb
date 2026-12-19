@@ -33,11 +33,16 @@ end
 
 transform!(RSpock::AST::Transformation)
 class Dev::SlotRegistrationTest < Minitest::Test
+  # A role's remedy is spelled in the address form whatever `--role` typed
+  # (plans#101): the address the record keeps, `--repo` when the family is
+  # a lane at a repo other than the declaring one, and `from any directory`
+  # for a pool — a lane or a build host registered from a checkout keeps
+  # the checkout, whose engine and image are the slot's.
   test "the command and the remedy spell the register run that made the family — #{what}" do
     Given
     registration = Dev::SlotRegistration.new(
-      checkout: checkout, repo: "d3mlabs/ai-flow", org: org, role: role, repo_given: repo_given,
-      confined_as: nil, dev_version: "0.9.35",
+      checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given,
+      confined_as: nil, dev_version: "0.9.35", role_address: address && Dev::RunnerRole::Address.parse(address),
     )
 
     Expect
@@ -45,15 +50,19 @@ class Dev::SlotRegistrationTest < Minitest::Test
     registration.remedy == remedy
 
     Where
-    what                                                                          | checkout               | org   | role                    | repo_given | command                                                         | remedy
-    "an org role from its checkout (no --org: the group is the scope)"            | "/home/jp/src/ai-flow" | true  | "agent"                 | false      | "dev runner register --role agent"                              | "re-run `dev runner register --role agent` from /home/jp/src/ai-flow"
-    "an org role by address, no checkout"                                         | nil                    | true  | "d3mlabs/ai-flow:agent" | false      | "dev runner register --role d3mlabs/ai-flow:agent"              | "re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory"
-    "an org role recorded with --repo (the access spelling before grant)"         | "/home/jp/src/ai-flow" | true  | "agent"                 | true       | "dev runner register --role agent"                              | "re-run `dev runner register --role agent` from /home/jp/src/ai-flow"
-    "a human's pool recorded with --repo (the same spelling)"                     | nil                    | true  | nil                     | true       | "dev runner register --org"                                     | "re-run `dev runner register --org` from any directory"
-    "a human's pool (--org --labels)"                                             | nil                    | true  | nil                     | false      | "dev runner register --org"                                     | "re-run `dev runner register --org` from any directory"
-    "a build host from its repo"                                                  | "/home/jp/src/snappy"  | false | nil                     | false      | "dev runner register"                                           | "re-run `dev runner register` from /home/jp/src/snappy"
-    "a build host for another repo"                                               | "/home/jp"             | false | nil                     | true       | "dev runner register --repo d3mlabs/ai-flow"                    | "re-run `dev runner register --repo d3mlabs/ai-flow` from /home/jp"
-    "a repo-scoped role, no checkout"                                             | nil                    | false | "ue-farm"               | true       | "dev runner register --role ue-farm --repo d3mlabs/ai-flow"     | "re-run `dev runner register --role ue-farm --repo d3mlabs/ai-flow` from any directory"
+    what | checkout | repo | org | role | repo_given | address | command | remedy
+    "an org role from its declaring checkout: the address form, from any directory" | "/home/jp/src/ai-flow" | "d3mlabs/ai-flow" | true | "agent" | false | "d3mlabs/ai-flow:agent" | "dev runner register --role d3mlabs/ai-flow:agent" | "re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory"
+    "an org role by address, no checkout"                                             | nil                         | "d3mlabs/ai-flow"       | true  | "d3mlabs/ai-flow:agent"      | false      | "d3mlabs/ai-flow:agent"         | "dev runner register --role d3mlabs/ai-flow:agent"                               | "re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory"
+    "an org role by address at a ref: the ref typed is kept"                          | nil                         | "d3mlabs/ai-flow"       | true  | "d3mlabs/ai-flow:agent@main" | false      | "d3mlabs/ai-flow:agent"         | "dev runner register --role d3mlabs/ai-flow:agent@main"                          | "re-run `dev runner register --role d3mlabs/ai-flow:agent@main` from any directory"
+    "an org role recorded with --repo (the access spelling before grant)"             | "/home/jp/src/ai-flow"      | "d3mlabs/ai-flow"       | true  | "agent"                      | true       | "d3mlabs/ai-flow:agent"         | "dev runner register --role d3mlabs/ai-flow:agent"                               | "re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory"
+    "a lane from its referencing checkout: the address with --repo, from the checkout" | "/home/jp/src/cellbound-3d" | "d3mlabs/cellbound-3d" | false | "agent" | false | "d3mlabs/ai-flow:agent" | "dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d" | "re-run `dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d` from /home/jp/src/cellbound-3d"
+    "a lane by address and --repo, no checkout" | nil | "d3mlabs/cellbound-3d" | false | "d3mlabs/ai-flow:agent" | true | "d3mlabs/ai-flow:agent" | "dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d" | "re-run `dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d` from any directory"
+    "an ungrouped role from its own checkout: the address names the repo"            | "/home/jp/src/cellbound-3d" | "d3mlabs/cellbound-3d"  | false | "ue-farm"                    | false      | "d3mlabs/cellbound-3d:ue-farm"  | "dev runner register --role d3mlabs/cellbound-3d:ue-farm"                        | "re-run `dev runner register --role d3mlabs/cellbound-3d:ue-farm` from /home/jp/src/cellbound-3d"
+    "a role's record without an address (before dev kept one): as typed"             | "/home/jp/src/plans"        | "d3mlabs/plans"         | true  | "agent"                      | false      | nil                             | "dev runner register --role agent"                                               | "re-run `dev runner register --role agent` from /home/jp/src/plans"
+    "a human's pool recorded with --repo (the same spelling)"                         | nil                         | "d3mlabs/ai-flow"       | true  | nil                          | true       | nil                             | "dev runner register --org"                                                      | "re-run `dev runner register --org` from any directory"
+    "a human's pool (--org --labels)"                                                 | nil                         | "d3mlabs/ai-flow"       | true  | nil                          | false      | nil                             | "dev runner register --org"                                                      | "re-run `dev runner register --org` from any directory"
+    "a build host from its repo"                                                      | "/home/jp/src/snappy"       | "d3mlabs/snappy"        | false | nil                          | false      | nil                             | "dev runner register"                                                            | "re-run `dev runner register` from /home/jp/src/snappy"
+    "a build host for another repo"                                                   | "/home/jp"                  | "d3mlabs/ai-flow"       | false | nil                          | true       | nil                             | "dev runner register --repo d3mlabs/ai-flow"                                     | "re-run `dev runner register --repo d3mlabs/ai-flow` from /home/jp"
   end
 
   test "a run that named no --role enrolled a build host — #{what} (dev#1061)" do
@@ -136,12 +145,12 @@ class Dev::SlotRegistrationTest < Minitest::Test
     malformed = Dir.mktmpdir
     File.write(File.join(malformed, Dev::SlotRegistration::FILE), JSON.generate(written.merge("role_address" => "ai-flow agent")))
 
-    Expect "the address is written as spelled, without a ref; the ref and the version beside it; the command stays `--role` as typed"
+    Expect "the address is written as spelled, without a ref; the ref and the version beside it; the command spells the address, the lane's repo beside it"
     written["role_address"] == "d3mlabs/ai-flow:agent"
     written["role_ref"] == "v2"
     written["role_version"] == "2.4.1"
     Dev::SlotRegistration.read(dir) == addressed
-    addressed.command == "dev runner register --role agent"
+    addressed.command == "dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d"
     Dev::SlotRegistration.read(older) == Dev::SlotRegistration.new(
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
       confined_as: "ai-agent", dev_version: "0.9.40",

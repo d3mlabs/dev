@@ -64,7 +64,8 @@ module Dev
       # `--org --repo` is refused naming it. A
       # repo owned by a user account has no org: a grouped role declared
       # there, and `--org` there, are refused. Any role at a public repo
-      # at repo scope is refused (Reach::ExposedError). `--slots N`
+      # at repo scope is refused (Reach::ExposedError; a lane in another
+      # project's role as PublicLaneError, naming the grant). `--slots N`
       # enrolls N runners with the same labels; re-running keeps the count
       # it finds, a smaller N retires the surplus after asking. A family
       # is `(scope, host, role)`, and register sizes, amends and retires
@@ -119,6 +120,12 @@ module Dev
         # A grouped role whose project a user account owns: the declaration
         # names a runner group, and a user account has none to hold it.
         class UserAccountGroupError < ArgumentError; end
+
+        # A lane at a public repo in another project's role: a repo-scoped
+        # runner there would take an approved fork PR's workflow, and the
+        # public repo's way to the role is the pool, through `dev runner
+        # grant`. An ArgumentError: a usage refusal at the CLI boundary.
+        class PublicLaneError < ArgumentError; end
 
         ORG_FLAG = "--org"
         ROLE_FLAG = "--role"
@@ -343,7 +350,9 @@ module Dev
             grouped role declared there, and --org there, are refused. --role x with no
             declaration, or together with --labels, is refused; so is any role at repo
             scope for a PUBLIC repo, since any of its workflows — a fork PR's included —
-            could then run on this host.
+            could then run on this host: a public repo reaches another project's role
+            through its org pool alone, and the refusal names the `dev runner grant`
+            that admits it.
 
             Runner names are <hostname>-<role>[-n] (JPSFF-agent, JPSFF-agent-2, beside
             JPSFF-orchestrator…), the bare hostname for a build host; dirs are
@@ -518,7 +527,9 @@ module Dev
           # Who may land a job on these slots, as the role expects it
           # (Reach): computed here so a build host for a public repo is
           # refused before anything converges. The comparison against what
-          # GitHub holds is `dev runner status`'s.
+          # GitHub holds is `dev runner status`'s. A public repo's lane in
+          # a role that has a pool is refused first, naming the grant.
+          refuse_public_lane!(repository, selection, org: org)
           role.expected_reach(Dev::Reach::Target.new(repo: repo, public: repository.public?, org_scoped: org))
 
           # `dev runner up`, as the first step: the engine, the host rule
@@ -1179,6 +1190,36 @@ module Dev
             "#{ORG_FLAG} makes #{LABELS_FLAG} a human's pool at the org, and #{REPO_FLAG} #{lane} names a repo's own lane at the " \
               "repo — drop one (a human's pool admits the checkout's repo; #{lane}'s access to it is " \
               "`dev runner grant #{lane} #{group_id}`)"
+        end
+
+        # A lane at a public repo in a role another project declares: a
+        # reference from the public repo's checkout, or `--repo` beside an
+        # address. Any repo-scoped runner at a public repo takes jobs from
+        # any of its workflows, a fork PR's included, so the lane is
+        # refused as a build host's is (Reach::ExposedError) — but the
+        # role has a pool, and the pool is how a public repo reaches it:
+        # the refusal names the grant, by address, runnable from anywhere.
+        # A role the repo declares itself is its own to move into a group
+        # (the reach's refusal says so), and a build host has no pool.
+        #
+        # @param repository [Dev::RunnerRegistry::Repository] the repo the lane is for
+        # @param selection [RoleResolver::Resolution] the role as declared; a build host carries no address
+        # @param org [Boolean] whether the registration is made at the org
+        # @raise [PublicLaneError]
+        sig { params(repository: RunnerRegistry::Repository, selection: RoleResolver::Resolution, org: T::Boolean).void }
+        def refuse_public_lane!(repository, selection, org:)
+          return if org || !repository.public?
+
+          address = selection.address
+          return if address.nil? || address.repo.casecmp?(repository.full_name)
+
+          lane = repository.full_name
+          pool_address = address.without_ref
+          raise PublicLaneError,
+            "#{lane} is public and a lane of its own would take jobs from any of its workflows — an approved fork PR's " \
+              "YAML could land on this host. A public repo reaches the #{selection.role.name} role through its org pool, " \
+              "pinned to #{pool_address.repo}'s workflows: `dev runner grant #{lane} #{ROLE_FLAG} #{pool_address}` admits it, " \
+              "from any directory (#{RunnerRole::SCOPE_DOC_URL})"
         end
 
         # An org registration at a repo no org holds: a user account has

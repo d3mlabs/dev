@@ -168,7 +168,8 @@ A reference says what the repo's jobs demand. Two things satisfy it, and
 - **A lane of the repo's own.** `dev runner register --role agent` from
   the referencing checkout enrolls slots at the repo with the referenced
   labels and `confined:`, no runner group, named `<host>-agent`, their
-  jobs running the checkout.
+  jobs running the checkout. A public repo gets no lane: the register is
+  refused naming the grant below ([Scope](#scope)).
 - **Access to the declaring project's pool.** `dev runner grant` from the
   same checkout, with nothing else, admits the repo to the pool the
   reference names ([dev runner grant](#dev-runner-grant)). The pool
@@ -401,8 +402,10 @@ fixes. `--role <address>` and `--org --labels` need no checkout; bare
    `--role` as typed, whether `--repo` was given, the confined identity
    when the role has one (`confined_as: ai-agent`), and the dev that
    wrote it. It is what `dev runner status` reads to hold the slot
-   against the same declaration, and to name the run that converges it,
-   wherever status runs. A record that names a role but no address —
+   against the same declaration, and to name the run that converges it
+   — the role by its address, `--repo` for a lane at another repo, the
+   checkout for a lane or a build host registered from one — wherever
+   status runs. A record that names a role but no address —
    written by a dev that knew a role by `--role` as typed and the
    checkout alone — is drift on the slot's line, and the recorded run
    rewrites it; a build host's record names neither, and is not.
@@ -464,7 +467,12 @@ Any role registered at a **public** repo is refused. A repo-scoped
 runner takes jobs from any of the repo's workflows, and on a public repo
 that includes an approved fork PR's — a workflow file the fork's author
 wrote. Only an org runner group can pin which workflows reach a runner,
-so a public repo's runners must be org-scoped, in a pinned group.
+so a public repo's runners must be org-scoped, in a pinned group. A
+public repo's lane in another project's role — `--role agent` from its
+checkout under a [reference](#referenced-roles), or `--repo` beside the
+role's address — is refused naming that way: `dev runner grant
+<owner/repo> --role d3mlabs/ai-flow:agent` admits the repo to the role's
+pinned pool, from any directory.
 
 What a registration gets, by the repo's owner and visibility:
 
@@ -781,18 +789,21 @@ declares, is known by its runner group alone: its frame is titled by the
 group, its reach reads `?` with the clauses as GitHub has them, and the
 line names the register by address that records it.
 
-Every remedy names one of the three verbs, runnable from any directory.
-A slot that keeps its record names the recorded run — `re-run dev
-runner register --role agent from /Users/me/src/plans`, the command as
-it was typed and where it ran (`from any directory` for a slot
-registered by address or `--repo` outside one). A slot without a record
-names the role's address — `re-run dev runner register --role
-d3mlabs/ai-flow:agent`, with `--repo owner/repo` for a lane at a repo
-other than the declaring one — or, for a build host, its repo (`--repo`)
-or its labels at the org (`--org --labels`). When the record was written
-by another dev, the red line adds `registered under dev 0.9.35 (this is
-0.9.37)`, which tells a posture change in a dev release from a host that
-drifted on its own.
+Every remedy names one of the three verbs, and spells a role by its
+address, whatever `--role` typed: `re-run dev runner register --role
+d3mlabs/ai-flow:agent from any directory` for a pool, with `--repo
+owner/repo` for a lane at a repo other than the declaring one. A slot
+that keeps its record adds where the run was made when that matters — a
+lane or a build host registered from a checkout names it (`from
+/Users/me/src/cellbound-3d`), since the checkout's engine and image pins
+are the slot's; a pool's run reads nothing from one. A record that names
+a role but no address keeps the name as typed, from its checkout, the
+run that rewrites it ([What register does](#what-register-does)). A slot
+without a record is spelled from its role and scope the same way — or,
+for a build host, by its repo (`--repo`) or its labels at the org (`--org
+--labels`). When the record was written by another dev, the red line
+adds `registered under dev 0.9.35 (this is 0.9.37)`, which tells a
+posture change in a dev release from a host that drifted on its own.
 
 Each family frame opens with its **reach** — what GitHub lets this
 family's slots run, compared with what the role expects — as one fact in
@@ -842,9 +853,9 @@ job-started hook ([What a slot runs](#what-a-slot-runs)) breaks out with
 `job-started hook left from dev 0.9.x (dev-job-started.sh)`; on a Mac, a
 slot whose `.env` carries no `GH_TOKEN` breaks out with `jobs have no gh
 credential`; the next `dev runner register` fixes both. A red slot's
-remedy names both ways out — `re-run dev runner register --role agent
-from /Users/me/src/plans to repair, or dev runner unregister
-d3mlabs:ai-flow:agent:2 to retire it` — the slot's id — since a slot
+remedy names both ways out — `re-run dev runner register --role
+d3mlabs/ai-flow:agent from any directory to repair, or dev runner
+unregister d3mlabs:ai-flow:agent:2 to retire it` — the slot's id — since a slot
 offline on GitHub is as likely one nobody wants anymore as one to
 repair; when every slot of a family is red, the family adds `dev runner
 unregister d3mlabs:ai-flow:agent retires the family`, its id.
@@ -921,7 +932,7 @@ check. A job runs as the runner user, so it reads the login directly,
 with its own `GH_TOKEN` taken out of the probe: the fact is the stored
 login, the one a job without a token of its own runs on. Each red line
 names its remedy: a host fact's is `dev runner up`; a slot's is the
-recorded register run, as typed and from where; the tooling line's is
+recorded register run, the role by its address; the tooling line's is
 `dev up` as the prefix's owner — `sudo -iu runner dev up` (outside a
 checkout) when that is the runner user and the reader is not, `dev up`
 when the reader owns the prefix (a Mac, a job running as the runner

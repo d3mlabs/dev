@@ -552,8 +552,9 @@ module Dev
       recorded.reduce({}) { |all, roles| all.merge(roles) }.merge(@roles)
     end
 
-    # The register run a red slot fact names: the recorded one, as typed
-    # and from where — with which dev wrote it when that is not this one.
+    # The register run a red slot fact names: the recorded one, the role
+    # by its address and from where (SlotRegistration#remedy) — with which
+    # dev wrote it when that is not this one.
     #
     # @param registration [Dev::SlotRegistration] the slot's or family's record
     # @return [String]
@@ -978,8 +979,8 @@ module Dev
     end
 
     # The register run that converges the family. A family that keeps its
-    # registration record names that run, as typed and from where
-    # (SlotRegistration#remedy). Without one, the run is inferred from
+    # registration record names that run, the role by its address and
+    # from where (SlotRegistration#remedy). Without one, the run is inferred from
     # the role and the scope, from any directory: a declared role by its
     # address — its scope is the declaration's, so no `--org`; `--repo`
     # when the family is a lane at a repo other than the declaring one —
