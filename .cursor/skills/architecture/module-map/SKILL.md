@@ -17,24 +17,24 @@ reference outside `lib/dev/cli/` (the `Dev/ShellReference` cop).
   Owns parsing, dispatch and execution; no feature logic.
 - **`lib/dev/ui.rb`** — `Dev::Ui`, the UI vocabulary features take as
   `ui:` (frame, spin, step, note, confirm), and `Dev::NoUi`, the plain tier.
-- **`lib/dev/cd/`** — checkout jumping: RepoDiscovery walks the workspace
-  root, Matcher ranks, ShellHook owns the RC function.
+- **`lib/dev/cd/`** — checkout jumping: RepoDiscovery, Matcher, ShellHook.
 - **`lib/dev/plan/`** — Cursor plans ⇄ GitHub issues sync (the issue is
-  canonical; a stored merge base guards against clobbering remote edits).
+  canonical; a stored merge base guards remote edits).
 - **`lib/dev/deps/`** — dependency management; layering is canonical in
-  `.cursor/rules/separation-of-concerns.mdc` (Repository resolves,
-  Integration installs, Lockfile serializes, the orchestrator coordinates).
+  `.cursor/rules/separation-of-concerns.mdc`.
+- **`lib/dev/fleet/`** — a fleet's pools file → plan (plans#105): Pool,
+  PoolsFile, Plan, Planner over the RoleSource and RepositoryVisibility
+  ports, Builder (`builder: fleet`).
 - **`lib/dev/learnings/`** — the learnings read path plus its scaffold:
   Cache (bounded clone/pull), Synchronizer, InvariantsRenderer (render +
-  per-project symlink + the `dev learnings invariants` seam), Layout (both
-  tiers' paths and templates; ai-flow mirrors them), Scaffolder (`init`).
-- **`lib/dev/skill_installer.rb`** — the one symlink mechanism behind all
-  three skill channels (shipped, org, gem; `deps/gem_skill_linker.rb`).
+  symlink + `dev learnings invariants`), Layout (both tiers' paths and
+  templates; ai-flow mirrors them), Scaffolder (`init`).
+- **`lib/dev/skill_installer.rb`** — the one symlink mechanism behind the
+  three skill channels (shipped, org, gem).
 - **`lib/dev/credentials.rb`** (+ accessor) — XDG-scoped storage, `dev cred`.
 - **`lib/shadowenv_*.rb`** — per-toolchain env provisioning written into
   `.shadowenv.d/` by project setup.
-- **`share/cursor-skills/`** — skills dev ships user-globally (ai-flow,
-  capture-learning).
+- **`share/cursor-skills/`** — skills dev ships user-globally.
 
 origin: seeded by the dev#58 architecture pass
 date: 2026-07-25
