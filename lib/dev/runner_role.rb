@@ -545,8 +545,27 @@ module Dev
       #   project declares no semver version to take the series from
       sig { params(repo: String, version: T.nilable(String)).returns(RunnerRole) }
       def bind(repo:, version:)
-        group_name = group
-        contract = group_name && RunnerGroupContract.new(name: group_name, workflows: pins(repo, version), visibility: visibility)
+        place(group: group, visibility: visibility, repo: repo, version: version)
+      end
+
+      # The role bound to its project and placed where a pool puts it
+      # (plans#105): the pool's group and visibility stand in for the
+      # declaration's own, which is leaving the role; no group places it
+      # at repo scope. The pins are the role's, at the project's repo and
+      # series, whichever group carries them.
+      #
+      # @param group [String, nil] the pool's runner group; nil for a repo-scoped pool
+      # @param visibility [String] the group's visibility (RunnerGroupContract)
+      # @param repo [String] the project's "owner/repo"
+      # @param version [String, nil] the project's VERSION; needed only
+      #   when the role pins workflows
+      # @return [Dev::RunnerRole]
+      # @raise [DeclarationError] when the role pins workflows and the
+      #   project declares no semver version, or is placed in a group
+      #   while pinning no workflows — a declared role's group is pinned
+      sig { params(group: T.nilable(String), visibility: String, repo: String, version: T.nilable(String)).returns(RunnerRole) }
+      def place(group:, visibility:, repo:, version:)
+        contract = group && RunnerGroupContract.new(name: group, workflows: pins(repo, version), visibility: visibility)
         RunnerRole.declared(
           name: name, labels: labels, group: contract, confinement: confinement, address: Address::AtRepo.new(repo: repo, name: name), version: version,
         )

@@ -1,0 +1,302 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "fileutils"
+require "pathname"
+require "stringio"
+require "tmpdir"
+require "dev/cli/builtins/build_command"
+require "dev/cli/dispatch_resolver"
+require "dev/cli/host_rule"
+require "dev/cli/lifecycle_executor"
+require "dev/cli/lock_installer"
+require "dev/cli/placement"
+require "dev/cli/role_archive_loader"
+require "dev/cli/target_demand"
+require "dev/cli/target_dispatcher"
+require "dev/cli/target_listing"
+require "dev/cli/target_placement"
+require "dev/cli/target_selector"
+require "dev/deps/dependency"
+require "dev/deps/gh_integration"
+require "dev/deps/local_store"
+require "dev/deps/lockfile"
+require "dev/deps/lockfile_store"
+require "dev/deps/registry"
+require "dev/enrolled_runner_lookup"
+require "dev/fleet/locked_roles"
+require "dev/fleet/plan"
+require "dev/fleet/repository_visibility"
+require "dev/host_environment"
+require "dev/lifecycle"
+require "dev/settings"
+require "support/scripted_remote"
+
+# `dev build fleet` end to end through the LifecycleExecutor: a fixture
+# fleet repo (pools file, VERSION, a lock pinning ai-flow's roles
+# archive), the archive published in a real store as `dev deps install`
+# leaves it, the real archive grammar. GitHub is the one boundary faked:
+# which repos are public.
+transform!(RSpock::AST::Transformation)
+class Dev::Fleet::BuildFleetTest < Minitest::Test
+  include SorbetHelper
+
+  POOLS = <<~YAML
+    d3mlabs:
+      ai-flow:
+        agent:
+          role: ai-flow:agent
+          repos: [d3mlabs/dev, d3mlabs/plans]
+          hosts: { JPSFF: 3, mac1: 1 }
+      ue-hosted:
+        build-host:
+          labels: [ue-hosted]
+          repos: [d3mlabs/private-game]
+          hosts: { JPSFF: 1 }
+    d3mlabs/cellbound-3d:
+      build-host:
+        labels: [cellbound-3d]
+        hosts: { JPSFF: 1 }
+    hosts:
+      JPSFF: { wsl_memory: 48GB }
+      mac1: {}
+  YAML
+
+  AGENT_YML = <<~YAML
+    labels: [ai-ask, ai-edit]
+    workflows: [.github/workflows/ai-commands.yml]
+    confined: true
+  YAML
+
+  EXPECTED_PLAN = <<~YAML
+    ---
+    schema: 1
+    generation:
+      version: 2.4.0
+      roles:
+        ai-flow:
+          repo: d3mlabs/ai-flow
+          version: 1.3.0
+    hosts:
+      JPSFF:
+        wsl_memory: 48GB
+        families:
+          d3mlabs/cellbound-3d:build-host:
+            slots: 1
+            role:
+              labels:
+              - cellbound-3d
+              confined: false
+          d3mlabs:ai-flow:agent:
+            slots: 3
+            role:
+              address: ai-flow:agent@1.3.0
+              labels:
+              - ai-ask
+              - ai-edit
+              confined: true
+          d3mlabs:ue-hosted:build-host:
+            slots: 1
+            role:
+              labels:
+              - ue-hosted
+              confined: false
+      mac1:
+        families:
+          d3mlabs:ai-flow:agent:
+            slots: 1
+            role:
+              address: ai-flow:agent@1.3.0
+              labels:
+              - ai-ask
+              - ai-edit
+              confined: true
+    groups:
+      d3mlabs:ai-flow:
+        visibility: selected
+        repos:
+        - d3mlabs/dev
+        - d3mlabs/plans
+        workflows:
+        - d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1
+      d3mlabs:ue-hosted:
+        visibility: selected
+        repos:
+        - d3mlabs/private-game
+        workflows: []
+  YAML
+
+  class NoneEnrolled < Dev::EnrolledRunnerLookup
+    def available
+      nil
+    end
+  end
+
+  class TableVisibility < Dev::Fleet::RepositoryVisibility
+    def initialize(public_repos)
+      super()
+      @public_repos = public_repos
+    end
+
+    def public?(repo)
+      @public_repos.include?(repo)
+    end
+  end
+
+  def setup
+    @root = Pathname(Dir.mktmpdir("build-fleet-"))
+    @project = @root / "fleet"
+    @project.mkpath
+    (@project / "pools.yml").write(POOLS)
+    (@project / "VERSION").write("2.4.0\n")
+    @lock_store = Dev::Deps::LockfileStore.new(dir: @project.to_s)
+    @lock_store.write(Dev::Deps::Lockfile.new([ai_flow_pin]))
+    @artifacts = Dev::Deps::LocalStore.new(data_root: (@root / "data").to_s, job: nil)
+    @out = StringIO.new
+    @ui = typed_mock(Dev::Ui)
+    @remote = ScriptedRemote.new(root: @project, ui: @ui)
+    @lock_installer = typed_mock(Dev::Cli::LockInstaller)
+    @lock_installer.define_singleton_method(:install) { |project:, selection:, ui:| }
+  end
+
+  def teardown
+    FileUtils.rm_rf(@root)
+    super
+  end
+
+  def ai_flow_pin
+    Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :project, version: "v1.3.0", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
+  end
+
+  # The archive as `dev deps install` leaves it.
+  def install_archive(files)
+    @artifacts.publish_tree(Dev::Deps::GhIntegration.tree_key(ai_flow_pin)) do |staging|
+      files.each { |name, text| (staging / name).write(text) }
+      staging
+    end
+  end
+
+  def fleet_target(pools: Pathname.new("pools.yml"))
+    Dev::Lifecycle::TargetDeclaration.new(name: "fleet", desc: "The fleet", builder: Dev::Lifecycle::BuilderSpec::Fleet.new(pools: pools))
+  end
+
+  def targets
+    @targets ||= [fleet_target]
+  end
+
+  def store
+    Dev::Lifecycle::Store.new(project_name: "fleet", targets: targets, data_root: (@root / "data").to_s)
+  end
+
+  def placements
+    targets.to_h do |target|
+      [target.name, Dev::Cli::TargetPlacement.new(declaration: target, placements: { nil => Dev::Cli::Placement::Host.new }, host_platform: Dev::Lifecycle::Platform::Linux64)]
+    end
+  end
+
+  def dispatcher
+    host_rule = Dev::Cli::HostRule.new(host_environment: Dev::HostEnvironment.new(path: (@root / "no-marker").to_s), inside_container: false)
+    settings = Dev::Settings.new(config_path: (@root / "config.yml").to_s, system_config_path: (@root / "none.yml").to_s)
+    resolver = Dev::Cli::DispatchResolver.new(host_rule: host_rule, remotes: @remote.remotes, enrolled: NoneEnrolled.new, settings: settings)
+    Dev::Cli::TargetDispatcher.new(placements: placements, resolver: resolver)
+  end
+
+  def demand
+    closure = Dev::Lifecycle::Closure.new(declarations: targets, lock_groups: { project: [] }, kinds: Dev::Deps::Registry.kinds)
+    Dev::Cli::TargetDemand.new(declarations: targets, closure: closure, placements: placements)
+  end
+
+  def ports(public_repos: [])
+    roles = Dev::Fleet::LockedRoles.new(lock_store: @lock_store, store: @artifacts, reader: Dev::Cli::RoleArchiveLoader.new)
+    Dev::Lifecycle::Ports.new(project_root: @project, roles: roles, repositories: TableVisibility.new(public_repos))
+  end
+
+  def command(public_repos: [])
+    Dev::Cli::Builtins::BuildCommand.new(
+      selector: Dev::Cli::TargetSelector.new(declarations: targets),
+      dispatcher: dispatcher,
+      listing: Dev::Cli::TargetListing.new(targets: targets, dispatcher: dispatcher),
+      ports: ports(public_repos: public_repos),
+      store: store,
+      demand: demand,
+      lock_installer: @lock_installer,
+      out: @out,
+    )
+  end
+
+  def context
+    Dev::Cli::ExecutionContext.new(ui: @ui, project: Dev::Cli::ProjectContext.new(name: "fleet", root: @project))
+  end
+
+  def build(public_repos: [])
+    verb = command(public_repos: public_repos)
+    Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, ["fleet"]), context: context)
+  end
+
+  def stage
+    store.stage_dir(Dev::Lifecycle::Target.parse("fleet", targets))
+  end
+
+  test "`dev build fleet` renders the plan into the stage: the pools file joined with the roles the lock pins, deterministic for the lock" do
+    Given "ai-flow's roles archive installed at the pinned version"
+    install_archive("agent.yml" => AGENT_YML)
+
+    When
+    build
+
+    Then
+    @out.string == "built fleet → #{stage}\n"
+    (stage / Dev::Fleet::Plan::FILE_NAME).read == EXPECTED_PLAN
+  end
+
+  test "a pool naming a role the pin lacks is refused at build with the line to fix" do
+    Given "the archive publishes the orchestrator, not the agent"
+    install_archive("orchestrator.yml" => "labels: [ai-orchestrator]\nworkflows: [.github/workflows/ai-commands.yml]\n")
+
+    When
+    build
+
+    Then
+    e = raises(Dev::Fleet::Planner::RoleUnreadableError)
+    e.message.start_with?("pool d3mlabs:ai-flow:agent: `role: ai-flow:agent` — ai-flow's roles archive at v1.3.0 publishes no runner role 'agent'")
+    e.message.include?("it publishes: orchestrator")
+  end
+
+  test "a public repo in an unpinned group is refused at build with the line to fix" do
+    Given
+    install_archive("agent.yml" => AGENT_YML)
+
+    When
+    build(public_repos: ["d3mlabs/private-game"])
+
+    Then
+    e = raises(Dev::Fleet::Planner::PublicRepoInUnpinnedGroupError)
+    e.message.include?("group d3mlabs:ue-hosted: d3mlabs/private-game is public and no role in the group pins a workflow")
+    e.message.end_with?("drop d3mlabs/private-game from `repos:` of pool d3mlabs:ue-hosted:build-host")
+  end
+
+  test "a host with no line under hosts: is refused at build with the line to fix" do
+    Given
+    install_archive("agent.yml" => AGENT_YML)
+    (@project / "pools.yml").write(POOLS.sub("  mac1: {}\n", ""))
+
+    When
+    build
+
+    Then
+    e = raises(Dev::Fleet::PoolsFile::UndeclaredHostError)
+    e.message == "pool d3mlabs:ai-flow:agent: `hosts:` names mac1, which has no line under the file's `hosts:` — a host joins the " \
+      "fleet there (`hosts: { mac1: {} }`), with its facts"
+  end
+
+  test "a fleet whose archive is pinned but not installed is refused naming `dev deps install`" do
+    When
+    build
+
+    Then
+    e = raises(Dev::Fleet::Planner::RoleUnreadableError)
+    e.message == "pool d3mlabs:ai-flow:agent: `role: ai-flow:agent` — ai-flow's roles archive (d3mlabs/ai-flow at v1.3.0) is pinned " \
+      "but not installed — run `dev deps install`"
+  end
+end

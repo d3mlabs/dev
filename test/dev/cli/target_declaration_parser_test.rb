@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "pathname"
 require "dev/lifecycle"
 require "dev/cli/target_declaration_parser"
 require "yaml"
@@ -307,9 +308,7 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     Where
     key        | raw     | error_class
     "builder"  | ""      | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
-    "builder"  | true    | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
-    "builder"  | ["sh"]  | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
-    "builder"  | nil     | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
+    "builder"  | "   "   | Dev::Cli::TargetDeclarationParser::InvalidBuilderError
     "run"      | ""      | Dev::Cli::TargetDeclarationParser::InvalidRunError
     "run"      | "  "    | Dev::Cli::TargetDeclarationParser::InvalidRunError
     "run"      | true    | Dev::Cli::TargetDeclarationParser::InvalidRunError
@@ -319,14 +318,56 @@ class Dev::Cli::TargetDeclarationParserTest < Minitest::Test
     "packager" | ""      | Dev::Cli::TargetDeclarationParser::InvalidPackagerError
   end
 
-  test "builder: as a mapping names a built-in, and dev has none yet" do
+  test "builder: fleet names dev's fleet builder, bare or with its pools file (dev#1082): #{raw}" do
     When
-    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "builder" => { "unreal" => { "engine" => "5.6" } } })
+    declaration = Dev::Cli::TargetDeclarationParser.new.parse("fleet", { "builder" => YAML.safe_load(raw) })
+
+    Then
+    declaration.builder == Dev::Lifecycle::BuilderSpec::Fleet.new(pools: Pathname.new(pools))
+    declaration.builder.to_s == rendered
+
+    Where
+    raw                                      | pools             | rendered
+    "fleet"                                  | "pools.yml"       | "fleet"
+    "{ fleet: {} }"                          | "pools.yml"       | "fleet"
+    "{ fleet: { pools: fleet/pools.yml } }"  | "fleet/pools.yml" | "fleet (pools: fleet/pools.yml)"
+  end
+
+  test "a builder: that is neither a command line, a built-in nor a mapping is refused: #{raw.inspect}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("opencell", { "builder" => raw })
 
     Then
     error = raises(Dev::Cli::TargetDeclarationParser::InvalidBuilderError)
-    error.message.include?("target 'cellbound-3d': `builder:` as a mapping names a built-in builder, and dev has none yet")
-    error.message.include?("`builder: ./bin/build`")
+    error.message.include?("target 'opencell': `builder:` is a script's command line, a built-in's name (fleet)")
+    error.message.include?("got #{raw.inspect}")
+
+    Where
+    raw
+    nil
+    ["sh"]
+    42
+    true
+  end
+
+  test "a builder: mapping naming no built-in, or carrying options it does not take, is refused: #{raw}" do
+    When
+    Dev::Cli::TargetDeclarationParser.new.parse("cellbound-3d", { "builder" => YAML.safe_load(raw) })
+
+    Then
+    error = raises(Dev::Cli::TargetDeclarationParser::InvalidBuilderError)
+    error.message.include?("target 'cellbound-3d'")
+    error.message.include?(message)
+
+    Where
+    raw                                   | message
+    "{ unreal: { engine: 5.6 } }"         | "unknown builder \"unreal\" (built-ins: fleet)"
+    "{ fleet: {}, unreal: {} }"           | "one built-in's name to its options (`{ fleet: { pools: pools.yml } }`)"
+    "{ fleet: pools.yml }"                | "one built-in's name to its options"
+    "{ fleet: { file: pools.yml } }"      | "fleet takes pools, not file"
+    "{ fleet: { pools: /etc/pools.yml } }" | "fleet: `pools:` is a file inside the project, relative to its root (`fleet/pools.yml`), got \"/etc/pools.yml\""
+    "{ fleet: { pools: ../pools.yml } }"  | "fleet: `pools:` is a file inside the project"
+    "{ fleet: { pools: 3 } }"             | "fleet: `pools:` is a file inside the project"
   end
 
   test "a packager: that is neither a command line, a built-in nor a mapping is refused: #{raw.inspect}" do

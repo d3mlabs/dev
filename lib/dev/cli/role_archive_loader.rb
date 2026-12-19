@@ -4,6 +4,8 @@
 require "pathname"
 require "yaml"
 require "dev/deps/dependency"
+require "dev/fleet/role_archive_reader"
+require "dev/fleet/role_source"
 require "dev/lifecycle/release_tag"
 require "dev/runner_role"
 require "dev/value_equality"
@@ -33,16 +35,21 @@ module Dev
     # repo, or one of another name than the address's project, is refused
     # — the address is read from the pin it names.
     #
+    # The fleet builder reads pool roles through this as its archive
+    # reader (Fleet::RoleArchiveReader): what the archive refuses is a
+    # role the fleet cannot read (Fleet::RoleSource::RoleError).
+    #
     # Stateless: reusable across archives, inputs arrive as method arguments.
     class RoleArchiveLoader
       extend T::Sig
+      include Dev::Fleet::RoleArchiveReader
       include Dev::ValueEquality::Derived
 
       # The archive's tree holds no file for the role.
-      class NotPublishedError < RuntimeError; end
+      class NotPublishedError < Dev::Fleet::RoleSource::RoleError; end
 
       # The role's file is not one declaration: a reference, or not a mapping.
-      class NotADeclarationError < RuntimeError; end
+      class NotADeclarationError < Dev::Fleet::RoleSource::RoleError; end
 
       # The pin handed in is not the project the address names, or is not
       # a gh pin carrying the repo it came from — so it binds no role.
@@ -73,8 +80,8 @@ module Dev
       # @raise [NotPublishedError] when the archive holds no file for the role
       # @raise [NotADeclarationError] when the role's file is not one declaration
       # @raise [RunnerRoleParser::RunnerRoleError] when the file's mapping is malformed
-      sig { params(address: Dev::RunnerRole::Address::Pinned, tree: Pathname, pin: Deps::Dependency).returns(Dev::RunnerRole::AddressedDeclaration) }
-      def load(address, tree:, pin:)
+      sig { override.params(address: Dev::RunnerRole::Address::Pinned, tree: Pathname, pin: Deps::Dependency).returns(Dev::RunnerRole::AddressedDeclaration) }
+      def read(address, tree:, pin:)
         repo = repo_of(address, pin)
         version = version_of(pin)
         entry = @parser.parse_all({ address.name => role_document(address, tree, pin) }).fetch(address.name)

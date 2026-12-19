@@ -4,8 +4,9 @@
 acts, each its own verb: `up` converges the machine as a runner host,
 `register` enrolls its slots in a role, `grant` lets a repository use the
 pool those slots form. `status` reads the three facts back and names the
-verb that fixes each. This page also covers how each kind of build host —
-workstation, box, hosted runner — gets warm.
+verb that fixes each. A fleet declares pools across hosts in one repo and
+ships them as a plan ([The fleet](#the-fleet)). This page also covers how
+each kind of build host — workstation, box, hosted runner — gets warm.
 
 ## dev runner
 
@@ -1035,6 +1036,139 @@ it — the one warm path, and how a slot is re-enrolled or renamed
 (`--name`) without losing its build: never `unregister` then `register`,
 and never an `mv` of `_work` elsewhere, which is cold for the same
 reason.
+
+## The fleet
+
+A **fleet** is the runner pools an owner runs, declared in one repo and
+shipped as a plan ([plans#105](https://github.com/d3mlabs/plans/issues/105)).
+The fleet repo holds a **pools file**, a `dependencies.rb` pinning the
+roles archive of every project whose roles its pools name, a `VERSION`,
+and one target built by dev's `fleet` builder:
+
+```yaml
+targets:
+  fleet:
+    builder: fleet                          # or { fleet: { pools: fleet/pools.yml } }
+```
+
+`dev build fleet` reads the pools file, joins each pool with the role its
+lock pins, and writes the **plan** — one file, `plan.yml` — into the
+stage. `dev release` ships it as any target's archive; on a host, `dev
+runner plan` and `dev runner apply` read it back (the verbs of plans#105
+that follow this one). Every refusal below lands at build, naming the
+pool and the line to fix, so a fleet never ships a plan a host would
+refuse.
+
+### The pools file
+
+The file is a mapping nested by [family id](#family-ids): an org's pools
+sit under `<org>: <group>: <role>:`, a repo's under `<owner/repo>:
+<role>:`. Each leaf is one **pool** — where the owner runs slots for a
+role — and the `hosts:` block at the top level declares every machine
+the pools name, with its facts.
+
+```yaml
+d3mlabs:                              # an org: its pools sit in runner groups
+  ai-flow:                            #   a group
+    agent:                            #     a role → the pool d3mlabs:ai-flow:agent
+      role: ai-flow:agent             #       read from the roles archive the lock pins as `ai-flow`
+      repos: [d3mlabs/dev, d3mlabs/plans]   # the group's selection
+      hosts: { JPSFF: 3, mac1: 1 }    #       slots per host
+  ue-hosted:
+    build-host:
+      labels: [ue-hosted, win64]      #       an inline role: a human-made pool
+      visibility: all                 #       every repo at d3mlabs may use the group
+      hosts: { JPSFF: 1 }
+d3mlabs/cellbound-3d:                 # a repo: its pools join no group
+  build-host:
+    labels: [cellbound-3d]
+    hosts: { JPSFF: 1 }
+hosts:                                # every host a pool names
+  JPSFF: { wsl_memory: 48GB }         #   its facts, as .wslconfig spells them
+  mac1: {}                            #   a host with none
+```
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `role` | `<project>:<name>` | one of `role`, `labels` | — | A **pinned** role: read from the roles archive the lock pins under `<project>` ([The pinned form](#the-pinned-form)). `<name>` is the pool's key — a pool's key is its role's name, the family's role segment on every host. No `@<version>`: the version is the lock's. |
+| `labels` | list of labels | one of `role`, `labels` | — | An **inline** role: a human-made pool, what `register --org --labels … --group …` declared by hand. Its pool is keyed `build-host`, the one role declared nowhere. |
+| `repos` | list of `owner/repo` | no | none | The repos the pool's runner group selects, each of the pool's org. Not for a repo-scoped pool (its runners reach that repo alone) nor beside `visibility: all` (no selection to write). |
+| `visibility` | `selected` \| `all` | no | `selected` | The runner group's visibility. Every pool in one group says the same. Not for a repo-scoped pool. |
+| `hosts` | map of host → slots | yes | — | Which hosts carry the pool, with how many slots each (1 or more). Every name has a line under the top-level `hosts:`. |
+
+A host's line carries its facts: `wsl_memory: <size>` for the WSL VM's
+memory on a Windows host (the `.wslconfig` ratchet of
+[plans#95](https://github.com/d3mlabs/plans/issues/95)), `{}` for none. A
+host declared and named by no pool is a host of the fleet the plan
+leaves empty.
+
+What one pool cannot say — a `role:` with a version or of another name
+than its key, an inline role under a name other than `build-host`,
+`repos:` or `visibility: all` at a repo, a repo of another owner, a
+pool on no host — and what pools cannot say together — a host under
+no `hosts:` line, one id twice, one group with two visibilities — is
+refused when the file is read.
+
+### What the build refuses
+
+The join adds what the file alone cannot know:
+
+| refusal | what to fix |
+|---|---|
+| `role: ai-flow:planner` and the pinned archive publishes no `planner` | the pool's `role:`, or the pin (`dev deps update` after the project publishes it) |
+| `role: tools:agent` and the lock pins no `gh` release named `tools` | a `gh "owner/tools", "^1", assets: "tools-roles-*.zip"` row in `dependencies.rb` |
+| the archive is pinned but not in the store | `dev deps install` |
+| a pinned role in a group, pinning no `workflows:` | a declared role's group is pinned ([Runner groups](#runner-groups)); place it at a repo, or have the project declare `workflows:` |
+| a public repo in `repos:` of a group no role pins to a workflow | the rule `register` holds at admit: give the group a `role:` declaring `workflows:`, or drop the repo |
+| no `VERSION` | a plan's generation is the fleet's version; declare one |
+
+### The plan
+
+`plan.yml` is what ships. `schema:` leads it: a host whose dev reads a
+lower schema refuses the plan naming `dev up` on the host, never
+rewriting a slot it could not read. The **generation** is the fleet's
+version and each roles archive's pin, so a record on a host can say
+which release of the fleet put it there. Per host, the families it
+carries — each by id, with its slots and its role resolved: the labels
+its slots advertise, whether the work step runs confined, and for a
+pinned role the address at the version read. Per runner group, the
+selection and the workflow pins of every role in it, which the GitHub
+side converges.
+
+```yaml
+schema: 1
+generation:
+  version: 2.4.0
+  roles:
+    ai-flow: { repo: d3mlabs/ai-flow, version: 1.3.0 }
+hosts:
+  JPSFF:
+    wsl_memory: 48GB
+    families:
+      d3mlabs/cellbound-3d:build-host:
+        slots: 1
+        role: { labels: [cellbound-3d], confined: false }
+      d3mlabs:ai-flow:agent:
+        slots: 3
+        role: { address: ai-flow:agent@1.3.0, labels: [ai-ask, ai-edit], confined: true }
+  mac1:
+    families: { … }
+groups:
+  d3mlabs:ai-flow:
+    visibility: selected
+    repos: [d3mlabs/dev, d3mlabs/plans]
+    workflows: [d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1]
+  d3mlabs:ue-hosted:
+    visibility: all
+    repos: []
+    workflows: []
+```
+
+Hosts, families, groups, repos and pins are written sorted: the plan of
+a pools file is the same bytes for a given lock however the file is
+ordered. Nothing is asked of GitHub to build it but one fact — whether
+a repo is public, and only for a repo selected into an unpinned group —
+so two machines with one lock build one plan.
 
 ## Build hosts, cold to warm
 
