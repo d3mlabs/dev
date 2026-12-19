@@ -227,7 +227,7 @@ above). See [Edges per platform](#edges-per-platform).
 | `platforms` | list of `win64` \| `linux64` \| `macos`, or a map of those to a block of edge keys | no | none: the targets carry no platform segment | no id twice; a map refuses `environment`, `deps`, `exports`, `depends_on` or `carries` beside it | The target platforms the declaration builds for ([Two platforms](#two-platforms)). Order carries no meaning. As a map, each platform's block holds that platform's edge keys, with the same defaults as at the declaration level; `{}` is a platform with the defaults. |
 | `configs` | list of `debug` \| `dev` \| `release` | no | none: the targets carry no config segment | no id twice | The configs the declaration builds in. Order carries no meaning. |
 | `environment` | image name \| `host` | no | the project's default, as for a command | — | Where the targets build and run — the environment whose rows they consume ([Two platforms](#two-platforms)): one value for every target here, or one per platform inside each `platforms:` block. |
-| `builder` | string \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A string is a script writing it into `$DEV_STAGE`. A map names a built-in builder; dev has none yet, so a map is refused. |
+| `builder` | string \| `fleet` \| map | no | the checkout's tracked files (`git ls-files`; nothing ignored or untracked ships) | — | How the **stage** — the runnable, laid-out output — is made. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the stage into `$DEV_STAGE`. See [Builders](#builders). |
 | `run` | string | no | none: the targets are never executed, and `dev run` refuses them by name | — | How a target's stage is **executed** (`dev run <target> [-- <arg>…]`): a command run from the repo root with the stage at `$DEV_STAGE`, the words after `--` appended. Runs where the target is placed, with the locked deps activated, after the builder has run (`--no-build` skips it). A map is refused: dev has no built-in launcher. See [`dev run`](lifecycle.md#dev-run). |
 | `packager` | string \| `archive` \| `as-is` \| `none` \| `rubygem` \| map | no | `archive` | — | How the stage becomes the **archive**. A built-in by name, or `{ <name>: { options } }` for one with options; any other string is a script writing the archive at `$DEV_ARTIFACT` plus the extension it chooses. See [Packagers](#packagers). |
 | `deps` | list of group names | no | `[build, project]` with a `builder`, `[]` without | each a group the lock pins in (`project` and `build` always admitted) and exists where the targets are placed; no name twice | The lock groups the targets consume: what installs before one is built or run. Declared, the list replaces the default — `[]` consumes nothing. See [Edges between targets](#edges-between-targets). A group resolves within the targets' environment: its rows inside that environment's block plus its universal rows ([Scoping a declaration](dependencies.md#scoping-a-declaration)). Within a pin that locks several targets, the ones fetched are the targets' platforms' ([Dependency targets](#dependency-targets)). For a target shipped through a channel whose destination installs dependencies by name, these groups are also what the destination installs: `deploy brew` renders them as the formula's `depends_on` and `resource` lines ([brew](lifecycle.md#brew)). |
@@ -776,6 +776,14 @@ C is to a library A decides whether a consumer B gets it:
 
 A diamond — B also declares C — is one pin; both constraints must admit
 one version, or `dev deps update` refuses naming the pin and both asks.
+
+### Builders
+
+| `builder` | result |
+|---|---|
+| absent | The checkout's tracked files, copied into the stage with their modes and symlinks kept. |
+| `fleet` | The stage is one file, `plan.yml`: the plan of a fleet — the repo's pools file joined with the runner roles its lock pins. `{ fleet: { pools: <path> } }` names the pools file, relative to the repo root; `pools.yml` when omitted. The repo keeps a `VERSION`: the plan's generation is the fleet's version. See [The fleet](runners.md#the-fleet). |
+| any other string | A script, run from the repo root, that writes the stage into `$DEV_STAGE`. See [The build script's environment](#the-build-scripts-environment). |
 
 ### Packagers
 

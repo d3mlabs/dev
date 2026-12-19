@@ -1,0 +1,185 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/fleet/host"
+require "dev/fleet/plan"
+require "dev/runner_family/id"
+require "dev/runner_group_contract"
+require "dev/runner_role"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Fleet::PlanTest < Minitest::Test
+  PLAN = Dev::Fleet::Plan
+  AGENT_PIN = "d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"
+
+  # The plan as `plan.yml` spells it: schema first, the generation, hosts
+  # by name with their facts then families by id, groups by id.
+  RENDERED = <<~YAML
+    ---
+    schema: 1
+    generation:
+      version: 2.4.0
+      roles:
+        ai-flow:
+          repo: d3mlabs/ai-flow
+          version: 1.3.0
+    hosts:
+      JPSFF:
+        wsl_memory: 48GB
+        families:
+          d3mlabs/cellbound-3d:build-host:
+            slots: 1
+            role:
+              labels:
+              - cellbound-3d
+              confined: false
+          d3mlabs:ai-flow:agent:
+            slots: 3
+            role:
+              address: ai-flow:agent@1.3.0
+              labels:
+              - ai-ask
+              - ai-edit
+              confined: true
+      idle:
+        families: {}
+      mac1:
+        families:
+          d3mlabs:ai-flow:agent:
+            slots: 1
+            role:
+              address: ai-flow:agent@1.3.0
+              labels:
+              - ai-ask
+              - ai-edit
+              confined: true
+    groups:
+      d3mlabs:ai-flow:
+        visibility: selected
+        repos:
+        - d3mlabs/dev
+        - d3mlabs/plans
+        workflows:
+        - #{AGENT_PIN}
+      d3mlabs:ue-hosted:
+        visibility: all
+        repos: []
+        workflows: []
+  YAML
+    .freeze
+
+  class << self
+    def id(text)
+      Dev::RunnerFamily::Id.parse(text)
+    end
+
+    def agent_role
+      PLAN::Role.new(labels: ["ai-ask", "ai-edit"], confined: true, address: Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0"))
+    end
+
+    def agent(slots)
+      PLAN::Family.new(id: id("d3mlabs:ai-flow:agent"), slots: slots, role: agent_role)
+    end
+
+    def lane
+      PLAN::Family.new(id: id("d3mlabs/cellbound-3d:build-host"), slots: 1, role: PLAN::Role.new(labels: ["cellbound-3d"], confined: false))
+    end
+
+    def plan(hosts_order: [0, 1, 2])
+      hosts = [
+        PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: "mac1"), families: [agent(1)]),
+        PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: "JPSFF", wsl_memory_gib: 48), families: [lane, agent(3)]),
+        PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: "idle"), families: []),
+      ]
+      PLAN.new(
+        generation: PLAN::Generation.new(version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") }),
+        hosts: hosts_order.map { |index| hosts[index] },
+        groups: [
+          PLAN::Group.new(
+            id: id("d3mlabs:ue-hosted"), contract: Dev::RunnerGroupContract.new(name: "ue-hosted", visibility: "all"), repos: [],
+          ),
+          PLAN::Group.new(
+            id: id("d3mlabs:ai-flow"), contract: Dev::RunnerGroupContract.new(name: "ai-flow", workflows: [AGENT_PIN]),
+            repos: ["d3mlabs/plans", "d3mlabs/dev"],
+          ),
+        ],
+      )
+    end
+  end
+
+  def plan(...)
+    self.class.plan(...)
+  end
+
+  test "render writes the plan sorted — hosts, families, groups, repos — so the same plan is the same bytes however it was built" do
+    Expect
+    plan.render == RENDERED
+    plan(hosts_order: [2, 0, 1]).render == RENDERED
+  end
+
+  test "parse reads a rendered plan back as the same plan" do
+    Expect
+    PLAN.parse(RENDERED) == plan
+    PLAN.parse(plan.render).render == RENDERED
+  end
+
+  test "two families of one role render its labels twice, never as an anchor: the document is data, not Ruby's object graph" do
+    Given "one labels array shared by two hosts' families, as one resolved role is"
+    labels = ["ai-ask"]
+    role = PLAN::Role.new(labels: labels, confined: false)
+    hosts = ["a", "b"].map do |name|
+      PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: name), families: [PLAN::Family.new(id: self.class.id("d3mlabs:x:y"), slots: 1, role: role)])
+    end
+
+    When
+    rendered = PLAN.new(generation: PLAN::Generation.new(version: "1.0.0", roles: {}), hosts: hosts, groups: []).render
+
+    Then
+    !rendered.include?("&1")
+    rendered.scan("- ai-ask").size == 2
+  end
+
+  test "hosts and groups are held sorted, whatever order they were given" do
+    Expect
+    plan(hosts_order: [2, 0, 1]).hosts.map { |host| host.host.name } == ["JPSFF", "idle", "mac1"]
+    plan.groups.map { |group| group.id.to_s } == ["d3mlabs:ai-flow", "d3mlabs:ue-hosted"]
+  end
+
+  test "a plan of a schema this dev does not know is refused naming `dev up` on the host" do
+    When
+    PLAN.parse("schema: 2\ngeneration: {}\n")
+
+    Then
+    e = raises(PLAN::UnknownSchemaError)
+    e.message == "the plan is schema 2, and this dev reads schema 1 — a newer dev wrote it; run `dev up` on this host"
+  end
+
+  test "a document that is not a plan is refused: #{said}" do
+    When
+    PLAN.parse(text)
+
+    Then
+    e = raises(PLAN::MalformedPlanError)
+    e.message.include?(said)
+
+    Where
+    text                                                                                        | said
+    "- a"                                                                                       | "not a fleet plan: a mapping led by `schema:` is expected, got [\"a\"]"
+    "generation: {}"                                                                            | "not a fleet plan: no `schema:` leads the document"
+    "schema: 1\ngeneration: []\n"                                                               | "`generation:` is [], expected a mapping"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\n"                         | "`groups:` is nil, expected a mapping"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: { ai-flow: 3 } }\nhosts: {}\ngroups: {}\n" | "`roles: ai-flow:` is 3, expected a mapping"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: 1 }\ngroups: {}\n"       | "`hosts: a:` is 1, expected a mapping"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:ai-flow: { slots: 1, role: { labels: [], confined: false } } } } }\ngroups: {}\n" | "`families: d3mlabs:ai-flow` is not a family's id"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: all, repos: [1], workflows: [] } }\n" | "`groups: d3mlabs:x` lists something other than repos and workflow pins"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { 'a b': { families: {} } }\ngroups: {}\n" | "\"a b\" cannot be a host's name"
+    "schema: {{" | "not a fleet plan: "
+  end
+end
