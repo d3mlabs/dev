@@ -166,10 +166,10 @@ module Dev
             (`dev runner grant`). Nothing is recorded; every fact is re-derived from
             the host and GitHub each time, and the remedy is named on each red line
             as one of the three: a slot's names the register run that enrolled it,
-            as it was typed, read from the record register keeps beside each slot
-            (and which dev wrote it, when not the one reading it), or — without a
-            record — the role's address, `--role owner/repo:name`, from any
-            directory. On the Linux rule the runner user's facts are read as the
+            the role by its address, read from the record register keeps beside each
+            slot (with the checkout a lane or a build host was registered from, and
+            which dev wrote it, when not the one reading it), or — without a record
+            — the role's address, `--role owner/repo:name`, from any directory. On the Linux rule the runner user's facts are read as the
             runner user, so status asks your password once (sudo) at a terminal;
             declined, those facts read `?` with the command that can tell.
 

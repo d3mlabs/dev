@@ -131,19 +131,24 @@ module Dev
 
     # The register run that makes the family: the flags that select it
     # and nothing that defaults from what is enrolled (`--slots`, names,
-    # dirs). A role's scope is its declaration's, so `--org` is spelled
-    # only where it decides something: a build host's pool. A `--repo`
-    # recorded beside an org scope admitted that repo to the pool (the
-    # spelling before `dev runner grant`); the family it made is the
-    # pool's, re-registered without it — the access is grant's.
+    # dirs). A role is spelled in the address form whatever `--role`
+    # typed (#role_spelling), so the run reads the released declaration
+    # and needs no `runner_roles:` entry in any checkout; a lane at a repo
+    # other than the declaring one names its repo (`--repo`), since an
+    # address alone registers the declaring project's own pool. A role's
+    # scope is its declaration's, so `--org` is spelled only where it
+    # decides something: a build host's pool. A `--repo` recorded beside
+    # an org scope admitted that repo to the pool (the spelling before
+    # `dev runner grant`); the family it made is the pool's, re-registered
+    # without it — the access is grant's.
     #
     # @return [String]
     sig { returns(String) }
     def command
       flags = []
       flags << "--org" if org && role.nil?
-      flags << "--role #{role}" if role
-      flags << "--repo #{repo}" if repo_given && !org
+      flags << "--role #{role_spelling}" if role
+      flags << "--repo #{repo}" if names_repo?
       (["dev runner register"] + flags).join(" ")
     end
 
@@ -178,11 +183,20 @@ module Dev
     end
 
     # The remedy a drifted fact names: the command and where to run it.
+    # A pool's run reads nothing from a checkout — the role by its
+    # address, a human's pool by its flags — so it is from any directory;
+    # a role's record without an address (#role_without_address?) is the
+    # exception, its name resolved by the checkout alone. A lane or a
+    # build host registered from a checkout keeps the checkout: its
+    # engine and image pins are the slot's (a Linux host's in-container
+    # identity is read from them), and a bare build host reads its label
+    # there.
     #
     # @return [String]
     sig { returns(String) }
     def remedy
-      "re-run `#{command}` from #{checkout || "any directory"}"
+      place = org && !role_without_address? ? nil : checkout
+      "re-run `#{command}` from #{place || "any directory"}"
     end
 
     # Whether the record names a role but not where it is declared: the
@@ -268,6 +282,37 @@ module Dev
           File.chmod(Integer(MODE, 8), path)
         end
       end
+    end
+
+    private
+
+    # How the remedy spells `--role`: as typed when it spelled an address
+    # (a `@ref` typed is kept — the run was for that ref), else the
+    # address the record keeps, else — a record from before dev kept one
+    # (#role_without_address?) — the name as typed, which its checkout
+    # resolves.
+    #
+    # @return [String]
+    sig { returns(String) }
+    def role_spelling
+      typed = T.must(role)
+      return typed if RunnerRole::Address.spelled?(typed)
+
+      role_address&.to_s || typed
+    end
+
+    # Whether the run names its repo: `--repo` as typed, or a lane at a
+    # repo other than the one the address declares the role in — a bare
+    # `--role <address>` registers the declaring project's own pool.
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def names_repo?
+      return false if org
+      return true if repo_given
+
+      address = role_address
+      !address.nil? && !address.repo.casecmp?(repo)
     end
   end
 end

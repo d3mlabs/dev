@@ -159,6 +159,11 @@ class RunnerVerbsEndToEndTest < Minitest::Test
       @repositories[repo] ||= Dev::RunnerRegistry::Repository.new(id: repo.sum, full_name: repo, visibility: "private")
     end
 
+    # A repo made public, as its settings page would.
+    def publish!(repo)
+      @repositories[repo] = Dev::RunnerRegistry::Repository.new(id: repo.sum, full_name: repo, visibility: "public")
+    end
+
     # config.sh's registration: a runner at the scope, online, carrying the
     # labels, placed in the named group at an org.
     #
@@ -398,6 +403,25 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     box.github.selected(ORG, "ai-flow") == [AI_FLOW]
   end
 
+  test "register --role agent from a public adopter's checkout is refused naming the grant by address: a public repo reaches the role through the pinned pool alone" do
+    Given "a host enrolled in the agent role; the adopter public, its checkout referencing the role"
+    box = build_box
+    box.register!(["--role", "#{AI_FLOW}:agent", "--slots", "1"])
+    box.github.publish!(ADOPTER)
+    adopter = box.adopter_checkout
+    writes_before = box.github.writes.length
+
+    When "the adopter tries a lane of its own"
+    box.register!(["--role", "agent"], checkout: adopter)
+
+    Then "the refusal names the grant, from anywhere; nothing enrolled at the repo, nothing written"
+    error = raises Dev::Cli::Builtins::RunnerRegisterCommand::PublicLaneError
+    error.message.include?("#{ADOPTER} is public")
+    error.message.include?("`dev runner grant #{ADOPTER} --role #{AI_FLOW}:agent`")
+    box.github.runner_names(ADOPTER) == []
+    box.github.writes.length == writes_before
+  end
+
   test "bare grant from the adopter's checkout reads the pool from its one reference and the repo from the checkout" do
     Given "a host enrolled in the agent role; the adopter's checkout references it"
     box = build_box
@@ -496,11 +520,11 @@ class RunnerVerbsEndToEndTest < Minitest::Test
       command.call(args: parse(command, []), context: projectless)
     end
 
-    # `dev runner register <argv>`, from ~.
-    def register!(argv)
+    # `dev runner register <argv>`, from ~ unless the adopter's checkout is given.
+    def register!(argv, checkout: nil)
       command = Dev::Cli::Builtins::RunnerRegisterCommand.new(
         runner_setup_factory: ->(config, repo, org, _runner_user, _ui) { EnrollingSetup.new(config: config, repo: repo, org: org, home: @home, github: @github) },
-        repo_resolver: ->(override) { override || raise("no checkout to resolve a repo from") },
+        repo_resolver: ->(override) { override || (checkout ? ADOPTER : raise("no checkout to resolve a repo from")) },
         discovery: @discovery,
         registry: @github,
         teardown: Dev::RunnerTeardown.new(executor: nil),
@@ -510,10 +534,10 @@ class RunnerVerbsEndToEndTest < Minitest::Test
         refresher: ->(_scope) { raise "no refresh expected" },
         retired_hook_factory: ->(_runner_user, _ui) { NoHook.new },
         job_token_factory: ->(_ui) { WritingJobGhToken.new },
-        role_resolver: Dev::Cli::RoleResolver.new(loader: @loader, lock_reader: ->(_root) { [] }),
+        role_resolver: Dev::Cli::RoleResolver.new(loader: @loader, lock_reader: ->(root) { lock_of(root) }),
         registration_writer_factory: ->(_runner_user) { Dev::SlotRegistration::Writer.new },
       )
-      command.call(args: parse(command, argv), context: projectless)
+      command.call(args: parse(command, argv), context: checkout ? adopter_context(checkout, ui: @ui) : projectless)
     end
 
     # `dev runner grant <argv>`, from ~ unless the adopter's checkout is given.

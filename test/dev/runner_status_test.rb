@@ -1079,8 +1079,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     registration
   end
 
-  test "a slot that keeps its registration record names the exact register run on every remedy: the command as typed, and the checkout to run it from" do
-    Given "a family GitHub has lost, registered `--role agent` at the org from the plans checkout (the record says org: true; the remedy spells no --org, the group is the scope)"
+  test "a slot that keeps its registration record names the register run on every remedy in the address form: the recorded address, from any directory for a pool" do
+    Given "a family GitHub has lost, registered `--role agent` at the org from the plans checkout (the record says org: true and keeps the address; the remedy spells the address, no --org, and no checkout)"
     ui = RecordingUi.new
     home = Dir.mktmpdir
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
@@ -1091,13 +1091,13 @@ class Dev::RunnerStatusTest < Minitest::Test
     When
     status.report
 
-    Then "the reach line and the slot line both say where and what to re-run; the record names no version and the role at hand none, neither red"
+    Then "the reach line and the slot line both say what to re-run, from anywhere; the record names no version and the role at hand none, neither red"
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(4) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
       [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent — " \
               "registered at an unrecorded version, series now unversioned, declaration unchanged", 1],
-      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans)", 1],
-      [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — gone on GitHub — stale enrollment (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
+      [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role d3mlabs/plans:agent` from any directory)", 1],
+      [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — gone on GitHub — stale enrollment (re-run `dev runner register --role d3mlabs/plans:agent` from any directory to repair, " \
               "or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
     ]
   end
@@ -1115,7 +1115,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.include?([:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans; " \
+    ui.rows.include?([:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role d3mlabs/plans:agent` from any directory; " \
                              "registered under dev 0.9.0 (this is #{Dev::Version.current}))", 1])
   end
 
@@ -1199,7 +1199,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.include?([:note, "{{v}} job identity ai-agent exists", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("job identity builder") }
     ui.rows.include?([:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — record names builder as the confined identity, not ai-agent " \
-                             "(re-run `dev runner register --role agent` from /Users/me/src/plans to repair, or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1])
+                             "(re-run `dev runner register --role d3mlabs/plans:agent` from any directory to repair, or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1])
   end
 
   # The roles a recorded checkout declares, as the status command reads them
