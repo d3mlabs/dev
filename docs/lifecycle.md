@@ -52,7 +52,7 @@ declaration gets by declaring nothing, which hands the input through unchanged.
 
 | Stage | Input → output | Built-ins | Escape hatch | Identity |
 | --- | --- | --- | --- | --- |
-| build | the checkout → the stage | — | `builder: <command>` | no `builder:` — the checkout's tracked files are the stage |
+| build | the checkout → the stage | `fleet` (a fleet's pools file and lock → `plan.yml`; [The fleet](runners.md#the-fleet)) | `builder: <command>` | no `builder:` — the checkout's tracked files are the stage |
 | run | the stage → a process | — | `run: <command>` | — : a target with no `run:` is not runnable |
 | package | the stage → the archive | `archive`, `as-is`, `none`, `rubygem` | `packager: <command>` | `as-is` — the one file the stage holds is the archive |
 | deploy | the archive → the destination | the lock's publishers, `gh` | `run: <command>` | — |
@@ -133,7 +133,10 @@ checkout's tracked files (`git ls-files`, so nothing ignored or
 untracked — `coverage/`, `vendor/`, a nested checkout — ever reaches the
 stage) into the same directory, modes and symlinks kept, and
 `build-id.json` records the builder as `checkout`. Which of those files
-ship is the packager's question.
+ship is the packager's question. A target with `builder: fleet` has the
+plan of a fleet as its stage — one file, `plan.yml`, derived from the
+repo's pools file and its lock — and `build-id.json` records the
+builder as `fleet` at the plan's schema ([The fleet](runners.md#the-fleet)).
 
 The stage is fresh before any builder runs: dev empties and recreates
 the directory, so a file a previous build left is gone whether the

@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require "dev/environment_ref"
 require "dev/lifecycle"
 
@@ -16,10 +17,11 @@ module Dev
     # CommandParser does). One key per port — `builder:`, `run:` and
     # `packager:` — and the value says how: a string is a
     # script (a command line run at the project root), a built-in's name or
-    # a one-key mapping of that name to its options is the built-in. dev has
-    # no built-in builder or launcher; its packagers are `archive` (the default,
-    # `{ archive: { format: tar, split: 2GiB, files: [bin, lib], vendor:
-    # true } }` with options), `as-is` and `none`. The rules a single target
+    # a one-key mapping of that name to its options is the built-in. dev's
+    # one builder is `fleet` (`{ fleet: { pools: pools.yml } }` with its
+    # option); it has no built-in launcher; its packagers are `archive` (the
+    # default, `{ archive: { format: tar, split: 2GiB, files: [bin, lib],
+    # vendor: true } }` with options), `as-is`, `none` and `rubygem`. The rules a single target
     # owns (its name's shape and suffix, duplicate axis values, an edge key
     # beside a `platforms:` map) are TargetDeclaration's and surface from
     # its constructor; the rules that span targets and commands are
@@ -58,8 +60,9 @@ module Dev
       # `environment:` that is not a name.
       class InvalidEnvironmentError < ArgumentError; end
 
-      # `builder:` that is not a script's non-empty command line — a
-      # mapping included, since dev has no built-in builder to name yet.
+      # `builder:` that is neither a script's non-empty command line nor a
+      # built-in: a mapping naming no built-in, or carrying options that
+      # are not the built-in's.
       class InvalidBuilderError < ArgumentError; end
 
       # `run:` that is not a command's non-empty line — a mapping included,
@@ -92,6 +95,9 @@ module Dev
       AS_IS_KIND_KEY = "kind"
       NONE_NAME = "none"
       RUBYGEM_NAME = "rubygem"
+      FLEET_NAME = Lifecycle::BuilderSpec::Fleet::NAME
+      FLEET_POOLS_KEY = Lifecycle::BuilderSpec::Fleet::POOLS_KEY
+      FLEET_OPTION_KEYS = T.let([FLEET_POOLS_KEY].freeze, T::Array[String])
       RUBYGEM_GEMSPEC_KEY = "gemspec"
       RUBYGEM_NAME_KEY = "name"
       RUBYGEM_ROOT_KEY = "root"
@@ -342,8 +348,9 @@ module Dev
           "target '#{name}': #{where}`#{key}:` is a list of target names (`[snappy-editor-linux64]`), got #{raw.inspect}"
       end
 
-      # The builder declaration: `builder: <command>`, or none. A mapping is
-      # the built-in form, and dev has no built-in builder to name yet.
+      # The builder declaration: `builder: <command>`, `builder: <name>` or
+      # `builder: { <name>: { options } }`; none when absent. A string
+      # naming a built-in is that built-in; any other string is a script.
       #
       # @param name [String] the target, for messages
       # @param target_hash [TargetHash]
@@ -355,13 +362,67 @@ module Dev
         return nil unless target_hash.key?(key)
 
         raw = target_hash[key]
-        if raw.is_a?(Hash)
+        case raw
+        when Hash then builtin_builder(name, key, raw)
+        when String
+          return builtin_builder(name, key, { raw => {} }) if Lifecycle::BuilderSpec::BUILTIN_NAMES.include?(raw)
+
+          Lifecycle::BuilderSpec::Script.new(command: command_line(name, key, raw, InvalidBuilderError))
+        else
           raise InvalidBuilderError,
-            "target '#{name}': `#{key}:` as a mapping names a built-in builder, and dev has none yet — " \
-              "a builder is a script (`#{key}: ./bin/build`)"
+            "target '#{name}': `#{key}:` is a script's command line, a built-in's name " \
+              "(#{Lifecycle::BuilderSpec::BUILTIN_NAMES.join(", ")}) or a mapping of one built-in's name to its options, " \
+              "got #{raw.inspect}"
+        end
+      end
+
+      # @param name [String] the target, for messages
+      # @param key [String] the key the builder is declared under, for messages
+      # @param raw [Hash] the built-in form: a one-key mapping of a
+      #   built-in's name to its options
+      # @return [Lifecycle::BuilderSpec]
+      # @raise [InvalidBuilderError]
+      sig { params(name: String, key: String, raw: T::Hash[T.untyped, T.untyped]).returns(Lifecycle::BuilderSpec) }
+      def builtin_builder(name, key, raw)
+        unless raw.size == 1 && raw.values.first.is_a?(Hash)
+          raise InvalidBuilderError,
+            "target '#{name}': `#{key}:` as a mapping is one built-in's name to its options " \
+              "(`{ #{FLEET_NAME}: { #{FLEET_POOLS_KEY}: pools.yml } }`), got #{raw.inspect}"
         end
 
-        Lifecycle::BuilderSpec::Script.new(command: command_line(name, key, raw, InvalidBuilderError))
+        builder_name = raw.keys.first.to_s
+        options = raw.values.first
+        case builder_name
+        when FLEET_NAME then fleet(name, options)
+        else
+          raise InvalidBuilderError,
+            "target '#{name}': unknown builder #{builder_name.inspect} (built-ins: #{Lifecycle::BuilderSpec::BUILTIN_NAMES.join(", ")})"
+        end
+      end
+
+      # `fleet`'s options (plans#105): `pools:` the pools file, relative to
+      # the project root, `pools.yml` when omitted.
+      #
+      # @param name [String] the target
+      # @param options [Hash] the `fleet:` options
+      # @return [Lifecycle::BuilderSpec::Fleet]
+      # @raise [InvalidBuilderError]
+      sig { params(name: String, options: T::Hash[T.untyped, T.untyped]).returns(Lifecycle::BuilderSpec::Fleet) }
+      def fleet(name, options)
+        unknown = options.keys.map(&:to_s) - FLEET_OPTION_KEYS
+        unless unknown.empty?
+          raise InvalidBuilderError, "target '#{name}': #{FLEET_NAME} takes #{FLEET_OPTION_KEYS.join(", ")}, not #{unknown.join(", ")}"
+        end
+        return Lifecycle::BuilderSpec::Fleet.new unless options.key?(FLEET_POOLS_KEY)
+
+        pools = options[FLEET_POOLS_KEY]
+        unless inside_project?(pools)
+          raise InvalidBuilderError,
+            "target '#{name}': #{FLEET_NAME}: `#{FLEET_POOLS_KEY}:` is a file inside the project, relative to its root " \
+              "(`fleet/pools.yml`), got #{pools.inspect}"
+        end
+
+        Lifecycle::BuilderSpec::Fleet.new(pools: Pathname.new(pools))
       end
 
       # The launcher declaration: `run: <command>`, or none. A mapping would
@@ -557,13 +618,23 @@ module Dev
         return Lifecycle::PackagerSpec::Rubygem::ROOT unless options.key?(RUBYGEM_ROOT_KEY)
 
         root = options[RUBYGEM_ROOT_KEY]
-        inside = root.is_a?(String) && !root.empty? && !root.start_with?("/") &&
-          root.split("/").none? { |segment| segment.empty? || segment == ".." }
-        return root if inside
+        return root if inside_project?(root)
 
         raise InvalidPackagerError,
           "target '#{name}': #{RUBYGEM_NAME}: `#{RUBYGEM_ROOT_KEY}:` is a directory inside the project, relative to its root " \
             "(`gems/x`), got #{root.inspect}"
+      end
+
+      # Whether a declared path stays inside the project: relative,
+      # non-empty, with no `..` or empty segment.
+      #
+      # @param path [Object] what was declared
+      # @return [Boolean]
+      sig { params(path: T.untyped).returns(T::Boolean) }
+      def inside_project?(path)
+        return false unless path.is_a?(String)
+
+        !path.empty? && !path.start_with?("/") && path.split("/").none? { |segment| segment.empty? || segment == ".." }
       end
 
       # @param name [String] the target, for messages

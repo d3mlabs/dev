@@ -66,6 +66,14 @@ class Dev::WslConfigTest < Minitest::Test
     " 8 GB "  | 8
   end
 
+  test "parse_memory reads one size as WSL spells it, for a file that is not .wslconfig (a fleet's hosts block)" do
+    Expect
+    Dev::WslConfig.parse_memory("48GB") == 48
+    Dev::WslConfig.parse_memory("512MB") == 1
+    error = assert_raises(Dev::WslConfig::MalformedValueError) { Dev::WslConfig.parse_memory("lots") }
+    error.message == "`lots` is not a memory size WSL accepts — a size like 8GB or 512MB"
+  end
+
   test "a memory value WSL itself would reject raises instead of guessing" do
     Expect
     error = assert_raises(Dev::WslConfig::MalformedValueError) { Dev::WslConfig.parse("[wsl2]\nmemory=#{value}\n") }

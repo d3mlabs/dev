@@ -53,7 +53,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => AGENT_YML, "orchestrator.yml" => ORCHESTRATOR_YML)
 
     When
-    read = build_loader.load(AGENT, tree: tree, pin: gh_pin)
+    read = build_loader.read(AGENT, tree: tree, pin: gh_pin)
 
     Then "the address carries the version pinned, the repo and version are the pin's, the declaration the file's; " \
       "it binds as the repo's role at the pinned series, with no group of its own until a pool places it"
@@ -78,7 +78,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => AGENT_YML)
 
     When
-    read = build_loader.load(AGENT, tree: tree, pin: gh_pin(version: "1.3.0"))
+    read = build_loader.read(AGENT, tree: tree, pin: gh_pin(version: "1.3.0"))
 
     Then
     read.address.ref == "1.3.0"
@@ -90,7 +90,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("orchestrator.yml" => "labels: [ai-orchestrator]\ngroup: { name: ai-orchestrator, visibility: all }\nworkflows: [.github/workflows/ai-commands.yml]\n")
 
     When
-    role = build_loader.load(ORCHESTRATOR, tree: tree, pin: gh_pin).bind
+    role = build_loader.read(ORCHESTRATOR, tree: tree, pin: gh_pin).bind
 
     Then
     role.group.name == "ai-orchestrator"
@@ -104,7 +104,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => AGENT_YML, "orchestrator.yml" => ORCHESTRATOR_YML, "README.md" => "not a role\n")
 
     When
-    build_loader.load(Dev::RunnerRole::Address.parse("ai-flow:farm"), tree: tree, pin: gh_pin)
+    build_loader.read(Dev::RunnerRole::Address.parse("ai-flow:farm"), tree: tree, pin: gh_pin)
 
     Then
     error = raises Dev::Cli::RoleArchiveLoader::NotPublishedError
@@ -114,7 +114,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
 
   test "a tree that is #{what} is refused as publishing no role, asking whether it is the unpacked archive" do
     When
-    build_loader.load(AGENT, tree: tree, pin: gh_pin)
+    build_loader.read(AGENT, tree: tree, pin: gh_pin)
 
     Then
     error = raises Dev::Cli::RoleArchiveLoader::NotPublishedError
@@ -133,7 +133,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => text)
 
     When
-    build_loader.load(AGENT, tree: tree, pin: gh_pin)
+    build_loader.read(AGENT, tree: tree, pin: gh_pin)
 
     Then
     error = raises Dev::Cli::RoleArchiveLoader::NotADeclarationError
@@ -152,7 +152,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => "labels: ai-ask\n")
 
     When
-    build_loader.load(AGENT, tree: tree, pin: gh_pin)
+    build_loader.read(AGENT, tree: tree, pin: gh_pin)
 
     Then
     error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
@@ -164,7 +164,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => AGENT_YML)
 
     When
-    build_loader.load(AGENT, tree: tree, pin: gh_pin("dev", repo: "d3mlabs/dev"))
+    build_loader.read(AGENT, tree: tree, pin: gh_pin("dev", repo: "d3mlabs/dev"))
 
     Then
     error = raises Dev::Cli::RoleArchiveLoader::PinMismatchError
@@ -177,7 +177,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     tree = unpacked("agent.yml" => AGENT_YML)
 
     When
-    build_loader.load(AGENT, tree: tree, pin: pin)
+    build_loader.read(AGENT, tree: tree, pin: pin)
 
     Then
     error = raises Dev::Cli::RoleArchiveLoader::PinMismatchError
