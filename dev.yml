@@ -62,6 +62,15 @@ targets:
     packager: none
     deps: [wwise]
     exports: [wwise]
+# This repo's jobs run on ai-flow's `agent` role: ai-commands.yml calls
+# `d3mlabs/ai-flow/.github/workflows/ai-commands.yml@v1`, whose `runs-on`
+# demands that role's labels. The reference is the fact `dev runner status`
+# reads here (granted to the `ai-flow` group, or a lane of this repo's own)
+# and the default a bare `dev runner grant` admits this repo under; it is
+# read at the series the lock pins ai-flow at (dependencies.rb).
+runner_roles:
+  agent:
+    from: d3mlabs/ai-flow
 commands:
   up:
     desc: Setup dev environment (install bundler from dependencies.rb, bundle install)
