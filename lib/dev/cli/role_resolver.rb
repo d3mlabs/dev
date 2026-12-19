@@ -56,7 +56,9 @@ module Dev
       class PinnedRoleError < ArgumentError; end
 
       # What `--role` resolved to: the role as declared (bound to its
-      # project, or as a lane's shape), the address it is declared at, the
+      # project, or as a lane's shape), the address it is declared at —
+      # the repo form here; the pinned form when a fleet's plan is the
+      # reader (PlanRoleResolver) — the
       # ref it was read at — nil for a declaration read from the
       # checkout's tree — and the declaring project's version there
       # (RunnerRole::AddressedDeclaration#version; the tree's VERSION for
@@ -71,7 +73,7 @@ module Dev
         include Dev::ValueEquality::Derived
 
         const :role, RunnerRole
-        const :address, T.nilable(RunnerRole::Address::AtRepo)
+        const :address, T.nilable(RunnerRole::Address)
         const :ref, T.nilable(String)
         const :version, T.nilable(String)
 
@@ -112,7 +114,7 @@ module Dev
       # @raise [RoleAddressLoader::QueryError] an address whose dev.yml cannot be read
       # @raise [RoleAddressLoader::NotDeclaredError] an address the project does not declare
       # @raise [RunnerRoleParser::RunnerRoleError] a declaring project's `runner_roles:` that is malformed
-      sig { params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
+      sig { overridable.params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
       def resolve(text, project:, checkout_repo:)
         return at_address(address_of(text)) if RunnerRole::Address.spelled?(text)
 
@@ -148,7 +150,7 @@ module Dev
       # @raise [RoleAddressLoader::QueryError] an address whose dev.yml cannot be read
       # @raise [RoleAddressLoader::NotDeclaredError] an address the project does not declare
       # @raise [RunnerRoleParser::RunnerRoleError] a declaring project's `runner_roles:` that is malformed
-      sig { params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
+      sig { overridable.params(text: String, project: T.nilable(ProjectContext), checkout_repo: CheckoutRepo).returns(Resolution) }
       def declaring(text, project:, checkout_repo:)
         return at_address(address_of(text)) if RunnerRole::Address.spelled?(text)
 

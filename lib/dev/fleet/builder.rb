@@ -2,8 +2,10 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/github_remote"
 require "dev/lifecycle/builder"
 require "dev/lifecycle/builder_spec"
+require "dev/lifecycle/git"
 require "dev/lifecycle/project_version"
 require "dev/lifecycle/target"
 require_relative "plan"
@@ -21,14 +23,16 @@ module Dev
     #
     # The generation is the fleet's VERSION, so a fleet without one has
     # no plan to build: a generation is a release of the fleet, and a host
-    # records which one put a slot there.
+    # records which one put a slot there — named by the fleet repo, read
+    # from the checkout's `origin` remote (GithubRemote), which is the
+    # one fact about itself the fleet does not declare.
     #
     # `build-id.json` records the builder as `fleet`, at the plan schema
     # it writes.
     #
-    # The project root, the pools file's path, the parser and the planner
-    # are fixed for a checkout and so are constructor-owned; the target is
-    # per call.
+    # The project root, the pools file's path, the parser, the planner
+    # and the checkout's git are fixed for a checkout and so are
+    # constructor-owned; the target is per call.
     class Builder
       extend T::Sig
       include Lifecycle::Builder
@@ -38,6 +42,10 @@ module Dev
 
       # The fleet keeps no VERSION: no generation to write.
       class NoVersionError < RuntimeError; end
+
+      # The checkout has no `origin` remote, or one that is not a GitHub
+      # repo's: no fleet to name the generation by.
+      class NoOriginError < RuntimeError; end
 
       # What the manifest records for a stage this builder makes: the
       # name dev.yml declares it by.
@@ -50,12 +58,14 @@ module Dev
       # @param pools [Pathname] the pools file, relative to the project root
       # @param planner [Planner] what derives the plan
       # @param parser [PoolsParser] the pools file grammar
-      sig { params(project_root: Pathname, pools: Pathname, planner: Planner, parser: PoolsParser).void }
-      def initialize(project_root:, pools:, planner:, parser: PoolsParser.new)
+      # @param git [Lifecycle::Git] the checkout's git, where `origin` names the fleet repo
+      sig { params(project_root: Pathname, pools: Pathname, planner: Planner, parser: PoolsParser, git: Lifecycle::Git).void }
+      def initialize(project_root:, pools:, planner:, parser: PoolsParser.new, git: Lifecycle::Git.new(root: project_root))
         @project_root = project_root
         @pools = pools
         @planner = planner
         @parser = parser
+        @git = git
       end
 
       # @param target [Lifecycle::Target] unused: the plan is the fleet's, one per checkout
@@ -63,12 +73,13 @@ module Dev
       # @return [void]
       # @raise [PoolsFileMissingError]
       # @raise [NoVersionError]
+      # @raise [NoOriginError]
       # @raise [PoolsParser::MalformedPoolsFileError] and the Pool, PoolsFile and Host refusals
       # @raise [Planner::RoleUnreadableError, Planner::RolePlacementError, Planner::PublicRepoInUnpinnedGroupError]
       sig { override.params(target: Lifecycle::Target, stage: Pathname).void }
       def fill(target, stage)
         _ = target
-        plan = @planner.plan(pools_file, version: generation_version)
+        plan = @planner.plan(pools_file, fleet: fleet_repo, version: generation_version)
         (stage / Plan::FILE_NAME).write(plan.render)
       end
 
@@ -115,6 +126,17 @@ module Dev
         raise NoVersionError,
           "the fleet keeps no #{Lifecycle::ProjectVersion::FILE_NAME} — a plan's generation is the fleet's version, which " \
             "`dev release` bumps; declare one"
+      end
+
+      # @return [String] the fleet repo, "owner/repo", as the checkout's `origin` names it
+      # @raise [NoOriginError]
+      sig { returns(String) }
+      def fleet_repo
+        GithubRemote.owner_repo(@git.capture(["remote", "get-url", "origin"]))
+      rescue Lifecycle::Git::CommandFailedError, GithubRemote::NotGithubError => e
+        raise NoOriginError,
+          "the fleet's generation is named by its repo, read from the checkout's `origin` remote, and #{@project_root} has no " \
+            "GitHub origin to read: #{e.message}"
       end
     end
   end

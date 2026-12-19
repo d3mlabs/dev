@@ -283,19 +283,19 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the family frames are siblings of the host frame, each with its reach and one folded slot line"
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 3") == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 3", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from d3mlabs/dev, d3mlabs/plans", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
       [:note, "{{v}} slots 1–3: box-agent[-<n>] · ~/actions-runner-agent[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1],
       [:frame, "d3mlabs:ai-orchestrator:orchestrator · slots: 2", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from every d3mlabs repo", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
       [:note, "{{v}} slots 1–2: box-orchestrator[-<n>] · ~/actions-runner-orchestrator[-<n>] — online · service installed · runs as #{ME}", 1],
       [:frame, "JPDuchesne/snappy:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host · labels: snappy", 1],
+      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host · labels: snappy · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from JPDuchesne/snappy", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on snappy", 1],
@@ -337,7 +337,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       ["d3mlabs:ai-flow:agent · slots: 1", "d3mlabs:ai-orchestrator:orchestrator · slots: 1"]
     rows_from(ui, "d3mlabs:ai-orchestrator:orchestrator · slots: 1").take(6) == [
       [:frame, "d3mlabs:ai-orchestrator:orchestrator · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from every d3mlabs repo", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
@@ -475,7 +475,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(6) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow — the agent role expects #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
@@ -504,7 +504,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the frame is named for the pool; the reach is unknown, naming the register by address that records the role; the slot facts are the slot's"
     rows_from(ui, "d3mlabs:ue-farm:ue-farm · slots: 1") == [
       [:frame, "d3mlabs:ue-farm:ue-farm · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ue-farm · role: ue-farm · labels: ue,gpu", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ue-farm · role: ue-farm · labels: ue,gpu · fleet: none — declared by no fleet", 1],
       [:note, "{{?}} reach: jobs from d3mlabs/cellbound-3d — unverified: no declaration of a role in group `ue-farm` at hand, and the slots' " \
               "records name no role address (re-run `dev runner register --role owner/repo:<name>` with the address of the role declared in group `ue-farm`)", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
@@ -542,7 +542,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     rows_from(ui, "d3mlabs:ue-farm:ue-farm · slots: 1").take(6) == [
       [:frame, "d3mlabs:ue-farm:ue-farm · slots: 1", 0],
       [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ue-farm · role: ue-farm · from: d3mlabs/cellbound-3d:ue-farm — " \
-              "registered at an unrecorded version, series now 3.1.0, declaration unchanged", 1],
+              "registered at an unrecorded version, series now 3.1.0, declaration unchanged · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via d3mlabs/cellbound-3d/build.yml@v3 only", 1],
       [:note, "#{INDENT}runs-on ue | gpu", 1],
@@ -578,7 +578,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the frame is the role's at the repo; the reach is the repo registration's, ok, with no granted line (the lane is the repo's own); the identity's facts are in the host frame"
     rows_from(ui, "d3mlabs/cellbound-3d:agent · slots: 1").take(6) == [
       [:frame, "d3mlabs/cellbound-3d:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/cellbound-3d}}", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -627,7 +627,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the org family's reach reads ok against the contract; no granted line, since a d3mlabs group selects d3mlabs repos; the lane reads ok and is what snappy reaches"
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(6) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from d3mlabs/ai-flow, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -636,7 +636,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui.rows.none? { |_kind, text, _depth| text.include?("granted") }
     rows_from(ui, "JPDuchesne/snappy:agent · slots: 1").take(4) == [
       [:frame, "JPDuchesne/snappy:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from {{bold:JPDuchesne/snappy}}", 1],
       [:note, "#{INDENT}via any workflow", 1],
     ]
@@ -679,7 +679,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(6) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from {{bold:d3mlabs/ai-flow}}, d3mlabs/dev", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE}", 1],
       [:note, "#{INDENT}runs-on #{AGENT_LABELS.join(" | ")}", 1],
@@ -888,7 +888,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:Default:build-host · slots: 1").take(6) == [
       [:frame, "d3mlabs:Default:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: build-host · labels: ue-engine", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: build-host · labels: ue-engine · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE} — the build-host role expects any workflow", 1],
       [:note, "#{INDENT}runs-on ue-engine", 1],
@@ -929,7 +929,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs/dev:build-host · slots: 1").take(6) == [
       [:frame, "d3mlabs/dev:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host · labels: dev", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host · labels: dev · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on dev", 1],
@@ -955,7 +955,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs/cellbound-3d:agent · slots: 1").take(5) == [
       [:frame, "d3mlabs/cellbound-3d:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
@@ -999,7 +999,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(4) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{?}} reach: cannot tell — HTTP 502 from api.github.com", 1],
       [:note, "{{v}} slot 1: box-agent · ~/actions-runner-agent — online · service installed · runs as #{ME} · _work shared with group dev", 1],
     ]
@@ -1054,7 +1054,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(5) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; #{REGISTER_AGENT})", 1],
       [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — gone on GitHub — stale enrollment (#{REGISTER_AGENT} to repair, or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
       [:note, "#{FACT_INDENT}every slot red — `dev runner unregister d3mlabs:ai-flow:agent` retires the family", 1],
@@ -1066,10 +1066,11 @@ class Dev::RunnerStatusTest < Minitest::Test
   # The register run that enrolled a slot, as `dev runner register` writes it
   # beside the slot's `.runner` (SlotRegistration::FILE).
   def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
-                         confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: nil, role_ref: nil, role_version: nil)
+                         confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: nil, role_ref: nil, role_version: nil,
+                         fleet: nil, generation: nil)
     registration = Dev::SlotRegistration.new(
       checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, confined_as: confined_as, dev_version: dev_version,
-      role_address: role_address, role_ref: role_ref, role_version: role_version,
+      role_address: role_address, role_ref: role_ref, role_version: role_version, fleet: fleet, generation: generation,
     )
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
     registration
@@ -1091,7 +1092,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(4) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
       [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent — " \
-              "registered at an unrecorded version, series now unversioned, declaration unchanged", 1],
+              "registered at an unrecorded version, series now unversioned, declaration unchanged · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: none — GitHub lists no slot of this family (stale enrollments; re-run `dev runner register --role agent` from /Users/me/src/plans)", 1],
       [:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — gone on GitHub — stale enrollment (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
               "or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
@@ -1286,7 +1287,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1").take(5) == [
       [:frame, "d3mlabs:ai-flow:agent · slots: 1", 0],
       [:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6: " \
-              "label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory", 1],
+              "label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/plans", 1],
       [:note, "#{INDENT}via d3mlabs/ai-flow/ai-commands.yml@v1 only", 1],
       [:note, "#{INDENT}runs-on ai-ask | ai-edit | ai-split | ai-build — the agent role expects ai-ask | ai-edit | ai-split | ai-build | ai-learn", 1],
@@ -1298,6 +1299,71 @@ class Dev::RunnerStatusTest < Minitest::Test
               "to repair, or `dev runner unregister d3mlabs:ai-flow:agent:1` to retire it)", 1],
     ]
     recorded.asked == [[registration, true]]
+  end
+
+  test "a slot a fleet holds (its record stamped by `dev runner apply`) says so where from: would go: fleet: <owner/fleet>@<generation>" do
+    Given "the record names d3mlabs/fleet at generation 1.4.0"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
+      role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "the fleet clause in place of from:, no `fleet: none`, and nothing red"
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · fleet: d3mlabs/fleet@1.4.0", 1])
+    red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
+  end
+
+  test "a record naming the fleet but no generation (stamped by hand) reads the generation as unrecorded" do
+    Given
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
+      role_version: "1.2.6", fleet: "d3mlabs/fleet")
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    status = build_status(ui: ui, home: home, registry: ai_flow_v1_registry(labels: AGENT_LABELS), executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · fleet: d3mlabs/fleet@an unrecorded generation", 1])
+  end
+
+  test "on a host a fleet deployed, a family whose record names no fleet is drift naming the fleet and `dev runner apply`" do
+    Given "two families: the agent's record stamped by the fleet, a build host's record from a by-hand register"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
+      role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
+    build_dir = write_runner(home, "actions-runner-dev", scope: "d3mlabs/dev", name: "box", pool: "Default")
+    write_registration(build_dir, checkout: "/Users/me/src/dev", repo: "d3mlabs/dev", org: false, role: nil, confined_as: nil)
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent", "actions-runner-dev"))
+    group = Dev::RunnerRegistry::Group.new(id: 7, name: "ai-flow", visibility: "selected", allows_public_repositories: false,
+      restricted_to_workflows: true, selected_workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"])
+    registry = CannedRegistry.new(group: group, repos: ["d3mlabs/plans"]) do |_scope, name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: name == "box" ? ["dev"] : AGENT_LABELS, status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "the fleet-held family is clean; the by-hand one reads its labels clause with no `fleet: none` and a red line naming the fleet"
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · fleet: d3mlabs/fleet@1.4.0", 1])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host · labels: dev", 1])
+    red_rows_from(ui, "d3mlabs/dev:build-host · slots: 1").include?([:note, "{{x}} declared by no fleet — d3mlabs/fleet deployed this host and its plan does not " \
+      "declare d3mlabs/dev:build-host: `dev runner apply <archive>` retires it, or the fleet's pools file gains it", 1])
   end
 
   test "the same slot once register has run — the record at 1.2.6, GitHub carrying the label — reads declaration unchanged" do
@@ -1315,7 +1381,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
-                             "registered at 1.2.6, series now 1.2.6, declaration unchanged", 1])
+                             "registered at 1.2.6, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet", 1])
     red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
   end
 
@@ -1334,7 +1400,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
-                             "registered at 1.2.4, series now 1.2.6, declaration unchanged", 1])
+                             "registered at 1.2.4, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet", 1])
     red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
   end
 
@@ -1353,7 +1419,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — " \
-                             "registered at an unrecorded version, series now 1.2.6, declaration unchanged", 1])
+                             "registered at an unrecorded version, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet", 1])
     red_rows_from(ui, "d3mlabs:ai-flow:agent · slots: 1") == []
   end
 
@@ -1371,7 +1437,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "labels:, not from:; the record carries no address or version for the reader to follow"
-    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d", 1])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d · fleet: none — declared by no fleet", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("from:") || text.include?("registered at") }
     recorded.asked == [[registration, true]]
     registration.role_address.nil?
@@ -1411,7 +1477,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs/cellbound-3d:build-host · slots: 1").take(4) == [
       [:frame, "d3mlabs/cellbound-3d:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: none", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: none · fleet: none — declared by no fleet", 1],
       [:note, "{{?}} reach: cannot tell — network is unreachable", 1],
       [:note, "{{?}} slot 1: mac-box · ~/actions-runner-cellbound3d — service installed · runs as #{ME} · GitHub unreachable (network is unreachable)", 1],
     ]
@@ -1506,7 +1572,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       host: mac1 · os: darwin · service: launchd
       ✓ no org Brewfile shipped (nothing to check)
       d3mlabs:ai-orchestrator:orchestrator · slots: 2
-        scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator
+        scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator · fleet: none — declared by no fleet
       ✓ reach: jobs from every d3mlabs repo
                via #{PINS_CLAUSE}
                runs-on ai-orchestrator
@@ -1704,7 +1770,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then "the id names where the slot is; the drift line where it should be"
     rows_from(ui, "d3mlabs:Default:agent · slots: 1").take(3) == [
       [:frame, "d3mlabs:Default:agent · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: agent · from: d3mlabs/ai-flow:agent", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: agent · from: d3mlabs/ai-flow:agent · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} declared in group `ai-flow`, not `Default` — re-run `dev runner register --role d3mlabs/ai-flow:agent` places the slots", 1],
     ]
   end

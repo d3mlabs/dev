@@ -48,6 +48,16 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     @project = @root / "fleet"
     @project.mkpath
     @stage = @root / "stage"
+    git_init(@project)
+    git_remote(@project, "git@github.com:d3mlabs/fleet.git")
+  end
+
+  def git_init(root)
+    system("git", "-C", root.to_s, "init", "-q", exception: true)
+  end
+
+  def git_remote(root, url)
+    system("git", "-C", root.to_s, "remote", "add", "origin", url, exception: true)
   end
 
   def teardown
@@ -75,6 +85,7 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     Then
     @stage.children.map { |child| child.basename.to_s } == ["plan.yml"]
     plan = Dev::Fleet::Plan.parse((@stage / "plan.yml").read)
+    plan.generation.fleet == "d3mlabs/fleet"
     plan.generation.version == "2.4.0"
     plan.generation.roles == { "ai-flow" => Dev::Fleet::Plan::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") }
     plan.hosts.map { |host| host.host.name } == ["JPSFF"]
@@ -125,6 +136,42 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     Then
     e = raises(Dev::Fleet::Builder::NoVersionError)
     e.message == "the fleet keeps no VERSION — a plan's generation is the fleet's version, which `dev release` bumps; declare one"
+  end
+
+  test "a checkout whose origin is not a GitHub repo's names no fleet: refused naming the remote" do
+    Given
+    other = @root / "elsewhere"
+    other.mkpath
+    git_init(other)
+    git_remote(other, "https://gitlab.com/d3mlabs/fleet.git")
+    (other / "pools.yml").write(POOLS)
+    (other / "VERSION").write("2.4.0\n")
+    planner = Dev::Fleet::Planner.new(roles: AgentOnly.new, repositories: NothingPublic.new)
+
+    When
+    Dev::Fleet::Builder.new(project_root: other, pools: Pathname.new("pools.yml"), planner: planner).build(target, @stage)
+
+    Then
+    e = raises(Dev::Fleet::Builder::NoOriginError)
+    e.message == "the fleet's generation is named by its repo, read from the checkout's `origin` remote, and #{other} has no " \
+      "GitHub origin to read: origin remote is not a GitHub URL: https://gitlab.com/d3mlabs/fleet.git"
+  end
+
+  test "a checkout with no origin names no fleet: refused naming git's own words" do
+    Given
+    other = @root / "unpushed"
+    other.mkpath
+    git_init(other)
+    (other / "pools.yml").write(POOLS)
+    (other / "VERSION").write("2.4.0\n")
+    planner = Dev::Fleet::Planner.new(roles: AgentOnly.new, repositories: NothingPublic.new)
+
+    When
+    Dev::Fleet::Builder.new(project_root: other, pools: Pathname.new("pools.yml"), planner: planner).build(target, @stage)
+
+    Then
+    e = raises(Dev::Fleet::Builder::NoOriginError)
+    e.message.start_with?("the fleet's generation is named by its repo, read from the checkout's `origin` remote, and #{other} has no GitHub origin to read: git remote get-url origin failed in #{other}:")
   end
 
   test "what the pools file or the join refuses surfaces from the build as is, with the pool named" do

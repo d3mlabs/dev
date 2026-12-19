@@ -107,6 +107,35 @@ class Dev::RunnerRegistryTest < Minitest::Test
     error.message.include?("network is unreachable")
   end
 
+  # plans#105: `dev runner apply` drains a slot before it stops it.
+  test "busy? reads GitHub's busy flag of the named runner: #{what}" do
+    Given
+    exec = RecordingExecutor.new { [runner_json(id: 42, name: "JPSFF-agent", custom: ["ai-ask"], busy: busy), "", true] }
+    registry = Dev::RunnerRegistry.new(executor: exec)
+
+    Expect
+    registry.busy?(scope: "d3mlabs", name: name) == expected
+    exec.captures == [["gh", "api", "--paginate", "orgs/d3mlabs/actions/runners", "--jq", ".runners[]"]]
+
+    Where
+    what                                   | name           | busy  | expected
+    "a runner running a job is busy"       | "JPSFF-agent"  | true  | true
+    "an idle runner is not"                | "JPSFF-agent"  | false | false
+    "a runner GitHub does not list is not" | "JPSFF-agent-2" | true | false
+  end
+
+  test "busy? raises when GitHub cannot be queried — an outage is never read as idle" do
+    Given
+    exec = RecordingExecutor.new { ["", "connect: network is unreachable", false] }
+
+    When
+    Dev::RunnerRegistry.new(executor: exec).busy?(scope: "d3mlabs", name: "JPSFF-agent")
+
+    Then
+    error = raises Dev::RunnerRegistry::QueryError
+    error.message.include?("network is unreachable")
+  end
+
   test "available answers the first online runner carrying the label: #{what}" do
     Given "a gh listing the scope's runners"
     exec = RecordingExecutor.new { [lines.join("\n"), "", true] }

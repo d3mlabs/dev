@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/github_remote"
 
 module Dev
   module Plan
@@ -102,10 +103,9 @@ module Dev
       # @raise [Error] for non-GitHub remotes
       sig { params(url: String).returns(String) }
       def parse_github_remote(url)
-        match = url.match(%r{github\.com[:/](?<owner>[^/]+)/(?<repo>[^/\s]+?)(?:\.git)?\z})
-        raise Error, "origin remote is not a GitHub URL: #{url}" unless match
-
-        "#{match[:owner]}/#{match[:repo]}"
+        GithubRemote.owner_repo(url)
+      rescue GithubRemote::NotGithubError => e
+        raise Error, e.message
       end
     end
   end
