@@ -157,6 +157,11 @@ module Dev
     # The verbs a red slot or access fact names.
     REGISTER = "dev runner register"
     GRANT = "dev runner grant"
+    APPLY = "dev runner apply"
+
+    # The `fleet:` clause of a family no fleet holds, on a host no fleet
+    # deployed: what an undeployed host reads.
+    NO_FLEET = "none — declared by no fleet"
 
     # A host with no slot: how one is enrolled, from anywhere.
     NONE_ENROLLED = T.let(
@@ -309,6 +314,10 @@ module Dev
       # from, and the slot facts name as their register run: the first
       # among this host's slots.
       @registration = T.let(nil, T.nilable(SlotRegistration))
+      # The fleet that deployed this host (`dev runner apply`, plans#105),
+      # as the first record naming one says: the one fleet every family
+      # here is held against; nil on a host no fleet deployed.
+      @host_fleet = T.let(nil, T.nilable(String))
       @identity_factory = identity_factory
       @identities = T.let({}, T::Hash[String, JobIdentity])
       @brewfile_path = brewfile_path
@@ -354,6 +363,7 @@ module Dev
       slots = @discovery.enrollments.map { |enrollment| slot_of(enrollment) }
       families = RunnerFamily.of(slots, declared: roles_at_hand(slots, remote: true))
       @registration = families.filter_map(&:registration).first
+      @host_fleet = families.filter_map { |family| family.registration&.fleet }.first
       return report_selection(families, selector) if selector
 
       report_host(families)
@@ -679,6 +689,7 @@ module Dev
     def report_family(family, title: nil)
       @ui.frame(title || family_title(family)) do
         @ui.note("#{FACT_INDENT}#{family_scope_line(family)}")
+        report_fleet_drift(family)
         report_group_drift(family)
         report_reach(family)
         report_admission(family)
@@ -703,9 +714,14 @@ module Dev
     # The frame's first line, the id's segments named one by one —
     # `scope: org d3mlabs · group: ai-flow · role: agent · from:
     # d3mlabs/ai-flow:agent@v1` — so a reader new to the id learns its
-    # grammar from the title above it. A role read at an address says
-    # where (`from:`); a build host, or a role known by its pool alone,
-    # says what its slots advertise (`labels:`).
+    # grammar from the title above it. A family a fleet holds (its record
+    # names the fleet `dev runner apply` stamped, plans#105) says so where
+    # `from:` would go — `fleet: d3mlabs/fleet@1.4.0` — the plan being
+    # where its role is read from; otherwise a role read at an address
+    # says where (`from:`), and a build host, or a role known by its pool
+    # alone, says what its slots advertise (`labels:`). On a host no
+    # fleet deployed, every family reads `fleet: none — declared by no
+    # fleet` after that.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
@@ -714,9 +730,30 @@ module Dev
       values = ["scope: #{family.org_scoped? ? "org" : "repo"} #{family.scope}"]
       values << "group: #{family.group_name}" if family.group_name
       values << "role: #{family.role.name}"
+      fleet = family.registration&.fleet_generation
       address = family.role.address
-      values << (address ? from_clause(family, address) : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}")
+      values << if fleet
+        "fleet: #{fleet}"
+      else
+        address ? from_clause(family, address) : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}"
+      end
+      values << "fleet: #{NO_FLEET}" if fleet.nil? && @host_fleet.nil?
       values.join(" · ")
+    end
+
+    # On a host a fleet deployed, a family whose record names no fleet
+    # is one the plan does not declare — enrolled by hand, or left from
+    # before the fleet — and is drift: the fleet's `plan` lists it as a
+    # retire, `apply` performs it, or the pools file gains the family.
+    #
+    # @param family [Dev::RunnerFamily]
+    sig { params(family: RunnerFamily).void }
+    def report_fleet_drift(family)
+      fleet = @host_fleet
+      return if fleet.nil? || family.registration&.fleet
+
+      line(false, "declared by no fleet — #{fleet} deployed this host and its plan does not declare #{family.id}: " \
+        "`#{APPLY} <archive>` retires it, or the fleet's pools file gains it")
     end
 
     # Where the role was read — the address, at the ref the record kept

@@ -73,6 +73,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     ---
     schema: 1
     generation:
+      fleet: d3mlabs/fleet
       version: 2.4.0
       roles:
         ai-flow:
@@ -150,6 +151,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     @project.mkpath
     (@project / "pools.yml").write(POOLS)
     (@project / "VERSION").write("2.4.0\n")
+    git_origin(@project, "git@github.com:d3mlabs/fleet.git")
     @lock_store = Dev::Deps::LockfileStore.new(dir: @project.to_s)
     @lock_store.write(Dev::Deps::Lockfile.new([ai_flow_pin]))
     @artifacts = Dev::Deps::LocalStore.new(data_root: (@root / "data").to_s, job: nil)
@@ -163,6 +165,12 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
   def teardown
     FileUtils.rm_rf(@root)
     super
+  end
+
+  # The fixture fleet is a checkout whose `origin` names the fleet repo.
+  def git_origin(root, url)
+    system("git", "-C", root.to_s, "init", "-q", exception: true)
+    system("git", "-C", root.to_s, "remote", "add", "origin", url, exception: true)
   end
 
   def ai_flow_pin

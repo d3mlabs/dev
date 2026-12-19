@@ -489,7 +489,9 @@ module Dev
         # enrollment enables.
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
-          address = role_address(args)
+          # Parsed first for its refusal: a spelling that names a repo but
+          # is not an address stops register before anything is asked.
+          role_address(args)
           override = args.value(REPO_FLAG)
           # gh asked once per repo it is asked about: the checkout's (nil),
           # or `--repo`'s echoed back. Asked after the usage checks, so a
@@ -508,10 +510,12 @@ module Dev
           # The one repo derivation — the repo this registration is for —
           # the operator pre-flight, the reach and the group's access all
           # read: `--repo`'s; else, for an org pool or outside a checkout,
-          # the one the `--role` address names (the pool is the declaring
-          # project's; outside a checkout nothing else names one); else the
-          # checkout's.
-          repo = repo_of.call(override || (address && (org || context.project.nil?) ? address.repo : nil))
+          # the declaring project's — the repo the role is bound to, which
+          # the `--role` address names, or the pin a fleet's plan reads it
+          # from (the pool is the declaring project's; outside a checkout
+          # nothing else names one); else the checkout's.
+          declaring = selection.role.address
+          repo = repo_of.call(override || (declaring && (org || context.project.nil?) ? declaring.repo : nil))
           repository = @registry.repository(repo)
           refuse_user_account!(repository, role) if org
           slots = resolve_slots(args)
@@ -1144,7 +1148,7 @@ module Dev
             # The reference resolved at the series the lock pins; the
             # owner's own command reads at the project's series tag, so
             # the remedy spells the address bare.
-            address = T.must(selection.address).without_ref
+            address = T.cast(T.must(selection.address).without_ref, RunnerRole::Address::AtRepo)
             raise ScopeContradictionError,
               "runner role '#{role.name}' is referenced from #{address.repo} — a reference is this repo's own lane " \
                 "(`dev runner register #{ROLE_FLAG} #{role.name}`); the org pool is its owner's, registered by address " \
@@ -1183,10 +1187,11 @@ module Dev
         sig { params(lane: String, selection: RoleResolver::Resolution).void }
         def refuse_org_lane!(lane, selection)
           address = selection.address
-          if address
+          declaring = selection.role.address
+          if address && declaring
             raise ScopeContradictionError,
               "#{ORG_FLAG} beside #{REPO_FLAG} #{lane} registers nothing of #{lane}'s — the #{selection.role.name} pool is " \
-                "#{address.repo}'s, and #{lane}'s access to it is `dev runner grant #{lane} #{ROLE_FLAG} #{address}`; " \
+                "#{declaring.repo}'s, and #{lane}'s access to it is `dev runner grant #{lane} #{ROLE_FLAG} #{address}`; " \
                 "`#{REPO_FLAG} #{lane}` without #{ORG_FLAG} is #{lane}'s own lane in the role — drop one"
           end
 

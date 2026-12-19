@@ -5,8 +5,10 @@ acts, each its own verb: `up` converges the machine as a runner host,
 `register` enrolls its slots in a role, `grant` lets a repository use the
 pool those slots form. `status` reads the three facts back and names the
 verb that fixes each. A fleet declares pools across hosts in one repo and
-ships them as a plan ([The fleet](#the-fleet)). This page also covers how
-each kind of build host — workstation, box, hosted runner — gets warm.
+ships them as a plan ([The fleet](#the-fleet)); on a host, `plan` prints
+what the plan would change and `apply` performs it through the three
+verbs. This page also covers how each kind of build host — workstation,
+box, hosted runner — gets warm.
 
 ## dev runner
 
@@ -26,6 +28,9 @@ dev runner status d3mlabs:ai-flow:agent         # one family, by its id (the fra
 dev runner status --check                       # the host's posture alone, no GitHub; exit 1 on drift (every job runs it)
 dev runner unregister d3mlabs:ai-flow:agent     # a family by its id — or a slot (…:agent:2), or everything at a scope (d3mlabs)
 dev runner unregister ~/actions-runner          # … or one slot by its directory (Tab completes ids and dirs)
+dev runner plan fleet-2.4.0.zip                 # what the fleet's plan would change here — enroll, amend, retire, by slot; nothing written
+dev runner apply fleet-2.4.0.zip                # make this host what the plan declares, one slot at a time, draining each first
+dev runner apply fleet-2.4.0.zip --wait 1800    # give a busy slot up to 30 minutes to finish its job
 ```
 
 Enrollment is a machine fact, not a repo one: nothing is recorded in
@@ -165,9 +170,14 @@ naming the pin form.
 The runner verbs — `register`, `grant`, `status` — read a role from its
 project's `dev.yml`, not from an archive this host has no lock to find:
 `--role ai-flow:agent` is refused naming the repo form,
-`--role owner/ai-flow:agent`. A slot a fleet deploy enrolls records the
-pinned address it was read at; on a host reading that record, the slot
-is known by its pool.
+`--role owner/ai-flow:agent`. The one reader of the pinned form is the
+fleet's plan: `dev runner apply` runs `register --role ai-flow:agent` for
+a family the plan declares, and the role resolves from the plan — the
+labels, the confinement, the group's pins, the pin's repo and version —
+rather than from GitHub. The slot's record keeps the pinned address at
+the version read; on a host reading that record, `status` holds the slot
+against the roles archive the record names, and prints the fleet that
+holds it ([dev runner status](#dev-runner-status)).
 
 #### Referenced roles
 
@@ -746,13 +756,13 @@ the id's segments named one by one on the first line:
 
 ```text
 d3mlabs:ai-flow:agent · slots: 3
-  scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6: label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory
+  scope: org d3mlabs · group: ai-flow · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.4, series now 1.2.6: label ai-learn added → re-run `dev runner register --role d3mlabs/ai-flow:agent` from any directory · fleet: none — declared by no fleet
 JPDuchesne/snappy:agent · slots: 1
-  scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.6, series now 1.2.6, declaration unchanged
+  scope: repo JPDuchesne/snappy · role: agent · from: d3mlabs/ai-flow:agent@v1 — registered at 1.2.6, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet
 d3mlabs:ai-orchestrator:orchestrator · slots: 10
-  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator@v1 — registered at 1.2.4, series now 1.2.6, declaration unchanged
+  scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator@v1 — registered at 1.2.4, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet
 d3mlabs/cellbound-3d:build-host · slots: 1
-  scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d
+  scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d · fleet: none — declared by no fleet
 ```
 
 The title is the argument `dev runner status`, `dev runner unregister`
@@ -776,7 +786,18 @@ up, the same difference the facts below it count red. A record written
 before dev kept the version reads `registered at an unrecorded version`
 and is not red for that alone; a build host, or a role known by its
 pool alone, says what its slots advertise (`labels:`) and reads no
-declaration. An
+declaration. A family a fleet holds — its record stamped by [`dev runner
+apply`](#dev-runner-apply) — says so where `from:` would go: `fleet:
+d3mlabs/fleet@2.4.0`, the fleet and the generation that put it there
+(`@an unrecorded generation` for a record naming the fleet alone); the
+plan is where its role is read from, and `dev runner plan` is what holds
+it against the plan. On a host no fleet deployed, every family reads
+`fleet: none — declared by no fleet` after its clause. On a host a fleet
+did deploy, a family whose record names no fleet — enrolled by hand, or
+left from before the fleet — is drift, a red line after the scope line:
+`✗ declared by no fleet — d3mlabs/fleet deployed this host and its plan
+does not declare d3mlabs/dev:build-host: dev runner apply <archive>
+retires it, or the fleet's pools file gains it`. An
 org family whose slots sit in another group than the one its role
 declares — a slot `register` has not yet placed — reads under the group
 it is in, and a red line follows the scope line: `✗ declared in group
@@ -1053,11 +1074,11 @@ targets:
 
 `dev build fleet` reads the pools file, joins each pool with the role its
 lock pins, and writes the **plan** — one file, `plan.yml` — into the
-stage. `dev release` ships it as any target's archive; on a host, `dev
-runner plan` and `dev runner apply` read it back (the verbs of plans#105
-that follow this one). Every refusal below lands at build, naming the
-pool and the line to fix, so a fleet never ships a plan a host would
-refuse.
+stage. `dev release` ships it as any target's archive; on a host, [`dev
+runner plan`](#dev-runner-plan) prints what the plan would change there
+and [`dev runner apply`](#dev-runner-apply) performs it. Every refusal
+below lands at build, naming the pool and the line to fix, so a fleet
+never ships a plan a host would refuse.
 
 ### The pools file
 
@@ -1126,9 +1147,11 @@ The join adds what the file alone cannot know:
 
 `plan.yml` is what ships. `schema:` leads it: a host whose dev reads a
 lower schema refuses the plan naming `dev up` on the host, never
-rewriting a slot it could not read. The **generation** is the fleet's
-version and each roles archive's pin, so a record on a host can say
-which release of the fleet put it there. Per host, the families it
+rewriting a slot it could not read. The **generation** is the fleet —
+`owner/repo`, read from the fleet checkout's `origin` remote at build —
+its version, and each roles archive's pin, so a record on a host says
+which fleet put it there and at which release (`fleet:
+d3mlabs/fleet@2.4.0` in `dev runner status`). Per host, the families it
 carries — each by id, with its slots and its role resolved: the labels
 its slots advertise, whether the work step runs confined, and for a
 pinned role the address at the version read. Per runner group, the
@@ -1138,6 +1161,7 @@ side converges.
 ```yaml
 schema: 1
 generation:
+  fleet: d3mlabs/fleet
   version: 2.4.0
   roles:
     ai-flow: { repo: d3mlabs/ai-flow, version: 1.3.0 }
@@ -1168,7 +1192,82 @@ Hosts, families, groups, repos and pins are written sorted: the plan of
 a pools file is the same bytes for a given lock however the file is
 ordered. Nothing is asked of GitHub to build it but one fact — whether
 a repo is public, and only for a repo selected into an unpinned group —
-so two machines with one lock build one plan.
+so two machines with one lock build one plan. A fleet checkout whose
+`origin` is not a GitHub remote is refused at build: the generation is
+named by the fleet's repo.
+
+### dev runner plan
+
+`dev runner plan <archive>` prints the diff between the plan and this
+host, and writes nothing. The argument is the fleet's release archive as
+`dev release` ships it, the stage `dev build fleet` fills, or the
+`plan.yml` itself; a plan of a schema this dev does not read is refused
+naming `dev up`. The host is found in the plan by its hostname — the key
+the pools file's `hosts:` block spells — and its enrollments are read
+under the operator's home and, on the Linux rule, the runner user's,
+with GitHub's record of each. One frame, titled by the generation and
+the host, one line per transition:
+
+```text
+d3mlabs/fleet@2.4.0 on JPSFF
+✓ enroll d3mlabs:ai-orchestrator:orchestrator: 2 slots, role ai-flow:orchestrator@1.3.0, confined
+⚠️ amend d3mlabs:ai-flow:agent in place: role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0; slots 2 → 3; record no fleet → d3mlabs/fleet@2.4.0
+✗ retire d3mlabs/cellbound-3d:build-host: 1 slot (JPSFF)
+⚠️ group d3mlabs:ai-flow: grant d3mlabs/plans; revoke d3mlabs/retired
+✓ d3mlabs:ue-farm:ue-farm as declared
+```
+
+A family the plan declares and nothing here holds is an **enroll**. A
+family both hold is compared slot by ordinal: the slots past the plan's
+count are dropped, the ordinals the plan adds are placed beside their
+siblings (slot 3 in `actions-runner-agent-3`, named `<host>-agent-3`),
+and what moved under the kept slots is said — the role's version against
+the record, the labels against GitHub, the confinement, the group's pins
+— an **amend in place**. A family matching in every respect but its
+record's fleet and generation is an amend too, one that re-enrolls
+nothing: `apply` stamps the record. A family enrolled here that the plan
+does not declare is a **retire**. A runner group a family of this host
+sits in has its selection and pins compared: repos to grant, repos to
+revoke, a pin or visibility that moved, a group the org lacks (`register`
+creates it). A host the plan does not declare reads as such — the fleet
+does not know it — and `apply` refuses it rather than empty it.
+
+### dev runner apply
+
+`dev runner apply <archive>` prints the same diff, then performs it, one
+slot at a time, through the three verbs as an operator would type them
+(refusals included):
+
+| transition | what runs |
+|---|---|
+| enroll a family | `dev runner register --role <address> --slots <n>` (a lane: `--repo <owner/repo>`; a human's pool: `--org --labels … --group <group>`) |
+| a kept slot whose role or group moved | drain, stop its service, `dev runner register --role <address> --dir <its dir> --name <its name>` — the same dir, so its `_work` stays warm |
+| a slot the plan adds | `dev runner register --role <address> --dir <dir beside its siblings> --name <name>` |
+| a slot the plan drops, or a retired family's | drain, `dev runner unregister <slot id> --yes` |
+| a group's selection | `dev runner grant <repo> <org>:<group>`, `--revoke` for a repo dropped |
+
+`register` reads the family's role from the plan ([the pinned
+form](#the-pinned-form)); nothing is asked of GitHub for it. After the
+transitions, every record of a family the plan declares is stamped with
+the fleet and the generation — the one write an apply of a plan the host
+already matches makes, and what `dev runner status` reads back as `fleet:
+<owner/fleet>@<generation>`.
+
+**Drain.** A slot that is dropped or re-enrolled is first waited for:
+GitHub's `busy` flag is read every 15 seconds until it clears, for at
+most `--wait` seconds (600 by default). A slot still busy at the end of
+its wait is left exactly as it was and named; the rest of the plan is
+applied, and the command exits non-zero naming the slots left. There is
+no `--force`: a job is never cancelled from here — re-run `apply` when it
+finishes. A slot the plan adds, or a family nothing holds, is not
+drained: nothing runs there yet. A `register` that fails on a kept slot
+has the slot's service started again before the failure surfaces, so the
+slot serves as it did.
+
+A human's pool at an org (an inline `labels:` role in a group) enrolls
+through `register --org --labels`, which derives the repo from the
+enclosing checkout as it does by hand: apply such a family from a
+checkout of the org.
 
 ## Build hosts, cold to warm
 

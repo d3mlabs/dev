@@ -193,6 +193,45 @@ class Dev::SlotRegistrationTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # plans#105 phase 2 (dev#1083): `dev runner apply` holds a slot under
+  # the fleet and generation that placed it; the record keeps both.
+  test "the fleet and generation round-trip; a record from before them reads with none" do
+    Given
+    dir = Dir.mktmpdir
+    bare = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent@1.3.0", repo_given: false,
+      confined_as: "ai-agent", dev_version: "1.5.0", role_address: Dev::RunnerRole::Address.parse("ai-flow:agent"), role_ref: "1.3.0", role_version: "1.3.0",
+    )
+    held = bare.held_by(fleet: "d3mlabs/fleet", generation: "2.4.0")
+
+    When
+    Dev::SlotRegistration::Writer.new(executor: RecordingRegistrationExecutor.new, as_user: nil).write!(held, runner_dir: dir)
+
+    Then
+    record = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
+    record.slice("fleet", "generation") == { "fleet" => "d3mlabs/fleet", "generation" => "2.4.0" }
+    Dev::SlotRegistration.read(dir) == held
+    held != bare
+    held.fleet_generation == "d3mlabs/fleet@2.4.0"
+    bare.fleet_generation.nil?
+    Dev::SlotRegistration.read(dir).with(generation: nil).fleet_generation == "d3mlabs/fleet@an unrecorded generation"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a fleet's slot is remade by `dev runner apply` with the fleet's plan, never by a register run" do
+    Given
+    held = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent@1.3.0", repo_given: false,
+      confined_as: nil, dev_version: "1.5.0", fleet: "d3mlabs/fleet", generation: "2.4.0",
+    )
+
+    Expect
+    held.command == "dev runner apply"
+    held.remedy == "re-run `dev runner apply <archive>` with d3mlabs/fleet@2.4.0's plan"
+  end
+
   # plans#95: the record's `job_identity` key became `confined_as`, read
   # under the old key for one release; dev#1042 dropped that read. A record
   # still spelling it names no identity — and, written before the address

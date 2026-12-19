@@ -385,7 +385,9 @@ module Dev
         def role_pool(args, context)
           selection = select_role(args, context)
           role = selection.role
-          address = T.must(selection.address)
+          # Grant reads roles from their projects' dev.yml (RoleResolver),
+          # whose addresses are the repo form.
+          address = T.cast(T.must(selection.address), RunnerRole::Address::AtRepo)
           contract = role.group
           if contract.nil?
             raise UngroupedRoleError,

@@ -45,6 +45,7 @@ module Dev
 
       SCHEMA_KEY = "schema"
       GENERATION_KEY = "generation"
+      FLEET_KEY = "fleet"
       VERSION_KEY = "version"
       ROLES_KEY = "roles"
       REPO_KEY = "repo"
@@ -84,19 +85,31 @@ module Dev
         end
       end
 
-      # The release of the fleet the plan is: its version, and each roles
-      # archive's pin by project name, sorted.
+      # The release of the fleet the plan is: the fleet repo, its version,
+      # and each roles archive's pin by project name, sorted.
       class Generation < T::Struct
         extend T::Sig
         include Dev::ValueEquality::Derived
 
+        # The fleet repo, "owner/repo": whose release this is, and what a
+        # slot's record names as the fleet that put it there.
+        const :fleet, String
         const :version, String
         const :roles, T::Hash[String, RolePin]
+
+        # `<owner/fleet>@<version>`: how a record and `dev runner status`
+        # name the generation.
+        #
+        # @return [String]
+        sig { returns(String) }
+        def to_s
+          "#{fleet}@#{version}"
+        end
 
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [version, roles]
+          [fleet, version, roles]
         end
       end
 
@@ -189,7 +202,7 @@ module Dev
       # @param groups [Array<Group>] in any order, each's repos and pins in any order
       sig { params(generation: Generation, hosts: T::Array[HostPlan], groups: T::Array[Group]).void }
       def initialize(generation:, hosts:, groups:)
-        @generation = T.let(Generation.new(version: generation.version, roles: generation.roles.sort.to_h), Generation)
+        @generation = T.let(Generation.new(fleet: generation.fleet, version: generation.version, roles: generation.roles.sort.to_h), Generation)
         @hosts = T.let(hosts.map { |plan| sorted_host(plan) }.sort_by { |plan| plan.host.name }.freeze, T::Array[HostPlan])
         @groups = T.let(groups.map { |group| sorted_group(group) }.sort_by { |group| group.id.to_s }.freeze, T::Array[Group])
       end
@@ -237,7 +250,7 @@ module Dev
             pin = fetch_mapping(pin, "#{ROLES_KEY}: #{project}")
             [project.to_s, RolePin.new(repo: fetch(pin, REPO_KEY, String), version: fetch(pin, VERSION_KEY, String))]
           end
-          Generation.new(version: fetch(mapping, VERSION_KEY, String), roles: roles)
+          Generation.new(fleet: fetch(mapping, FLEET_KEY, String), version: fetch(mapping, VERSION_KEY, String), roles: roles)
         end
 
         # @param name [String] the host
@@ -361,6 +374,7 @@ module Dev
         {
           SCHEMA_KEY => SCHEMA,
           GENERATION_KEY => {
+            FLEET_KEY => @generation.fleet,
             VERSION_KEY => @generation.version,
             ROLES_KEY => @generation.roles.transform_values { |pin| { REPO_KEY => pin.repo, VERSION_KEY => pin.version } },
           },

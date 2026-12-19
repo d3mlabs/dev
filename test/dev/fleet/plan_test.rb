@@ -19,6 +19,7 @@ class Dev::Fleet::PlanTest < Minitest::Test
     ---
     schema: 1
     generation:
+      fleet: d3mlabs/fleet
       version: 2.4.0
       roles:
         ai-flow:
@@ -93,7 +94,7 @@ class Dev::Fleet::PlanTest < Minitest::Test
         PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: "idle"), families: []),
       ]
       PLAN.new(
-        generation: PLAN::Generation.new(version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") }),
+        generation: PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") }),
         hosts: hosts_order.map { |index| hosts[index] },
         groups: [
           PLAN::Group.new(
@@ -133,7 +134,7 @@ class Dev::Fleet::PlanTest < Minitest::Test
     end
 
     When
-    rendered = PLAN.new(generation: PLAN::Generation.new(version: "1.0.0", roles: {}), hosts: hosts, groups: []).render
+    rendered = PLAN.new(generation: PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "1.0.0", roles: {}), hosts: hosts, groups: []).render
 
     Then
     !rendered.include?("&1")
@@ -168,18 +169,19 @@ class Dev::Fleet::PlanTest < Minitest::Test
     "- a"                                                                                       | "not a fleet plan: a mapping led by `schema:` is expected, got [\"a\"]"
     "generation: {}"                                                                            | "not a fleet plan: no `schema:` leads the document"
     "schema: 1\ngeneration: []\n"                                                               | "`generation:` is [], expected a mapping"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\n"                         | "`groups:` is nil, expected a mapping"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: { ai-flow: 3 } }\nhosts: {}\ngroups: {}\n" | "`roles: ai-flow:` is 3, expected a mapping"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: 1 }\ngroups: {}\n"       | "`hosts: a:` is 1, expected a mapping"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:ai-flow: { slots: 1, role: { labels: [], confined: false } } } } }\ngroups: {}\n" | "`families: d3mlabs:ai-flow` is not a family's id"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { a: { wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: all, repos: [1], workflows: [] } }\n" | "`groups: d3mlabs:x` lists something other than repos and workflow pins"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: { 'a b': { families: {} } }\ngroups: {}\n" | "\"a b\" cannot be a host's name"
+    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: {}\n"             | "`fleet:` is nil, expected a string"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\n"                         | "`groups:` is nil, expected a mapping"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: { ai-flow: 3 } }\nhosts: {}\ngroups: {}\n" | "`roles: ai-flow:` is 3, expected a mapping"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: 1 }\ngroups: {}\n"       | "`hosts: a:` is 1, expected a mapping"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:ai-flow: { slots: 1, role: { labels: [], confined: false } } } } }\ngroups: {}\n" | "`families: d3mlabs:ai-flow` is not a family's id"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: all, repos: [1], workflows: [] } }\n" | "`groups: d3mlabs:x` lists something other than repos and workflow pins"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { 'a b': { families: {} } }\ngroups: {}\n" | "\"a b\" cannot be a host's name"
     "schema: {{" | "not a fleet plan: "
   end
 end
