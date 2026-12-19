@@ -364,7 +364,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     family.take(7) == [
       [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0],
       [:note, "  scope: org #{ORG} · group: ai-flow · role: agent · from: #{AI_FLOW}:agent@v2 — " \
-              "registered at #{AI_FLOW_VERSION}, series now #{AI_FLOW_VERSION}, declaration unchanged", 1],
+              "registered at #{AI_FLOW_VERSION}, series now #{AI_FLOW_VERSION}, declaration unchanged · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from #{AI_FLOW}, {{bold:#{ADOPTER}}}", 1],
       [:note, "#{" " * 9}via #{AI_FLOW}/ai-commands.yml@v2 only", 1],
       [:note, "#{" " * 9}runs-on #{AGENT_LABELS.join(" | ")}", 1],
