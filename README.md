@@ -1,7 +1,5 @@
 # dev
 
-[![codecov](https://codecov.io/gh/d3mlabs/dev/branch/main/graph/badge.svg)](https://codecov.io/gh/d3mlabs/dev)
-
 `dev` is a command runner and dependency manager for a project checkout. A
 repo declares its commands in `dev.yml` and its dependencies in
 `dependencies.rb`; `dev up` provisions the machine from those two files, and
@@ -158,7 +156,10 @@ In the order a new user needs them:
 12. [Writing scripts for dev](docs/scripts.md) — terminal, spinners,
     environment.
 
-For maintainers: [Releasing dev](docs/releasing.md),
+For maintainers: a change is checked by the verbs CI runs — `dev style`,
+`dev typecheck`, `dev test`, then `dev coverage` over the report the tests
+wrote ([Coverage](docs/coverage.md)); a line the change adds or touches
+that no test ran fails the `test` job. [Releasing dev](docs/releasing.md),
 [Sorbet](docs/sorbet.md), the design records in
 [DECISIONS.md](docs/DECISIONS.md), and the architecture notes
 [deps-architecture.md](docs/deps-architecture.md),

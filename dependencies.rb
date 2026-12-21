@@ -47,9 +47,8 @@ Dev::Deps.define do
   end
 
   # This repo's own tests: RSpock (3.0 also ships the rspock agent skill the
-  # learnings index points at) over minitest, and SimpleCov with the
-  # cobertura report CI uploads — Codecov cannot process SimpleCov's JSON
-  # once skipped lines appear (codecov/engineering-team#3592).
+  # learnings index points at) over minitest, and SimpleCov with the LCOV
+  # report `dev coverage` judges the branch's lines by (docs/coverage.md).
   # simplecov-sorbet skips the type-level constructs (sig blocks,
   # T.type_alias, T.absurd) Sorbet already checks statically, so they never
   # read as coverage misses.
@@ -59,7 +58,7 @@ Dev::Deps.define do
     gem "rake"
     gem "rspock", "^3.0"
     gem "simplecov", "^1.0"
-    gem "simplecov-cobertura", "^4.0"
+    gem "simplecov-lcov", "^0.9"
     gem "simplecov-sorbet", "^0.2", require: false
   end
 

@@ -6,16 +6,21 @@
 
 # SimpleCov must start before any application code loads so every file is tracked.
 require "simplecov"
-require "simplecov-cobertura"
+require "simplecov-lcov"
 
-# HTML for local browsing; cobertura for the codecov upload (its parser
-# can't process SimpleCov JSON containing skipped/ignored lines —
-# codecov/engineering-team#3592).
+# HTML for local browsing; LCOV for `dev coverage`, which reads one report
+# at coverage/lcov.info (docs/coverage.md) — the default path of dev.yml's
+# `coverage:` key, so this repo declares none.
+SimpleCov::Formatter::LcovFormatter.config do |config|
+  config.report_with_single_file = true
+  config.single_report_path = "coverage/lcov.info"
+end
+
 SimpleCov.start do
   skip("/test/")
   formatter SimpleCov::Formatter::MultiFormatter.new([
     SimpleCov::Formatter::HTMLFormatter,
-    SimpleCov::Formatter::CoberturaFormatter,
+    SimpleCov::Formatter::LcovFormatter,
   ])
 end
 
