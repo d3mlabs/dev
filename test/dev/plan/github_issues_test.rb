@@ -327,4 +327,75 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     :viewer_login              | []
     :get                       | ["d3mlabs/demo", 5]
   end
+
+  test "labels lists the issue's label names off the paginated endpoint" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate([[{ "name" => "held" }, { "name" => "manual" }]]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    names = Dev::Plan::GithubIssues.new(executor: executor).labels(ref)
+
+    Then
+    names == ["held", "manual"]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "--paginate", "--slurp", "repos/d3mlabs/demo/issues/5/labels?per_page=100"]
+  end
+
+  test "labels whose response has an unnamed label is the typed error" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate([[{ "color" => "f" }]]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).labels(ref)
+
+    Then
+    raises Dev::Plan::GithubIssues::Error
+  end
+
+  test "add_labels POSTs the names on stdin and answers the labels read back from the response" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate([{ "name" => "bug" }, { "name" => "held" }]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    names = Dev::Plan::GithubIssues.new(executor: executor).add_labels(ref, ["held"])
+
+    Then
+    names == ["bug", "held"]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/5/labels"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "labels" => ["held"] }
+  end
+
+  test "remove_label DELETEs the one label and answers what is left" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate([{ "name" => "bug" }]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    names = Dev::Plan::GithubIssues.new(executor: executor).remove_label(ref, "held")
+
+    Then
+    names == ["bug"]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "DELETE", "repos/d3mlabs/demo/issues/5/labels/held"]
+  end
+
+  test "a labels write whose response is #{label} is the typed error" do
+    Given
+    executor = RecordingPlanExecutor.new([[response, err, ok]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).add_labels(ref, ["held"])
+
+    Then
+    raises Dev::Plan::GithubIssues::Error
+
+    Where
+    label                 | response                          | err                          | ok
+    "a refusal"           | ""                                | "gh: Not Found (HTTP 404)"   | false
+    "not JSON"            | "not json"                        | ""                           | true
+    "not a labels array"  | JSON.generate({ "name" => "x" })  | ""                           | true
+    "an unnamed label"    | JSON.generate([{ "color" => "f" }]) | ""                         | true
+  end
 end

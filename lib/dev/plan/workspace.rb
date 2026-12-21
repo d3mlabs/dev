@@ -27,9 +27,9 @@ module Dev
       GITIGNORE_FOOTPRINT = T.let("#{PLANS_SUBDIRS.join("/")}/".freeze, String)
 
       # @param project_root [Pathname]
-      # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
-      sig { params(project_root: Pathname, executor: Executor).void }
-      def initialize(project_root:, executor: Executor.new)
+      # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
+      sig { params(project_root: Pathname, executor: CommandLine).void }
+      def initialize(project_root:, executor: CommandLine.new)
         @project_root = project_root
         @plans_dir = T.let(PLANS_SUBDIRS.reduce(project_root) { |path, segment| path / segment }, Pathname)
         @executor = executor

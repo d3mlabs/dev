@@ -1,32 +1,73 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "open3"
+require_relative "dispatch"
+require_relative "issue_ref"
+require_relative "run"
 
 module Dev
   module Plan
-    # Thin wrapper over the external CLIs `dev plan` drives (gh, git). Mirrors
-    # Dev::RunnerSetup::Executor: the one injectable boundary so orchestration
-    # is testable without real subprocesses.
+    # The port the driver runs nodes through (plans#104, *two ports: the
+    # Store reads, the Executor runs*): `dispatch` starts a node's pass or
+    # a sub-plan's driver, `status` reads back the runs it knows — the
+    # facts the derivation turns into `queued`, `running`, `failed` and
+    # `busy` — `runnable?` says whether a repo's nodes can run here at all
+    # (else they are placeholders in the reach), and `in_flight?` / `wait`
+    # are what a watching driver blocks on. The lock is the port's rule,
+    # not each adapter's caller's: a node whose run is in flight — under
+    # this driver or another — is never started twice; `dispatch` answers
+    # the run in flight and starts nothing.
+    #
+    # InProcessExecutor is the first adapter: a subprocess per node on
+    # this machine. The dispatched one (dev#1106) runs the same contract
+    # over `workflow_dispatch`. The orchestrator's tests are written
+    # against this port, so an adapter runs them unchanged.
     class Executor
       extend T::Sig
+      extend T::Helpers
 
-      # @param argv [Array<String>] command and arguments
-      # @param stdin [String, nil] data piped to the subprocess (e.g. a JSON
-      #   payload for `gh api --input -`)
-      # @return [Array(String, String, Boolean)] stdout, stderr, success?
-      sig { params(argv: String, stdin: T.nilable(String)).returns([String, String, T::Boolean]) }
-      def capture(*argv, stdin: nil)
-        out, err, status =
-          if stdin
-            Open3.capture3(*T.unsafe(argv), stdin_data: stdin)
-          else
-            Open3.capture3(*T.unsafe(argv))
-          end
-        [out, err, status.success?]
-      rescue Errno::ENOENT => e
-        ["", e.message, false]
-      end
+      abstract!
+
+      # Start the dispatch's run: a node's pass, or — with no node — a
+      # sub-plan's own driver.
+      #
+      # @param dispatch [Dispatch] what to run, with the id the driver minted
+      # @return [Run] the run as accepted: queued or in progress; the run
+      #   already in flight when the lock refused a second one
+      sig { abstract.params(dispatch: Dispatch).returns(Run) }
+      def dispatch(dispatch); end
+
+      # The latest run of each ref this executor knows a run for. A ref
+      # nothing ever dispatched has no entry.
+      #
+      # @param refs [Array<IssueRef>] the nodes asked about
+      # @return [Hash{IssueRef => Run}]
+      sig { abstract.params(refs: T::Array[IssueRef]).returns(T::Hash[IssueRef, Run]) }
+      def status(refs); end
+
+      # Whether a node of this repo can run through this executor: a
+      # checkout on this machine for the in-process one, a stub and
+      # access for a dispatched one. A repo that cannot makes its nodes
+      # placeholders in the reach, not failures.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @return [Boolean]
+      sig { abstract.params(owner_repo: String).returns(T::Boolean) }
+      def runnable?(owner_repo); end
+
+      # Whether a run this executor dispatched or observed is still in
+      # flight — something a watching driver has left to wait on.
+      #
+      # @return [Boolean]
+      sig { abstract.returns(T::Boolean) }
+      def in_flight?; end
+
+      # Block until a run in flight completes — the wake-up a watching
+      # driver reconciles on. Returns at once when nothing is in flight.
+      #
+      # @return [void]
+      sig { abstract.void }
+      def wait; end
     end
   end
 end

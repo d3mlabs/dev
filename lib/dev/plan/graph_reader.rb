@@ -80,6 +80,7 @@ module Dev
           @plans = T.let({}, T::Hash[IssueRef, Plan])
           @shown = T.let([], T::Array[IssueRef])
           @subtree = T.let(Set.new, T::Set[IssueRef])
+          @upstream = T.let(Set.new, T::Set[IssueRef])
           @checked = T.let([], T::Array[IssueRef])
           @unreadable = T.let({}, T::Hash[IssueRef, String])
         end
@@ -101,7 +102,7 @@ module Dev
           follow_upstream
           Reach.new(
             root: @root, scope: @scope, nodes: @nodes, plans: @plans, shown: @shown, subtree: @subtree,
-            checked: @checked, unreadable: @unreadable,
+            upstream: @upstream, checked: @checked, unreadable: @unreadable,
           )
         end
 
@@ -232,6 +233,7 @@ module Dev
             # reach's too, whatever the view shows of them.
             members = [ref, *descendants(ref)]
             covered.merge(members)
+            @upstream.merge(members)
             show_external(node)
             queue.concat(blockers_outside(members, covered))
           end

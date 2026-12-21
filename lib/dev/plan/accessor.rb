@@ -9,10 +9,15 @@ require_relative "../agent/accessor"
 require_relative "../footprint"
 require_relative "../lifecycle/git"
 require_relative "../ui"
+require_relative "build_event"
+require_relative "checkouts"
+require_relative "executor"
 require_relative "github_pull_requests"
+require_relative "in_process_executor"
 require_relative "node_checkout"
 require_relative "node_job"
 require_relative "node_pass"
+require_relative "orchestrator"
 require_relative "provenance"
 
 module Dev
@@ -42,6 +47,20 @@ module Dev
       # `graph --check` found a failure: the verdict a script reads as the
       # non-zero exit, the findings already rendered or in the snapshot.
       class ChecksFailedError < RuntimeError; end
+
+      # A hold written or lifted did not read back as such: the label is
+      # still (or still not) on the issue after the write.
+      class HoldError < RuntimeError; end
+
+      # The build would leave the ref's subtree and the operator did not
+      # agree — declined at the terminal, or nobody to ask and no `--yes`.
+      class DeparturesDeclinedError < RuntimeError; end
+
+      # Builds the executor a `build` runs its nodes through, sized to `--jobs`.
+      ExecutorFactory = T.type_alias { T.proc.params(jobs: Integer).returns(Executor) }
+
+      # The runner label a laptop's dispatches carry: no runner, this machine.
+      LOCAL_RUNNER = "local"
 
       # Where an issue sits among the plans: the plan it is a sub-issue of and
       # the issues it waits on, read from what was typed. Both empty is the
@@ -100,16 +119,19 @@ module Dev
       # @param host_service [Dev::HostService, nil] the machine-convergence
       #   hook point (shipped skill links + org learnings artifacts)
       # @param store [Dev::Plan::Store, nil] where `graph` reads plans; GitHub by default
-      # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
+      # @param command_line [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       # @param pull_requests [Dev::Plan::GithubPullRequests, nil]
       # @param agent [Dev::Agent::Accessor, nil] the launcher `build-node` runs its pass through
       # @param node_pass [Dev::Plan::NodePass, nil] the pass itself; built from the
       #   parts above by default (the checkout is the project root)
+      # @param executor_factory [Proc, nil] builds the `Plan::Executor` a `build`
+      #   runs its nodes through, sized to `--jobs`; the in-process one over this
+      #   machine's checkouts by default
       sig do
         params(
           project_root: Pathname,
           ui: Dev::Ui,
-          executor: Executor,
+          command_line: CommandLine,
           workspace: T.nilable(Workspace),
           issues: T.untyped,
           settings: T.untyped,
@@ -119,25 +141,27 @@ module Dev
           pull_requests: T.untyped,
           agent: T.nilable(Dev::Agent::Accessor),
           node_pass: T.nilable(NodePass),
+          executor_factory: T.nilable(ExecutorFactory),
         ).void
       end
-      def initialize(project_root:, ui:, executor: Executor.new, workspace: nil, issues: nil,
+      def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
-                     node_pass: nil)
+                     node_pass: nil, executor_factory: nil)
         @project_root = project_root
         @ui = ui
-        @executor = executor
-        @workspace = T.let(workspace || Workspace.new(project_root: project_root, executor: executor), Workspace)
-        @issues = T.let(issues || GithubIssues.new(executor: executor), T.untyped)
+        @command_line = command_line
+        @workspace = T.let(workspace || Workspace.new(project_root: project_root, executor: command_line), Workspace)
+        @issues = T.let(issues || GithubIssues.new(executor: command_line), T.untyped)
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
-        @store = T.let(store || GitHubStore.new(executor: executor), Store)
+        @store = T.let(store || GitHubStore.new(executor: command_line), Store)
         @graph_reader = T.let(GraphReader.new(store: @store), GraphReader)
         @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
-        @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: executor), T.untyped)
+        @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: command_line), T.untyped)
         @agent = agent
         @node_pass = node_pass
+        @executor_factory = T.let(executor_factory || ->(jobs) { in_process_executor(jobs) }, ExecutorFactory)
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -197,7 +221,7 @@ module Dev
             @issues.create(owner_repo, title: title, body: Dev::Plan.to_issue_body(body))
           end
           path = write_linked_plan(owner_repo, issue, body)
-          placed = place(owner_repo, issue, placement)
+          placed = place(owner_repo, issue, placement, hold: true)
           @ui.note("{{v}} created #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{path}")
         end
@@ -369,7 +393,7 @@ module Dev
             owner_repo, issue, plan.body,
             path: target, frontmatter: plan.frontmatter, session_comment: plan.session_comment
           )
-          placed = place(owner_repo, issue, placement)
+          placed = place(owner_repo, issue, placement, hold: true)
           @ui.note("{{v}} created #{owner_repo}##{issue.number} from #{path} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{target}")
         end
@@ -461,7 +485,7 @@ module Dev
       end
       def merge_pull(path, issue, owner_repo, number, plan, base, remote_body)
         result = @ui.spin("Merging #{owner_repo}##{number} into #{path}") do
-          Merge.three_way(local: plan.body, base: base, remote: remote_body, executor: @executor)
+          Merge.three_way(local: plan.body, base: base, remote: remote_body, executor: @command_line)
         end
         # The remote becomes the new base either way: the merged local copy is
         # now "ahead" of the issue, and `push` publishes it. Frontmatter is
@@ -655,7 +679,213 @@ module Dev
         @ui.frame("Building #{job.node} of #{job.plan}") { node_pass.call(job) }
       end
 
+      # `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]]
+      # [--watch] [--model <id>] [--json] [--yes]` — the driver
+      # (Orchestrator): `graph --check` first, the hold on the ref lifted,
+      # then one reconcile — every node of the ref's reach derived,
+      # reported, and run through the executor when its blockers are done
+      # or built — repeated under `watch` while something is left to run,
+      # and the tally. The reach is the subtree plus every node it waits
+      # on, in whatever plan; before the build leaves the subtree the plans
+      # it enters and the nodes it would run there are shown and asked
+      # about (`yes` answers). `subtree` stops at the subtree, an external
+      # blocker waiting in place. On this release the in-process executor
+      # is the only one, so `local` is implied and said when omitted; it
+      # implies `watch`, since a node finishes inside this process and
+      # nothing else would wake the driver. `json` is the plumbing form:
+      # the NDJSON stream alone on `out`, the verb's own lines on `err`.
+      #
+      # @param ref [String] the plan, sub-plan or leaf, as typed
+      # @param subtree [Boolean] stop at the subtree
+      # @param dry [Boolean] derive and report, run nothing, lift nothing
+      # @param local [Boolean] run the nodes on this machine
+      # @param jobs [Integer] how many passes run at once
+      # @param watch [Boolean] stay alive while something is left to run
+      # @param model [String, nil] the agent model for every node of the reach
+      # @param json [Boolean] stream NDJSON on `out`
+      # @param yes [Boolean] agree to building beyond the subtree unasked
+      # @param out [IO, StringIO] where the stream goes
+      # @param err [IO, StringIO] where the verb speaks under `json`
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [ChecksFailedError] the validity rules found a failure
+      # @raise [HoldError] the hold did not lift
+      # @raise [DeparturesDeclinedError] the build would leave the subtree unagreed
+      # @raise [Orchestrator::BlockedLeafError] `subtree` on a leaf whose blocker has no PR
+      sig do
+        params(
+          ref: String, subtree: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: Integer, watch: T::Boolean,
+          model: T.nilable(String), json: T::Boolean, yes: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
+        ).void
+      end
+      def build(ref, subtree: false, dry: false, local: false, jobs: InProcessExecutor::DEFAULT_JOBS, watch: false,
+        model: nil, json: false, yes: false, out: $stdout, err: $stderr)
+        issue = parse_ref(ref)
+        ui = json ? Dev::NoUi.new(out: err) : @ui
+        listener = T.let(
+          json ? ->(event) { out.write(event.json) } : ->(event) { ui.note(event.line(from: issue.owner_repo)) },
+          Orchestrator::Listener,
+        )
+        ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
+          unless local
+            ui.note("{{i}} on this release the in-process executor is the only one — running as --local; " \
+              "dev#1106 adds the dispatched executor.")
+          end
+          ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry
+          check_before_build(issue, listener, ui)
+          lift_hold(issue, ui, dry:)
+          orchestrator = Orchestrator.new(
+            graph_reader: @graph_reader, executor: @executor_factory.call(jobs), listener: listener,
+            requester: ui.spin("Reading who you are on GitHub") { @issues.viewer_login }, runner: LOCAL_RUNNER,
+            subtree: subtree, model: model, dry: dry,
+          )
+          confirm_departures(orchestrator, issue, ui, yes:)
+          orchestrator.run(issue, watch: !dry)
+        end
+      end
+
+      # `dev plan hold <ref>` — put the `held` label on an issue: a held
+      # node is never run, a held plan holds every node under it
+      # (plans#104, *readiness and holds are one flag*).
+      #
+      # @param ref [String] as typed
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [HoldError] the label did not read back
+      sig { params(ref: String).void }
+      def hold(ref)
+        issue = parse_ref(ref)
+        @ui.frame("Holding #{issue}") do
+          if held?(issue)
+            @ui.note("{{v}} #{issue} is already held.")
+          else
+            after = @ui.spin("Adding `#{Node::HELD_LABEL}` to #{issue}") { @issues.add_labels(issue, [Node::HELD_LABEL]) }
+            raise HoldError, "#{issue} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
+
+            @ui.note("{{v}} held #{issue} — `dev plan resume #{issue.number}` or `dev plan build #{issue.number}` lifts it.")
+          end
+        end
+      end
+
+      # `dev plan resume <ref>` — take the `held` label off an issue.
+      #
+      # @param ref [String] as typed
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [HoldError] the label did not lift
+      sig { params(ref: String).void }
+      def resume(ref)
+        issue = parse_ref(ref)
+        @ui.frame("Resuming #{issue}") do
+          if held?(issue)
+            remove_hold(issue, @ui)
+            @ui.note("{{v}} resumed #{issue} — its nodes may run.")
+          else
+            @ui.note("{{v}} #{issue} is not held.")
+          end
+        end
+      end
+
       private
+
+      # The validity rules before anything runs, each finding an event of
+      # the stream; a failure ends the verb before the first derivation.
+      #
+      # @param issue [IssueRef]
+      # @param listener [Proc]
+      # @param ui [Dev::Ui]
+      # @return [void]
+      # @raise [ChecksFailedError]
+      sig { params(issue: IssueRef, listener: Orchestrator::Listener, ui: Dev::Ui).void }
+      def check_before_build(issue, listener, ui)
+        reach = ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }
+        checks = Checks.new(reach: reach).call
+        checks.each { |check| listener.call(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
+        failures = checks.count(&:failure?)
+        return if failures.zero?
+
+        plural = failures == 1 ? "" : "s"
+        raise ChecksFailedError, "#{reach.scope}: #{failures} check failure#{plural} — the plan does not build until fixed"
+      end
+
+      # Lift the hold on the ref the operator gave — and on nothing the
+      # build recurses into (plans#104, *only the ref a human gave is
+      # lifted*). Dry: said, not done.
+      #
+      # @param issue [IssueRef]
+      # @param ui [Dev::Ui]
+      # @param dry [Boolean]
+      # @return [void]
+      # @raise [HoldError]
+      sig { params(issue: IssueRef, ui: Dev::Ui, dry: T::Boolean).void }
+      def lift_hold(issue, ui, dry:)
+        return unless held?(issue, ui)
+
+        if dry
+          ui.note("would lift the hold on #{issue}")
+        else
+          remove_hold(issue, ui)
+          ui.note("{{v}} lifted the hold on #{issue} — its nodes may run; a held plan it reaches stays held.")
+        end
+      end
+
+      # @param issue [IssueRef]
+      # @param ui [Dev::Ui]
+      # @return [Boolean] whether the issue carries `held`
+      sig { params(issue: IssueRef, ui: Dev::Ui).returns(T::Boolean) }
+      def held?(issue, ui = @ui)
+        ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }.include?(Node::HELD_LABEL)
+      end
+
+      # @param issue [IssueRef]
+      # @param ui [Dev::Ui]
+      # @return [void]
+      # @raise [HoldError] when the label is still on the issue after the write
+      sig { params(issue: IssueRef, ui: Dev::Ui).void }
+      def remove_hold(issue, ui)
+        after = ui.spin("Lifting the hold on #{issue}") { @issues.remove_label(issue, Node::HELD_LABEL) }
+        raise HoldError, "#{issue} still carries `#{Node::HELD_LABEL}` after the write" if after.include?(Node::HELD_LABEL)
+      end
+
+      # Before the reach leaves the subtree: the plans it enters and the
+      # nodes it would run there, then the question — `yes` answers it, no
+      # terminal or a no refuses.
+      #
+      # @param orchestrator [Orchestrator]
+      # @param issue [IssueRef]
+      # @param ui [Dev::Ui]
+      # @param yes [Boolean]
+      # @return [void]
+      # @raise [DeparturesDeclinedError]
+      sig { params(orchestrator: Orchestrator, issue: IssueRef, ui: Dev::Ui, yes: T::Boolean).void }
+      def confirm_departures(orchestrator, issue, ui, yes:)
+        departures = ui.spin("Reading what #{issue} waits on beyond its subtree") { orchestrator.departures(issue) }
+        return if departures.empty?
+
+        from = issue.owner_repo
+        departures.each do |plan, refs|
+          ui.note("{{i}} enters #{plan.relative_to(from)} — would run #{refs.map { |ref| ref.relative_to(from) }.join(", ")}")
+        end
+        return if yes
+
+        plans = "#{departures.size} other plan#{"s" unless departures.size == 1}"
+        return if ui.confirm("Build beyond #{issue.relative_to(from)}'s subtree, into #{plans}?")
+
+        raise DeparturesDeclinedError,
+          "#{issue} reaches into #{plans} — pass --yes to build there too, or --subtree to stop at the subtree"
+      end
+
+      # The default executor: `build-node` in a subprocess per node, in
+      # this machine's checkouts.
+      #
+      # @param jobs [Integer]
+      # @return [Executor]
+      sig { params(jobs: Integer).returns(Executor) }
+      def in_process_executor(jobs)
+        InProcessExecutor.new(
+          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), jobs: jobs,
+        )
+      end
 
       # The pass, built on first use: its agent launcher reads the layered
       # settings, which only this verb needs.
@@ -803,15 +1033,19 @@ module Dev
 
       # Apply a placement to an issue that exists and is linked: one write per
       # fact, each spun. Returns the suffix the confirmation line carries
-      # (" — sub-issue of X — blocked by Y, Z"), empty when nothing was placed.
+      # (" — sub-issue of X — blocked by Y, Z — held"), empty when nothing
+      # was placed. `hold` puts the `held` label on a plan as it is born
+      # (plans#104, *readiness and holds are one flag*): nothing builds it
+      # until `dev plan build` on it lifts the hold, or `dev plan resume`.
       #
       # @param owner_repo [String] the issue's "owner/repo"
       # @param issue [Dev::Plan::GithubIssues::Issue]
       # @param placement [Placement]
+      # @param hold [Boolean] label the issue `held`
       # @return [String]
       # @raise [PlacementError] when a write is refused, naming the issue and the write
-      sig { params(owner_repo: String, issue: GithubIssues::Issue, placement: Placement).returns(String) }
-      def place(owner_repo, issue, placement)
+      sig { params(owner_repo: String, issue: GithubIssues::Issue, placement: Placement, hold: T::Boolean).returns(String) }
+      def place(owner_repo, issue, placement, hold: false)
         ref = IssueRef.new(owner_repo: owner_repo, number: issue.number)
         suffix = +""
         if (parent = placement.parent)
@@ -822,6 +1056,10 @@ module Dev
           @ui.spin("Blocking it on #{blocker}") { @issues.add_blocked_by(ref, blocker) }
         end
         suffix << " — blocked by #{placement.blocked_by.join(", ")}" unless placement.blocked_by.empty?
+        if hold
+          @ui.spin("Holding it (`#{Node::HELD_LABEL}`)") { @issues.add_labels(ref, [Node::HELD_LABEL]) }
+          suffix << " — held"
+        end
         suffix
       rescue GithubIssues::Error => e
         raise PlacementError, "#{ref} is created and linked, but placing it failed: #{e.message}"

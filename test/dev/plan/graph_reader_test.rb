@@ -108,6 +108,18 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     reach.plans.key?(ref("plans#7"))
   end
 
+  test "the reach names its upstream: every ref followed out of the subtree, a sub-plan blocker with its nodes" do
+    Given "plans#104 waits on a leaf in another plan"
+    store = org_store.add("dev#9", title: "Prereq", parent: "plans#7")
+    store.add("plans#104", title: "The model", parent: "plans#106", blocked_by: ["dev#9"])
+
+    Expect "a leaf's upstream is its blockers across plans; a sub-plan's holds the blocker plan, its node and what that waits on"
+    Dev::Plan::GraphReader.new(store: store).reach(ref("ai-flow#253")).upstream == refs("ai-flow#231", "ai-flow#252").to_set
+    Dev::Plan::GraphReader.new(store: store).reach(ref("plans#105")).upstream == refs("plans#104", "dev#9").to_set
+    Dev::Plan::GraphReader.new(store: store).reach(ref("plans#7")).upstream.empty?
+    Dev::Plan::GraphReader.new(store: store).reach(ref("plans#105"), subtree: true).upstream == refs("plans#104", "dev#9").to_set
+  end
+
   test "the org graph roots at every open parentless plan of the plans repo, each a node; deep opens them" do
     Given
     reader = Dev::Plan::GraphReader.new(store: org_store)

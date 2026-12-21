@@ -25,11 +25,11 @@ module Dev
       # @param local [String] the local plan body
       # @param base [String] the body at last sync (common ancestor)
       # @param remote [String] the current issue body
-      # @param executor [Dev::Plan::Executor]
+      # @param executor [Dev::Plan::CommandLine]
       # @return [Result] merged content, with conflict markers when both sides
       #   changed the same lines
-      sig { params(local: String, base: String, remote: String, executor: Executor).returns(Result) }
-      def three_way(local:, base:, remote:, executor: Executor.new)
+      sig { params(local: String, base: String, remote: String, executor: CommandLine).returns(Result) }
+      def three_way(local:, base:, remote:, executor: CommandLine.new)
         Dir.mktmpdir("ai-flow-merge-") do |dir|
           local_path = File.join(dir, "local")
           base_path = File.join(dir, "base")

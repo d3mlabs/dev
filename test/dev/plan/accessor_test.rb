@@ -10,6 +10,8 @@ require "pathname"
 require "stringio"
 require "support/fake_plan_store"
 require "support/recording_ui"
+require "support/fake_plan_executor"
+require "support/answering_ui"
 
 # An in-memory stand-in for the GitHub Issues API, so accessor flows exercise
 # the real workspace/merge/state machinery against real files while only the
@@ -69,6 +71,26 @@ class FakePlanIssues
     blocked_by_adds << [issue.to_s, blocker.to_s]
   end
 
+  # Labels as GitHub holds them: a write answers the names read back.
+  def labels(ref)
+    label_sets.fetch(ref.to_s, []).dup
+  end
+
+  def add_labels(ref, names)
+    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels failed: HTTP 403" if @refuse_placement
+
+    label_sets[ref.to_s] = (labels(ref) + names).uniq
+  end
+
+  def remove_label(ref, name)
+    label_sets[ref.to_s] = labels(ref) - [name]
+  end
+
+  # Seed a label as though set outside dev (a held plan from another session).
+  def seed_label(ref, name)
+    label_sets[ref.to_s] = (labels(ref) + [name]).uniq
+  end
+
   def get(owner_repo, number)
     @issues.fetch([owner_repo, number]).dup
   end
@@ -98,6 +120,10 @@ class FakePlanIssues
   end
 
   private
+
+  def label_sets
+    @label_sets ||= {}
+  end
 
   def tick
     @clock += 1
@@ -222,10 +248,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     header.issue_ref == "#{REPO}#1"
     header.synced_at == issues.get(REPO, 1).updated_at
     body == issues.get(REPO, 1).body
+    issues.labels(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)) == [Dev::Plan::Node::HELD_LABEL]
     ui.rows == [
       [:frame, "Creating \"Carve system\" at #{REPO}", 0],
       [:spin, "Creating the issue at #{REPO}", 1],
-      [:note, "{{v}} created #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
+      [:spin, "Holding it (`held`)", 1],
+      [:note, "{{v}} created #{REPO}#1 (https://github.com/#{REPO}/issues/1) — held", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"}", 1],
     ]
 
@@ -418,7 +446,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "the fetched template body follows the Target repos scaffold; the fetch is a spin of its own, before the create"
     issues.get("d3mlabs/plans", 1).body.include?("Target repos:")
     issues.get("d3mlabs/plans", 1).body.include?("## Org section")
-    ui.rows.select { |kind, _text, _depth| kind == :spin } == [
+    ui.rows.select { |kind, _text, _depth| kind == :spin }.take(2) == [
       [:spin, "Fetching d3mlabs/plans's plan template", 1],
       [:spin, "Creating the issue at d3mlabs/plans", 1],
     ]
@@ -470,7 +498,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:spin, "Adding it under #{REPO}#1", 1],
       [:spin, "Blocking it on #{REPO}#2", 1],
       [:spin, "Blocking it on d3mlabs/dev#993", 1],
-      [:note, "{{v}} created #{REPO}#3 (https://github.com/#{REPO}/issues/3) — sub-issue of #{REPO}#1 — blocked by #{REPO}#2, d3mlabs/dev#993", 1],
+      [:spin, "Holding it (`held`)", 1],
+      [:note, "{{v}} created #{REPO}#3 (https://github.com/#{REPO}/issues/3) — sub-issue of #{REPO}#1 — blocked by #{REPO}#2, d3mlabs/dev#993 — held", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-3-port-lane.plan.md"}", 1],
     ]
 
@@ -995,7 +1024,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Creating an issue from #{draft} at #{REPO}", 0],
       [:spin, "Creating the issue at #{REPO}", 1],
-      [:note, "{{v}} created #{REPO}#1 from #{draft} (https://github.com/#{REPO}/issues/1)", 1],
+      [:spin, "Holding it (`held`)", 1],
+      [:note, "{{v}} created #{REPO}#1 from #{draft} (https://github.com/#{REPO}/issues/1) — held", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-1-fresh-plan.plan.md"}", 1],
     ]
 
@@ -1727,5 +1757,355 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ["not-a-ref", "12"]   | Dev::Plan::Accessor::UsageError              | "the plan must be a ref"
     ["10", "nope"]        | Dev::Plan::Accessor::UsageError              | "the node must be a ref"
     ["10", "12"]          | Dev::Plan::NodeJob::IncompleteDispatchError  | "no dispatch and no --local"
+  end
+
+  # The accessor over an in-memory store and a fake executor: `build`
+  # reads the graph off the store, runs nodes through the executor and
+  # speaks through the given Ui. Returns [accessor, issues, executor].
+  def build_plan_env(dir, store, ui: RecordingUi.new)
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    executor = FakePlanExecutor.new
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store, executor_factory: ->(_jobs) { executor },
+    )
+    [accessor, issues, executor]
+  end
+
+  def demo_ref(number)
+    Dev::Plan::IssueRef.new(owner_repo: REPO, number: number)
+  end
+
+  # A plan in this repo: #10, then #11 on it.
+  def linear_plan_store(plan_labels: [])
+    FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan", labels: plan_labels)
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
+      .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
+  end
+
+  # A plan whose node waits on a node of another plan in this repo.
+  def two_plan_store
+    FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", blocked_by: ["#{REPO}#20"])
+      .add("#{REPO}#2", title: "Other plan")
+      .add("#{REPO}#20", title: "Prereq", parent: "#{REPO}#2")
+  end
+
+  def notes(ui)
+    ui.rows.select { |kind, _text, _depth| kind == :note }.map { |_kind, text, _depth| text }
+  end
+
+  test "build drives the plan to its tally: says --local is implied on this release, runs each node as it becomes ready, frames it all" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
+    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: false)
+    executor
+      .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request) }
+      .finish(demo_ref(11)) do
+        store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], pull_request: pull_request)
+      end
+
+    When
+    accessor.build("1")
+
+    Then "both nodes ran, the second on the first's head; the frame says what was implied, each pass's rows, the tally"
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner] } ==
+      [[demo_ref(10), [], "operator", "local"], [demo_ref(11), ["ai/10-base"], "operator", "local"]]
+    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
+    notes(ui).take(2) == [
+      "{{i}} on this release the in-process executor is the only one — running as --local; dev#1106 adds the dispatched executor.",
+      "{{i}} --local implies --watch: a node finishes inside this process.",
+    ]
+    notes(ui).include?("ready      demo#10  Base")
+    notes(ui).include?("blocked    demo#11  Dependent — blocked by demo#10 (ready)")
+    notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
+    notes(ui).last == "tally — built: demo#10, demo#11"
+    ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
+    ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --local --watch says neither implication" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", local: true, watch: true)
+
+    Then "no implication is said: the notes are the checks' notices, the rows and the tally"
+    notes(ui).none? { |text| text.include?("running as --local") || text.include?("implies --watch") }
+    notes(ui).last == "tally — failed: demo#10"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build lifts the hold on the ref it was given and says so; a held plan it reaches stays held" do
+    Given "the plan itself is held, and so is the other plan its node waits on"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = two_plan_store.add("#{REPO}#2", title: "Other plan", labels: ["held"])
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui)
+    issues.seed_label(demo_ref(1), "held")
+    issues.seed_label(demo_ref(2), "held")
+
+    When
+    accessor.build("1", yes: true)
+
+    Then "#1's label is gone and #2's stays; the held prerequisite never ran and #10 waits on it"
+    issues.labels(demo_ref(1)) == []
+    issues.labels(demo_ref(2)) == ["held"]
+    ui.rows.include?([:spin, "Lifting the hold on #{REPO}#1", 1])
+    notes(ui).include?("{{v}} lifted the hold on #{REPO}#1 — its nodes may run; a held plan it reaches stays held.")
+    executor.dispatches.empty?
+    notes(ui).include?("blocked    demo#10  Base — blocked by demo#20 (held by its plan)")
+    notes(ui).include?("held       demo#20  Prereq (demo#2) — held by its plan")
+    notes(ui).last == "tally — held: demo#20"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --dry would lift the hold and would dispatch, doing neither" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    accessor.build("1", dry: true)
+
+    Then
+    issues.labels(demo_ref(1)) == ["held"]
+    executor.dispatches.empty?
+    notes(ui).include?("would lift the hold on #{REPO}#1")
+    notes(ui).include?("would dispatch demo#10 of demo#1")
+    !notes(ui).include?("{{i}} --local implies --watch: a node finishes inside this process.")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build without an injected executor drives through the in-process one over this checkout (dry: it runs nothing)" do
+    Given "an accessor with the default executor factory, over a store whose node is in this repo"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store,
+    )
+
+    When
+    accessor.build("1", dry: true, local: true)
+
+    Then "this repo's node would run; the node in a repo with no checkout here is a placeholder"
+    notes(ui).include?("would dispatch demo#10 of demo#1")
+    notes(ui).include?("placeholder elsewhere#5  Far")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --json streams NDJSON on out and speaks on err, nothing else on out" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    out = StringIO.new
+    err = StringIO.new
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", json: true, out: out, err: err)
+
+    Then "every out line is an event of the schema — the check notices first, then states, dispatch, tally"
+    events = out.string.lines.map { |line| JSON.parse(line) }
+    events.all? { |event| event.fetch("schema") == "dev-plan-build/1" }
+    events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "tally"]
+    events.fetch(0).values_at("level", "ref") == ["notice", "#{REPO}#1"]
+    events.last.fetch("failed") == ["#{REPO}#10"]
+    err.string.include?("Building #{REPO}#1 (the reach)")
+    err.string.include?("running as --local")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build names the plans it would enter and asks before leaving the subtree: #{label}" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = AnsweringUi.new(answer: answer)
+    accessor, _issues, executor = build_plan_env(dir, two_plan_store, ui: ui)
+    executor.finish(demo_ref(20), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    error = nil
+    begin
+      accessor.build("1", yes: yes, subtree: subtree)
+    rescue Dev::Plan::Accessor::DeparturesDeclinedError => e
+      error = e
+    end
+
+    Then
+    notes(ui).include?("{{i}} enters demo#2 — would run demo#20") == told
+    ui.questions.map(&:text) == (asked ? ["Build beyond demo#1's subtree, into 1 other plan?"] : [])
+    executor.dispatches.map(&:node) == (ran ? [demo_ref(20)] : [])
+    (error&.message || "") == (declined ? "#{REPO}#1 reaches into 1 other plan — pass --yes to build there too, or --subtree to stop at the subtree" : "")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                          | answer | yes   | subtree | told  | asked | ran   | declined
+    "a yes at the terminal builds" | true   | false | false   | true  | true  | true  | false
+    "a no refuses"                 | false  | false | false   | true  | true  | false | true
+    "no terminal refuses"          | nil    | false | false   | true  | true  | false | true
+    "--yes asks nothing"           | nil    | true  | false   | true  | false | true  | false
+    "--subtree never leaves"       | nil    | false | true    | false | false | false | false
+  end
+
+  test "build stops at a check failure, the finding reported, nothing dispatched" do
+    Given "a plan whose root stages a Subtasks spec"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::ChecksFailedError) { accessor.build("1") }
+
+    Then
+    error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    executor.dispatches.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --subtree on a leaf whose blocker has no PR is refused naming it" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _issues, executor = build_plan_env(dir, two_plan_store)
+
+    When
+    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { accessor.build("10", subtree: true) }
+
+    Then
+    error.message.start_with?("#{REPO}#10 is blocked by demo#20 (ready) — a blocker with no PR to stack on")
+    executor.dispatches.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "hold puts `held` on the issue and says how it lifts; held again, it says so" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
+
+    When
+    accessor.hold("1")
+    accessor.hold("1")
+
+    Then
+    issues.labels(demo_ref(1)) == ["held"]
+    ui.rows == [
+      [:frame, "Holding #{REPO}#1", 0],
+      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:spin, "Adding `held` to #{REPO}#1", 1],
+      [:note, "{{v}} held #{REPO}#1 — `dev plan resume 1` or `dev plan build 1` lifts it.", 1],
+      [:frame, "Holding #{REPO}#1", 0],
+      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:note, "{{v}} #{REPO}#1 is already held.", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "resume takes `held` off the issue; not held, it says so" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    accessor.resume("1")
+    accessor.resume("1")
+
+    Then
+    issues.labels(demo_ref(1)) == []
+    ui.rows == [
+      [:frame, "Resuming #{REPO}#1", 0],
+      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:spin, "Lifting the hold on #{REPO}#1", 1],
+      [:note, "{{v}} resumed #{REPO}#1 — its nodes may run.", 1],
+      [:frame, "Resuming #{REPO}#1", 0],
+      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:note, "{{v}} #{REPO}#1 is not held.", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a hold or a lift whose readback disagrees is the typed error: #{verb}" do
+    Given "a labels API whose writes change nothing"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store)
+    issues.seed_label(demo_ref(1), "held") if held
+    issues.define_singleton_method(:add_labels) { |ref, _names| labels(ref) }
+    issues.define_singleton_method(:remove_label) { |ref, _name| labels(ref) }
+
+    When
+    accessor.public_send(verb, "1")
+
+    Then
+    raises Dev::Plan::Accessor::HoldError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    verb     | held
+    :hold    | false
+    :resume  | true
+  end
+
+  test "hold, resume and build refuse a malformed ref as a usage error" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store)
+
+    Expect
+    [:hold, :resume, :build].all? do |verb|
+      assert_raises(Dev::Plan::Accessor::UsageError) { accessor.public_send(verb, "nope") }.is_a?(Dev::Plan::Accessor::UsageError)
+    end
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

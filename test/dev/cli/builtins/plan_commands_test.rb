@@ -2,14 +2,17 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/cli/builtins/plan_build_command"
 require "dev/cli/builtins/plan_build_node_command"
 require "dev/cli/builtins/plan_graph_command"
+require "dev/cli/builtins/plan_hold_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
 require "dev/cli/builtins/plan_link_command"
 require "dev/cli/builtins/plan_new_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
+require "dev/cli/builtins/plan_resume_command"
 require "dev/cli/builtins/plan_status_command"
 require "fileutils"
 require "stringio"
@@ -30,7 +33,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     push: Dev::Cli::Builtins::PlanPushCommand,
     status: Dev::Cli::Builtins::PlanStatusCommand,
     graph: Dev::Cli::Builtins::PlanGraphCommand,
+    build: Dev::Cli::Builtins::PlanBuildCommand,
     build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
+    hold: Dev::Cli::Builtins::PlanHoldCommand,
+    resume: Dev::Cli::Builtins::PlanResumeCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     hook: Dev::Cli::Builtins::PlanHookAfterEditCommand,
   }.freeze
@@ -54,7 +60,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:push]  | false
     LEAVES[:status] | false
     LEAVES[:graph] | false
+    LEAVES[:build] | false
     LEAVES[:build_node] | false
+    LEAVES[:hold] | false
+    LEAVES[:resume] | false
     LEAVES[:init]  | false
     LEAVES[:hook]  | true
   end
@@ -97,6 +106,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { subtree: false, json: false, check: false, deep: false, org: true }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
+    LEAVES[:build] | :build | ["104"] | ["104"] | { subtree: false, dry: false, local: false, jobs: 1, watch: false, model: nil, json: false, yes: false }
+    LEAVES[:build] | :build | ["plans#104", "--subtree", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json", "--yes"] | ["plans#104"] | { subtree: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true, yes: true }
+    LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
+    LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:init] | :init | [] | [] | {}
   end
 
@@ -126,6 +139,14 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
     LEAVES[:build_node] | ["104"]        | "a plan and a node"
     LEAVES[:build_node] | ["1", "2", "3"] | "exactly two refs"
+    LEAVES[:build] | []                    | "a ref is required"
+    LEAVES[:build] | ["1", "2"]            | "one ref only"
+    LEAVES[:build] | ["1", "--jobs", "0"]  | "--jobs takes a positive count"
+    LEAVES[:build] | ["1", "--jobs", "two"] | "--jobs takes a count"
+    LEAVES[:hold] | []                     | "a ref is required"
+    LEAVES[:hold] | ["1", "2"]             | "one ref only"
+    LEAVES[:resume] | []                   | "a ref is required"
+    LEAVES[:resume] | ["1", "2"]           | "one ref only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"
   end
 

@@ -3,7 +3,7 @@
 
 require "dev/settings"
 require "dev/host_service"
-require "dev/plan/executor"
+require "dev/plan/command_line"
 require "dev/plan/issue_ref"
 require "dev/plan/header"
 require "dev/plan/frontmatter"
@@ -45,16 +45,23 @@ require "dev/plan/node_job"
 require "dev/plan/node_marks"
 require "dev/plan/node_checkout"
 require "dev/plan/node_pass"
+require "dev/plan/executor"
+require "dev/plan/checkouts"
+require "dev/plan/in_process_executor"
+require "dev/plan/build_event"
+require "dev/plan/orchestrator"
 require "dev/plan/accessor"
 
 module Dev
   # ai-flow: local Cursor plans as the editing UI for canonical GitHub issues.
   # See `dev plan` (Dev::Plan::Accessor) for the command surface.
   #
-  # The graph core — Plan, Node, Edge, State, Reach, the Store port and the
-  # derivation over them (plans#104, *the domain model is dev's*) — requires
-  # itself and the standard library alone; GitHubStore is its first adapter,
-  # the Accessor its application service, GraphRenderer its terminal view.
+  # The graph core — Plan, Node, Edge, State, Reach, the Store and Executor
+  # ports and the derivation over them (plans#104, *the domain model is
+  # dev's*) — requires itself and the standard library alone; GitHubStore
+  # and InProcessExecutor are the ports' first adapters, the Orchestrator
+  # the driver over them, the Accessor the application service,
+  # GraphRenderer its terminal view.
   module Plan
   end
 end

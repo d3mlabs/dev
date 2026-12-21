@@ -51,6 +51,13 @@ module Dev
       sig { returns(T::Set[IssueRef]) }
       attr_reader :subtree
 
+      # @return [Set<IssueRef>] the refs the reach followed out of the
+      #   subtree: every blocker of a subtree node outside it, transitively,
+      #   a sub-plan blocker with its nodes — what a build drives beyond
+      #   the subtree, whatever the view shows
+      sig { returns(T::Set[IssueRef]) }
+      attr_reader :upstream
+
       # @return [Array<IssueRef>] the plans the check applies to, by root
       sig { returns(T::Array[IssueRef]) }
       attr_reader :checked
@@ -68,17 +75,19 @@ module Dev
           plans: T::Hash[IssueRef, Plan],
           shown: T::Array[IssueRef],
           subtree: T::Set[IssueRef],
+          upstream: T::Set[IssueRef],
           checked: T::Array[IssueRef],
           unreadable: T::Hash[IssueRef, String],
         ).void
       end
-      def initialize(root:, scope:, nodes:, plans:, shown:, subtree:, checked:, unreadable:)
+      def initialize(root:, scope:, nodes:, plans:, shown:, subtree:, upstream:, checked:, unreadable:)
         @root = root
         @scope = scope
         @nodes = T.let(nodes.freeze, T::Hash[IssueRef, Node])
         @plans = T.let(plans.freeze, T::Hash[IssueRef, Plan])
         @shown = T.let(shown.freeze, T::Array[IssueRef])
         @subtree = T.let(subtree.freeze, T::Set[IssueRef])
+        @upstream = T.let(upstream.freeze, T::Set[IssueRef])
         @checked = T.let(checked.freeze, T::Array[IssueRef])
         @unreadable = T.let(unreadable.freeze, T::Hash[IssueRef, String])
       end
