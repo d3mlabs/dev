@@ -1,0 +1,59 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+
+# One dispatch of the plan workflow: the inputs the driver sends and the
+# name and group the stub derives from them — the same scheme, so the
+# driver finds the run it dispatched and two drivers meet at GitHub.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::DispatchTest < Minitest::Test
+  PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)
+  NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1078)
+
+  def node_dispatch(**overrides)
+    Dev::Plan::Dispatch.new(
+      **{
+        plan: PLAN, node: NODE, bases: ["d3mlabs/dev#1110", "d3mlabs/dev#1111"], requester: "JPDuchesne",
+        id: "20261219T091502Z-7f3a1b", model: "gpt-6.2", driver_run: "https://github.com/d3mlabs/plans/actions/runs/1", runner: "ai-build"
+      }.merge(overrides),
+    )
+  end
+
+  test "a node's dispatch is named `plan build-node <plan> <node> <id>` and grouped per node" do
+    Given
+    dispatch = node_dispatch
+
+    Expect
+    dispatch.node? == true
+    dispatch.run_name == "plan build-node d3mlabs/plans#104 d3mlabs/dev#1078 20261219T091502Z-7f3a1b"
+    dispatch.concurrency_group == "plan-node-d3mlabs/dev#1078"
+  end
+
+  test "a driver's dispatch (no node) is named `plan build <plan> <id>` and grouped per plan, the group a surface's own driver job shares" do
+    Given
+    dispatch = node_dispatch(node: nil, bases: [], model: nil, driver_run: nil, runner: "ai-orchestrator")
+
+    Expect
+    dispatch.node? == false
+    dispatch.run_name == "plan build d3mlabs/plans#104 20261219T091502Z-7f3a1b"
+    dispatch.concurrency_group == "plan-d3mlabs/plans#104"
+  end
+
+  test "the inputs are every key the stub declares, in its order, refs as `owner/repo#n`, bases joined by a comma, the optional ones empty when unset" do
+    Expect
+    node_dispatch.inputs == {
+      "plan" => "d3mlabs/plans#104",
+      "node" => "d3mlabs/dev#1078",
+      "bases" => "d3mlabs/dev#1110,d3mlabs/dev#1111",
+      "requester" => "JPDuchesne",
+      "id" => "20261219T091502Z-7f3a1b",
+      "model" => "gpt-6.2",
+      "driver_run" => "https://github.com/d3mlabs/plans/actions/runs/1",
+      "runner" => "ai-build",
+    }
+    node_dispatch(node: nil, bases: [], model: nil, driver_run: nil).inputs.values_at("node", "bases", "model", "driver_run") == ["", "", "", ""]
+    node_dispatch.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
+  end
+end

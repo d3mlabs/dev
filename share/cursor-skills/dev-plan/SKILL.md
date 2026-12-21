@@ -28,7 +28,7 @@ conflict guard so local content can never clobber newer remote edits.
 | "create a plan / project brief / tech design for X" | `dev plan new "X"` — templated by default (brief sections + empty `## Tech design`), then edit the created file |
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
 | "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `repo#n` (under the `default_org` setting, else the target's owner), `owner/repo#n` or a URL. The template is prefilled: Background with N's anchors, Out with N's other children, Consumes with one `` `<name>` — M `` placeholder per M |
-| "set up / update the plan template in this repo" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md`; review with `git diff`, then commit |
+| "set up / update the plan template in this repo" / "install the dev plan workflow stub" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md` and `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "address the open feedback on this plan" | see below |
 | org-wide / cross-repo plan (not tied to this repo) | add `--org` to `new`/`link`/`pull` — targets the configured org plans repo |
@@ -49,7 +49,12 @@ Template ownership: a `.github/ISSUE_TEMPLATE/plan.md` carrying dev's
 updates it, and `dev plan new` warns when it is stale, naming the Scope
 subsections it lacks when that is the drift. A repo customizes its
 template by editing the file and dropping the marker (then it is repo-owned
-and never touched or warned about).
+and never touched or warned about). The plan workflow stub
+`.github/workflows/dev-plan.yml` is the second mirror `init` writes, owned
+the same way by its `# mirrored from dev …` first line: the job a
+`dev plan build` driver dispatches this repo's nodes as. It is dev's
+`share/workflows/dev-plan.yml` verbatim — a repo-specific fact is an input
+or a `vars.*` read in the body, never an edit to the copy.
 
 ## One template at every level: Scope's In, Out, Provides, Consumes
 

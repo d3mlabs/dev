@@ -1,0 +1,176 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+require "fileutils"
+require "pathname"
+require "tmpdir"
+require "yaml"
+
+# The contract between dev and the plan workflow it ships: the file name,
+# the marker, the inputs, the run-name and concurrency schemes, and that
+# the shipped stub and its body honour them.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::DispatchWorkflowTest < Minitest::Test
+  # The shipped file is the stub an adopter commits; the body it calls is
+  # dev's own `.github/workflows/dev-plan.yml`, reached at the gh channel's
+  # series tag.
+  BODY = Pathname(DEV_ROOT) / ".github" / "workflows" / "dev-plan.yml"
+  INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner"].freeze
+  REQUIRED = ["plan", "requester", "id", "runner"].freeze
+  SECRETS = ["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze
+  READ_GRANTS = { "contents" => "read", "actions" => "read", "pull-requests" => "read" }.freeze
+
+  def setup
+    @root = Pathname(Dir.mktmpdir("dispatch-workflow-"))
+  end
+
+  def teardown
+    FileUtils.rm_rf(@root)
+    super
+  end
+
+  # YAML 1.1 reads a bare `on:` key as the boolean.
+  def triggers_of(file)
+    YAML.safe_load(file.read).fetch(true)
+  end
+
+  def inputs_hold?(inputs)
+    inputs.keys == INPUTS &&
+      inputs.size <= Dev::Plan::DispatchWorkflow::INPUT_LIMIT &&
+      inputs.values.all? { |input| input.fetch("type") == "string" } &&
+      inputs.select { |_name, input| input.fetch("required") }.keys == REQUIRED &&
+      inputs.reject { |_name, input| input.fetch("required") }.values.all? { |input| input.fetch("default") == "" }
+  end
+
+  test "the project's copy lives at .github/workflows/dev-plan.yml; dev's own is under share/workflows, exists and opens with the marker" do
+    Given
+    workflow = Dev::Plan::DispatchWorkflow.new(root: @root)
+
+    Expect
+    workflow.path == @root / ".github" / "workflows" / "dev-plan.yml"
+    workflow.source == Dev::Lifecycle::ShippedWorkflow::SHARE_DIR / "dev-plan.yml"
+    workflow.source.file?
+    workflow.source.read.lines.first == "#{Dev::Plan::DispatchWorkflow::MARKER}\n"
+  end
+
+  test "the mirror is the shipped file verbatim at the project's path, owned by the marker" do
+    Given
+    workflow = Dev::Plan::DispatchWorkflow.new(root: @root)
+    mirror = workflow.mirror
+    missing = mirror.state
+
+    When "written, then edited with the marker kept, then the marker dropped"
+    mirror.write
+    written = [workflow.path.read == workflow.source.read, mirror.state]
+    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
+    stale = mirror.state
+    workflow.path.write(workflow.source.read.sub("#{Dev::Plan::DispatchWorkflow::MARKER}\n", ""))
+
+    Then
+    missing == Dev::Plan::Mirror::State::Missing
+    written == [true, Dev::Plan::Mirror::State::Current]
+    stale == Dev::Plan::Mirror::State::Stale
+    mirror.state == Dev::Plan::Mirror::State::RepoOwned
+  end
+
+  test "the input names are the stub's, in its order, under GitHub's ten-key limit, and each the verb reads has its environment name" do
+    Expect
+    Dev::Plan::DispatchWorkflow::INPUTS == INPUTS
+    Dev::Plan::DispatchWorkflow::INPUTS.size <= Dev::Plan::DispatchWorkflow::INPUT_LIMIT
+    Dev::Plan::DispatchWorkflow::INPUT_ENV.keys == INPUTS - [Dev::Plan::DispatchWorkflow::RUNNER_INPUT]
+    Dev::Plan::DispatchWorkflow::INPUT_ENV.values.all? { |name| name.start_with?("DEV_PLAN_") }
+    Dev::Plan::DispatchWorkflow::SECRETS == SECRETS
+  end
+
+  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends, names the run and its group from them, grants reads, and forwards inputs and secrets to the body at the series tag" do
+    Given
+    source = Dev::Plan::DispatchWorkflow.new(root: @root).source
+    shipped = YAML.safe_load(source.read)
+    triggers = triggers_of(source)
+    job = shipped.fetch("jobs").values.first
+
+    Expect
+    triggers.keys == ["workflow_dispatch"]
+    inputs_hold?(triggers.fetch("workflow_dispatch").fetch("inputs"))
+    shipped.fetch("run-name") ==
+      "${{ inputs.node != '' && format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) || format('plan build {0} {1}', inputs.plan, inputs.id) }}"
+    shipped.fetch("concurrency") == {
+      "group" => "${{ inputs.node != '' && format('plan-node-{0}', inputs.node) || format('plan-{0}', inputs.plan) }}",
+      "cancel-in-progress" => false,
+    }
+    shipped.fetch("permissions") == READ_GRANTS
+    shipped.fetch("jobs").size == 1
+    job.fetch("uses") == "d3mlabs/dev/.github/workflows/dev-plan.yml@v0"
+    job.fetch("with") == INPUTS.to_h { |input| [input, "${{ inputs.#{input} }}"] }
+    job.fetch("secrets") == SECRETS.to_h { |secret| [secret, "${{ secrets.#{secret} }}"] }
+    job.key?("steps") == false
+  end
+
+  test "the body is callable alone, takes the stub's inputs and secrets by the same names, asks the same grants, and runs on the self-hosted runners carrying the label" do
+    Given
+    body = YAML.safe_load(BODY.read)
+    triggers = triggers_of(BODY)
+    job = body.fetch("jobs").values.first
+
+    Expect
+    triggers.keys == ["workflow_call"]
+    inputs_hold?(triggers.fetch("workflow_call").fetch("inputs"))
+    triggers.fetch("workflow_call").fetch("secrets").keys == SECRETS
+    triggers.fetch("workflow_call").fetch("secrets").values.all? { |secret| secret.fetch("required") }
+    body.fetch("permissions") == READ_GRANTS
+    job.fetch("runs-on") == ["self-hosted", "${{ inputs.runner }}"]
+    job.fetch("steps").map { |step| step["uses"] }.compact ==
+      ["actions/checkout@v4", "d3mlabs/dev/up@main", "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1"]
+  end
+
+  test "the job's first step after setup is the already-underway check, read with the job's own token, and it gates the mint and the verb" do
+    Given
+    steps = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps")
+    underway = steps[2]
+    mint = steps.find { |step| step["id"] == "app-token" }
+    verb = steps.find { |step| step["name"] == "Run the verb" }
+
+    Expect "the check lists open PRs on the node's branch and earlier in-progress runs of the same name"
+    underway.fetch("id") == "underway"
+    underway.fetch("env") == {
+      "GH_TOKEN" => "${{ github.token }}",
+      "DEV_PLAN_PLAN" => "${{ inputs.plan }}",
+      "DEV_PLAN_NODE" => "${{ inputs.node }}",
+    }
+    underway.fetch("run").include?("gh pr list --state open")
+    underway.fetch("run").include?("gh run list --workflow dev-plan.yml --status in_progress")
+    underway.fetch("run").include?("plan build-node $DEV_PLAN_PLAN $DEV_PLAN_NODE ")
+    underway.fetch("run").include?("plan build $DEV_PLAN_PLAN ")
+    underway.fetch("run").include?("::notice::already underway")
+    mint.fetch("if") == "${{ steps.underway.outputs.underway != 'true' }}"
+    verb.fetch("if") == "${{ steps.underway.outputs.underway != 'true' }}"
+  end
+
+  test "the identity step mints the App token from the adopter's secrets, and the verb step alone carries it as GH_TOKEN with the dispatch on the environment" do
+    Given
+    steps = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps")
+    mint = steps.find { |step| step["id"] == "app-token" }
+    verb = steps.find { |step| step["name"] == "Run the verb" }
+    others = steps - [verb]
+
+    Expect
+    mint.fetch("with") == { "app-id" => "${{ secrets.AI_FLOW_APP_ID }}", "private-key" => "${{ secrets.AI_FLOW_APP_PRIVATE_KEY }}" }
+    verb.fetch("env").fetch("GH_TOKEN") == "${{ steps.app-token.outputs.token }}"
+    verb.fetch("env").except("GH_TOKEN") ==
+      Dev::Plan::DispatchWorkflow::INPUT_ENV.to_h { |input, env| [env, "${{ inputs.#{input} }}"] }
+    others.none? { |step| step.dig("env", "GH_TOKEN") == "${{ steps.app-token.outputs.token }}" }
+    verb.fetch("run").include?("dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\"")
+    verb.fetch("run").include?("dev plan build \"$DEV_PLAN_PLAN\"")
+  end
+
+  test "the body ends with `dev cache gc`, whatever the verb concluded" do
+    Given
+    last = YAML.safe_load(BODY.read).fetch("jobs").values.first.fetch("steps").last
+
+    Expect
+    last.fetch("run") == "dev cache gc"
+    last.fetch("if") == "always()"
+  end
+end

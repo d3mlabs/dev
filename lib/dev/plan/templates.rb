@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "mirror"
 
 module Dev
   module Plan
@@ -81,6 +82,15 @@ module Dev
       sig { returns(String) }
       def render_mirror
         "#{GITHUB_FRONT_MATTER}#{MARKER}\n\n#{bundle_body}"
+      end
+
+      # The repo's mirror as `dev plan init` manages it.
+      #
+      # @param repo_root [Pathname, String] a repo checkout root
+      # @return [Dev::Plan::Mirror]
+      sig { params(repo_root: T.any(Pathname, String)).returns(Mirror) }
+      def mirror(repo_root)
+        Mirror.new(path: mirror_path(repo_root), rendered: render_mirror, marker: MARKER)
       end
 
       # Extract the template body from a repo's template file — front matter

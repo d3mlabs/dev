@@ -19,7 +19,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
-| `dev plan init` | Write or refresh the plan template mirror at `.github/ISSUE_TEMPLATE/plan.md`. Only a mirror still carrying dev's marker comment is overwritten; drop the marker to customize. |
+| `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
 the current repo.
@@ -49,6 +49,46 @@ For auto-push on save, add a Cursor `afterFileEdit` hook to
 the edited file is a linked plan. What happens to a plan once it is an
 issue — `/ask`, `/edit`, `/split`, `/build` — is ai-flow's side:
 [plan-lifecycle.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/plan-lifecycle.md).
+
+### The plan workflow stub
+
+`.github/workflows/dev-plan.yml` is the job a `dev plan build` driver
+dispatches on the repo, once per node of a plan that lands here and once
+per sub-plan whose driver it delegates. The stub is dev's
+`share/workflows/dev-plan.yml` verbatim, as the lifecycle stub is: the
+`workflow_dispatch` inputs, `run-name`, `concurrency`, read-only
+`permissions`, and one job `uses:
+d3mlabs/dev/.github/workflows/dev-plan.yml@v0` forwarding the inputs and
+the adopter's ai-flow secrets (`AI_FLOW_APP_ID`, `AI_FLOW_APP_PRIVATE_KEY`).
+The body runs on the self-hosted runners carrying the `runner` label.
+
+Inputs (`Dev::Plan::DispatchWorkflow`, eight of GitHub's ten): `plan` and
+`node` as `owner/repo#n` (`node` empty dispatches the plan's own driver),
+`bases` (the node's dependencies' PR heads, comma-separated),
+`requester`, `id` (the dispatch id the driver minted), `model` (passed
+through from `--model`), `driver_run` (the driver's run URL, empty from a
+laptop) and `runner`. The body hands the verb every input but `runner` on
+the environment as `DEV_PLAN_*` (`DEV_PLAN_DISPATCH_ID` for `id`).
+
+`workflow_dispatch` returns no run id, so the run is named from the
+inputs and the driver finds it by that name (`Dev::Plan::Dispatch#run_name`
+computes the same string): `plan build-node <plan> <node> <id>`, or `plan
+build <plan> <id>` for a driver. The concurrency group
+(`Dispatch#concurrency_group`) is `plan-node-<node>` for a node and
+`plan-<plan>` for a driver, `cancel-in-progress: false`: GitHub queues a
+second dispatch of one node behind the first, and the job's first step
+after setup exits *already underway* — no mark, the driver watches the
+other run — when an open PR on `ai/<n>-…` or an earlier in-progress run
+of the same name exists. A surface running a driver in its own job
+declares `plan-<plan>` on that job so GitHub serialises it with a
+dispatched driver of the same plan (ai-flow#255).
+
+Two identities, as in the lifecycle workflow: the job's own token reads
+(checkout, the PR and run listings) and writes nowhere; the identity step
+mints the App token from the adopter's secrets and hands the verb step
+alone `GH_TOKEN`. dev never holds the key. A dispatch creates no branch:
+the stub runs on the default branch and `dev plan build-node` fetches its
+bases.
 
 ### The graph
 
