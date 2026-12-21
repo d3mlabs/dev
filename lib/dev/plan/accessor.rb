@@ -137,7 +137,10 @@ module Dev
       # an edge to what it waits on — the two facts GitHub holds that `gh` has
       # no verb for (milestone, labels and the rest have `gh issue edit`).
       # Refs are read against the target repo (`IssueRef.parse`); a malformed
-      # one is refused before anything is created.
+      # one is refused before anything is created. A templated body is
+      # prefilled from the placement: Background with the parent's anchors,
+      # Out with the parent's other children, Consumes with one placeholder
+      # per blocker (`Prefill`).
       #
       # @param title [String] the issue title (and the plan's H1)
       # @param blank [Boolean] scaffold only the H1
@@ -158,7 +161,7 @@ module Dev
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
           body += "\nTarget repos:\n<!-- comma-separated owner/repo list — declares scope; /split routes sub-issues within it -->\n" if org
-          body += "\n#{template_body(owner_repo, org:)}" unless blank
+          body += "\n#{prefilled_template(owner_repo, org:, placement:)}" unless blank
           issue = @ui.spin("Creating the issue at #{owner_repo}") do
             @issues.create(owner_repo, title: title, body: Plan.to_issue_body(body))
           end
@@ -190,11 +193,62 @@ module Dev
           end
         return Templates.bundle_body if content.nil?
 
-        if Templates.stale?(content)
-          @ui.note("{{x}} #{owner_repo}'s plan template is stale vs dev's — " \
-            "run `dev plan init` in that repo, review with `git diff`, then commit.")
-        end
+        warn_stale_mirror(owner_repo, content)
         Templates.body_of(content)
+      end
+
+      # The template with the sections the placement already answers filled
+      # (`Prefill`). The parent is read once, for its title, page and
+      # children; blockers need no read — their refs are the placeholders.
+      # An unplaced plan gets the template as it is.
+      #
+      # @param owner_repo [String] "owner/repo" the plan targets
+      # @param org [Boolean] true when targeting the org plans repo
+      # @param placement [Placement]
+      # @return [String] the markdown template body, prefilled
+      sig { params(owner_repo: String, org: T::Boolean, placement: Placement).returns(String) }
+      def prefilled_template(owner_repo, org:, placement:)
+        template = template_body(owner_repo, org:)
+        parent_ref = placement.parent
+        return template if parent_ref.nil? && placement.blocked_by.empty?
+
+        parent, siblings =
+          if parent_ref
+            @ui.spin("Fetching #{parent_ref} and its sub-issues") do
+              issue = @issues.get(parent_ref.owner_repo, parent_ref.number)
+              [
+                Prefill::Parent.new(ref: parent_ref, title: issue.title, html_url: issue.html_url),
+                @issues.sub_issues(parent_ref.owner_repo, parent_ref.number),
+              ]
+            end
+          else
+            [nil, []]
+          end
+        Prefill.apply(template, parent: parent, siblings: siblings, blockers: placement.blocked_by)
+      end
+
+      # A dev-managed mirror that drifted from the bundle gets one note
+      # pointing at `dev plan init`. When the drift is the Scope subsections
+      # themselves, the note names them: the plans this template scaffolds
+      # are opaque — nothing can consume them by name — which the author
+      # should know before filling one in. A repo-owned template (no
+      # marker) is the repo's choice and draws no note.
+      #
+      # @param owner_repo [String] "owner/repo" the template belongs to
+      # @param content [String] the template file's content
+      # @return [void]
+      sig { params(owner_repo: String, content: String).void }
+      def warn_stale_mirror(owner_repo, content)
+        return unless Templates.stale?(content)
+
+        remedy = "run `dev plan init` in that repo, review with `git diff`, then commit."
+        missing = Templates.missing_scope_subsections(content)
+        if missing.empty?
+          @ui.note("{{x}} #{owner_repo}'s plan template is stale vs dev's — #{remedy}")
+        else
+          @ui.note("{{x}} #{owner_repo}'s plan template lacks the Scope subsections #{missing.join(", ")} — " \
+            "plans it scaffolds are opaque to `dev plan graph --check`; #{remedy}")
+        end
       end
 
       # `dev plan init` — materialize dev's plan template mirror into the

@@ -1,24 +1,28 @@
 ## Problem / Opportunity
 
 What is the current situation, and what problem or opportunity does it present?
-Why now? Include just enough history for a newcomer to follow.
+Why now? Include just enough history for a newcomer to follow. For a leaf under
+a plan, one paragraph: the goal, and what exists when this is done.
 
 ## Why is this worth solving?
 
-What changes if this succeeds, and for whom?
+What changes if this succeeds, and for whom? A plan with a parent that adds no
+reason of its own says so in one line, or links the parent's anchor.
 
 ## Why shouldn't you do this?
 
 Steelman the case against: risks, costs, and what this could break or crowd out.
+A plan with a parent that adds no risk of its own says so in one line.
 
 ## Success criteria
 
 How do we know the project is done, and how do we measure that it worked?
+Testable for this plan alone; a PR that closes a leaf quotes them.
 
 ## Tripwires
 
 What observations would make us pause, correct course, or reset the project —
-and what we'll do when one trips.
+and what we'll do when one trips. Only those local to this plan.
 
 ## Team
 
@@ -30,6 +34,8 @@ Stakeholders:
 
 High-level milestones with timelines. The technical "how" belongs in the tech
 design below; decomposition into buildable subtasks happens later via /split.
+Never a checklist of deliverables: the Provides list under Scope is those, and
+the sub-issues are the checklist once the plan is split. Empty for a leaf.
 
 ## Tech design
 
@@ -45,19 +51,60 @@ A few lines describing the recommended solution.
 What does a reader need to know to understand the solutions proposed? Current
 architecture, constraints, relevant user flows. A high-level design paragraph
 and an overall system diagram (mermaid) usually pay for themselves. Skip
-anything the brief sections above already cover.
+anything the brief sections above already cover. A plan with a parent links
+the parent's and related plans' section anchors, plus the two sentences a
+newcomer needs; never a copy.
 
 ### Scope
 
-What this design must accomplish, and what is explicitly out of scope.
+One template at every level: a root plan, a node under it and a sub-plan fill
+the same four subsections. Their headings are fixed — `dev plan graph --check`
+and `dev plan build-node` read them by name. A body without them is opaque: it
+builds and orders by edge, but nothing can consume it by name.
+
+#### In
+
+What this plan changes.
+
+#### Out
+
+What it leaves to others, by title and ref: for a node, the siblings that
+touch nearby; for a scope deferred on purpose, the issue that holds it.
+
+#### Provides
+
+The contracts this plan exposes to anything that consumes it, one per line as
+`` `name` — what it is ``. An entry names something a consumer pins, calls,
+runs or reads at a release: a type, a signature, a CLI verb or flag, a target,
+a file schema, a config key, an event, a behaviour, a release. The state of
+another document is never one — an edit to another plan is an `### Amends`
+entry below. The backticked name is the identity `graph --check` matches: a
+Consumes across a `blocked_by` edge names it, and after a split a child
+realizes its root's entry by carrying the same name. For a root plan the list
+is its deliverables and the split's acceptance test.
+
+#### Consumes
+
+What this plan takes from other issues, as `` `name` — <ref> ``: each name a
+Provides entry of the issue it names, each issue a `blocked_by` edge of this
+one. A plan that stands alone writes "Nothing".
+
+### Amends
+
+Optional. One entry per edit this plan made to another plan's body, as
+`<plan> § <anchor> — <what changed> (done <date>)`. The edit is made through
+`dev plan` (pull, edit, push) when this plan is written, never as a node of
+it: a plan's body is read by every node of that plan when it is dispatched,
+so whatever writes the body precedes them all, and only authoring does.
+Delete the heading when this plan amends nothing.
 
 ### Key decisions
 
 The most important section. Most projects have a few decisions that are hard
 to change and need alignment. One subsection per decision; under it, the
 recommendation plus one Rejected entry for every alternative seriously
-considered — with the trade-offs that decided it. Repeat the pattern; delete
-what does not apply.
+considered — with the trade-offs that decided it. Only decisions made here; a
+parent's are cited by anchor. Repeat the pattern; delete what does not apply.
 
 #### Decision: <name>
 
@@ -79,6 +126,12 @@ adopters must act on, and this plan is where that is known first. Answer each:
   message they see.
 - Order: does dev release first, or the adopter PR? Which adopter PRs ship
   with this (link them).
+- Retired spellings: every spelling this plan deprecates — the spelling, its
+  replacement, the release that deprecates it, and the first release that may
+  remove it (the next one). A plan that retires nothing writes "none".
+- Release: the plan's release node, and the `## [Unreleased]` entries the plan
+  adds to `CHANGELOG.md` — the bucket and one line each. A plan that ships
+  nothing writes "none".
 
 Guidance for the author, in the order the answers come; delete it once they
 are written:
@@ -98,14 +151,20 @@ are written:
    closes it ([ai-flow `manual:`](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/commands.md)).
 3. **The usual shape** for a change to an artifact every checkout carries
    (the lock, `dev.yml`, a host-layer file):
-   1. the feature — reads the old shape, writes the new;
+   1. the feature — reads the old shape, writes the new; the old spelling
+      stays one release as an alias, recorded under `### Deprecated` in
+      `CHANGELOG.md` with its replacement;
    2. release *(human)*;
    3. one sub-issue per adopter, mergeable in any order;
    4. all adopters done *(human)*;
-   5. the cleanup — drops the old-shape reader and refuses the old shape at
-      load, naming the remediation (`Lockfile::RetiredBuildLockError` is
-      the pattern) — unless the old shape is a legitimate new one, in which
-      case say where the un-migrated case surfaces instead.
+   5. the cleanup — deletes the alias in a release after the one whose
+      `### Deprecated` entry named it, and records it under `### Removed`
+      in `CHANGELOG.md`. The reader is closed over its keys, so an old key
+      is refused by the reader's generic unknown-key refusal; no by-name
+      refusal is written for a key. A by-name refusal exists only for a
+      retired *value* a closed reader cannot catch, and only where nothing
+      legitimate can spell it afterwards; where something can, say where
+      the un-migrated case surfaces instead.
 
    Example: the root group rename `group: app` → `project`,
    [dev#778](https://github.com/d3mlabs/dev/issues/778), steps 1–3; its

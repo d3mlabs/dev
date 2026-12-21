@@ -252,25 +252,130 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "new warns when the repo's mirror is stale vs dev's bundle, but still uses it" do
-    Given "a marker-carrying mirror that drifted from the bundle"
+    Given "a marker-carrying mirror that drifted from the bundle in a guidance line, the Scope subsections intact"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
     mirror = Dev::Plan::Templates.mirror_path(root)
     FileUtils.mkdir_p(mirror.dirname)
-    mirror.write("---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n## Old template section\n")
+    mirror.write(Dev::Plan::Templates.render_mirror.sub("A few lines describing the recommended solution.", "An older guidance line."))
 
     When "creating a plan"
     accessor.new_plan("Carve system", blank: false, org: false)
 
     Then "the committed (stale) copy is authoritative and the warning, a {{x}} note inside the frame before the create, " \
          "points at dev plan init"
-    issues.get(REPO, 1).body == "# Carve system\n\n## Old template section\n"
+    issues.get(REPO, 1).body.include?("### TL;DR\n\nAn older guidance line.\n")
     ui.rows.take(2) == [
       [:frame, "Creating \"Carve system\" at #{REPO}", 0],
       [:note, "{{x}} #{REPO}'s plan template is stale vs dev's — run `dev plan init` in that repo, review with `git diff`, then commit.", 1],
     ]
     ui.rows[2] == [:spin, "Creating the issue at #{REPO}", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new names the Scope subsections a repo's mirror lacks — the plans it scaffolds are opaque — and still uses it" do
+    Given "a marker-carrying mirror from before Scope had subsections"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    mirror = Dev::Plan::Templates.mirror_path(root)
+    FileUtils.mkdir_p(mirror.dirname)
+    mirror.write(
+      "---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n### Scope\n\nWhat this design must accomplish.\n\n" \
+        "#### Provides\n\nContracts.\n",
+    )
+
+    When "creating a plan"
+    accessor.new_plan("Carve system", blank: false, org: false)
+
+    Then "the warning names the three missing headings and the consequence, then points at dev plan init; the body is the mirror's"
+    issues.get(REPO, 1).body == "# Carve system\n\n### Scope\n\nWhat this design must accomplish.\n\n#### Provides\n\nContracts.\n"
+    ui.rows[1] == [
+      :note,
+      "{{x}} #{REPO}'s plan template lacks the Scope subsections #### In, #### Out, #### Consumes — " \
+        "plans it scaffolds are opaque to `dev plan graph --check`; run `dev plan init` in that repo, review with `git diff`, then commit.",
+      1,
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --parent --blocked-by prefills the template: Background with the parent's anchors, Out with the parent's " \
+       "other children, Consumes with one placeholder per blocker — the parent read in one spin before the create" do
+    Given "a parent plan with one child already filed, and an issue in another repo to wait on"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
+    issues.create(REPO, title: "Sibling", body: "# Sibling\n")
+    issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Sibling")
+
+    When "creating a templated plan under the parent, blocked by the sibling and the other repo's issue"
+    accessor.new_plan("Port lane", blank: false, org: false, parent: "1", blocked_by: ["#2", "d3mlabs/dev#993"])
+
+    Then "the three sections carry the placement, the rest of the template is the bundle's, and the local copy matches"
+    body = issues.get(REPO, 3).body
+    body.include?(
+      "### Background\n\nPart of [#{REPO}#1](https://github.com/#{REPO}/issues/1), *Theme plan*. " \
+        "Its [TL;DR](https://github.com/#{REPO}/issues/1#tldr) and [Key decisions](https://github.com/#{REPO}/issues/1#key-decisions) " \
+        "are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n",
+    )
+    body.include?("#### Out\n\n- #{REPO}#2 — Sibling\n\n#### Provides\n")
+    body.include?("#### Consumes\n\n- `<name>` — #{REPO}#2\n- `<name>` — d3mlabs/dev#993\n\n### Amends\n")
+    body.include?("#### In\n\nWhat this plan changes.\n")
+    read_plan(root, "gh-3-port-lane.plan.md").fetch(1) == body
+    ui.rows.take(3) == [
+      [:frame, "Creating \"Port lane\" at #{REPO}", 0],
+      [:spin, "Fetching #{REPO}#1 and its sub-issues", 1],
+      [:spin, "Creating the issue at #{REPO}", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --blocked-by without a parent prefills Consumes alone and reads nothing before the create" do
+    Given "a workspace and an issue to wait on"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _root, issues = build_env(dir, ui: ui)
+    issues.create(REPO, title: "Blocker", body: "# Blocker\n")
+
+    When "creating a templated plan blocked by it"
+    accessor.new_plan("Port lane", blank: false, org: false, blocked_by: ["1"])
+
+    Then "Consumes holds the placeholder; Background and Out keep the bundle's guidance; the first spin is the create"
+    body = issues.get(REPO, 2).body
+    body.include?("#### Consumes\n\n- `<name>` — #{REPO}#1\n\n")
+    body.include?(Dev::Plan::Templates.bundle_body[/^### Background\n.*?(?=^### )/m])
+    body.include?(Dev::Plan::Templates.bundle_body[/^#### Out\n.*?(?=^#### )/m])
+    ui.rows[1] == [:spin, "Creating the issue at #{REPO}", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --parent on a repo-owned template without the Scope subsections scaffolds it as it is, silently" do
+    Given "a repo-owned template with no dev marker and none of the headings the prefill fills"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
+    mirror = Dev::Plan::Templates.mirror_path(root)
+    FileUtils.mkdir_p(mirror.dirname)
+    mirror.write("---\nname: Custom plan\n---\n\n## Custom section\n\nRepo flavor.\n")
+
+    When "creating a plan under the parent, blocked by it"
+    accessor.new_plan("Port lane", blank: false, org: false, parent: "1", blocked_by: ["1"])
+
+    Then "the body is the repo template, no note fires, and the placement still lands"
+    issues.get(REPO, 2).body == "# Port lane\n\n## Custom section\n\nRepo flavor.\n"
+    ui.rows.none? { |kind, text, _depth| kind == :note && text.include?("{{x}}") }
+    issues.sub_issue_adds == [["#{REPO}#1", 1002]]
 
     Cleanup
     FileUtils.rm_rf(dir)

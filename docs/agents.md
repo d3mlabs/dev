@@ -11,7 +11,7 @@ The GitHub issue is the canonical plan; the local
 
 | Verb | What it does |
 |---|---|
-| `dev plan new "<title>" [--blank] [--org] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan; each `--blocked-by` adds a blocked-by edge. |
+| `dev plan new "<title>" [--blank] [--org] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. A dev-managed mirror that lacks the Scope subsections draws a warning naming them. |
 | `dev plan link <n> [<file>]` / `link <file>` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue, or create an issue from it; placed the same way. |
 | `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
 | `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
@@ -20,6 +20,14 @@ The GitHub issue is the canonical plan; the local
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
 the current repo.
+
+The template is the same at every level of a plan tree. Its `### Scope`
+carries four fixed subsections — `#### In`, `#### Out`, `#### Provides`,
+`#### Consumes` — and an optional `### Amends` heading. A Provides entry
+names a contract (`` `name` — what it is ``); a Consumes entry names one it
+takes from another issue (`` `name` — <ref> ``), and that issue is a
+blocked-by edge of the plan. A body carrying the subsections is templated;
+one without them builds and orders by edge but cannot be consumed by name.
 
 A ref is `n`, `#n`, `owner/repo#n` or an issue URL; a bare `n` is in the
 repo the verb targets. The parent and the edges are the two facts GitHub
