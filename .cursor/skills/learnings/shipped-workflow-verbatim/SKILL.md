@@ -13,7 +13,12 @@ project commits byte-for-byte at `.github/workflows/<name>`, and the verb
 that needs it checks the copy through `Lifecycle::ShippedWorkflow`:
 missing, it refuses with the `cp` named; present but not the bytes this
 dev ships, it refuses as stale with the same `cp`. One path, one refusal
-shape, and no adopter runs a copy the dispatching dev did not ship.
+shape, and no adopter runs a copy the dispatching dev did not ship. How
+the bytes get there is the verb's, never the dispatch's: the lifecycle
+stubs by the `cp` a refusal names, the plan stub by `dev plan init` as a
+marker-owned mirror (`Plan::Mirror`: a copy whose first line is dev's
+marker is refreshed, one without it is the repo's) — the same reviewed,
+committed write as `.github/ISSUE_TEMPLATE/plan.md`.
 
 What the copy contains is as little as possible: the triggers, the inputs,
 the `permissions:` (a called workflow cannot raise them) and one job that
@@ -34,5 +39,6 @@ hard-coded value. Wrong: a step added to the stub, or `RUBYGEMS_OWNER:
 
 learned-from: dev#609 (verbatim copy, `ShippedWorkflow`); dev#766 (the
 body moved behind `@v0` after three re-copy rounds in one month, one
-adopter missed, and the stale copy's failure was the forge's 403)
-date: 2026-11-30
+adopter missed, and the stale copy's failure was the forge's 403);
+dev#1076 (`dev plan init` installs the plan stub as a mirror)
+date: 2026-12-20
