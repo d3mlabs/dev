@@ -2,11 +2,15 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/agent/accessor"
+require "dev/agent/installation"
+require "dev/agent/provider"
 
 require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/engine_provisioner"
 require "dev/engine_resources"
+require "dev/host_probe_guard"
 require "dev/host_reach"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
@@ -16,6 +20,7 @@ require "dev/linux_data_root_provisioner"
 require "dev/runner_discovery"
 require "dev/runner_role"
 require "dev/runner_user"
+require "dev/settings"
 require "dev/slot_registration"
 require "dev/ui"
 require "dev/wsl_runner_host"
@@ -40,7 +45,10 @@ module Dev
   # - each **job identity** (JobIdentity) a role at hand declares — the
   #   checkout's declarations, and the identity each enrolled slot's record
   #   names (SlotRegistration) — framed as `Job identity (<user>)`, with its
-  #   own engine where the checkout pins an image.
+  #   own engine where the checkout pins an image;
+  # - the **agent CLI** (Agent::Installation) when the confined identity is
+  #   among them: the configured provider's `install:` row, run as the
+  #   prefix owner — the one agent CLI dev installs anywhere (dev#1073).
   #
   # Every step is idempotent and safe under load: user and group writes
   # take effect at next login, the sudoers drop-in is an atomic replace
@@ -91,6 +99,13 @@ module Dev
     # The reach check for an identity.
     ReachFactory = T.type_alias { T.proc.params(identity: RunnerUser).returns(HostReach) }
 
+    # The agent provider the layers configure, nil on an unconfigured host.
+    AgentProviderReader = T.type_alias { T.proc.returns(T.nilable(Agent::Provider)) }
+
+    # The agent CLI's installation over a PATH: the runner user's where
+    # there is one (what the jobs see), else this process's.
+    AgentInstallationFactory = T.type_alias { T.proc.params(path: T.nilable(String)).returns(Agent::Installation) }
+
     class << self
       extend T::Sig
 
@@ -117,6 +132,10 @@ module Dev
     # @param discovery [Dev::RunnerDiscovery] this host's enrollments, whose records name their job identities
     # @param pins_reader [PinsReader]
     # @param reach_factory [ReachFactory]
+    # @param agent_provider [AgentProviderReader] the configured agent provider; by default
+    #   Agent::Accessor#configured_provider over this machine's settings layers (a host probe
+    #   — refused under the test harness, HostProbeGuard: the answer differs per machine)
+    # @param agent_installation_factory [AgentInstallationFactory] the agent CLI's installation over a PATH
     sig do
       params(
         ui: Ui,
@@ -128,6 +147,8 @@ module Dev
         discovery: RunnerDiscovery,
         pins_reader: PinsReader,
         reach_factory: ReachFactory,
+        agent_provider: AgentProviderReader,
+        agent_installation_factory: AgentInstallationFactory,
       ).void
     end
     def initialize(
@@ -141,7 +162,11 @@ module Dev
       wsl_runner_host: WslRunnerHost.for_host,
       discovery: RunnerDiscovery.new,
       pins_reader: ->(root) { Deps::LockfileStore.new(dir: root).read.pins },
-      reach_factory: ->(identity) { HostReach.new(identity: identity) }
+      reach_factory: ->(identity) { HostReach.new(identity: identity) },
+      agent_provider: -> {
+        HostProbeGuard.probe("the settings' #{Settings::AGENT_PROVIDER_KEY}", inject: "agent_provider:") { Agent::Accessor.new.configured_provider }
+      },
+      agent_installation_factory: ->(path) { path ? Agent::Installation.new(path: path) : Agent::Installation.new }
     )
       @ui = ui
       @runner_user_factory = runner_user_factory
@@ -152,6 +177,8 @@ module Dev
       @discovery = discovery
       @pins_reader = pins_reader
       @reach_factory = reach_factory
+      @agent_provider = agent_provider
+      @agent_installation_factory = agent_installation_factory
     end
 
     # Converge the host, in the order the facts depend on each other: the
@@ -169,6 +196,8 @@ module Dev
     # @raise [HostReach::UnreachableError] the runner user cannot read the checkout's lock
     # @raise [WslRunnerHost::InteropRequiredError, WslRunnerHost::RestartRequiredError] the Windows side
     # @raise [JobIdentity::StepFailedError] an identity's admin step failed
+    # @raise [Agent::Installation::InstallFailedError] the agent CLI's install line failed
+    # @raise [Agent::Catalogue::UnknownProviderError, Agent::Provider::MalformedProviderError] the configured provider is no catalogue row
     sig { params(checkout: T.nilable(Checkout), job_identities: T::Array[String]).returns(Converged) }
     def converge!(checkout:, job_identities:)
       container = checkout&.containerized || false
@@ -182,10 +211,31 @@ module Dev
       identities = (job_identities + recorded_identities(runner_user)).uniq.to_h do |user|
         [user, converge_identity!(user, runner_user: runner_user, container: container, engine: engine)]
       end
+      converge_agent_cli!(runner_user) if identities.key?(RunnerRole::Confinement::USER)
       Converged.new(runner_user: runner_user, identities: identities)
     end
 
     private
+
+    # The agent role's CLI: the configured provider's `install:` row, run
+    # as the prefix owner (Agent::Installation), framed. A host with no
+    # `agent.provider` says so and installs nothing — `dev agent run` there
+    # refuses until one is configured.
+    #
+    # @param runner_user [Dev::RunnerUser, nil] the prefix owner on a Linux host; nil on a Mac
+    # @return [void]
+    # @raise [Agent::Installation::InstallFailedError]
+    sig { params(runner_user: T.nilable(RunnerUser)).void }
+    def converge_agent_cli!(runner_user)
+      @ui.frame("Agent CLI (#{RunnerRole::Confinement::USER})") do
+        provider = @agent_provider.call
+        if provider
+          @agent_installation_factory.call(runner_user&.path).converge!(provider, ui: @ui, runner_user: runner_user)
+        else
+          @ui.note("{{i}} no #{Settings::AGENT_PROVIDER_KEY} configured — no agent CLI to install")
+        end
+      end
+    end
 
     # The Linux host rule, framed: the data root the runner user joins,
     # the user itself, its gh login, and — with a checkout — what that

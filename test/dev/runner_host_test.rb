@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/agent/installation"
+require "dev/agent/provider"
 require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/engine_provisioner"
@@ -52,17 +54,17 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.factory_uis == [harness.ui]
   end
 
-  test "the order the facts depend on each other: engine, host rule, WSL side, then each job identity in its own frame" do
-    Given "a Linux host in a WSL2 distro, a checkout pinning an image with a hint, two identities at hand"
+  test "the order the facts depend on each other: engine, host rule, WSL side, each job identity in its own frame, then the agent CLI" do
+    Given "a Linux host in a WSL2 distro, a checkout pinning an image with a hint, two identities at hand, a provider configured"
     runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
     reach = typed_mock(Dev::HostReach)
-    harness = build_harness(runner_user: runner_user, data_root: true, wsl: true, reach: reach)
+    harness = build_harness(runner_user: runner_user, data_root: true, wsl: true, reach: reach, agent_provider: provider)
     the_checkout = checkout(containerized: true, engine: HINT)
 
     When
     converged = harness.host.converge!(checkout: the_checkout, job_identities: %w[ai-agent ue-builder])
 
-    Then "the engine first, the host rule's four steps framed, the WSL side with the hint, then the identities — each converged and given its engine"
+    Then "the engine first, the host rule's four steps framed, the WSL side with the hint, the identities — each converged and given its engine — then the agent CLI as the runner user"
     1 * reach.check!([])
     harness.events == [
       [:engine, 8, 24],
@@ -70,12 +72,53 @@ class Dev::RunnerHostTest < Minitest::Test
       [:wsl, HINT],
       [:converge, "ai-agent"], [:engine_up, "ai-agent", 8, 24, 100],
       [:converge, "ue-builder"], [:engine_up, "ue-builder", 8, 24, 100],
+      [:agent_cli, "acme", "runner"],
     ]
-    harness.ui.rows == [[:frame, "Host rule (runner)", 0], [:frame, "Job identity (ai-agent)", 0], [:frame, "Job identity (ue-builder)", 0]]
+    harness.ui.rows == [
+      [:frame, "Host rule (runner)", 0], [:frame, "Job identity (ai-agent)", 0], [:frame, "Job identity (ue-builder)", 0],
+      [:frame, "Agent CLI (ai-agent)", 0],
+    ]
+    harness.installation_paths == [runner_user.path]
     harness.reach_roots == [the_checkout.root]
     harness.identities == [["ai-agent", "runner", harness.ui, true], ["ue-builder", "runner", harness.ui, true]]
     converged.runner_user == runner_user
     converged.identities.keys == %w[ai-agent ue-builder]
+  end
+
+  test "the agent CLI is the confined identity's: a host converging only other identities installs none, whatever is configured" do
+    Given
+    harness = build_harness(runner_user: nil, agent_provider: provider)
+
+    When
+    harness.host.converge!(checkout: nil, job_identities: ["ue-builder"])
+
+    Then
+    harness.events == [[:converge, "ue-builder"]]
+    harness.ui.rows == [[:frame, "Job identity (ue-builder)", 0]]
+  end
+
+  test "on a Mac the agent CLI installs as the operator (no runner user) over this process's PATH" do
+    Given
+    harness = build_harness(runner_user: nil, agent_provider: provider)
+
+    When
+    harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
+
+    Then
+    harness.events == [[:converge, "ai-agent"], [:agent_cli, "acme", nil]]
+    harness.installation_paths == [nil]
+  end
+
+  test "a host with no agent.provider configured frames the agent CLI, says so, and installs nothing" do
+    Given
+    harness = build_harness(runner_user: nil, agent_provider: nil)
+
+    When
+    harness.host.converge!(checkout: nil, job_identities: ["ai-agent"])
+
+    Then
+    harness.events == [[:converge, "ai-agent"]]
+    harness.ui.rows == [[:frame, "Job identity (ai-agent)", 0], [:frame, "Agent CLI (ai-agent)", 0], [:note, "{{i}} no agent.provider configured — no agent CLI to install", 1]]
   end
 
   test "a checkout whose lock pins no image: no engine step, and no identity engine either" do
@@ -101,7 +144,7 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.factory_uis == [harness.ui]
     harness.identities == [["ai-agent", "ci", harness.ui, false]]
-    harness.ui.rows == [[:frame, "Host rule (ci)", 0], [:frame, "Job identity (ai-agent)", 0]]
+    harness.ui.rows.first(2) == [[:frame, "Host rule (ci)", 0], [:frame, "Job identity (ai-agent)", 0]]
   end
 
   test "without a checkout the host rule converges the user and its login but checks no reach: there is no lock to read" do
@@ -221,46 +264,60 @@ class Dev::RunnerHostTest < Minitest::Test
     Dev::RunnerHost.declared_identities({}) == []
   end
 
-  test "the default seams are the real collaborators: the lock read from the checkout, HostReach over the runner user, JobIdentity.for_host over the user, the runner user and the Ui" do
-    Given "a checkout with one gh pin in its lock, the host rule answering a runner user, the construction boundaries intercepted"
+  test "the default seams are the real collaborators: the lock read from the checkout, HostReach over the runner user, JobIdentity.for_host over the user, the agent provider from the settings and its Installation over the runner user's PATH, the runner user and the Ui" do
+    Given "a checkout with one gh pin in its lock, the host rule answering a runner user, the construction boundaries intercepted, the host-probe guard lifted for the settings read"
+    guard = allow_host_probes
     root = Dir.mktmpdir
     File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
     runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
     ui = RecordingUi.new
     reach = typed_mock(Dev::HostReach)
     identity = typed_mock(Dev::JobIdentity)
+    agent_accessor = typed_mock(Dev::Agent::Accessor)
+    installation = typed_mock(Dev::Agent::Installation)
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
     # The two platform seams the host-probe guard refuses are answered off; the rest is the defaults.
     host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir))
 
     When
-    converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder"])
+    converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder", "ai-agent"])
 
     Then
     1 * Dev::RunnerUser.for_host(ui: ui) >> runner_user
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * reach.check!(the_lock)
     1 * Dev::JobIdentity.for_host(user: "ue-builder", runner_user: "svc-runner", ui: ui, containerized: false) >> identity
-    1 * identity.converge!
+    1 * Dev::JobIdentity.for_host(user: "ai-agent", runner_user: "svc-runner", ui: ui, containerized: false) >> identity
+    2 * identity.converge!
+    1 * Dev::Agent::Accessor.new >> agent_accessor
+    1 * agent_accessor.configured_provider >> provider
+    1 * Dev::Agent::Installation.new(path: runner_user.path) >> installation
+    1 * installation.converge!(provider, ui: ui, runner_user: runner_user)
     the_lock.map(&:name) == ["UnrealEngine"]
-    converged.identities == { "ue-builder" => identity }
+    converged.identities == { "ue-builder" => identity, "ai-agent" => identity }
+
+    Cleanup
+    restore_host_probe_guard(guard)
   end
 
   private
 
-  Harness = Struct.new(:host, :ui, :events, :factory_uis, :identities, :reach_roots, keyword_init: true)
+  Harness = Struct.new(:host, :ui, :events, :factory_uis, :identities, :reach_roots, :installation_paths, keyword_init: true)
 
   # A RunnerHost over recording seams: the engine step, the data root
   # step (`data_root: true`), the WSL side (`wsl: true`, or the error it
-  # raises), the runner user's steps and each identity record into
-  # `events`; the runner user factory records the Ui it was handed; the
-  # identity factory records who it was asked for; discovery reads a
-  # real (tmp) home.
-  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [])
+  # raises), the runner user's steps, each identity and the agent CLI's
+  # install record into `events`; the runner user factory records the Ui
+  # it was handed; the identity factory records who it was asked for;
+  # the installation factory records the PATH it was built over;
+  # discovery reads a real (tmp) home. `agent_provider` is what the
+  # layers configure (nil: unconfigured).
+  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil)
     events = []
     factory_uis = []
     identities = []
     reach_roots = []
+    installation_paths = []
     ui = RecordingUi.new
     recording_user = runner_user && recording_runner_user(runner_user, events)
     host = Dev::RunnerHost.new(
@@ -285,8 +342,28 @@ class Dev::RunnerHostTest < Minitest::Test
         events << [:reach]
         reach || Dev::HostReach.new(identity: runner_user, executor: nil)
       },
+      agent_provider: -> { agent_provider },
+      agent_installation_factory: ->(path) {
+        installation_paths << path
+        RecordingInstallation.new(events: events)
+      },
     )
-    Harness.new(host: host, ui: ui, events: events, factory_uis: factory_uis, identities: identities, reach_roots: reach_roots)
+    Harness.new(
+      host: host, ui: ui, events: events, factory_uis: factory_uis, identities: identities, reach_roots: reach_roots,
+      installation_paths: installation_paths,
+    )
+  end
+
+  # The agent CLI's installation, recording the provider and who it was
+  # to run as.
+  class RecordingInstallation < Dev::Agent::Installation
+    def initialize(events:)
+      @events = events
+    end
+
+    def converge!(provider, ui:, runner_user: nil)
+      @events << [:agent_cli, provider.name, runner_user&.name]
+    end
   end
 
   class RecordingEngineProvisioner < Dev::EngineProvisioner
@@ -361,6 +438,11 @@ class Dev::RunnerHostTest < Minitest::Test
 
   def fake_runner_user(name:, home:)
     FakeRunnerUser.new(name: name, home: home)
+  end
+
+  # A catalogue row as a deployment might name it.
+  def provider
+    Dev::Agent::Provider.parse("acme", { "command" => ["acme-agent", "acp"], "install" => "brew install acme-agent" })
   end
 
   def gh_pin

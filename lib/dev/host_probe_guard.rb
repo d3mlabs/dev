@@ -8,7 +8,9 @@ module Dev
   # `LinuxDataRootProvisioner.for_host` — answer nil or a collaborator by
   # probing the host (`Platform.os`, the WSL interop socket, the env), and
   # a command built on their defaults is a different command on a Mac, on
-  # Linux and on WSL. A test that reaches such a default is host-dependent:
+  # Linux and on WSL; `RunnerHost`'s agent provider default reads the
+  # machine's settings layers the same way (configured here, not there).
+  # A test that reaches such a default is host-dependent:
   # green on the laptop, red on the box, or the reverse (the agent's runs
   # on the WSL host found three such tests). test_helper sets
   # DEV_FORBID_HOST_PROBES=1 for every test process; each seam's default

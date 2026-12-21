@@ -305,12 +305,19 @@ idempotently and with admin prompts, when a role at hand is confined:
   asserted on Linux), brew's lock directory as a group space, and the
   deployment tap trusted by the identity;
 - on a Mac, the identity's own **colima** engine when the repo pins an
-  image.
+  image;
+- the **agent CLI**: the configured provider's `install:` line from the
+  [provider catalogue](configuration.md#agent-providers), run after the
+  identities in its own frame — as the prefix owner (the runner user,
+  through its sudo edge, on Linux; the operator on a Mac), since the CLI
+  is host state. A host with no `agent.provider` says so and installs
+  nothing. This is the one agent CLI dev installs anywhere: a laptop's
+  `dev up` installs none, and `dev agent run` there refuses with the
+  same line until the operator runs it.
 
-What the identity needs beyond this — an agent CLI, say — is the
-declaring project's to install; dev converges none of it. The per-slot
-half (the `_work` tree, the service environment) is register's
-([What register does](#what-register-does)).
+What the identity needs beyond this is the declaring project's to
+install. The per-slot half (the `_work` tree, the service environment)
+is register's ([What register does](#what-register-does)).
 
 ##### Linux: the container is the identity
 

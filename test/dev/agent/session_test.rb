@@ -1,0 +1,341 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/agent/model_selection"
+require "dev/agent/permission_policy"
+require "dev/agent/session"
+require "support/fixture_acp_agent"
+require "tmpdir"
+
+# Dev::Agent::Session and the Client under it, against the suite's ACP
+# agent: a real process, a real transport, the protocol as recorded
+# scenarios answer it.
+transform!(RSpock::AST::Transformation)
+class Dev::Agent::SessionTest < Minitest::Test
+  include FixtureAcpAgent
+
+  Source = Dev::Agent::ModelSelection::Source
+
+  test "the handshake, the session, the model, the turn: initialize, authenticate when advertised, session/new with the MCP allowlist, set_model, prompt — and the final text" do
+    Given "an agent advertising an auth method and a model catalogue; a turn streaming two chunks"
+    scenario = {
+      "auth_methods" => [{ "id" => "api-key", "name" => "API key" }],
+      "models" => [{ "modelId" => "acme-large-v2", "name" => "Acme Large" }, { "modelId" => "acme-mini", "name" => "Acme Mini" }],
+      "turns" => [{ "chunks" => ["hello ", "world"], "stop" => "end_turn" }],
+    }
+    agent = fixture_agent(scenario)
+    stream = RecordingStream.new
+    cwd = Dir.mktmpdir
+    mcp = [{ "name" => "gh", "command" => "gh-mcp", "args" => [], "env" => [] }]
+
+    When
+    result = session(agent, stream).run(prompt: "do it", cwd: cwd, model: model("Acme Large", Source::Flag), mcp_servers: mcp)
+
+    Then "the conversation in order, the model resolved by name to its id, the text whole"
+    agent.methods_called == %w[initialize authenticate session/new session/set_model session/prompt]
+    agent.requests("authenticate").first["params"] == { "methodId" => "api-key" }
+    agent.requests("session/new").first["params"] == { "cwd" => cwd, "mcpServers" => mcp }
+    agent.requests("session/set_model").first["params"] == { "sessionId" => "sess-new", "modelId" => "acme-large-v2" }
+    agent.requests("session/prompt").first["params"]["prompt"] == [{ "type" => "text", "text" => "do it" }]
+    agent.requests("initialize").first["params"]["clientInfo"]["name"] == "dev"
+    result.completed?
+    result.session_id == "sess-new"
+    result.text == "hello world"
+    result.model == "acme-large-v2"
+    result.resumes == []
+    stream.events == [[:update, "agent_message_chunk"], [:update, "agent_message_chunk"], [:finish, "end_turn", "hello world"]]
+  end
+
+  test "an agent advertising no auth method is not authenticated, and no model named sets none" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "chunks" => ["ok"] }] })
+
+    When
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    agent.methods_called == %w[initialize session/new session/prompt]
+    result.model.nil?
+    result.text == "ok"
+  end
+
+  test "a permission request is decided by tool kind and --force: read-only kinds pass, an edit is rejected unless forced, and the stream carries the decision" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => kind, "title" => "Tool" }, "chunks" => ["done"] }] })
+    stream = RecordingStream.new
+
+    When
+    session(agent, stream, force: force).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then "the answer the agent received, and the decision event before the tool's update"
+    agent.messages.find { |message| message["id"] == 101 }["result"] == { "outcome" => { "outcome" => "selected", "optionId" => option } }
+    stream.events.first == [:decision, kind, word]
+
+    Where
+    kind   | force | option | word
+    "read" | false | "yes"  | "allow"
+    "edit" | false | "no"   | "reject"
+    "edit" | true  | "yes"  | "allow"
+  end
+
+  test "the option answering a decision is the *_once kind when offered, else any of the decision's kind — a widening is never persisted by choice" do
+    Given "a permission request offering only the persistent kinds"
+    options = [{ "optionId" => "always", "kind" => "allow_always", "name" => "Always" }, { "optionId" => "never", "kind" => "reject_always", "name" => "Never" }]
+    agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => kind, "title" => "Tool", "options" => options }, "chunks" => ["done"] }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    agent.messages.find { |message| message["id"] == 101 }["result"] == { "outcome" => { "outcome" => "selected", "optionId" => option } }
+
+    Where
+    kind   | option
+    "read" | "always"
+    "edit" | "never"
+  end
+
+  test "a permission request offering no option of the decision's kind breaks the protocol: the transport error names the missing kind" do
+    Given "a request offering only a rejection, for a tool kind the policy allows"
+    options = [{ "optionId" => "no", "kind" => "reject_once", "name" => "Reject" }]
+    agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => "read", "title" => "Tool", "options" => options } }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("permission request offered no allow option")
+  end
+
+  test "a request of the agent's own that is not a permission (an fs read — declined at initialize) is answered method-not-found, and the turn goes on" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "request" => "fs/read_text_file", "chunks" => ["done"] }] })
+
+    When
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    agent.messages.find { |message| message["id"] == 101 }["error"] == { "code" => -32_601, "message" => "method not supported: fs/read_text_file" }
+    result.text == "done"
+  end
+
+  test "a turn the CLI ends on its own retriable error is resumed in-session after the backoff, as often as it keeps ending that way; the text keeps every turn" do
+    Given "two turns ending on the CLI's transport error, then one that completes"
+    turns = [
+      { "chunks" => ["first\n", "Error: RetriableError: stream closed"] },
+      { "chunks" => ["Error: RetriableError: again"] },
+      { "chunks" => ["finished"] },
+    ]
+    agent = fixture_agent({ "turns" => turns })
+    stream = RecordingStream.new
+    slept = []
+
+    When
+    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then "three prompts on one session, two waits, the resume prompt naming the error, the text as paragraphs"
+    agent.requests("session/prompt").size == 3
+    agent.requests("session/new").size == 1
+    agent.requests("session/prompt")[1]["params"]["prompt"].first["text"].include?("Error: RetriableError: stream closed")
+    slept == [20, 20]
+    result.resumes == ["Error: RetriableError: stream closed", "Error: RetriableError: again"]
+    result.text == "first\nError: RetriableError: stream closed\n\nError: RetriableError: again\n\nfinished"
+    result.completed?
+    stream.events.select { |event| event.first == :resume } == [
+      [:resume, "Error: RetriableError: stream closed", 1, 20], [:resume, "Error: RetriableError: again", 2, 20],
+    ]
+  end
+
+  test "a turn ending on a CLI error that is not retriable is the agent's failure: the stream carries the end, then the run raises" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "chunks" => ["Error: AuthError: bad key"] }] })
+    stream = RecordingStream.new
+
+    When
+    session(agent, stream).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::RunFailedError
+    error.message.include?("Error: AuthError: bad key")
+    stream.events.last == [:finish, "end_turn", "Error: AuthError: bad key"]
+  end
+
+  test "a stop reason other than end_turn is a failure naming it" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "chunks" => ["partial"], "stop" => "max_tokens" }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::RunFailedError
+    error.message.include?("stop: max_tokens")
+    error.message.include?("partial")
+  end
+
+  test "the agent dropping the transport mid-turn is a transport error quoting its stderr and exit" do
+    Given "an agent that dies inside the prompt"
+    agent = fixture_agent({ "stderr" => "segfault-ish", "turns" => [{ "drop" => true }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("agent ended the stream during session/prompt")
+    error.message.include?("stderr: segfault-ish")
+    error.message.include?("exit 3")
+  end
+
+  test "an agent that dies before speaking the protocol: the transport error quotes what it printed" do
+    Given
+    agent = fixture_agent({ "exit_at_start" => 2, "stderr" => "no API key" })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("during initialize")
+    error.message.include?("stderr: no API key")
+    error.message.include?("exit 2")
+  end
+
+  test "protocol noise before the protocol — a banner on stdout, or JSON that is no message — is skipped" do
+    Given
+    agent = fixture_agent({ "noise" => noise, "turns" => [{ "chunks" => ["ok"] }] })
+
+    When
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    result.text == "ok"
+
+    Where
+    noise              | shape
+    "Welcome to Acme!" | "a banner"
+    "[\"banner\"]"     | "JSON that is no message"
+  end
+
+  test "the noise is quoted when the stream then ends: the transport error says what the agent printed" do
+    Given "a banner, then a turn that drops the transport"
+    agent = fixture_agent({ "noise" => noise, "turns" => [{ "drop" => true }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("agent ended the stream during session/prompt; it printed: #{noise}")
+
+    Where
+    noise              | shape
+    "Welcome to Acme!" | "a banner"
+    "[\"banner\"]"     | "JSON that is no message"
+  end
+
+  test "--resume against an agent that loads sessions: session/load, the prompt as given, the session id kept" do
+    Given
+    agent = fixture_agent({ "load_session" => true, "turns" => [{ "chunks" => ["continued"] }] })
+    stream = RecordingStream.new
+
+    When
+    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir, model: model(nil, Source::Provider), resume: "sess-old")
+
+    Then
+    agent.methods_called == %w[initialize session/load session/prompt]
+    agent.requests("session/load").first["params"]["sessionId"] == "sess-old"
+    agent.requests("session/prompt").first["params"]["prompt"].first["text"] == "go on"
+    result.session_id == "sess-old"
+    stream.events.none? { |event| event.first == :notice }
+  end
+
+  test "--resume against an agent without session/load: a fresh session, a notice, and a prompt that tells the agent what it is continuing" do
+    Given
+    agent = fixture_agent({ "load_session" => false, "turns" => [{ "chunks" => ["continued"] }] })
+    stream = RecordingStream.new
+
+    When
+    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir, model: model(nil, Source::Provider), resume: "sess-old")
+
+    Then
+    agent.methods_called == %w[initialize session/new session/prompt]
+    prompt = agent.requests("session/prompt").first["params"]["prompt"].first["text"]
+    prompt.include?("sess-old")
+    prompt.include?("go on")
+    result.session_id == "sess-new"
+    stream.events.first == [:notice, "session sess-old could not be loaded (the agent does not load sessions) — a fresh session continues the work"]
+  end
+
+  test "a model the agent's catalogue does not hold fails loudly, listing what it offers; an ambiguous prefix too" do
+    Given
+    agent = fixture_agent({ "models" => [{ "modelId" => "a-1", "name" => "Acme One" }, { "modelId" => "a-2", "name" => "Acme Two" }] })
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(asked, Source::Flag))
+
+    Then
+    error = raises Dev::Agent::Client::UnknownModelError
+    error.message.include?(detail)
+    error.message.include?("Acme One (a-1), Acme Two (a-2)")
+    agent.requests("session/prompt").empty?
+
+    Where
+    asked    | detail
+    "nope"   | "not in the agent's catalogue"
+    "Acme"   | "ambiguous (Acme One, Acme Two)"
+  end
+
+  test "a unique name prefix resolves; an agent listing no models takes the id as typed" do
+    Given
+    listing = fixture_agent({ "models" => [{ "modelId" => "a-1", "name" => "Acme One" }, { "modelId" => "b-1", "name" => "Beta" }] })
+    listless = fixture_agent({})
+
+    When
+    by_prefix = session(listing, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("Bet", Source::Flag))
+    as_typed = session(listless, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("whatever", Source::Flag))
+
+    Then
+    by_prefix.model == "b-1"
+    as_typed.model == "whatever"
+  end
+
+  test "a model named for a provider whose catalogue row has no set_model method is refused before the prompt" do
+    Given
+    agent = fixture_agent({}, extensions: {})
+
+    When
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("m", Source::Flag))
+
+    Then
+    raises Dev::Agent::Client::ModelSelectionUnsupportedError
+    agent.requests("session/prompt").empty?
+  end
+
+  test "a provider whose command is not on this machine refuses with the catalogue's install line" do
+    Given
+    provider = Dev::Agent::Provider.new(name: "ghost", command: ["no-such-agent-cli-xyz", "acp"], install: "brew install ghost")
+
+    When
+    Dev::Agent::Session.new(provider: provider, stream: RecordingStream.new, permission_policy: Dev::Agent::PermissionPolicy.new(force: false))
+      .run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::ProviderMissingError
+    error.message == "agent provider 'ghost' needs `no-such-agent-cli-xyz` on PATH, which is missing — install it: brew install ghost"
+  end
+
+  private
+
+  def session(agent, stream, force: false, sleeper: ->(_seconds) {})
+    Dev::Agent::Session.new(
+      provider: agent.provider, stream: stream, permission_policy: Dev::Agent::PermissionPolicy.new(force: force), sleeper: sleeper,
+    )
+  end
+
+  def model(id, source)
+    Dev::Agent::ModelSelection.new(id: id, source: source)
+  end
+end

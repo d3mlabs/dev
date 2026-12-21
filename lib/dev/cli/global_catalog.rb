@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "stringio"
+require "dev/cli/builtins/agent_run_command"
 require "dev/cli/builtins/cd_command"
 require "dev/cli/builtins/clone_command"
 require "dev/cli/builtins/config_get_command"
@@ -37,6 +38,8 @@ module Dev
   module Cli
     # The global builtins — the commands that must not require a dev.yml:
     #
+    # - `agent`     — host-global (the ACP provider is the deployment's; the
+    #                 checkout the agent works in is the verb's --cwd)
     # - `cd`        — host-global (jumps between checkouts; also its hidden
     #                 --resolve / --candidates plumbing)
     # - `clone`     — host-global (clones into the canonical checkout layout
@@ -59,6 +62,7 @@ module Dev
     class GlobalCatalog
       extend T::Sig
 
+      # @param agent_accessor [Dev::Agent::Accessor]
       # @param cd_accessor [Dev::Cd::Accessor]
       # @param clone_accessor [Dev::Clone::Accessor]
       # @param config_accessor [Dev::ConfigAccessor]
@@ -66,6 +70,7 @@ module Dev
       # @param out [IO, StringIO] where the leaves print
       sig do
         params(
+          agent_accessor: Dev::Agent::Accessor,
           cd_accessor: Dev::Cd::Accessor,
           clone_accessor: Dev::Clone::Accessor,
           config_accessor: Dev::ConfigAccessor,
@@ -73,9 +78,10 @@ module Dev
           out: T.any(IO, StringIO),
         ).void
       end
-      def initialize(cd_accessor: Dev::Cd::Accessor.new, clone_accessor: Dev::Clone::Accessor.new,
-                     config_accessor: Dev::ConfigAccessor.new, cred_accessor: Dev::CredentialAccessor.new,
-                     out: $stdout)
+      def initialize(agent_accessor: Dev::Agent::Accessor.new, cd_accessor: Dev::Cd::Accessor.new,
+                     clone_accessor: Dev::Clone::Accessor.new, config_accessor: Dev::ConfigAccessor.new,
+                     cred_accessor: Dev::CredentialAccessor.new, out: $stdout)
+        @agent_accessor = agent_accessor
         @cd_accessor = cd_accessor
         @clone_accessor = clone_accessor
         @config_accessor = config_accessor
@@ -91,6 +97,14 @@ module Dev
       sig { returns(T::Hash[String, Command]) }
       def commands
         @commands ||= {
+          "agent" => CommandGroup.new(
+            path: ["agent"],
+            desc: "Drive the configured ACP agent provider",
+            category: Command::Category::Workflow,
+            children: {
+              "run" => Builtins::AgentRunCommand.new(accessor: @agent_accessor, out: @out),
+            },
+          ),
           "cd" => Builtins::CdCommand.new(accessor: @cd_accessor),
           "clone" => Builtins::CloneCommand.new(accessor: @clone_accessor),
           "config" => CommandGroup.new(

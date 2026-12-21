@@ -118,6 +118,7 @@ The builtins:
 | `dev plan new\|link\|pull\|push\|status\|graph\|init` | Sync Cursor plans with GitHub issues; read a plan's DAG | [Agents](docs/agents.md) |
 | `dev learnings sync\|status\|invariants\|init` | Sync org learnings into the machine | [Agents](docs/agents.md) |
 | `dev skills status\|sync` | Inspect agent skill links | [Agents](docs/agents.md) |
+| `dev agent run <prompt-file> --cwd <dir>` | Run one prompt through the configured ACP agent provider | [Agents](docs/agents.md#dev-agent-run) |
 | `dev cache gc` | Reclaim caches and old artifacts | [Data root](docs/data-root.md) |
 | `dev version`, `dev help` | | |
 
@@ -150,7 +151,7 @@ In the order a new user needs them:
 9. [Runners](docs/runners.md) — self-hosted and hosted runners, the
    `d3mlabs/dev/up` step a job converges its runner with, runner roles
    and confined identities.
-10. [Agents](docs/agents.md) — plans, skills, learnings.
+10. [Agents](docs/agents.md) — plans, skills, learnings, agent runs.
 11. [Writing scripts for dev](docs/scripts.md) — terminal, spinners,
     environment.
 
