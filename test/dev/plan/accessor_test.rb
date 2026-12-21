@@ -145,6 +145,22 @@ class RecordingHostService < NoopHostService
   end
 end unless defined?(RecordingHostService)
 
+# A node pass recording the job the accessor hands it: the accessor's one
+# job for `build-node` is minting that job (refs, local vs dispatched) and
+# framing the pass; the pass itself is tested with real checkouts elsewhere.
+# No super in initialize: the recorder needs none of the pass's collaborators.
+class RecordingNodePass < Dev::Plan::NodePass
+  attr_reader :jobs
+
+  def initialize
+    @jobs = []
+  end
+
+  def call(job)
+    @jobs << job
+  end
+end unless defined?(RecordingNodePass)
+
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::AccessorTest < Minitest::Test
   REPO = "d3mlabs/demo"
@@ -1620,5 +1636,96 @@ class Dev::Plan::AccessorTest < Minitest::Test
     [nil]         | false | "a ref is required without --org"
     ["plans#1"]   | true  | "--org takes no ref"
     ["not-a-ref"] | false | "the ref must be one of the forms"
+  end
+
+  # The accessor over a recording pass; the fake issues API answers the
+  # viewer as `operator`.
+  def build_node_env(dir, ui: RecordingUi.new)
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    node_pass = RecordingNodePass.new
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, node_pass: node_pass,
+    )
+    [accessor, node_pass]
+  end
+
+  def dispatch_env
+    {
+      "GITHUB_ACTIONS" => "true", "GITHUB_SERVER_URL" => "https://github.com", "GITHUB_REPOSITORY" => REPO,
+      "GITHUB_RUN_ID" => "777", "GITHUB_JOB" => "build-node", "GITHUB_STEP_SUMMARY" => "/tmp/summary.md",
+      "DEV_PLAN_BASES" => "ai/11-first", "DEV_PLAN_REQUESTER" => "JPDuchesne",
+      "DEV_PLAN_DISPATCH_ID" => "20261219T091502Z-7f3a", "DEV_PLAN_MODEL" => "acme-mini", "DEV_PLAN_DRIVER_RUN" => "",
+    }
+  end
+
+  test "build-node in a job reads the dispatch from the environment, the refs against this repo, and frames the pass" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, node_pass = build_node_env(dir, ui: ui)
+
+    When
+    accessor.build_node("10", "plans#12", environment: dispatch_env)
+
+    Then
+    job = node_pass.jobs.fetch(0)
+    job.plan == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10)
+    job.node == Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 12)
+    job.requester == "JPDuchesne"
+    job.bases == ["ai/11-first"]
+    job.model == "acme-mini"
+    job.run_url == "https://github.com/#{REPO}/actions/runs/777"
+    !job.local?
+    ui.rows.fetch(0) == [:frame, "Building d3mlabs/plans#12 of d3mlabs/demo#10", 0]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-node --local mints the job for the token's viewer, --model over the environment's" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, node_pass = build_node_env(dir)
+
+    When
+    accessor.build_node("10", "12", model: "acme-large-v2", local: true, environment: dispatch_env)
+
+    Then
+    job = node_pass.jobs.fetch(0)
+    job.local?
+    job.requester == "operator"
+    job.model == "acme-large-v2"
+    job.bases.nil?
+    job.run_url.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-node refuses #{args.inspect} outside a job: #{reason}" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, node_pass = build_node_env(dir)
+
+    When
+    accessor.build_node(*args, environment: {})
+
+    Then
+    raises error
+    node_pass.jobs.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    args                  | error                                        | reason
+    ["not-a-ref", "12"]   | Dev::Plan::Accessor::UsageError              | "the plan must be a ref"
+    ["10", "nope"]        | Dev::Plan::Accessor::UsageError              | "the node must be a ref"
+    ["10", "12"]          | Dev::Plan::NodeJob::IncompleteDispatchError  | "no dispatch and no --local"
   end
 end

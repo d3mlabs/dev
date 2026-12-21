@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "securerandom"
 require "sorbet-runtime"
 require_relative "dispatch_workflow"
 require_relative "issue_ref"
@@ -19,6 +20,26 @@ module Dev
 
       # What two refs joined into one input are separated by.
       BASES_SEPARATOR = ","
+      # The id's instant, as dev's build ids spell one.
+      ID_INSTANT_FORMAT = "%Y%m%dT%H%M%SZ"
+      # What keeps two ids minted in one second apart.
+      ID_NONCE_BYTES = 2
+
+      class << self
+        extend T::Sig
+
+        # A fresh dispatch id: `<utc instant>-<nonce>`, what the stub names
+        # the run from, and what a `--local` pass mints for itself since no
+        # driver did.
+        #
+        # @param now [Time] (injectable for tests)
+        # @param nonce [String] (injectable for tests)
+        # @return [String]
+        sig { params(now: Time, nonce: String).returns(String) }
+        def mint_id(now: Time.now, nonce: SecureRandom.hex(ID_NONCE_BYTES))
+          "#{now.utc.strftime(ID_INSTANT_FORMAT)}-#{nonce}"
+        end
+      end
 
       # The plan being built.
       const :plan, IssueRef

@@ -1,0 +1,113 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::NodeMarksTest < Minitest::Test
+  PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)
+  NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1075)
+  RUN = "https://github.com/d3mlabs/dev/actions/runs/50431127744"
+  DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/50431090212"
+
+  def node
+    Dev::Plan::Node.new(ref: NODE, title: "Build node", body: Dev::Plan::Body.parse("# Build node\n", owner_repo: "d3mlabs/dev"))
+  end
+
+  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil)
+    Dev::Plan::NodeJob.new(
+      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
+      driver_run: driver_run, run_url: run_url, summary_path: nil,
+    )
+  end
+
+  test "the start comment is a three-line blockquote: this run and dispatch id, the driver's command on the plan with its run, the requester in backticks" do
+    Expect
+    Dev::Plan::NodeMarks.new(job: job, node: node).start_comment == <<~TEXT.strip
+      > ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > 🎮 Driven by `dev plan build 104` on [`d3mlabs/plans#104`](https://github.com/d3mlabs/plans/issues/104) – ⚙️ [workflow run](#{DRIVER_RUN})
+      > 🗣️ Requested by `@JPDuchesne`
+    TEXT
+  end
+
+  test "a laptop driver has no run: line 2 names the requester's machine; a local pass has no run of its own either" do
+    Expect
+    Dev::Plan::NodeMarks.new(job: job(driver_run: nil), node: node).start_comment.lines.fetch(1).strip ==
+      "> 🎮 Driven by `dev plan build 104` on JPDuchesne's machine"
+    Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, model: "acme-mini"), node: node).start_comment == <<~TEXT.strip
+      > ⏳ Building – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a
+      > 🎮 Driven by `dev plan build 104 --model acme-mini` on JPDuchesne's machine
+      > 🗣️ Requested by `@JPDuchesne`
+    TEXT
+  end
+
+  test "the start comment mentions nobody: the requester's login is in backticks, never bare" do
+    Expect
+    !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@JPDuchesne/)
+  end
+
+  test "the terminal comments take the start comment's shape with the reason's first line" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+
+    Expect
+    marks.failed_comment("the agent stopped without completing (refusal)\nmore detail") == <<~TEXT.strip
+      > ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > the agent stopped without completing (refusal)
+    TEXT
+    marks.busy_comment("another pass holds /work (lock)") == <<~TEXT.strip
+      > 🔒 Busy – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > another pass holds /work (lock)
+    TEXT
+    marks.failed_comment("") == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
+  end
+
+  test "the no-changes comment carries the agent's account under the mark, or says there was none" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+
+    Expect
+    marks.no_changes_comment("Nothing to do: the verb exists.\n") == <<~TEXT.strip
+      > ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+
+      Nothing to do: the verb exists.
+    TEXT
+    marks.no_changes_comment("  ").end_with?("(the agent left no account of why)")
+  end
+
+  test "the PR body implements the node, names the requester, closes the node and ends in the stamp" do
+    Given
+    stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: "acme-mini", parent_synced_at: "2026-12-19T09:15:02Z")
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+
+    Expect
+    marks.pull_request_title == "Build node"
+    marks.pull_request_body(stamp) == <<~BODY
+      Implements https://github.com/d3mlabs/dev/issues/1075.
+
+      Requested by @JPDuchesne.
+
+      Closes d3mlabs/dev#1075
+
+      #{stamp}
+    BODY
+    Dev::Plan::BuildStamp.parse(marks.pull_request_body(stamp)) == stamp
+  end
+
+  test "the job summary carries the result line, the model, the base, the parent's synced_at and the dispatch id" do
+    Given
+    stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: nil, parent_synced_at: "2026-12-19T09:15:02Z")
+
+    Expect
+    Dev::Plan::NodeMarks.new(job: job, node: node).job_summary(stamp, result: "opened https://github.com/d3mlabs/dev/pull/9") == <<~SUMMARY
+      ### `dev plan build-node d3mlabs/plans#104 d3mlabs/dev#1075`
+
+      - opened https://github.com/d3mlabs/dev/pull/9
+      - model: `the agent's default`
+      - base: `abc1234`
+      - parent `synced_at`: `2026-12-19T09:15:02Z`
+      - dispatch: `20261219T091502Z-7f3a`
+    SUMMARY
+  end
+end

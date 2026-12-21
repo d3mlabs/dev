@@ -76,9 +76,11 @@ class FakePlanStore < Dev::Plan::Store
   # @param assignees [Array<String>]
   # @param closure [Dev::Plan::Closure, nil]
   # @param pull_request [Dev::Plan::PullRequest, nil]
+  # @param author [String] the body's author login
+  # @param updated_at [String] GitHub's `updated_at`
   # @return [FakePlanStore] self
   def add(ref, title: "Issue #{ref}", body: nil, parent: nil, blocked_by: [], labels: [], assignees: [], closure: nil,
-    pull_request: nil)
+    pull_request: nil, author: "maintainer", updated_at: "2026-12-19T09:00:00Z")
     issue_ref = parse(ref)
     @issues[issue_ref] = {
       title: title,
@@ -89,6 +91,8 @@ class FakePlanStore < Dev::Plan::Store
       assignees: assignees,
       closure: closure,
       pull_request: pull_request,
+      author: author,
+      updated_at: updated_at,
     }
     self
   end
@@ -127,6 +131,8 @@ class FakePlanStore < Dev::Plan::Store
       pull_request: facts[:pull_request],
       parent: facts[:parent],
       sub_issue_count: children_of(ref).size,
+      author: facts[:author],
+      updated_at: facts[:updated_at],
     )
   end
 end

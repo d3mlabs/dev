@@ -17,6 +17,7 @@ require "dev/cli/builtins/learnings_init_command"
 require "dev/cli/builtins/learnings_invariants_command"
 require "dev/cli/builtins/learnings_status_command"
 require "dev/cli/builtins/learnings_sync_command"
+require "dev/cli/builtins/plan_build_node_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
@@ -176,6 +177,7 @@ module Dev
               "push" => Builtins::PlanPushCommand.new,
               "status" => Builtins::PlanStatusCommand.new,
               "graph" => Builtins::PlanGraphCommand.new,
+              "build-node" => Builtins::PlanBuildNodeCommand.new,
               "init" => Builtins::PlanInitCommand.new,
               "hook-after-edit" => Builtins::PlanHookAfterEditCommand.new,
             },

@@ -16,6 +16,7 @@ require "dev/cli/dependency_service"
 require "dev/cli/execution_context"
 require "dev/cli/global_catalog"
 require "dev/cli/group_executor"
+require "dev/plan/node_checkout"
 
 module Dev
   module Cli
@@ -42,6 +43,10 @@ module Dev
       # is `dev version`. Normalized before classification and dispatch so the
       # catalog holds one entry per command.
       FLAG_SPELLINGS = T.let({ "--version" => "version" }.freeze, T::Hash[String, String])
+
+      # What a node's pass exits with when another pass holds the checkout
+      # (sysexits' EX_TEMPFAIL).
+      BUSY_EXIT = 75
 
       # @param catalog [Dev::Cli::GlobalCatalog] the global command tree
       # @param ui [Dev::Ui] the host half of the execution context — the tier
@@ -107,6 +112,12 @@ module Dev
         # Exit 2: the getopt/cobra convention for a malformed command line.
         Cli::UsagePrinter.new.print_usage_error(e, out: $stderr)
         Kernel.exit(2)
+      rescue Dev::Plan::NodeCheckout::BusyError => e
+        # The `busy` outcome of a node's pass (plans#104's states table):
+        # another pass holds the checkout. EX_TEMPFAIL, so the driver
+        # reads it apart from a failure.
+        $stderr.puts "dev: #{e}"
+        Kernel.exit(BUSY_EXIT)
       rescue Dev::Cd::Matcher::RepoNotFoundError, Dev::CredentialAccessor::UsageError, RuntimeError => e
         $stderr.puts "dev: #{e}"
         Kernel.exit(1)

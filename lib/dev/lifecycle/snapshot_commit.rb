@@ -19,17 +19,8 @@ module Dev
       # The root is not inside a git checkout: there is nothing to snapshot.
       class NotACheckoutError < RuntimeError; end
 
-      # The snapshot's identity. Fixed rather than the operator's `user.*`
-      # so the step works on a host with no git identity configured.
-      IDENTITY_ENV = T.let(
-        {
-          "GIT_AUTHOR_NAME" => "dev",
-          "GIT_AUTHOR_EMAIL" => "dev@d3mlabs",
-          "GIT_COMMITTER_NAME" => "dev",
-          "GIT_COMMITTER_EMAIL" => "dev@d3mlabs",
-        }.freeze,
-        T::Hash[String, String],
-      )
+      # The snapshot's identity: dev's own (Git::DEV_IDENTITY_ENV).
+      IDENTITY_ENV = Git::DEV_IDENTITY_ENV
 
       # @param git [Git] over the checkout to snapshot
       sig { params(git: Git).void }

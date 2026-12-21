@@ -29,6 +29,15 @@ class StaleCredAccessor < Dev::CredentialAccessor
   end
 end unless defined?(StaleCredAccessor)
 
+# A credential accessor standing in for any global builtin whose verb finds
+# the checkout held by another node pass: the one outcome the boundary
+# reports with its own exit status.
+class BusyCredAccessor < Dev::CredentialAccessor
+  def get(args, ui:, out: $stdout)
+    raise Dev::Plan::NodeCheckout::BusyError, "another pass holds #{args.first}"
+  end
+end unless defined?(BusyCredAccessor)
+
 # A config accessor stand-in recording the verb it received, so dispatch is
 # tested without touching the real config files. Subclasses the real
 # accessor to satisfy the catalog's typed constructor.
@@ -460,6 +469,24 @@ class Dev::Cli::GlobalDispatchTest < Minitest::Test
 
     Then "the ArgumentError reaches the caller as the dev bug it is"
     raises ArgumentError
+  end
+
+  test "a builtin finding the checkout held by another pass exits with the busy status, the reason on stderr" do
+    Given "a builtin whose verb raises the checkout's BusyError"
+    dispatch = build_dispatch(cred_accessor: BusyCredAccessor.new)
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "we dispatch to it"
+    dispatch.run(["cred", "get", "the-checkout"])
+
+    Then "EX_TEMPFAIL, apart from a failure's 1"
+    e = raises SystemExit
+    e.status == Dev::Cli::GlobalDispatch::BUSY_EXIT
+    $stderr.string == "dev: another pass holds the-checkout\n"
+
+    Cleanup
+    $stderr = old_stderr
   end
 
   test "project commands still require a nearby dev.yml" do

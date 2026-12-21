@@ -102,7 +102,10 @@ Once canonical, the plan is driven from GitHub comments — `/ask` and `/edit`
 refine the body, `/split --dry` stages an editable `## Subtasks` yaml
 section in the plan body (review/edit it, then `/split --apply`; bare
 `/split` does both), `/build` builds a PR (or iterates when commented on a
-PR), `/build --split` orchestrates the sub-issues in dependency waves. A
+PR), `/build --split` orchestrates the sub-issues in dependency waves;
+`dev plan build-node <plan> <node>` is one node's pass run by the plan
+workflow (or `--local` on a laptop), leaving a PR on `ai/<n>-…` or the
+node closed as not planned, and a ⏳ start / ❌ / 🔒 comment trail. A
 staged (unapplied) `## Subtasks` spec blocks `/build` until applied or
 deleted; the section round-trips through `dev plan pull`/`push` like any
 other body content. Full reference:
@@ -118,10 +121,12 @@ names one issue where two are needed, a tripwire stated too narrowly, a
 background sentence describing intended behavior as current, a missing
 ordering between steps, a bug's "what to change" that misses a case — the
 fix is an edit to the issue body through `dev plan` (pull, edit, push).
-This holds for every issue, templated or not: `/build` reads the body and
-the command's own text, never the discussion, so a comment that says
-"step 0 should read X" leaves the issue saying something else until
-someone transcribes it, and the next build never sees it. `dev plan pull`
+This holds for every issue, templated or not: `/build` and `dev plan
+build-node` read the body — the node's, its blockers' Provides and PRs,
+its ancestors' TL;DR and Key decisions — and the command's own text,
+never the discussion, so a comment that says "step 0 should read X"
+leaves the issue saying something else until someone transcribes it, and
+the next build never sees it. `dev plan pull`
 and `push` work on any issue, not only plans.
 
 Comments are for what the issue's owner has to decide: a question, a

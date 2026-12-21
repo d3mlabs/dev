@@ -56,4 +56,14 @@ class Dev::Plan::DispatchTest < Minitest::Test
     node_dispatch(node: nil, bases: [], model: nil, driver_run: nil).inputs.values_at("node", "bases", "model", "driver_run") == ["", "", "", ""]
     node_dispatch.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
   end
+
+  test "mint_id is `<utc instant>-<nonce>`, and two minted in one second differ by their nonce" do
+    Given
+    at = Time.utc(2026, 12, 19, 9, 15, 2)
+
+    Expect
+    Dev::Plan::Dispatch.mint_id(now: at, nonce: "7f3a") == "20261219T091502Z-7f3a"
+    Dev::Plan::Dispatch.mint_id(now: at) != Dev::Plan::Dispatch.mint_id(now: at)
+    Dev::Plan::Dispatch.mint_id.match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
+  end
 end
