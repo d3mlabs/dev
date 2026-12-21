@@ -1,0 +1,129 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "set"
+require_relative "edge"
+require_relative "issue_ref"
+require_relative "node"
+require_relative "plan"
+
+module Dev
+  module Plan
+    # What a build of a ref would drive (plans#104, *a build's reach is
+    # what the ref needs*): the ref's subtree plus, transitively, every
+    # node its nodes are blocked by, in whatever plan — each node outside
+    # the subtree labelled with its plan. Under `--subtree` the same graph
+    # is loaded but only the subtree is shown, its external blockers
+    # waiting in place; under `--org` the roots are every open plan of the
+    # org plans repo. Derivation is whole on every view: every plan the
+    # reach touches is loaded entire, so a node's state never depends on
+    # what the view left out.
+    #
+    # Built by GraphReader; read by the derivation, the checks and the
+    # snapshot. `nodes` is everything loaded; `shown` what the view lists,
+    # in discovery order (the topology sorts it).
+    class Reach
+      extend T::Sig
+
+      # @return [IssueRef, nil] the ref the graph stands on; nil for `--org`
+      sig { returns(T.nilable(IssueRef)) }
+      attr_reader :root
+
+      # @return [String] what the snapshot's `plan` names: the ref, or the
+      #   org plans repo
+      sig { returns(String) }
+      attr_reader :scope
+
+      # @return [Hash{IssueRef => Node}] every node loaded
+      sig { returns(T::Hash[IssueRef, Node]) }
+      attr_reader :nodes
+
+      # @return [Hash{IssueRef => Plan}] every plan loaded, by its root
+      sig { returns(T::Hash[IssueRef, Plan]) }
+      attr_reader :plans
+
+      # @return [Array<IssueRef>] the nodes the view lists
+      sig { returns(T::Array[IssueRef]) }
+      attr_reader :shown
+
+      # @return [Set<IssueRef>] the refs inside the ref's subtree (the
+      #   root and every descendant); under `--org`, every open plan's
+      sig { returns(T::Set[IssueRef]) }
+      attr_reader :subtree
+
+      # @return [Array<IssueRef>] the plans the check applies to, by root
+      sig { returns(T::Array[IssueRef]) }
+      attr_reader :checked
+
+      # @return [Hash{IssueRef => String}] refs the store could not read,
+      #   with its reason
+      sig { returns(T::Hash[IssueRef, String]) }
+      attr_reader :unreadable
+
+      sig do
+        params(
+          root: T.nilable(IssueRef),
+          scope: String,
+          nodes: T::Hash[IssueRef, Node],
+          plans: T::Hash[IssueRef, Plan],
+          shown: T::Array[IssueRef],
+          subtree: T::Set[IssueRef],
+          checked: T::Array[IssueRef],
+          unreadable: T::Hash[IssueRef, String],
+        ).void
+      end
+      def initialize(root:, scope:, nodes:, plans:, shown:, subtree:, checked:, unreadable:)
+        @root = root
+        @scope = scope
+        @nodes = T.let(nodes.freeze, T::Hash[IssueRef, Node])
+        @plans = T.let(plans.freeze, T::Hash[IssueRef, Plan])
+        @shown = T.let(shown.freeze, T::Array[IssueRef])
+        @subtree = T.let(subtree.freeze, T::Set[IssueRef])
+        @checked = T.let(checked.freeze, T::Array[IssueRef])
+        @unreadable = T.let(unreadable.freeze, T::Hash[IssueRef, String])
+      end
+
+      # @param ref [IssueRef]
+      # @return [Node]
+      # @raise [KeyError] for a ref the reach never loaded
+      sig { params(ref: IssueRef).returns(Node) }
+      def node(ref)
+        @nodes.fetch(ref)
+      end
+
+      # @param ref [IssueRef]
+      # @return [Boolean] whether the reach loaded the ref
+      sig { params(ref: IssueRef).returns(T::Boolean) }
+      def include?(ref)
+        @nodes.key?(ref)
+      end
+
+      # @param ref [IssueRef]
+      # @return [Boolean] whether the ref lies outside the subtree — a node
+      #   the view labels with its plan
+      sig { params(ref: IssueRef).returns(T::Boolean) }
+      def external?(ref)
+        !@subtree.include?(ref)
+      end
+
+      # The root of the plan a node belongs to: its parent when it has one,
+      # itself otherwise. Where the hold a dependent reads as *held by its
+      # plan* lives.
+      #
+      # @param ref [IssueRef]
+      # @return [Node]
+      sig { params(ref: IssueRef).returns(Node) }
+      def plan_root_of(ref)
+        parent = node(ref).parent
+        parent && include?(parent) ? node(parent) : node(ref)
+      end
+
+      # @return [Array<Edge>] every edge among the shown nodes
+      sig { returns(T::Array[Edge]) }
+      def edges
+        shown_set = @shown.to_set
+        @shown.flat_map { |ref| node(ref).edges.select { |edge| shown_set.include?(edge.to) } }
+      end
+    end
+  end
+end

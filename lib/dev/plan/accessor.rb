@@ -32,6 +32,10 @@ module Dev
       # refused. The message names the issue so the write can be redone.
       class PlacementError < RuntimeError; end
 
+      # `graph --check` found a failure: the verdict a script reads as the
+      # non-zero exit, the findings already rendered or in the snapshot.
+      class ChecksFailedError < RuntimeError; end
+
       # Where an issue sits among the plans: the plan it is a sub-issue of and
       # the issues it waits on, read from what was typed. Both empty is the
       # unplaced default, so every verb takes one.
@@ -58,13 +62,17 @@ module Dev
           # @param parent [String, nil] as typed
           # @param blocked_by [Array<String>] as typed
           # @param default_repo [String] "owner/repo" a bare number belongs to
+          # @param default_org [String, nil] the owner `repo#n` expands under
           # @return [Placement]
           # @raise [Dev::Plan::Accessor::UsageError] on a malformed ref
-          sig { params(parent: T.nilable(String), blocked_by: T::Array[String], default_repo: String).returns(Placement) }
-          def parse(parent, blocked_by, default_repo:)
+          sig do
+            params(parent: T.nilable(String), blocked_by: T::Array[String], default_repo: String, default_org: T.nilable(String))
+              .returns(Placement)
+          end
+          def parse(parent, blocked_by, default_repo:, default_org: nil)
             new(
-              parent: parent && IssueRef.parse(parent, default_repo:),
-              blocked_by: blocked_by.map { |text| IssueRef.parse(text, default_repo:) },
+              parent: parent && IssueRef.parse(parent, default_repo:, default_org:),
+              blocked_by: blocked_by.map { |text| IssueRef.parse(text, default_repo:, default_org:) },
             )
           rescue IssueRef::MalformedError => e
             raise UsageError, e.message
@@ -84,6 +92,7 @@ module Dev
       # @param merge_base [Dev::Plan::MergeBase, nil]
       # @param host_service [Dev::HostService, nil] the machine-convergence
       #   hook point (shipped skill links + org learnings artifacts)
+      # @param store [Dev::Plan::Store, nil] where `graph` reads plans; GitHub by default
       # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
       sig do
         params(
@@ -95,10 +104,11 @@ module Dev
           settings: T.untyped,
           merge_base: T.nilable(MergeBase),
           host_service: T.nilable(Dev::HostService),
+          store: T.nilable(Store),
         ).void
       end
       def initialize(project_root:, ui:, executor: Executor.new, workspace: nil, issues: nil,
-                     settings: nil, merge_base: nil, host_service: nil)
+                     settings: nil, merge_base: nil, host_service: nil, store: nil)
         @project_root = project_root
         @ui = ui
         @executor = executor
@@ -107,6 +117,8 @@ module Dev
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
+        @graph_reader = T.let(GraphReader.new(store: store || GitHubStore.new(executor: executor)), GraphReader)
+        @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -157,13 +169,13 @@ module Dev
       end
       def new_plan(title, blank:, org:, parent: nil, blocked_by: [])
         owner_repo = target_repo(org:)
-        placement = Placement.parse(parent, blocked_by, default_repo: owner_repo)
+        placement = Placement.parse(parent, blocked_by, default_repo: owner_repo, default_org: @settings.default_org)
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
           body += "\nTarget repos:\n<!-- comma-separated owner/repo list — declares scope; /split routes sub-issues within it -->\n" if org
           body += "\n#{prefilled_template(owner_repo, org:, placement:)}" unless blank
           issue = @ui.spin("Creating the issue at #{owner_repo}") do
-            @issues.create(owner_repo, title: title, body: Plan.to_issue_body(body))
+            @issues.create(owner_repo, title: title, body: Dev::Plan.to_issue_body(body))
           end
           path = write_linked_plan(owner_repo, issue, body)
           placed = place(owner_repo, issue, placement)
@@ -296,7 +308,7 @@ module Dev
         ).void
       end
       def link(target, file:, org:, parent: nil, blocked_by: [])
-        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:))
+        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:), default_org: @settings.default_org)
         if target.match?(/\A\d+\z/)
           link_to_existing(Integer(target), file, org:, placement:)
         else
@@ -318,7 +330,7 @@ module Dev
           new_header = Header.new(owner_repo: owner_repo, number: issue.number, synced_at: issue.updated_at)
           target = move_into_convention(path, owner_repo, issue)
           target.write(plan.with_header(new_header).render)
-          @merge_base.write(owner_repo, issue.number, Plan.from_issue_body(issue.body))
+          @merge_base.write(owner_repo, issue.number, Dev::Plan.from_issue_body(issue.body))
           placed = place(owner_repo, issue, placement)
           @ui.note("{{v}} linked #{target} to #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("local content kept — run `dev plan push` to publish it.")
@@ -337,7 +349,7 @@ module Dev
         @ui.frame("Creating an issue from #{path} at #{owner_repo}") do
           title = extract_title(plan.body) || path.basename(".plan.md").to_s
           issue = @ui.spin("Creating the issue at #{owner_repo}") do
-            @issues.create(owner_repo, title: title, body: Plan.to_issue_body(plan.body))
+            @issues.create(owner_repo, title: title, body: Dev::Plan.to_issue_body(plan.body))
           end
           target = move_into_convention(path, owner_repo, issue)
           write_linked_plan(
@@ -365,7 +377,7 @@ module Dev
           issue, sub_issues = @ui.spin("Fetching #{owner_repo}##{number}") do
             [@issues.get(owner_repo, number), SubIssues.render(@issues.sub_issues(owner_repo, number))]
           end
-          remote_body = Plan.from_issue_body(issue.body)
+          remote_body = Dev::Plan.from_issue_body(issue.body)
           path = find_linked_plan(owner_repo, number) || @workspace.plan_path(owner_repo, number, issue.title)
 
           if path.exist?
@@ -473,7 +485,7 @@ module Dev
         header = T.must(plan.header)
         @ui.frame("Pushing #{path} to #{header.issue_ref}") do
           issue = @ui.spin("Fetching #{header.issue_ref}") { @issues.get(header.owner_repo, header.number) }
-          remote_body = Plan.from_issue_body(issue.body)
+          remote_body = Dev::Plan.from_issue_body(issue.body)
           base = @merge_base.read(header.owner_repo, header.number)
 
           # Guard: refuse when the remote body diverged from the base recorded at
@@ -539,7 +551,113 @@ module Dev
         end
       end
 
+      # `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` /
+      # `dev plan graph --org […]` — the plan's DAG read off GitHub on every
+      # call, states derived and never stored. `<ref>` is any issue; the
+      # graph shown is its *reach* — its subtree plus, transitively, every
+      # node its nodes are blocked by, in whatever plan, each node outside
+      # the subtree labelled with its plan — and `subtree` narrows it to the
+      # subtree with externals shown as waiting. `deep` flattens sub-plans;
+      # `org` roots the graph at every open plan of the org plans repo.
+      #
+      # The terminal render is the Ui's; `json` is a plumbing form — the
+      # snapshot alone on `out`, nothing else said on stdout. `check`
+      # applies plans#104's validity rules: notices are reported, and any
+      # failure ends the verb non-zero.
+      #
+      # @param ref [String, nil] the issue as typed; nil with `org`
+      # @param subtree [Boolean] show the subtree alone
+      # @param json [Boolean] print the snapshot as JSON
+      # @param check [Boolean] apply the validity rules, failing on any failure
+      # @param deep [Boolean] show every sub-plan's nodes
+      # @param org [Boolean] root at every open plan of the org plans repo
+      # @param out [IO, StringIO] where the JSON snapshot goes
+      # @return [void]
+      # @raise [UsageError] a malformed ref, or a ref with `org`
+      # @raise [ChecksFailedError] when `check` found a failure
+      sig do
+        params(
+          ref: T.nilable(String),
+          subtree: T::Boolean,
+          json: T::Boolean,
+          check: T::Boolean,
+          deep: T::Boolean,
+          org: T::Boolean,
+          out: T.any(IO, StringIO),
+        ).void
+      end
+      def graph(ref, subtree: false, json: false, check: false, deep: false, org: false, out: $stdout)
+        issue = graph_subject(ref, org:)
+        snapshot = if json
+          graph_snapshot(issue, subtree:, check:, deep:)
+        else
+          @ui.frame(graph_title(issue, subtree:)) do
+            snap = @ui.spin(graph_reading(issue)) { graph_snapshot(issue, subtree:, check:, deep:) }
+            @graph_renderer.lines(snap).each { |line| @ui.note(line) }
+            snap
+          end
+        end
+        out.write(snapshot.json) if json
+        return unless snapshot.failed?
+
+        failures = snapshot.checks.count(&:failure?)
+        raise ChecksFailedError,
+          "#{snapshot.reach.scope}: #{failures} check failure#{"s" unless failures == 1} — the plan does not build until fixed"
+      end
+
       private
+
+      # What the graph stands on: the issue as typed, or nil for the org's.
+      #
+      # @param ref [String, nil] as typed
+      # @param org [Boolean]
+      # @return [IssueRef, nil]
+      # @raise [UsageError] a malformed ref, a ref with `org`, or neither
+      sig { params(ref: T.nilable(String), org: T::Boolean).returns(T.nilable(IssueRef)) }
+      def graph_subject(ref, org:)
+        if org
+          raise UsageError, "`dev plan graph --org` takes no ref — the org's open plans are its roots" if ref
+
+          return nil
+        end
+        raise UsageError, "usage: dev plan graph <ref> … (or --org)" if ref.nil?
+
+        IssueRef.parse(ref, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
+      rescue IssueRef::MalformedError => e
+        raise UsageError, e.message
+      end
+
+      # Read, derive and check: the snapshot of an issue's reach or of the
+      # org's open plans.
+      #
+      # @param issue [IssueRef, nil] nil for the org's
+      # @return [Snapshot]
+      sig { params(issue: T.nilable(IssueRef), subtree: T::Boolean, check: T::Boolean, deep: T::Boolean).returns(Snapshot) }
+      def graph_snapshot(issue, subtree:, check:, deep:)
+        reach = issue ? @graph_reader.reach(issue, subtree:, deep:) : @graph_reader.org(@settings.plans_repo, deep:)
+        derived = Derivation.new(reach: reach).call
+        checks = check ? Checks.new(reach: reach).call : []
+        Snapshot.new(reach: reach, derived: derived, checks: checks)
+      end
+
+      # @param issue [IssueRef, nil]
+      # @param subtree [Boolean]
+      # @return [String] the frame's title
+      sig { params(issue: T.nilable(IssueRef), subtree: T::Boolean).returns(String) }
+      def graph_title(issue, subtree:)
+        return "Graph of #{@settings.plans_repo}'s open plans" if issue.nil?
+
+        "Graph of #{issue} (#{subtree ? "the subtree" : "the reach"})"
+      end
+
+      # @param issue [IssueRef, nil]
+      # @return [String] the spin's name
+      sig { params(issue: T.nilable(IssueRef)).returns(String) }
+      def graph_reading(issue)
+        return "Reading #{@settings.plans_repo}'s open plans off GitHub" if issue.nil?
+
+        "Reading #{issue}'s reach off GitHub"
+      end
 
       # @param path [Pathname] a linked plan file
       # @return [String] its state, issue and path as one aligned line
@@ -548,7 +666,7 @@ module Dev
         plan = Content.parse(path.read)
         header = T.must(plan.header)
         issue = @ui.spin("Fetching #{header.issue_ref}") { @issues.get(header.owner_repo, header.number) }
-        state = sync_state(header, plan.body, Plan.from_issue_body(issue.body))
+        state = sync_state(header, plan.body, Dev::Plan.from_issue_body(issue.body))
         "#{state.ljust(10)} #{header.issue_ref.ljust(30)} #{path}"
       end
 
@@ -563,7 +681,7 @@ module Dev
         title = extract_title(plan.body)
         @issues.update(
           header.owner_repo, header.number,
-          body: Plan.to_issue_body(plan.body),
+          body: Dev::Plan.to_issue_body(plan.body),
           title: (title if title && title != issue.title),
         )
       end

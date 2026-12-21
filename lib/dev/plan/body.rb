@@ -1,0 +1,337 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/value_equality"
+require_relative "issue_ref"
+
+module Dev
+  module Plan
+    # A plan body as the graph reads it: the sections `--check` and
+    # `build-node` read by name (plans#104, *a node is a plan*). The four
+    # `### Scope` subsections — In, Out, Provides, Consumes — make a body
+    # *templated*; a body without them (a bug, a chore, a `--blank` plan)
+    # is *opaque*: it builds and orders by edge, but declares no contract
+    # to check. `### Amends` is the fifth fixed heading, optional, read by
+    # the check alone. Everything else in the body is prose for humans.
+    #
+    # A stateless parser: `parse` takes the markdown and the repo the body
+    # belongs to (a short ref in a Consumes entry — `plans#53`, `#12` — is
+    # read against it) and returns the facts; nothing is re-read later.
+    class Body
+      extend T::Sig
+
+      # The headings, as the template fixes them.
+      SCOPE_HEADING = "### Scope"
+      IN_HEADING = "#### In"
+      OUT_HEADING = "#### Out"
+      PROVIDES_HEADING = "#### Provides"
+      CONSUMES_HEADING = "#### Consumes"
+      AMENDS_HEADING = "### Amends"
+      GOAL_HEADING = "## Problem / Opportunity"
+      SUCCESS_CRITERIA_HEADING = "## Success criteria"
+      ROLLOUT_HEADING = "### Rollout"
+      SUBTASKS_HEADING = "## Subtasks"
+      TEMPLATE_HEADINGS = T.let([IN_HEADING, OUT_HEADING, PROVIDES_HEADING, CONSUMES_HEADING].freeze, T::Array[String])
+
+      # `Target repos: owner/a, owner/b` near the top of an org plan: the
+      # repos its children may route to.
+      TARGET_REPOS_LINE = /^Target repos:(?<repos>.*)$/
+      HEADING = /\A(?<level>\#{1,6}) (?<title>.+?)\s*\z/
+      LIST_ITEM = /\A\s*[-*] (?<text>.+)\z/
+      CODE_SPAN = /`(?<name>[^`]+)`/
+      FENCE = /\A\s*```/
+      # An issue named in prose, as the org writes it: `owner/repo#n`,
+      # `repo#n` (same owner), `#n` (same repo) — or its URL.
+      REF_IN_PROSE = %r{https://github\.com/[^/\s#]+/[^/\s#]+/issues/\d+|[\w.-]+/[\w.-]+#\d+|[\w.-]+#\d+|(?<=\s|\()#\d+}
+      # What the `--check` notice reads as "editing a plan body": an
+      # amendment or a rewrite of another issue, named by ref.
+      PLAN_EDIT_VERB = /\b(amend|rewrit|rewrote)\w*\b/i
+      # An `### Amends` entry the author has made: `… (done 2026-12-18)`.
+      DONE_MARK = /\(done [^)]+\)/
+      # The Rollout names a human step: the template's `*(human)*` mark or
+      # the word itself.
+      HUMAN_STEP = /\(human\)|\bhuman\b/i
+      # A staged `/split --dry` proposal: the `## Subtasks` section still
+      # holds its fenced-yaml spec (applied, the section is deleted).
+      STAGED_SPEC_FENCE = "```yaml"
+
+      # One Provides entry: a contract this plan exposes, `` `name` — what it
+      # is ``. The name is the identity the check matches on — across a
+      # `blocked_by` edge for a Consumes, and from a root's Provides to a
+      # child's for realization. An entry written without a code span is
+      # named by its text up to the dash, so a freehand entry still matches
+      # a child that repeats it exactly.
+      class Contract
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        sig { returns(String) }
+        attr_reader :name
+
+        sig { returns(String) }
+        attr_reader :text
+
+        # @param name [String] the backticked name, or the lead phrase
+        # @param text [String] the whole entry as written
+        sig { params(name: String, text: String).void }
+        def initialize(name:, text:)
+          @name = name
+          @text = text
+        end
+
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [name, text]
+        end
+      end
+
+      # One Consumes entry: a contract this plan takes from another issue,
+      # `` `name` — <ref> ``. `refs` are the issues the entry names (usually
+      # one); `name` is nil for an entry written without a code span, which
+      # the check can match to nothing.
+      class Consumption
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :name
+
+        sig { returns(T::Array[IssueRef]) }
+        attr_reader :refs
+
+        sig { returns(String) }
+        attr_reader :text
+
+        # @param name [String, nil] the backticked name
+        # @param refs [Array<IssueRef>] the issues the entry names
+        # @param text [String] the whole entry as written
+        sig { params(name: T.nilable(String), refs: T::Array[IssueRef], text: String).void }
+        def initialize(name:, refs:, text:)
+          @name = name
+          @refs = refs
+          @text = text
+        end
+
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [name, refs, text]
+        end
+      end
+
+      # One `### Amends` entry: an edit this plan made to another plan's
+      # body, `<plan> § <anchor> — <what changed> (done <date>)`. Without
+      # the done mark it is an edit the author has not made yet.
+      class Amendment
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        sig { returns(String) }
+        attr_reader :text
+
+        # @param text [String] the whole entry as written
+        sig { params(text: String).void }
+        def initialize(text:)
+          @text = text
+        end
+
+        # @return [Boolean] whether the entry carries its `(done <date>)` mark
+        sig { returns(T::Boolean) }
+        def done?
+          @text.match?(DONE_MARK)
+        end
+
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [text]
+        end
+      end
+
+      # The body, section by section; built by `parse`.
+      #
+      # @param text [String] the markdown body
+      # @param owner_repo [String] "owner/repo" the body belongs to
+      # @param title [String, nil] the H1
+      # @param sections [Hash{String => Array<String>}] each heading's lines, heading excluded
+      sig do
+        params(
+          text: String, owner_repo: String, title: T.nilable(String), sections: T::Hash[String, T::Array[String]],
+        ).void
+      end
+      def initialize(text:, owner_repo:, title:, sections:)
+        @text = text
+        @owner_repo = owner_repo
+        @title = title
+        @sections = sections
+      end
+
+      sig { returns(String) }
+      attr_reader :text
+
+      # @return [String, nil] the H1, which doubles as the issue title
+      sig { returns(T.nilable(String)) }
+      attr_reader :title
+
+      class << self
+        extend T::Sig
+
+        # Read a body. Headings are recognized outside fenced code only; a
+        # section is the prose directly under its heading, up to the next
+        # heading of any level — a `## Success criteria` whose only content
+        # is subheadings is empty.
+        #
+        # @param text [String] the markdown body
+        # @param owner_repo [String] "owner/repo" the body belongs to
+        # @return [Body]
+        sig { params(text: String, owner_repo: String).returns(Body) }
+        def parse(text, owner_repo:)
+          sections = T.let({}, T::Hash[String, T::Array[String]])
+          current = T.let(nil, T.nilable(T::Array[String]))
+          title = T.let(nil, T.nilable(String))
+          in_fence = T.let(false, T::Boolean)
+          text.each_line(chomp: true) do |line|
+            in_fence = !in_fence if line.match?(FENCE)
+            heading = in_fence ? nil : HEADING.match(line)
+            if heading
+              title ||= T.must(heading[:title]) if T.must(heading[:level]).size == 1
+              current = sections[line.rstrip] = []
+            else
+              current&.push(line)
+            end
+          end
+          new(text: text, owner_repo: owner_repo, title: title, sections: sections)
+        end
+      end
+
+      # @return [Boolean] whether the four Scope subsections are present
+      sig { returns(T::Boolean) }
+      def templated?
+        TEMPLATE_HEADINGS.all? { |heading| @sections.key?(heading) }
+      end
+
+      # @return [String] the Problem / Opportunity section's prose, "" when absent or blank
+      sig { returns(String) }
+      def goal
+        section_text(GOAL_HEADING)
+      end
+
+      # @return [String] the Success criteria section's prose, "" when absent or blank
+      sig { returns(String) }
+      def success_criteria
+        section_text(SUCCESS_CRITERIA_HEADING)
+      end
+
+      # @return [String] the Scope / In prose
+      sig { returns(String) }
+      def in_text
+        section_text(IN_HEADING)
+      end
+
+      # @return [String] the Scope / Out prose
+      sig { returns(String) }
+      def out_text
+        section_text(OUT_HEADING)
+      end
+
+      # @return [String] the Rollout prose
+      sig { returns(String) }
+      def rollout
+        section_text(ROLLOUT_HEADING)
+      end
+
+      # @return [Array<Contract>] the Provides entries, in order
+      sig { returns(T::Array[Contract]) }
+      def provides
+        list_items(PROVIDES_HEADING).map do |item|
+          Contract.new(name: CODE_SPAN.match(item)&.[](:name) || lead_phrase(item), text: item)
+        end
+      end
+
+      # @return [Array<Consumption>] the Consumes entries, in order
+      sig { returns(T::Array[Consumption]) }
+      def consumes
+        list_items(CONSUMES_HEADING).map do |item|
+          Consumption.new(name: CODE_SPAN.match(item)&.[](:name), refs: refs_in(item), text: item)
+        end
+      end
+
+      # @return [Array<Amendment>] the `### Amends` entries, in order
+      sig { returns(T::Array[Amendment]) }
+      def amends
+        list_items(AMENDS_HEADING).map { |item| Amendment.new(text: item) }
+      end
+
+      # @return [Array<String>] the `Target repos:` line's repos; empty
+      #   when the line is absent or blank (no routing restriction)
+      sig { returns(T::Array[String]) }
+      def target_repos
+        match = TARGET_REPOS_LINE.match(@text)
+        return [] if match.nil?
+
+        T.must(match[:repos]).gsub(/<!--.*?-->/, "").split(",").map(&:strip).reject(&:empty?)
+      end
+
+      # @return [Boolean] whether a `/split --dry` proposal is staged and unapplied
+      sig { returns(T::Boolean) }
+      def staged_subtasks?
+        (@sections[SUBTASKS_HEADING] || []).any? { |line| line.include?(STAGED_SPEC_FENCE) }
+      end
+
+      # What a manual node has to state: a command (a code span) or an
+      # observable end state (Success criteria, or "done when"). The H1 is
+      # left out — a title's code span names the deliverable, not the act.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def names_command_or_end_state?
+        prose = @text.each_line.reject { |line| line.start_with?("# ") }.join
+        prose.match?(CODE_SPAN) || !success_criteria.empty? || prose.match?(/\bdone when\b/i)
+      end
+
+      # Whether the title or the In section reads as editing another plan's
+      # body: an amend/rewrite verb beside an issue ref. Spec edits are
+      # authoring acts recorded under `### Amends`, never nodes.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def reads_as_plan_edit?
+        [title || "", in_text].any? { |prose| prose.match?(PLAN_EDIT_VERB) && prose.match?(REF_IN_PROSE) }
+      end
+
+      # @return [Boolean] whether the Rollout names a human step
+      sig { returns(T::Boolean) }
+      def rollout_names_human_step?
+        rollout.match?(HUMAN_STEP)
+      end
+
+      private
+
+      # @param heading [String] a heading line, as written
+      # @return [String] the section's lines joined, blank lines dropped; "" when absent
+      sig { params(heading: String).returns(String) }
+      def section_text(heading)
+        (@sections[heading] || []).map(&:strip).reject(&:empty?).join("\n")
+      end
+
+      # @param heading [String] a heading line, as written
+      # @return [Array<String>] the section's top-level list items' text
+      sig { params(heading: String).returns(T::Array[String]) }
+      def list_items(heading)
+        (@sections[heading] || []).filter_map { |line| LIST_ITEM.match(line)&.[](:text)&.strip }
+      end
+
+      # @param item [String] a list item's text
+      # @return [String] the text before its ` — `, emphasis stripped
+      sig { params(item: String).returns(String) }
+      def lead_phrase(item)
+        T.must(item.split(" — ").first).gsub(/[*_]/, "").strip
+      end
+
+      # @param item [String] a list item's text
+      # @return [Array<IssueRef>] every issue the item names, read against this body's repo
+      sig { params(item: String).returns(T::Array[IssueRef]) }
+      def refs_in(item)
+        item.scan(REF_IN_PROSE).map { |text| IssueRef.parse(T.cast(text, String), default_repo: @owner_repo) }.uniq
+      end
+    end
+  end
+end

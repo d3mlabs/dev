@@ -1,0 +1,161 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::BodyTest < Minitest::Test
+  REPO = "d3mlabs/plans"
+
+  TEMPLATED = <<~MARKDOWN
+    # Graph verb
+
+    Target repos: d3mlabs/dev, d3mlabs/ai-flow <!-- where children route -->
+
+    ## Problem / Opportunity
+
+    Nothing reads the DAG.
+
+    ## Success criteria
+
+    - `dev plan graph 106` lists the sub-plans
+
+    ### Scope
+
+    #### In
+
+    The verb and its flags.
+
+    #### Out
+
+    The driver.
+
+    #### Provides
+
+    - `graph verb` — the DAG read off GitHub
+    - Plain contract — no code span
+
+    #### Consumes
+
+    - `scope template` — dev#1071
+    - `executor port` — https://github.com/d3mlabs/dev/issues/1077
+    - unnamed thing — plans#53
+
+    ### Amends
+
+    - plans#104 § *states* — added `busy` (done 2026-12-18)
+    - plans#104 § *reach* — split from subtree
+
+    ### Rollout
+
+    1. Merge. 2. A human *(human)* flips the label.
+
+    ## Subtasks
+
+    ```yaml
+    - title: one
+    ```
+  MARKDOWN
+
+  def parse(text)
+    Dev::Plan::Body.parse(text, owner_repo: REPO)
+  end
+
+  test "a body with the four Scope subsections is templated and its sections read by heading" do
+    Given
+    body = parse(TEMPLATED)
+
+    Expect
+    body.templated?
+    body.title == "Graph verb"
+    body.goal == "Nothing reads the DAG."
+    body.success_criteria == "- `dev plan graph 106` lists the sub-plans"
+    body.in_text == "The verb and its flags."
+    body.out_text == "The driver."
+    body.rollout == "1. Merge. 2. A human *(human)* flips the label."
+    body.target_repos == ["d3mlabs/dev", "d3mlabs/ai-flow"]
+    body.staged_subtasks?
+    body.rollout_names_human_step?
+  end
+
+  test "Provides entries are named by code span, or by the lead phrase when written without one" do
+    Expect
+    parse(TEMPLATED).provides == [
+      Dev::Plan::Body::Contract.new(name: "graph verb", text: "`graph verb` — the DAG read off GitHub"),
+      Dev::Plan::Body::Contract.new(name: "Plain contract", text: "Plain contract — no code span"),
+    ]
+  end
+
+  test "Consumes entries carry their name and the refs they name, short forms read against the body's repo" do
+    Given
+    consumes = parse(TEMPLATED).consumes
+
+    Expect
+    consumes.map(&:name) == ["scope template", "executor port", nil]
+    consumes.map { |entry| entry.refs.map(&:to_s) } == [["d3mlabs/dev#1071"], ["d3mlabs/dev#1077"], ["d3mlabs/plans#53"]]
+    consumes.first == Dev::Plan::Body::Consumption.new(
+      name: "scope template", refs: [Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1071)], text: "`scope template` — dev#1071",
+    )
+  end
+
+  test "Amends entries know whether they carry the done mark" do
+    Expect
+    parse(TEMPLATED).amends.map(&:done?) == [true, false]
+    parse(TEMPLATED).amends.last == Dev::Plan::Body::Amendment.new(text: "plans#104 § *reach* — split from subtree")
+  end
+
+  test "a body without the Scope subsections is opaque, and every section reads empty" do
+    Given
+    body = parse("# A bug\n\nIt crashes.\n")
+
+    Expect
+    !body.templated?
+    body.title == "A bug"
+    body.goal == ""
+    body.provides == []
+    body.consumes == []
+    body.amends == []
+    body.target_repos == []
+    !body.staged_subtasks?
+    !body.rollout_names_human_step?
+  end
+
+  test "headings inside fenced code are not sections" do
+    Given
+    body = parse("# T\n\n```md\n#### In\n#### Out\n#### Provides\n#### Consumes\n```\n")
+
+    Expect
+    !body.templated?
+  end
+
+  test "a Subtasks section already applied (no yaml fence) is not staged" do
+    Expect
+    !parse("# T\n\n## Subtasks\n\n- [x] one\n").staged_subtasks?
+  end
+
+  test "names_command_or_end_state? is #{expected} for #{label}" do
+    Expect
+    parse(text).names_command_or_end_state? == expected
+
+    Where
+    label                               | text                                                | expected
+    "a command in the body"             | "# Flip the label\n\nRun `gh label add held`.\n"    | true
+    "success criteria"                  | "# Flip\n\n## Success criteria\n\n- label is on\n"  | true
+    "a done-when sentence"              | "# Flip\n\nDone when the label is on.\n"            | true
+    "a code span in the title alone"    | "# Flip `held`\n\nSomeone does it.\n"               | false
+    "prose naming nothing"              | "# Flip\n\nSomeone does it.\n"                      | false
+  end
+
+  test "reads_as_plan_edit? is #{expected} for #{label}" do
+    Expect
+    parse(text).reads_as_plan_edit? == expected
+
+    Where
+    label                                  | text                                                            | expected
+    "a title amending a plan by ref"       | "# Amend plans#104 with the busy state\n"                       | true
+    "an In rewriting a plan by URL"        | "# T\n\n#### In\n\nRewrite https://github.com/d3mlabs/plans/issues/104 § states.\n" | true
+    "an amend verb with no ref"            | "# Amend the README\n"                                          | false
+    "a ref with no editing verb"           | "# Build plans#104's graph verb\n"                              | false
+  end
+end
