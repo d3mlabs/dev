@@ -4,8 +4,11 @@
 require "test_helper"
 require "dev/cli/command"
 require "dev/cli/command_parser"
+require "dev/cli/coverage_parser"
 require "dev/cli/project_manifest"
+require "dev/coverage"
 require "dev/environment_ref"
+require "dev/lifecycle/file_selection"
 require "dev/cli/project_manifest_loader"
 require "dev/cli/target_declaration_parser"
 require "fileutils"
@@ -1323,6 +1326,50 @@ class ProjectManifestLoaderTest < Minitest::Test
     "without labels"               | "farm"  | "needs a `labels:` list"                     | "  farm: {}"
     "a reference that also types"  | "agent" | "also declares `labels`"                     | "  agent:\n    from: d3mlabs/ai-flow\n    labels: [a]"
     "a reference to no owner/repo" | "agent" | "is not an owner/repo"                       | "  agent:\n    from: ai-flow"
+  end
+
+  test "#load reads the top-level coverage: key into the manifest's declaration: #{shape} (dev#500)" do
+    Given "a dev.yml with #{shape}"
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      #{body}
+      commands:
+        test:
+          run: ./bin/test.sh
+    YAML
+
+    When
+    manifest = build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    manifest.coverage == declaration
+
+    Cleanup
+    tmp.close!
+
+    Where
+    shape                  | body                                                                     | declaration
+    "no coverage key"      | ""                                                                       | Dev::Coverage::Declaration::DEFAULT
+    "coverage: false"      | "coverage: false"                                                        | Dev::Coverage::Declaration::NONE
+    "one scoped report"    | "coverage:\n  reports:\n    - path: out/lcov.info\n      covers: [src/]" | Dev::Coverage::Declaration.new(scopes: [Dev::Coverage::ReportScope.new(report: Pathname("out/lcov.info"), selection: Dev::Lifecycle::FileSelection.parse(["src/"]))])
+  end
+
+  test "#load surfaces the coverage parser's refusal unchanged (the grammar's own cases are CoverageParserTest's)" do
+    Given "a dev.yml whose coverage: is a bare path"
+    tmp = write_dev_yml(<<~YAML)
+      name: snappy
+      coverage: coverage/lcov.info
+    YAML
+
+    When
+    build_loader.load(Pathname.new(tmp.path))
+
+    Then
+    error = raises Dev::Cli::CoverageParser::InvalidCoverageError
+    error.message.include?("dev.yml `coverage:` is \"coverage/lcov.info\"")
+
+    Cleanup
+    tmp.close!
   end
 
   def write_dev_yml(content)

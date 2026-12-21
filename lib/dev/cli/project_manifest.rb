@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dev/coverage"
 require "dev/engine_resources"
 require "dev/lifecycle"
 require "dev/runner_role"
@@ -62,6 +63,11 @@ module Dev
       # to the repo and the series at register, a reference is read from
       # the declaring repo then. Empty when the project states none.
       const :runner_roles, T::Hash[String, Dev::RunnerRole::Entry], default: {}
+      # The coverage reports `dev coverage` judges a patch by (`coverage:`):
+      # the one `dev test` writes over everything when the key is absent,
+      # the `reports:` listed with the paths each covers, or none
+      # (`coverage: false`), which the verb passes with a note.
+      const :coverage, Dev::Coverage::Declaration, default: Dev::Coverage::Declaration::DEFAULT
     end
   end
 end
