@@ -1,0 +1,226 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "set"
+require_relative "closure"
+require_relative "issue_ref"
+require_relative "node"
+require_relative "reach"
+require_relative "run"
+require_relative "state"
+
+module Dev
+  module Plan
+    # Every node's state, as a pure function of what the ports returned:
+    # the marks the store read (closure, PR, labels, edges) and the runs
+    # the executor knows (plans#104, *the driver holds nothing GitHub does
+    # not*). Nothing is stored; a restarted driver derives the same answer.
+    #
+    # A leaf's state, first rule that holds: closed as completed or PR
+    # merged → done; closed as not planned → no changes; an open PR →
+    # built; a run in progress / queued → running / queued; the `held`
+    # label on it or its plan's root → held; a run that failed / exited
+    # busy → failed / busy; a blocker that is not done, not built, not
+    # closed as not planned → blocked, naming each; the `manual` label →
+    # manual; else ready. A sub-plan derives from its nodes: done when all
+    # are finished, else the hold, its blockers, then what its nodes are
+    # doing — running, queued, failed, busy, built (every node built or
+    # finished), else ready for its driver.
+    class Derivation
+      extend T::Sig
+
+      # One blocker a node waits on, and why it is not yet a base.
+      class Wait
+        extend T::Sig
+
+        sig { returns(IssueRef) }
+        attr_reader :ref
+
+        # @return [String] the blocker's state, or the hold's source
+        sig { returns(String) }
+        attr_reader :why
+
+        sig { params(ref: IssueRef, why: String).void }
+        def initialize(ref:, why:)
+          @ref = ref
+          @why = why
+        end
+      end
+
+      # A node's derived state with what explains it: the hold's source
+      # for `held`, the blockers for `blocked`.
+      class Derived
+        extend T::Sig
+
+        # The hold is the node's own label.
+        OWN_HOLD = "held"
+        # The hold is the label on the node's plan root.
+        PLAN_HOLD = "held by its plan"
+        # A blocker the store could not read.
+        UNREADABLE = "cannot be read"
+        # A blocker that, through its own blockers, waits on this node.
+        CYCLE = "in a blocked_by cycle"
+
+        sig { returns(State) }
+        attr_reader :state
+
+        # @return [String, nil] OWN_HOLD or PLAN_HOLD for a held node
+        sig { returns(T.nilable(String)) }
+        attr_reader :hold
+
+        # @return [Array<Wait>] what a blocked node waits on, in edge order
+        sig { returns(T::Array[Wait]) }
+        attr_reader :waits_on
+
+        sig { params(state: State, hold: T.nilable(String), waits_on: T::Array[Wait]).void }
+        def initialize(state:, hold: nil, waits_on: [])
+          @state = state
+          @hold = hold
+          @waits_on = waits_on
+        end
+
+        # The reason in words: `held by its plan`, or `blocked by a (held
+        # by its plan), b (ready)` — refs spelled from `from` when given.
+        #
+        # @param from [String, nil] "owner/repo" to shorten refs against
+        # @return [String, nil] nil when the state needs no reason
+        sig { params(from: T.nilable(String)).returns(T.nilable(String)) }
+        def reason(from: nil)
+          return hold if hold
+          return nil if waits_on.empty?
+
+          "blocked by " + waits_on.map { |wait| "#{from ? wait.ref.relative_to(from) : wait.ref} (#{wait.why})" }.join(", ")
+        end
+      end
+
+      # @param reach [Reach] the graph, every plan it touches loaded
+      # @param runs [Hash{IssueRef => Run}] each node's latest run, from the executor
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).void }
+      def initialize(reach:, runs: {})
+        @reach = reach
+        @runs = runs
+        @derived = T.let({}, T::Hash[IssueRef, Derived])
+        @visiting = T.let(Set.new, T::Set[IssueRef])
+      end
+
+      # @return [Hash{IssueRef => Derived}] every loaded node's state
+      sig { returns(T::Hash[IssueRef, Derived]) }
+      def call
+        @reach.nodes.each_key { |ref| of(ref) }
+        @derived
+      end
+
+      # @param ref [IssueRef] a loaded node
+      # @return [Derived]
+      sig { params(ref: IssueRef).returns(Derived) }
+      def of(ref)
+        @derived[ref] ||= begin
+          @visiting << ref
+          node = @reach.node(ref)
+          plan = @reach.plans[ref]
+          derived = node.sub_plan? && plan ? of_sub_plan(node, plan) : of_leaf(node)
+          @visiting.delete(ref)
+          derived
+        end
+      end
+
+      private
+
+      sig { params(node: Node).returns(Derived) }
+      def of_leaf(node)
+        finished = finished_state(node)
+        return finished if finished
+        return Derived.new(state: State::Built) if node.pull_request
+
+        run = @runs[node.ref]
+        return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
+        return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
+
+        hold = hold_of(node)
+        return Derived.new(state: State::Held, hold: hold) if hold
+        return Derived.new(state: State::Failed) if run&.outcome == Run::Outcome::Failure
+        return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
+
+        waits = waits_of(node)
+        return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?
+        return Derived.new(state: State::Manual) if node.manual?
+
+        Derived.new(state: State::Ready)
+      end
+
+      sig { params(node: Node, plan: Plan).returns(Derived) }
+      def of_sub_plan(node, plan)
+        finished = finished_state(node)
+        return finished if finished
+
+        states = plan.nodes.map { |child| of(child.ref).state }
+        return Derived.new(state: State::Done) if states.all?(&:finished?)
+
+        hold = hold_of(node)
+        return Derived.new(state: State::Held, hold: hold) if hold
+
+        run = @runs[node.ref]
+        return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
+        return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
+        return Derived.new(state: State::Failed) if run&.outcome == Run::Outcome::Failure
+        return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
+
+        waits = waits_of(node)
+        return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?
+
+        Derived.new(state: progress_state(states))
+      end
+
+      # @param node [Node]
+      # @return [Derived, nil] done or no changes, by closure or merge
+      sig { params(node: Node).returns(T.nilable(Derived)) }
+      def finished_state(node)
+        return Derived.new(state: State::Done) if node.closure == Closure::Completed || node.pull_request&.merged?
+        return Derived.new(state: State::NoChanges) if node.closure == Closure::NotPlanned
+
+        nil
+      end
+
+      # What a sub-plan's nodes are doing, once nothing holds or blocks it.
+      #
+      # @param states [Array<State>] its nodes' states
+      # @return [State]
+      sig { params(states: T::Array[State]).returns(State) }
+      def progress_state(states)
+        return State::Running if states.include?(State::Running)
+        return State::Queued if states.include?(State::Queued)
+        return State::Failed if states.include?(State::Failed)
+        return State::Busy if states.include?(State::Busy)
+        return State::Built if states.all?(&:satisfies_dependents?)
+
+        State::Ready
+      end
+
+      # @param node [Node]
+      # @return [String, nil] the hold's source, nil when nothing holds the node
+      sig { params(node: Node).returns(T.nilable(String)) }
+      def hold_of(node)
+        return Derived::OWN_HOLD if node.held?
+        return Derived::PLAN_HOLD if @reach.plan_root_of(node.ref).held?
+
+        nil
+      end
+
+      # @param node [Node]
+      # @return [Array<Wait>] the blockers that are not yet a base
+      sig { params(node: Node).returns(T::Array[Wait]) }
+      def waits_of(node)
+        node.blocked_by.filter_map do |blocker|
+          if !@reach.include?(blocker)
+            Wait.new(ref: blocker, why: Derived::UNREADABLE)
+          elsif @visiting.include?(blocker)
+            Wait.new(ref: blocker, why: Derived::CYCLE)
+          else
+            derived = of(blocker)
+            Wait.new(ref: blocker, why: derived.hold || derived.state.serialize) unless derived.state.satisfies_dependents?
+          end
+        end
+      end
+    end
+  end
+end

@@ -8,6 +8,7 @@ require "fileutils"
 require "json"
 require "pathname"
 require "stringio"
+require "support/fake_plan_store"
 require "support/recording_ui"
 
 # An in-memory stand-in for the GitHub Issues API, so accessor flows exercise
@@ -1356,5 +1357,218 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # The issue's shape for `graph`: plans#106 splits into 95, 104 and 105;
+  # ai-flow#253 (under 95) waits on its sibling ai-flow#231 and on
+  # ai-flow#252, a node of 105. dev#1 is this repo's own leaf.
+  def graph_store
+    FakePlanStore.new
+      .add("plans#106", title: "Plan the driver")
+      .add("plans#95", title: "Carve ai-flow", parent: "plans#106")
+      .add("plans#104", title: "The model", parent: "plans#106")
+      .add("plans#105", title: "The executor", parent: "plans#106", blocked_by: ["plans#104"])
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+      .add("#{REPO}#1", title: "This repo's leaf", blocked_by: ["other/private#9"])
+  end
+
+  def build_graph_env(dir, ui: RecordingUi.new, store: graph_store)
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store,
+    )
+  end
+
+  test "graph <plan> lists the sub-plans as nodes with derived states, in one frame, the spin naming the read" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor = build_graph_env(dir, ui: ui)
+
+    When
+    accessor.graph("plans#106")
+
+    Then
+    ui.rows == [
+      [:frame, "Graph of d3mlabs/plans#106 (the reach)", 0],
+      [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
+      [:note, "ready      plans#95   Carve ai-flow — sub-plan of 2", 1],
+      [:note, "ready      plans#104  The model", 1],
+      [:note, "blocked    plans#105  The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
+      [:note, "ready: plans#95, plans#104", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph <leaf> shows its upstream across plans, externals labelled with their plan; --subtree shows the leaf alone, waiting" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    reach_ui = RecordingUi.new
+    subtree_ui = RecordingUi.new
+
+    When
+    build_graph_env(dir, ui: reach_ui).graph("ai-flow#253")
+    build_graph_env(dir, ui: subtree_ui).graph("ai-flow#253", subtree: true)
+
+    Then
+    reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
+      [:note, "ready      ai-flow#231  Build node (plans#95)", 1],
+      [:note, "ready      ai-flow#252  Executor port (plans#105)", 1],
+      [:note, "blocked    ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "ready: ai-flow#231, ai-flow#252", 1],
+    ]
+    subtree_ui.rows == [
+      [:frame, "Graph of d3mlabs/ai-flow#253 (the subtree)", 0],
+      [:spin, "Reading d3mlabs/ai-flow#253's reach off GitHub", 1],
+      [:note, "blocked    ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "ready: nothing", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --json prints the snapshot alone on out and says nothing through the Ui but the spin" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+
+    When
+    build_graph_env(dir, ui: ui).graph("95", json: true, deep: true, out: out)
+
+    Then "a bare number is this repo's — and 95 is not an issue here; json never speaks through the Ui"
+    ui.rows == []
+    out.string.empty?
+    raises Dev::Plan::Store::UnreadableError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --json for a readable ref: the snapshot alone on out, the Ui silent" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+
+    When
+    build_graph_env(dir, ui: ui).graph("plans#95", json: true, out: out)
+
+    Then
+    data = JSON.parse(out.string)
+    data["schema"] == Dev::Plan::Snapshot::SCHEMA
+    data["plan"] == "d3mlabs/plans#95"
+    data["nodes"].map { |node| [node["ref"], node["external"], node["plan"]] } == [
+      ["d3mlabs/ai-flow#231", false, "d3mlabs/plans#95"],
+      ["d3mlabs/ai-flow#252", true, "d3mlabs/plans#105"],
+      ["d3mlabs/ai-flow#253", false, "d3mlabs/plans#95"],
+    ]
+    ui.rows == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --check reports each finding, then fails the verb on any failure with the typed error; exit is the Runner's" do
+    Given "this repo's leaf, blocked by an issue the caller cannot read"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+
+    When
+    build_graph_env(dir, ui: ui).graph("1", check: true)
+
+    Then
+    ui.rows.include?([:note, "{{x}} failure: other/private#9 cannot be read: other/private#9 cannot be read", 1])
+    ui.rows.include?([:note, "{{i}} notice: demo#1 is opaque (no `### Scope` subsections) — no contract to check", 1])
+    error = raises Dev::Plan::Accessor::ChecksFailedError
+    error.message == "d3mlabs/demo#1: 1 check failure — the plan does not build until fixed"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --check counts its failures in the error" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = graph_store.add("#{REPO}#1", title: "Leaf", blocked_by: ["other/private#9", "other/private#8"])
+
+    When
+    build_graph_env(dir, store: store).graph("1", check: true)
+
+    Then
+    error = raises Dev::Plan::Accessor::ChecksFailedError
+    error.message == "d3mlabs/demo#1: 2 check failures — the plan does not build until fixed"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --check on a plan with notices alone passes" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+
+    When
+    build_graph_env(dir, ui: ui).graph("plans#106", check: true)
+
+    Then
+    ui.rows.count { |(_, text, _)| text.start_with?("{{i}} notice: ") } == 4
+    ui.rows.none? { |(_, text, _)| text.start_with?("{{x}}") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph --org roots at every open plan of the org plans repo; --deep opens each" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+
+    When
+    build_graph_env(dir, ui: ui).graph(nil, org: true)
+    build_graph_env(dir).graph(nil, org: true, deep: true, json: true, out: out)
+
+    Then
+    ui.rows == [
+      [:frame, "Graph of d3mlabs/plans's open plans", 0],
+      [:spin, "Reading d3mlabs/plans's open plans off GitHub", 1],
+      [:note, "ready      plans#106  Plan the driver — sub-plan of 3", 1],
+      [:note, "ready: plans#106", 1],
+    ]
+    JSON.parse(out.string)["nodes"].map { |node| node["ref"] }.sort ==
+      %w[d3mlabs/ai-flow#231 d3mlabs/ai-flow#252 d3mlabs/ai-flow#253 d3mlabs/plans#104 d3mlabs/plans#105 d3mlabs/plans#106 d3mlabs/plans#95]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph refuses #{args.inspect} with the usage error: #{reason}" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor = build_graph_env(dir)
+
+    When
+    accessor.graph(*args, org: org)
+
+    Then
+    raises Dev::Plan::Accessor::UsageError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    args          | org   | reason
+    [nil]         | false | "a ref is required without --org"
+    ["plans#1"]   | true  | "--org takes no ref"
+    ["not-a-ref"] | false | "the ref must be one of the forms"
   end
 end

@@ -15,11 +15,34 @@ require "dev/plan/templates"
 require "dev/plan/prefill"
 require "dev/plan/merge_base"
 require "dev/plan/merge"
+require "dev/plan/body"
+require "dev/plan/closure"
+require "dev/plan/pull_request"
+require "dev/plan/run"
+require "dev/plan/state"
+require "dev/plan/edge"
+require "dev/plan/node"
+require "dev/plan/plan"
+require "dev/plan/store"
+require "dev/plan/reach"
+require "dev/plan/graph_reader"
+require "dev/plan/derivation"
+require "dev/plan/topology"
+require "dev/plan/check"
+require "dev/plan/checks"
+require "dev/plan/snapshot"
+require "dev/plan/graph_renderer"
+require "dev/plan/github_store"
 require "dev/plan/accessor"
 
 module Dev
   # ai-flow: local Cursor plans as the editing UI for canonical GitHub issues.
   # See `dev plan` (Dev::Plan::Accessor) for the command surface.
+  #
+  # The graph core — Plan, Node, Edge, State, Reach, the Store port and the
+  # derivation over them (plans#104, *the domain model is dev's*) — requires
+  # itself and the standard library alone; GitHubStore is its first adapter,
+  # the Accessor its application service, GraphRenderer its terminal view.
   module Plan
   end
 end

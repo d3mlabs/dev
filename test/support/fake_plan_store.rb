@@ -1,0 +1,132 @@
+# typed: false
+# frozen_string_literal: true
+
+require "dev/plan"
+
+# An in-memory Dev::Plan::Store — the one port the graph reads through,
+# the forge behind it not reproducible in a temp dir. Issues are added
+# with their facts (parent, blockers, labels, closure, PR, body); `fetch`
+# assembles a plan from them as GitHub would (the root and its direct
+# sub-issues), `open_plans` lists a repo's open, parentless issues. Each
+# fetch is recorded so a test asserts what the reader loaded, not only
+# what it showed; an unknown ref is the store's refusal.
+class FakePlanStore < Dev::Plan::Store
+  attr_reader :fetched
+
+  def initialize
+    super
+    @issues = {}
+    @fetched = []
+  end
+
+  class << self
+    # A templated body: the `### Scope` subsections filled from the given
+    # lists, a goal and success criteria present unless blanked.
+    #
+    # @param provides [Array<String>] Provides entries, each "`name` — what"
+    # @param consumes [Array<String>] Consumes entries, each "`name` — ref"
+    # @param goal [String] the Problem / Opportunity prose
+    # @param success [String] the Success criteria prose
+    # @param extra [String] markdown appended after Scope
+    # @return [String]
+    def templated_body(title:, provides: ["`thing` — the thing"], consumes: [], goal: "Why.", success: "- it works",
+      extra: "")
+      <<~MARKDOWN
+        # #{title}
+
+        ## Problem / Opportunity
+
+        #{goal}
+
+        ## Success criteria
+
+        #{success}
+
+        ### Scope
+
+        #### In
+
+        The work.
+
+        #### Out
+
+        The rest.
+
+        #### Provides
+
+        #{provides.map { |entry| "- #{entry}" }.join("\n")}
+
+        #### Consumes
+
+        #{consumes.map { |entry| "- #{entry}" }.join("\n")}
+
+        #{extra}
+      MARKDOWN
+    end
+  end
+
+  # Register an issue.
+  #
+  # @param ref [String] "owner/repo#n"
+  # @param title [String]
+  # @param body [String, nil] nil for an opaque one-line body
+  # @param parent [String, nil] "owner/repo#n"
+  # @param blocked_by [Array<String>]
+  # @param labels [Array<String>]
+  # @param assignees [Array<String>]
+  # @param closure [Dev::Plan::Closure, nil]
+  # @param pull_request [Dev::Plan::PullRequest, nil]
+  # @return [FakePlanStore] self
+  def add(ref, title: "Issue #{ref}", body: nil, parent: nil, blocked_by: [], labels: [], assignees: [], closure: nil,
+    pull_request: nil)
+    issue_ref = parse(ref)
+    @issues[issue_ref] = {
+      title: title,
+      body: body || "# #{title}\n\nA bug.\n",
+      parent: parent && parse(parent),
+      blocked_by: blocked_by.map { |text| parse(text) },
+      labels: labels,
+      assignees: assignees,
+      closure: closure,
+      pull_request: pull_request,
+    }
+    self
+  end
+
+  def fetch(ref)
+    @fetched << ref
+    raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read" unless @issues.key?(ref)
+
+    Dev::Plan::Plan.new(root: node(ref), nodes: children_of(ref).map { |child| node(child) })
+  end
+
+  def open_plans(owner_repo)
+    @issues.keys.select { |ref| ref.owner_repo == owner_repo && @issues[ref][:parent].nil? && @issues[ref][:closure].nil? }
+  end
+
+  private
+
+  def parse(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: "d3mlabs/plans")
+  end
+
+  def children_of(ref)
+    @issues.keys.select { |candidate| @issues[candidate][:parent] == ref }
+  end
+
+  def node(ref)
+    facts = @issues.fetch(ref)
+    Dev::Plan::Node.new(
+      ref: ref,
+      title: facts[:title],
+      body: Dev::Plan::Body.parse(facts[:body], owner_repo: ref.owner_repo),
+      closure: facts[:closure],
+      labels: facts[:labels],
+      assignees: facts[:assignees],
+      blocked_by: facts[:blocked_by],
+      pull_request: facts[:pull_request],
+      parent: facts[:parent],
+      sub_issue_count: children_of(ref).size,
+    )
+  end
+end

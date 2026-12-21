@@ -14,6 +14,8 @@ class Dev::Plan::IssueRefTest < Minitest::Test
     text                                        | expected
     "176"                                       | "d3mlabs/demo#176"
     "#176"                                      | "d3mlabs/demo#176"
+    "plans#176"                                 | "d3mlabs/plans#176"
+    "ai-flow#253"                               | "d3mlabs/ai-flow#253"
     "JPDuchesne/snappy#176"                     | "JPDuchesne/snappy#176"
     "https://github.com/JPDuchesne/snappy/issues/176" | "JPDuchesne/snappy#176"
     "https://github.com/JPDuchesne/snappy/issues/176#issuecomment-1" | "JPDuchesne/snappy#176"
@@ -32,9 +34,21 @@ class Dev::Plan::IssueRefTest < Minitest::Test
     ""
     "abc"
     "d3mlabs/demo"
-    "d3mlabs#1"
+    "d3mlabs#"
+    "#"
     "https://github.com/d3mlabs/demo/pull/1"
     "a/b/c#1"
+  end
+
+  test "relative_to shortens #{ref} to #{expected} when read from #{from}: same owner drops it, another keeps the full form" do
+    Expect
+    Dev::Plan::IssueRef.parse(ref, default_repo: "d3mlabs/demo").relative_to(from) == expected
+
+    Where
+    ref                       | from             | expected
+    "d3mlabs/plans#104"       | "d3mlabs/dev"    | "plans#104"
+    "d3mlabs/dev#1072"        | "d3mlabs/dev"    | "dev#1072"
+    "JPDuchesne/snappy#176"   | "d3mlabs/dev"    | "JPDuchesne/snappy#176"
   end
 
   test "two refs to the same issue are equal and hash alike; to_s is the owner/repo#n form" do

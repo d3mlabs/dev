@@ -1,0 +1,234 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "json"
+require_relative "body"
+require_relative "closure"
+require_relative "executor"
+require_relative "issue_ref"
+require_relative "node"
+require_relative "plan"
+require_relative "pull_request"
+require_relative "store"
+
+module Dev
+  module Plan
+    # The Store over GitHub, through the authenticated `gh` CLI's GraphQL
+    # endpoint: one query loads a plan whole — the issue, its sub-issues,
+    # each one's labels, assignees, parent, `blockedBy` edges, sub-issue
+    # count and the PRs that reference it for closing. The query rides
+    # stdin (`--input -`) so a body never hits argv.
+    #
+    # The PR a node's pass left is read from the issue's closing
+    # references: the one on the node's `ai/<n>-…` branch when there is
+    # one, else a merged one, else an open one; a closed, unmerged PR is no
+    # mark. A closed issue with no state reason (GitHub's older closures)
+    # reads as completed; a duplicate as not planned.
+    class GitHubStore < Store
+      extend T::Sig
+
+      # gh failed for a reason other than the issue being unreadable.
+      class Error < RuntimeError; end
+
+      # A plan larger than one page of the query: the store refuses rather
+      # than returning part of a plan.
+      class TooLargeError < RuntimeError; end
+
+      PAGE = 100
+      # The head branch a node's pass opens its PR from: `ai/<n>-<slug>`.
+      NODE_BRANCH_PREFIX = "ai/"
+      UNREADABLE_TYPES = T.let(%w[NOT_FOUND FORBIDDEN].freeze, T::Array[String])
+
+      NODE_FIELDS = T.let(<<~GRAPHQL.freeze, String)
+        fragment NodeFields on Issue {
+          number title body state stateReason
+          repository { nameWithOwner }
+          labels(first: 50) { nodes { name } }
+          assignees(first: 20) { nodes { login } }
+          parent { number repository { nameWithOwner } }
+          subIssuesSummary { total }
+          blockedBy(first: #{PAGE}) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
+          closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { url merged state headRefName } }
+        }
+      GRAPHQL
+
+      PLAN_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) {
+              ...NodeFields
+              subIssues(first: #{PAGE}) { pageInfo { hasNextPage } nodes { ...NodeFields } }
+            }
+          }
+        }
+        #{NODE_FIELDS}
+      GRAPHQL
+
+      OPEN_PLANS_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $after: String) {
+          repository(owner: $owner, name: $name) {
+            issues(states: OPEN, first: #{PAGE}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
+              pageInfo { hasNextPage endCursor }
+              nodes { number parent { number } }
+            }
+          }
+        }
+      GRAPHQL
+
+      # @param executor [Executor] the CLI boundary (injectable for tests)
+      sig { params(executor: Executor).void }
+      def initialize(executor: Executor.new)
+        super()
+        @executor = executor
+      end
+
+      sig { override.params(ref: IssueRef).returns(Plan) }
+      def fetch(ref)
+        owner, name = ref.owner_repo.split("/", 2)
+        data = graphql(PLAN_QUERY, { "owner" => owner, "name" => name, "number" => ref.number })
+        issue = data.dig("repository", "issue")
+        raise Store::UnreadableError, "#{ref} cannot be read" if issue.nil?
+
+        sub_issues = issue.fetch("subIssues")
+        raise TooLargeError, "#{ref} has more than #{PAGE} sub-issues" if sub_issues.dig("pageInfo", "hasNextPage")
+
+        Plan.new(root: to_node(issue), nodes: sub_issues.fetch("nodes").map { |data| to_node(data) })
+      rescue KeyError, TypeError => e
+        raise Error, "unexpected gh api response for #{ref}: #{e.message}"
+      end
+
+      sig { override.params(owner_repo: String).returns(T::Array[IssueRef]) }
+      def open_plans(owner_repo)
+        owner, name = owner_repo.split("/", 2)
+        roots = T.let([], T::Array[IssueRef])
+        after = T.let(nil, T.nilable(String))
+        loop do
+          data = graphql(OPEN_PLANS_QUERY, { "owner" => owner, "name" => name, "after" => after })
+          issues = data.dig("repository", "issues")
+          raise Store::UnreadableError, "#{owner_repo} cannot be read" if issues.nil?
+
+          issues.fetch("nodes").each do |issue|
+            roots << IssueRef.new(owner_repo: owner_repo, number: Integer(issue.fetch("number"))) if issue["parent"].nil?
+          end
+          break unless issues.dig("pageInfo", "hasNextPage")
+
+          after = issues.dig("pageInfo", "endCursor")
+        end
+        roots
+      rescue KeyError, TypeError => e
+        raise Error, "unexpected gh api response for #{owner_repo}: #{e.message}"
+      end
+
+      private
+
+      # Run one query; the `data` object back.
+      #
+      # @param query [String]
+      # @param variables [Hash]
+      # @return [Hash]
+      # @raise [Store::UnreadableError] a NOT_FOUND or FORBIDDEN error
+      # @raise [Error] any other gh failure
+      sig { params(query: String, variables: T::Hash[String, T.untyped]).returns(T::Hash[String, T.untyped]) }
+      def graphql(query, variables)
+        payload = JSON.generate({ "query" => query, "variables" => variables })
+        out, err, ok = @executor.capture("gh", "api", "graphql", "--input", "-", stdin: payload)
+        refuse(out, err) unless ok
+
+        parse(out).fetch("data")
+      rescue KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Name a failed call: a missing or unauthenticated gh, an issue the
+      # caller cannot read, or whatever gh said.
+      #
+      # @param out [String] gh's stdout — GraphQL errors as JSON, when the query ran
+      # @param err [String] gh's stderr
+      # @return [void]
+      # @raise [Store::UnreadableError, Error]
+      sig { params(out: String, err: String).void }
+      def refuse(out, err)
+        raise Error, "gh CLI not found — install it with: brew install gh" if err.include?("No such file")
+        raise Error, "gh is not authenticated — run: gh auth login" if err.include?("gh auth login")
+
+        errors = errors_in(out)
+        messages = errors.map { |error| error["message"] }.join("; ")
+        raise Store::UnreadableError, messages if errors.any? { |error| UNREADABLE_TYPES.include?(error["type"]) }
+
+        raise Error, "gh api graphql failed: #{err.strip.empty? ? messages : err.strip}"
+      end
+
+      # @param out [String] gh's stdout on a failed call
+      # @return [Array<Hash>] the GraphQL errors it carries, none when it is not JSON
+      sig { params(out: String).returns(T::Array[T::Hash[String, T.untyped]]) }
+      def errors_in(out)
+        parse(out)["errors"] || []
+      rescue Error
+        []
+      end
+
+      # @param out [String] gh's stdout
+      # @return [Hash]
+      # @raise [Error] when it is not a JSON object
+      sig { params(out: String).returns(T::Hash[String, T.untyped]) }
+      def parse(out)
+        T.cast(JSON.parse(out), T::Hash[String, T.untyped])
+      rescue JSON::ParserError, TypeError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param data [Hash] an issue object with NodeFields
+      # @return [Node]
+      # @raise [TooLargeError] more blockers than one page
+      sig { params(data: T::Hash[String, T.untyped]).returns(Node) }
+      def to_node(data)
+        ref = ref_of(data)
+        raise TooLargeError, "#{ref} has more than #{PAGE} blockers" if data.dig("blockedBy", "pageInfo", "hasNextPage")
+
+        Node.new(
+          ref: ref,
+          title: data.fetch("title").to_s,
+          body: Body.parse(data["body"].to_s, owner_repo: ref.owner_repo),
+          closure: closure_of(data),
+          labels: data.dig("labels", "nodes").map { |label| label.fetch("name").to_s },
+          assignees: data.dig("assignees", "nodes").map { |user| user.fetch("login").to_s },
+          blocked_by: data.dig("blockedBy", "nodes").compact.map { |blocker| ref_of(blocker) },
+          pull_request: pull_request_of(ref, data.dig("closedByPullRequestsReferences", "nodes")),
+          parent: data["parent"].nil? ? nil : ref_of(data.fetch("parent")),
+          sub_issue_count: Integer(data.dig("subIssuesSummary", "total")),
+        )
+      end
+
+      # @param data [Hash] an object with `number` and `repository.nameWithOwner`
+      # @return [IssueRef]
+      sig { params(data: T::Hash[String, T.untyped]).returns(IssueRef) }
+      def ref_of(data)
+        IssueRef.new(owner_repo: data.dig("repository", "nameWithOwner").to_s, number: Integer(data.fetch("number")))
+      end
+
+      # @param data [Hash] an issue object
+      # @return [Closure, nil] nil while open
+      sig { params(data: T::Hash[String, T.untyped]).returns(T.nilable(Closure)) }
+      def closure_of(data)
+        return nil unless data.fetch("state") == "CLOSED"
+
+        %w[NOT_PLANNED DUPLICATE].include?(data["stateReason"]) ? Closure::NotPlanned : Closure::Completed
+      end
+
+      # @param ref [IssueRef] the node
+      # @param references [Array<Hash>] the PRs referencing it for closing
+      # @return [PullRequest, nil] the pass's PR: on the node's branch, else merged, else open
+      sig { params(ref: IssueRef, references: T::Array[T::Hash[String, T.untyped]]).returns(T.nilable(PullRequest)) }
+      def pull_request_of(ref, references)
+        candidates = references.filter_map do |data|
+          merged = data.fetch("merged") == true
+          next unless merged || data.fetch("state") == "OPEN"
+
+          PullRequest.new(url: data.fetch("url").to_s, head: data.fetch("headRefName").to_s, merged: merged)
+        end
+        candidates.find { |pr| pr.head.start_with?("#{NODE_BRANCH_PREFIX}#{ref.number}-") } ||
+          candidates.find(&:merged?) || candidates.first
+      end
+    end
+  end
+end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
 require "dev/cli/builtins/plan_link_command"
@@ -27,6 +28,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     pull: Dev::Cli::Builtins::PlanPullCommand,
     push: Dev::Cli::Builtins::PlanPushCommand,
     status: Dev::Cli::Builtins::PlanStatusCommand,
+    graph: Dev::Cli::Builtins::PlanGraphCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     hook: Dev::Cli::Builtins::PlanHookAfterEditCommand,
   }.freeze
@@ -49,6 +51,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:pull]  | false
     LEAVES[:push]  | false
     LEAVES[:status] | false
+    LEAVES[:graph] | false
     LEAVES[:init]  | false
     LEAVES[:hook]  | true
   end
@@ -85,6 +88,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:push]   | :push     | ["--org"]              | [nil]         | { org: true }
     LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false }
     LEAVES[:status] | :status   | []                     | []            | {}
+    LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { subtree: false, json: false, check: false, deep: false, org: false }
+    LEAVES[:graph]  | :graph    | ["ai-flow#253", "--subtree", "--json"] | ["ai-flow#253"] | { subtree: true, json: true, check: false, deep: false, org: false }
+    LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { subtree: false, json: false, check: true, deep: true, org: false }
+    LEAVES[:graph]  | :graph    | ["--org"]              | [nil]         | { subtree: false, json: false, check: false, deep: false, org: true }
     LEAVES[:init]   | :init     | []                     | []            | {}
   end
 
@@ -111,6 +118,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:pull] | ["x"]                | "the number must be digits"
     LEAVES[:pull] | ["1", "2"]           | "one number only"
     LEAVES[:push] | ["a", "b"]           | "at most one target"
+    LEAVES[:graph] | ["1", "2"]          | "one ref only"
     LEAVES[:init] | ["extra"]            | "init takes no arguments"
   end
 
