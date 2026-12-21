@@ -44,20 +44,23 @@ module Dev
         extend T::Sig
 
         # Read a ref as typed. A bare or `#`-prefixed number is an issue of
-        # `default_repo`; `repo#n` is a repo of the same owner; the qualified
-        # and URL forms carry their own repo (a URL's fragment or query, as a
+        # `default_repo`; `repo#n` is a repo of `default_org` — the org a
+        # bare repo name expands under, as `dev clone <repo>` reads it — or
+        # of `default_repo`'s owner when no org is set; the qualified and
+        # URL forms carry their own repo (a URL's fragment or query, as a
         # browser copies it, is ignored).
         #
         # @param text [String] what was typed
         # @param default_repo [String] "owner/repo" a bare number belongs to
+        # @param default_org [String, nil] the owner `repo#n` expands under
         # @return [IssueRef]
         # @raise [MalformedError] when the text is in none of the forms
-        sig { params(text: String, default_repo: String).returns(IssueRef) }
-        def parse(text, default_repo:)
+        sig { params(text: String, default_repo: String, default_org: T.nilable(String)).returns(IssueRef) }
+        def parse(text, default_repo:, default_org: nil)
           if (match = BARE.match(text))
             new(owner_repo: default_repo, number: Integer(T.must(match[:number])))
           elsif (match = SAME_OWNER.match(text))
-            owner = T.must(default_repo.split("/").first)
+            owner = default_org || T.must(default_repo.split("/").first)
             new(owner_repo: "#{owner}/#{T.must(match[:repo])}", number: Integer(T.must(match[:number])))
           elsif (match = QUALIFIED.match(text) || URL.match(text))
             new(owner_repo: T.must(match[:owner_repo]), number: Integer(T.must(match[:number])))

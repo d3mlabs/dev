@@ -110,6 +110,10 @@ class FakePlanSettings
   def plans_repo
     "d3mlabs/plans"
   end
+
+  def default_org
+    "d3mlabs"
+  end
 end unless defined?(FakePlanSettings)
 
 # A host service stand-in: plan flows are under test here, and the real
@@ -1430,6 +1434,29 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "blocked    ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: nothing", 1],
     ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph repo#n from a checkout under another owner reads the repo under the default_org setting, not the origin's owner" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+    project = Dir.mktmpdir("fork-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:JPDuchesne/demo.git", exception: true)
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: graph_store,
+    )
+
+    When
+    accessor.graph("plans#95", json: true, out: out)
+
+    Then
+    JSON.parse(out.string)["plan"] == "d3mlabs/plans#95"
 
     Cleanup
     FileUtils.rm_rf(dir)

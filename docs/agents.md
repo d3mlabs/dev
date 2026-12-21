@@ -31,8 +31,10 @@ blocked-by edge of the plan. A body carrying the subsections is templated;
 one without them builds and orders by edge but cannot be consumed by name.
 
 A ref is `n`, `#n`, `repo#n`, `owner/repo#n` or an issue URL; a bare `n`
-is in the repo the verb targets, `repo#n` in the same owner's `repo`
-(`plans#104`, `ai-flow#253`). The parent and the edges are the two facts GitHub
+is in the repo the verb targets, `repo#n` in that `repo` under the
+`default_org` setting — the org a bare `dev clone <repo>` expands under —
+or, with none set, under the target repo's owner (`plans#104`,
+`ai-flow#253`). The parent and the edges are the two facts GitHub
 holds that `gh` has no verb for, so `dev plan` writes them, at the moment the
 issue is born, and names them on the confirmation line (`✓ created o/r#m
 (url) — sub-issue of o/r#n — blocked by o/r#a, o/r#b`). What `gh issue

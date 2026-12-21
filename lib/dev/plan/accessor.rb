@@ -62,13 +62,17 @@ module Dev
           # @param parent [String, nil] as typed
           # @param blocked_by [Array<String>] as typed
           # @param default_repo [String] "owner/repo" a bare number belongs to
+          # @param default_org [String, nil] the owner `repo#n` expands under
           # @return [Placement]
           # @raise [Dev::Plan::Accessor::UsageError] on a malformed ref
-          sig { params(parent: T.nilable(String), blocked_by: T::Array[String], default_repo: String).returns(Placement) }
-          def parse(parent, blocked_by, default_repo:)
+          sig do
+            params(parent: T.nilable(String), blocked_by: T::Array[String], default_repo: String, default_org: T.nilable(String))
+              .returns(Placement)
+          end
+          def parse(parent, blocked_by, default_repo:, default_org: nil)
             new(
-              parent: parent && IssueRef.parse(parent, default_repo:),
-              blocked_by: blocked_by.map { |text| IssueRef.parse(text, default_repo:) },
+              parent: parent && IssueRef.parse(parent, default_repo:, default_org:),
+              blocked_by: blocked_by.map { |text| IssueRef.parse(text, default_repo:, default_org:) },
             )
           rescue IssueRef::MalformedError => e
             raise UsageError, e.message
@@ -165,7 +169,7 @@ module Dev
       end
       def new_plan(title, blank:, org:, parent: nil, blocked_by: [])
         owner_repo = target_repo(org:)
-        placement = Placement.parse(parent, blocked_by, default_repo: owner_repo)
+        placement = Placement.parse(parent, blocked_by, default_repo: owner_repo, default_org: @settings.default_org)
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
           body += "\nTarget repos:\n<!-- comma-separated owner/repo list — declares scope; /split routes sub-issues within it -->\n" if org
@@ -304,7 +308,7 @@ module Dev
         ).void
       end
       def link(target, file:, org:, parent: nil, blocked_by: [])
-        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:))
+        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:), default_org: @settings.default_org)
         if target.match?(/\A\d+\z/)
           link_to_existing(Integer(target), file, org:, placement:)
         else
@@ -618,7 +622,7 @@ module Dev
         end
         raise UsageError, "usage: dev plan graph <ref> … (or --org)" if ref.nil?
 
-        IssueRef.parse(ref, default_repo: @workspace.origin_repo)
+        IssueRef.parse(ref, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
       rescue IssueRef::MalformedError => e
         raise UsageError, e.message
       end

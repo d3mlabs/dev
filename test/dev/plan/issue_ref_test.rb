@@ -21,6 +21,26 @@ class Dev::Plan::IssueRefTest < Minitest::Test
     "https://github.com/JPDuchesne/snappy/issues/176#issuecomment-1" | "JPDuchesne/snappy#176"
   end
 
+  test "parse resolves repo#n under default_org #{default_org.inspect} from JPDuchesne/snappy as #{expected}: the org when set, the target's owner otherwise" do
+    Expect
+    Dev::Plan::IssueRef.parse("plans#104", default_repo: "JPDuchesne/snappy", default_org:).to_s == expected
+
+    Where
+    default_org | expected
+    "d3mlabs"   | "d3mlabs/plans#104"
+    nil         | "JPDuchesne/plans#104"
+  end
+
+  test "parse leaves a bare number in the target repo and a qualified ref as written whatever default_org says" do
+    Expect
+    Dev::Plan::IssueRef.parse(text, default_repo: "JPDuchesne/snappy", default_org: "d3mlabs").to_s == expected
+
+    Where
+    text                     | expected
+    "176"                    | "JPDuchesne/snappy#176"
+    "acme/tool#3"            | "acme/tool#3"
+  end
+
   test "parse refuses #{text.inspect} with the typed error naming the forms it takes" do
     Expect
     error = assert_raises(Dev::Plan::IssueRef::MalformedError) do
