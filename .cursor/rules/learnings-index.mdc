@@ -35,6 +35,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  explicitly; a fixture default derived from the process user flips with
  the machine (hosted CI runs as `runner`).
  → .cursor/skills/learnings/test-identity-is-named-not-inherited/
+- [testing/machine-reading-default-is-a-host-probe] A constructor default
+ that reads this machine — platform, env, process user, the settings
+ layers — resolves through `HostProbeGuard.probe`, or every test reaching
+ it un-injected is green only where the machine agrees with CI.
+ → .cursor/skills/learnings/machine-reading-default-is-a-host-probe/
 
 ## process
 
