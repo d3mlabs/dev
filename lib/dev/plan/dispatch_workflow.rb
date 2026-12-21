@@ -1,0 +1,100 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "pathname"
+require_relative "../lifecycle/shipped_workflow"
+require_relative "mirror"
+
+module Dev
+  module Plan
+    # The contract of the plan workflow dev ships
+    # (`share/workflows/dev-plan.yml`, the stub whose one job calls the body
+    # at dev's series tag): the file name a repo carries it under, the
+    # marker that makes the repo's copy dev's to update, the inputs a
+    # dispatch sends, and the environment the body hands the verb — spelled
+    # once here. Unlike the lifecycle stub, this one is written by dev:
+    # `dev plan init` mirrors it beside the plan template, and a copy
+    # carrying the marker is refreshed the way the template mirror is.
+    class DispatchWorkflow
+      extend T::Sig
+
+      FILE_NAME = "dev-plan.yml"
+
+      # Ownership marker, the first line of the shipped file: present = a
+      # dev-managed mirror `init` may overwrite; absent = repo-owned.
+      MARKER = "# mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update"
+
+      # The `workflow_dispatch` inputs, in the stub's order.
+      PLAN_INPUT = "plan"
+      NODE_INPUT = "node"
+      BASES_INPUT = "bases"
+      REQUESTER_INPUT = "requester"
+      ID_INPUT = "id"
+      MODEL_INPUT = "model"
+      DRIVER_RUN_INPUT = "driver_run"
+      RUNNER_INPUT = "runner"
+      INPUTS = T.let(
+        [PLAN_INPUT, NODE_INPUT, BASES_INPUT, REQUESTER_INPUT, ID_INPUT, MODEL_INPUT, DRIVER_RUN_INPUT, RUNNER_INPUT].freeze,
+        T::Array[String],
+      )
+      # GitHub's ceiling on `workflow_dispatch` input keys.
+      INPUT_LIMIT = 10
+
+      # What the body's verb step exports for `dev plan build-node` and
+      # `dev plan build`: the dispatch, on the environment. The runner label
+      # is the job's placement, not the verb's, and is not exported.
+      PLAN_ENV = "DEV_PLAN_PLAN"
+      NODE_ENV = "DEV_PLAN_NODE"
+      BASES_ENV = "DEV_PLAN_BASES"
+      REQUESTER_ENV = "DEV_PLAN_REQUESTER"
+      DISPATCH_ID_ENV = "DEV_PLAN_DISPATCH_ID"
+      MODEL_ENV = "DEV_PLAN_MODEL"
+      DRIVER_RUN_ENV = "DEV_PLAN_DRIVER_RUN"
+      # Input → the environment variable the body exports it as.
+      INPUT_ENV = T.let(
+        {
+          PLAN_INPUT => PLAN_ENV,
+          NODE_INPUT => NODE_ENV,
+          BASES_INPUT => BASES_ENV,
+          REQUESTER_INPUT => REQUESTER_ENV,
+          ID_INPUT => DISPATCH_ID_ENV,
+          MODEL_INPUT => MODEL_ENV,
+          DRIVER_RUN_INPUT => DRIVER_RUN_ENV,
+        }.freeze,
+        T::Hash[String, String],
+      )
+
+      # The adopter's ai-flow secrets the stub forwards and the body mints
+      # the App token from.
+      SECRETS = T.let(["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze, T::Array[String])
+
+      # @param root [Pathname] the project root
+      sig { params(root: Pathname).void }
+      def initialize(root:)
+        @root = root
+        @shipped = T.let(Lifecycle::ShippedWorkflow.new(file_name: FILE_NAME, root:), Lifecycle::ShippedWorkflow)
+      end
+
+      # @return [Pathname] the project's copy
+      sig { returns(Pathname) }
+      def path
+        @shipped.path
+      end
+
+      # @return [Pathname] dev's own copy
+      sig { returns(Pathname) }
+      def source
+        @shipped.source
+      end
+
+      # The project's copy as `dev plan init` manages it: dev's file,
+      # verbatim, owned by whoever holds the marker.
+      #
+      # @return [Dev::Plan::Mirror]
+      sig { returns(Mirror) }
+      def mirror
+        Mirror.new(path: path, rendered: source.read, marker: MARKER)
+      end
+    end
+  end
+end

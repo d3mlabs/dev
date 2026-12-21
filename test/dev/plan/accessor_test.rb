@@ -1236,8 +1236,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init scaffolds the plan template mirror into the repo" do
-    Given "a repo without a plan template"
+  test "init scaffolds the plan template mirror and the plan workflow stub into the repo" do
+    Given "a repo without a plan template or a plan workflow"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
@@ -1245,20 +1245,25 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "running init"
     accessor.init
 
-    Then "the mirror is written verbatim from the bundle render; the frame names the mirror, the result says commit"
+    Then "the mirror is written verbatim from the bundle render and the stub verbatim from dev's shipped copy; " \
+         "one frame each names the file, the result says commit"
     mirror = Dev::Plan::Templates.mirror_path(root)
+    workflow = Dev::Plan::DispatchWorkflow.new(root: root)
     mirror.read == Dev::Plan::Templates.render_mirror
+    workflow.path.read == workflow.source.read
     ui.rows == [
       [:frame, "Plan template mirror (#{mirror})", 0],
       [:note, "{{v}} created #{mirror} — commit it to serve the plan template from GitHub too.", 1],
+      [:frame, "Plan workflow stub (#{workflow.path})", 0],
+      [:note, "{{v}} created #{workflow.path} — commit it so `dev plan build` can dispatch this repo's nodes.", 1],
     ]
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "init is a no-op when the mirror is already up to date" do
-    Given "a freshly scaffolded mirror"
+  test "init is a no-op when both mirrors are already up to date" do
+    Given "a freshly scaffolded repo"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
@@ -1270,34 +1275,44 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     Dev::Plan::Templates.mirror_path(root).read == Dev::Plan::Templates.render_mirror
-    ui.rows.last == [:note, "{{v}} #{Dev::Plan::Templates.mirror_path(root)} is up to date.", 1]
+    ui.rows.select { |kind, _text, _depth| kind == :note } == [
+      [:note, "{{v}} #{Dev::Plan::Templates.mirror_path(root)} is up to date.", 1],
+      [:note, "{{v}} #{Dev::Plan::DispatchWorkflow.new(root: root).path} is up to date.", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "init updates a stale marker-carrying mirror" do
-    Given "a mirror that drifted from the bundle"
+  test "init updates a stale marker-carrying mirror and a stale marker-carrying stub" do
+    Given "a mirror that drifted from the bundle and a stub from an older dev"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
     mirror = Dev::Plan::Templates.mirror_path(root)
     FileUtils.mkdir_p(mirror.dirname)
     mirror.write("---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n## Old template section\n")
+    workflow = Dev::Plan::DispatchWorkflow.new(root: root)
+    FileUtils.mkdir_p(workflow.path.dirname)
+    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
 
     When "running init"
     accessor.init
 
-    Then "the mirror is overwritten and the result points at git diff for review"
+    Then "both are overwritten and each result points at git diff for review"
     mirror.read == Dev::Plan::Templates.render_mirror
-    ui.rows.last == [:note, "{{v}} updated #{mirror} — review with `git diff`, then commit.", 1]
+    workflow.path.read == workflow.source.read
+    ui.rows.select { |kind, _text, _depth| kind == :note } == [
+      [:note, "{{v}} updated #{mirror} — review with `git diff`, then commit.", 1],
+      [:note, "{{v}} updated #{workflow.path} — review with `git diff`, then commit.", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "init leaves a repo-owned template (no marker) untouched" do
-    Given "a repo that owns its plan template"
+  test "init leaves a repo-owned template and a repo-owned workflow (no marker) untouched" do
+    Given "a repo that owns its plan template and its plan workflow"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
@@ -1305,13 +1320,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.mkdir_p(mirror.dirname)
     owned = "---\nname: Custom plan\n---\n\n## Custom section\n"
     mirror.write(owned)
+    workflow = Dev::Plan::DispatchWorkflow.new(root: root)
+    FileUtils.mkdir_p(workflow.path.dirname)
+    owned_workflow = "name: dev plan\non:\n  workflow_dispatch:\n"
+    workflow.path.write(owned_workflow)
 
     When "running init"
     accessor.init
 
-    Then "the file is untouched and reported as repo-owned — a fact, not a failure, so no glyph"
+    Then "the files are untouched and reported as repo-owned — a fact, not a failure, so no glyph"
     mirror.read == owned
-    ui.rows.last == [:note, "#{mirror} is repo-owned (no dev marker) — left untouched.", 1]
+    workflow.path.read == owned_workflow
+    ui.rows.select { |kind, _text, _depth| kind == :note } == [
+      [:note, "#{mirror} is repo-owned (no dev marker) — left untouched.", 1],
+      [:note, "#{workflow.path} is repo-owned (no dev marker) — left untouched.", 1],
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)

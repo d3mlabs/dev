@@ -1,0 +1,94 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "sorbet-runtime"
+require_relative "dispatch_workflow"
+require_relative "issue_ref"
+
+module Dev
+  module Plan
+    # One dispatch of the plan workflow (`share/workflows/dev-plan.yml`): a
+    # node's build, or — with no node — a sub-plan's own driver. What the
+    # driver sends as `workflow_dispatch` inputs, and what the stub derives
+    # from them: the run's name, by which the driver finds the run
+    # `workflow_dispatch` returns no id for, and the concurrency group
+    # GitHub serialises it under. Both schemes are spelled here and in the
+    # stub's expressions; the stub test holds them together.
+    class Dispatch < T::Struct
+      extend T::Sig
+
+      # What two refs joined into one input are separated by.
+      BASES_SEPARATOR = ","
+
+      # The plan being built.
+      const :plan, IssueRef
+      # The node to build; nil dispatches the plan's own driver (a sub-plan).
+      const :node, T.nilable(IssueRef)
+      # The node's base refs — its dependencies' PR heads; empty for a root
+      # node or a driver.
+      const :bases, T::Array[String], default: []
+      # Login of the person who asked for the build.
+      const :requester, String
+      # The dispatch id the driver minted (`<utc instant>-<nonce>`).
+      const :id, String
+      # The agent model passed through from `--model`; nil leaves the node's own.
+      const :model, T.nilable(String), default: nil
+      # The driver's run URL, echoed by the node's start comment; nil for a
+      # laptop driver.
+      const :driver_run, T.nilable(String), default: nil
+      # The runner label the job demands beside `self-hosted`.
+      const :runner, String
+
+      # @return [Boolean] whether this dispatch runs a node's pass (else a driver)
+      sig { returns(T::Boolean) }
+      def node?
+        !node.nil?
+      end
+
+      # The name the stub gives the run (`run-name`), from the same inputs.
+      #
+      # @return [String] `plan build-node <plan> <node> <id>`, or `plan build <plan> <id>` for a driver
+      sig { returns(String) }
+      def run_name
+        if (built = node)
+          "plan build-node #{plan} #{built} #{id}"
+        else
+          "plan build #{plan} #{id}"
+        end
+      end
+
+      # The concurrency group the stub declares, from the same inputs: one
+      # per node, so two dispatches of one node queue behind each other;
+      # one per plan for a driver, shared with a surface's own driver job
+      # (ai-flow#255).
+      #
+      # @return [String] `plan-node-<node>`, or `plan-<plan>` for a driver
+      sig { returns(String) }
+      def concurrency_group
+        if (built = node)
+          "plan-node-#{built}"
+        else
+          "plan-#{plan}"
+        end
+      end
+
+      # The dispatch's inputs as `gh workflow run -f` takes them: every key
+      # the stub declares, an optional one empty when unset.
+      #
+      # @return [Hash{String => String}] input name → value
+      sig { returns(T::Hash[String, String]) }
+      def inputs
+        {
+          DispatchWorkflow::PLAN_INPUT => plan.to_s,
+          DispatchWorkflow::NODE_INPUT => node.to_s,
+          DispatchWorkflow::BASES_INPUT => bases.join(BASES_SEPARATOR),
+          DispatchWorkflow::REQUESTER_INPUT => requester,
+          DispatchWorkflow::ID_INPUT => id,
+          DispatchWorkflow::MODEL_INPUT => model.to_s,
+          DispatchWorkflow::DRIVER_RUN_INPUT => driver_run.to_s,
+          DispatchWorkflow::RUNNER_INPUT => runner,
+        }
+      end
+    end
+  end
+end

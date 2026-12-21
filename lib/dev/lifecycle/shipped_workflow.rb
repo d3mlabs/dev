@@ -6,10 +6,12 @@ require "pathname"
 module Dev
   module Lifecycle
     # A workflow dev ships under `share/workflows/` as a project carries it:
-    # copied verbatim to `.github/workflows/<name>` and committed. dev never
-    # writes it into the project; a verb that needs it and finds it missing,
-    # or different from the one this dev ships, refuses with the copy
-    # named, which this type spells once for every shipped workflow.
+    # copied verbatim to `.github/workflows/<name>` and committed. No verb
+    # writes it into the project at dispatch time; a verb that needs it and
+    # finds it missing, or different from the one this dev ships, refuses
+    # with the copy named, which this type spells once for every shipped
+    # workflow. The plan stub alone is also mirrored in by `dev plan init`
+    # (Plan::DispatchWorkflow), the one explicit, reviewed write.
     class ShippedWorkflow
       extend T::Sig
 

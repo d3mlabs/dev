@@ -263,31 +263,25 @@ module Dev
         end
       end
 
-      # `dev plan init` — materialize dev's plan template mirror into the
-      # repo's `.github/ISSUE_TEMPLATE/plan.md` (working tree only; review
-      # with `git diff` and commit — human merge stays the gate). Only
-      # marker-carrying mirrors are ever overwritten: a repo that edited the
-      # file and dropped the marker owns its template.
+      # `dev plan init` — materialize dev's two mirrors into the repo: the
+      # plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan
+      # workflow stub at `.github/workflows/dev-plan.yml`, the job a `dev
+      # plan build` driver dispatches this repo's nodes as (working tree
+      # only; review with `git diff` and commit — human merge stays the
+      # gate). Only marker-carrying mirrors are ever overwritten: a repo
+      # that edited a file and dropped its marker owns it.
       #
       # @return [void]
       sig { void }
       def init
-        path = Templates.mirror_path(@project_root)
-        rendered = Templates.render_mirror
-        @ui.frame("Plan template mirror (#{path})") do
-          if !path.exist?
-            FileUtils.mkdir_p(path.dirname)
-            path.write(rendered)
-            @ui.note("{{v}} created #{path} — commit it to serve the plan template from GitHub too.")
-          elsif !Templates.mirrored?(path.read)
-            @ui.note("#{path} is repo-owned (no dev marker) — left untouched.")
-          elsif path.read == rendered
-            @ui.note("{{v}} #{path} is up to date.")
-          else
-            path.write(rendered)
-            @ui.note("{{v}} updated #{path} — review with `git diff`, then commit.")
-          end
-        end
+        init_mirror(
+          "Plan template mirror", Templates.mirror(@project_root),
+          created: "commit it to serve the plan template from GitHub too."
+        )
+        init_mirror(
+          "Plan workflow stub", DispatchWorkflow.new(root: @project_root).mirror,
+          created: "commit it so `dev plan build` can dispatch this repo's nodes."
+        )
       end
 
       # `dev plan link <n> [<file>] [--org]` attaches a plan file to an
@@ -657,6 +651,35 @@ module Dev
         return "Reading #{@settings.plans_repo}'s open plans off GitHub" if issue.nil?
 
         "Reading #{issue}'s reach off GitHub"
+      end
+
+      # One mirror's frame: written when missing or stale, left when the
+      # repo owns it, and said so either way.
+      #
+      # @param title [String] what the frame calls the mirror
+      # @param mirror [Dev::Plan::Mirror]
+      # @param created [String] what the result says to do with a fresh copy
+      # @return [void]
+      sig { params(title: String, mirror: Mirror, created: String).void }
+      def init_mirror(title, mirror, created:)
+        path = mirror.path
+        @ui.frame("#{title} (#{path})") do
+          state = mirror.state
+          case state
+          when Mirror::State::Missing
+            mirror.write
+            @ui.note("{{v}} created #{path} — #{created}")
+          when Mirror::State::RepoOwned
+            @ui.note("#{path} is repo-owned (no dev marker) — left untouched.")
+          when Mirror::State::Current
+            @ui.note("{{v}} #{path} is up to date.")
+          when Mirror::State::Stale
+            mirror.write
+            @ui.note("{{v}} updated #{path} — review with `git diff`, then commit.")
+          else
+            T.absurd(state)
+          end
+        end
       end
 
       # @param path [Pathname] a linked plan file
