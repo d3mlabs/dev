@@ -9,6 +9,7 @@ require "dev/lifecycle"
 require_relative "channel_parser"
 require_relative "check_parser"
 require_relative "command_parser"
+require_relative "coverage_parser"
 require_relative "lifecycle_fault"
 require_relative "project_manifest"
 require_relative "release_parser"
@@ -172,16 +173,19 @@ module Dev
           release_parser: ReleaseParser,
           check_parser: CheckParser,
           runner_role_parser: RunnerRoleParser,
+          coverage_parser: CoverageParser,
         ).void
       end
       def initialize(command_parser: CommandParser.new, target_parser: TargetDeclarationParser.new, channel_parser: ChannelParser.new,
-                     release_parser: ReleaseParser.new, check_parser: CheckParser.new, runner_role_parser: RunnerRoleParser.new)
+                     release_parser: ReleaseParser.new, check_parser: CheckParser.new, runner_role_parser: RunnerRoleParser.new,
+                     coverage_parser: CoverageParser.new)
         @command_parser = command_parser
         @target_parser = target_parser
         @channel_parser = channel_parser
         @release_parser = release_parser
         @check_parser = check_parser
         @runner_role_parser = runner_role_parser
+        @coverage_parser = coverage_parser
       end
 
       # Parse dev.yml into a manifest.
@@ -204,6 +208,9 @@ module Dev
       #   `target:` and the project declares none
       # @raise [TargetOnCommandError] when a command other than `test` or
       #   `style` declares `target:`
+      # @raise [CoverageParser::InvalidCoverageError, CoverageParser::UnknownCoverageKeyError,
+      #   CoverageParser::InvalidReportError] when `coverage:` is not `false`
+      #   or a list of reports with the paths each covers
       sig { params(dev_yml_path: Pathname).returns(ProjectManifest) }
       def load(dev_yml_path)
         yaml = YAML.load_file(dev_yml_path)
@@ -233,6 +240,7 @@ module Dev
           lifecycle_fault: lifecycle.fault,
           engine: parse_resources(yaml["engine"]),
           runner_roles: @runner_role_parser.parse_all(yaml["runner_roles"]),
+          coverage: @coverage_parser.parse(yaml[CoverageParser::KEY]),
         )
       end
 

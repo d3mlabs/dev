@@ -33,6 +33,7 @@ require "dev/deps/pin_service"
 require "dev/deps/registry"
 require "dev/deps/resolver"
 require "dev/cli/dispatch_resolver"
+require "dev/coverage"
 require "dev/environment_image"
 require "dev/cli/execution_context"
 require "dev/cli/global_catalog"
@@ -625,6 +626,9 @@ module Dev
           # Hidden plumbing for a target's `packager:` script: dev's own
           # archive forms over any directory.
           "pack" => Builtins::PackCommand.new(out: @out),
+          # The patch-coverage gate over this checkout: every adopter has
+          # it, so it is a builtin, not a dev.yml command (dev#500).
+          "coverage" => Builtins::CoverageCommand.new(accessor: coverage_accessor(manifest, project)),
         }, T::Hash[String, Command])
         builtins["container"] = container_group if container_group
         # `down` reverses what `up` adds; a project with no service dependency
@@ -651,6 +655,23 @@ module Dev
         # join the project tree so help lists one complete tree.
         builtins.merge!(GlobalCatalog.new(out: @out).commands)
         builtins
+      end
+
+      # `dev coverage`'s surface over this checkout: the manifest's report
+      # scopes, the gate over the project root (where the reports are) and
+      # the patch over the project's git.
+      #
+      # @param manifest [ProjectManifest]
+      # @param project [ProjectContext]
+      # @return [Dev::Coverage::Accessor]
+      sig { params(manifest: ProjectManifest, project: ProjectContext).returns(Dev::Coverage::Accessor) }
+      def coverage_accessor(manifest, project)
+        Dev::Coverage::Accessor.new(
+          declaration: manifest.coverage,
+          gate: Dev::Coverage::Gate.new(root: project.root),
+          patches: Dev::Coverage::GitPatch.new(git: Lifecycle::Git.new(root: project.root)),
+          out: @out,
+        )
       end
 
       # The container verbs exist only where the lock pins an image: they are

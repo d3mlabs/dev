@@ -46,6 +46,15 @@ class Dev::Lifecycle::FileSelectionTest < Minitest::Test
     FileUtils.rm_rf(root)
   end
 
+  test "included? answers for one path without a stage: the same rule select applies to each file it finds" do
+    Expect "a positive list, an exclude-only list, the identity"
+    SELECTION.parse(["lib", "!lib/scratch"]).included?(Pathname("lib/dev.rb"))
+    !SELECTION.parse(["lib", "!lib/scratch"]).included?(Pathname("lib/scratch/tmp.rb"))
+    !SELECTION.parse(["lib", "!lib/scratch"]).included?(Pathname("bin/dev"))
+    SELECTION.parse(["!lib/scratch"]).included?(Pathname("bin/dev"))
+    SELECTION.all.included?(Pathname("anything/at/all"))
+  end
+
   test "patterns apply in order, the last match deciding: a negation after a directory carves it, a positive after a negation restores" do
     Given
     root = Pathname(Dir.mktmpdir("file-selection-"))

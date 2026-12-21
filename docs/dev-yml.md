@@ -85,6 +85,7 @@ map has its own section and table.
 | `targets` | map of name → [target](#targets) | no | none | What the project builds. Declaring any makes `dev build` and `dev package` exist. |
 | `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `confined: true` for a work step that runs as a separate identity) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
 | `agent` | map, see [agent](#agent) | no | none | The project's policy for agents dev runs in this checkout (`dev agent run --cwd`, `dev plan build-node`): a model per verb, and the MCP servers the agent may be handed. See [Agents](agents.md#dev-agent-run). |
+| `coverage` | `false` or map, see [coverage](#coverage) | no | one report at `coverage/lcov.info` covering every path | The coverage reports `dev coverage` judges the branch's lines by, each with the paths it covers; `false` declares the project has none. See [Coverage](coverage.md). |
 
 ### engine
 
@@ -109,6 +110,37 @@ map has its own section and table.
 | `command` | string | yes | — | The executable that starts the server. |
 | `args` | list of string | no | `[]` | Its arguments. |
 | `env` | list of string | no | `[]` | Environment variable *names* whose values, read from dev's own environment at session open, the server is started with. A variable unset there is left out. |
+
+### coverage
+
+`coverage:` names the LCOV reports the project's suites write and the
+paths each one covers. `dev coverage` judges an added or changed line by
+the first report whose `covers:` matches its path. Omitted, one report at
+`coverage/lcov.info` covers every path; `coverage: false` declares the
+project has no coverage, and `dev coverage` exits 0 with a note.
+
+```yaml
+coverage:
+  reports:
+    - path: coverage/lcov.info
+      covers: [lib/, bin/]
+    - path: build/coverage/lcov.info
+      covers: [src/, include/]
+```
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `reports` | non-empty list of [report](#report) | yes | — | The reports, first match deciding. |
+
+#### report
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `path` | string | yes | — | The report's path, relative to the repository root. |
+| `covers` | list of path patterns, gitignore syntax | no | every path | The paths this report judges. A line whose path no report covers is unjudged: a note at a terminal, exit 1 in CI. |
+
+A value other than `false` or a map, a key other than `reports`, or a
+report with keys other than `path` and `covers` is refused at load.
 
 ## Commands
 

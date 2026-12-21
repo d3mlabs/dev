@@ -109,6 +109,7 @@ The builtins:
 | `dev down` | Stop this checkout's containers | [Containers](docs/containers.md) |
 | `dev deps update\|install\|check\|path` | Lock, install, verify, locate dependencies | [Dependencies](docs/dependencies.md) |
 | `dev build\|package\|deploy\|release` | Build, archive, ship and release the project's targets | [Lifecycle](docs/lifecycle.md) |
+| `dev coverage [--base <ref>]` | Fail on a line the branch adds or changes that no test ran, by the report `dev test` wrote | [Coverage](docs/coverage.md) |
 | `dev cd <repo>` / `dev clone <repo>` | Jump to or clone a checkout by name | [Shell](docs/shell.md) |
 | `dev config list\|get\|set` | Read and write dev's settings | [Configuration](docs/configuration.md) |
 | `dev cred get\|set <ns> <key>` | Resolve or store a credential | [Shell](docs/shell.md#dev-cred) |
@@ -148,11 +149,13 @@ In the order a new user needs them:
 7. [Data root](docs/data-root.md) — where dev stores things, `dev cache gc`.
 8. [Lifecycle](docs/lifecycle.md) — `build`, `run`, `package`, `deploy`,
    `release` in full.
-9. [Runners](docs/runners.md) — self-hosted and hosted runners, the
-   `d3mlabs/dev/up` step a job converges its runner with, runner roles
-   and confined identities.
-10. [Agents](docs/agents.md) — plans, skills, learnings, agent runs.
-11. [Writing scripts for dev](docs/scripts.md) — terminal, spinners,
+9. [Coverage](docs/coverage.md) — `dev coverage`, the patch-coverage gate
+   over the report `dev test` writes.
+10. [Runners](docs/runners.md) — self-hosted and hosted runners, the
+    `d3mlabs/dev/up` step a job converges its runner with, runner roles
+    and confined identities.
+11. [Agents](docs/agents.md) — plans, skills, learnings, agent runs.
+12. [Writing scripts for dev](docs/scripts.md) — terminal, spinners,
     environment.
 
 For maintainers: [Releasing dev](docs/releasing.md),

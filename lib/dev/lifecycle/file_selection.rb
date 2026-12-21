@@ -110,18 +110,12 @@ module Dev
         whole? ? "" : "#{RENDERED}#{patterns.join(" ")}"
       end
 
-      # @return [Array] the members that constitute identity
-      sig { override.returns(T::Array[T.anything]) }
-      def equality_members
-        [patterns]
-      end
-
-      private
-
       # Whether the last pattern matching +relative+ includes it — or, when
-      # none does, the list's starting point.
+      # none does, the list's starting point. What #select asks of each
+      # file of a stage, and what a coverage ReportScope asks of a changed
+      # file, which is never walked from a stage.
       #
-      # @param relative [Pathname]
+      # @param relative [Pathname] a file's path relative to the stage
       # @return [Boolean]
       sig { params(relative: Pathname).returns(T::Boolean) }
       def included?(relative)
@@ -129,6 +123,14 @@ module Dev
           pattern.matches?(relative) ? !pattern.negated? : included
         end
       end
+
+      # @return [Array] the members that constitute identity
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        [patterns]
+      end
+
+      private
 
       # Every file and symlink under +stage+, relative to it, sorted.
       # Symlinks are not followed: one to a directory is one entry.

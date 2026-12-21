@@ -1455,6 +1455,41 @@ class RunnerTest < Minitest::Test
     (install / "out/archive.zip").file?
   end
 
+  test "dev coverage is a project builtin over the checkout's report and git: the uncovered line printed, the total last, exit 1 (dev#500)" do
+    Given "a Runner over a checkout on main with a report dev test would have written, an uncovered change on a branch, and its usage listing"
+    out = StringIO.new
+    runner = build_runner(out: out)
+    root = T.must(@tmp_roots).fetch(-1)
+    (root / "lib").mkpath
+    (root / "lib" / "x.rb").write("a\nb\n")
+    commit_tree(root)
+    Open3.capture2e("git", "-C", root.to_s, "branch", "-M", "main")
+    Open3.capture2e("git", "-C", root.to_s, "checkout", "-q", "-b", "feature")
+    (root / "lib" / "x.rb").write("a\nB\nc\n")
+    (root / "coverage").mkpath
+    (root / "coverage" / "lcov.info").write("SF:./lib/x.rb\nDA:1,1\nDA:2,0\nDA:3,1\nend_of_record\n")
+    runner.run(["help"])
+    listing = out.string
+    out.truncate(0)
+    out.rewind
+    old_stderr = $stderr
+    $stderr = StringIO.new
+
+    When "running the gate"
+    runner.run(["coverage"])
+
+    Then "the usage listed it; the one uncovered line, the summary, the total; the verdict on stderr, exit 1"
+    e = raises SystemExit
+    e.status == 1
+    listing.include?("coverage")
+    out.string.lines.first == "lib/x.rb:2\n"
+    out.string.lines.last == "coverage/lcov.info: 2/3 lines (66.7%)\n"
+    $stderr.string == "dev: 1 added or changed line ran under no test (listed above as path:line)\n"
+
+    Cleanup
+    $stderr = old_stderr
+  end
+
   test "dev complete outside a project offers the projectless catalog, global commands included" do
     Given "a Runner with no dev.yml, over its real service graph"
     out = StringIO.new

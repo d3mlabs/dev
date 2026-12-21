@@ -161,7 +161,8 @@ Each builtin runs in one of three scopes:
 - **anywhere** — no `dev.yml` needed: `cd`, `clone`, `config`, `cred`,
   `plan`, `learnings`, `skills`, `runner`, `engine`, `version`, `help`, and
   `up` (host layer only).
-- **project** — needs a `dev.yml`: `deps`, `cache status`, `cache gc`.
+- **project** — needs a `dev.yml`: `deps`, `coverage`, `cache status`,
+  `cache gc`.
 - **gated** — exists only when the project declares what it acts on:
   `build`, `run` and `package` need `targets:`; `deploy` needs a channel; `release`
   needs `commands: release:`; `down` and `container` need an `image` pin
@@ -180,6 +181,7 @@ Each builtin runs in one of three scopes:
 | `dev build [<target>] [--runner <label> \| --container]` | Make one target's stage: install what its dependency closure demands, build what it `depends_on:` first (each where its own placement says), then its builder; the name may be partial or omitted when it leaves one target. |
 | `dev run [<target>] [--no-build] [--runner <label> \| --container] [-- <arg>…]` | Build (as `dev build` does), then run the target's stage through its `run:`, where the target is placed; the words after `--` go to the command; exits with its status. `--no-build` runs the stage as it is. |
 | `dev test [-- <arg>…]`, `dev style [-- <arg>…]` | When dev.yml names a `target:` under the check: `dev run <target>` under the check's name, with `run`'s flags. |
+| `dev coverage [--base <ref>]` | Judge the lines the working tree adds or changes against `main` by the coverage report `dev test` wrote: each line no test ran prints as `path:line`, exit 1 when there is one; the last line is the report's total. See [Coverage](coverage.md). |
 | `dev package [<target>] [--no-build] [--runner <label> \| --container] [--fetch]` | Build, then archive and stamp the artifact. `--fetch` brings a remote host's artifact into this machine's store. |
 | `dev deploy <channel> [--release <version>] [--allow-stale] [--dry-run] [--runner <label>]` | Ship the channel: one archive per target its `targets:` declares. |
 | `dev deploy --release <version> [--dry-run]` | Ship a release to every channel. |
