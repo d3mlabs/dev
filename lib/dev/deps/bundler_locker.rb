@@ -59,6 +59,8 @@ module Dev
       BUNDLER_VERSION_LINE = /\A(?:Bundler version )?(\d+(?:\.\w+)*)/
       # The lock section whose pin is the Gemfile's `ruby` directive.
       RUBY_INTEGRATION = :ruby
+      # The lock section bundler's own lockfile is read back into.
+      INTEGRATION = :bundler
       # A group symbol bundler reads bare; any other is quoted.
       BARE_SYMBOL = /\A[a-z_][a-zA-Z0-9_]*\z/
 
@@ -125,7 +127,7 @@ module Dev
         write_gemspecs(declarations, ruby_version:)
         in_gemfile, in_gemspecs = declarations.partition { |decl| !gemspec_groups.include?(decl.scope.group) }
         write_gemfile(in_gemfile, ruby_version: gem_mode? ? nil : ruby_version)
-        run_bundle_lock(update_args(in_gemfile, floating, omitted: in_gemspecs))
+        run_bundle_lock(update_args(in_gemfile, floating, omitted: in_gemspecs, locked: lockfile.of(INTEGRATION).map(&:name)))
       end
 
       # The gem targets' gemspecs `dev deps update` would write differently:
@@ -267,23 +269,31 @@ module Dev
 
       # bundler's unlock for the floating names: `--update` alone when every
       # gem floats, `--update <gem>…` for the floating ones among the
-      # Gemfile's declarations (bundler refuses a name the Gemfile lacks,
-      # so names from other channels never reach it), nothing when none
-      # floats. A floating row the Gemfile leaves to a gemspec is not a
-      # name bundler can unlock alone, so it moves the whole set.
+      # Gemfile's declarations that the lock already holds, nothing when
+      # none floats. bundler refuses a `--update` name its lockfile lacks
+      # (a name from another channel, or a gem new to the Gemfile), so
+      # neither reaches it: a new gem needs no unlock, the plain lock adds
+      # it and keeps every other pin. A floating row the Gemfile leaves to
+      # a gemspec is not a name bundler can unlock alone, so it moves the
+      # whole set.
       #
       # @param declarations [Array<ScopedDeclaration>] the Gemfile's :bundler declarations
       # @param floating [Array<String>] the names the lock moves
       # @param omitted [Array<ScopedDeclaration>] the rows the gemspecs declare instead
+      # @param locked [Array<String>] the gems the lock holds as it stands
       # @return [Array<String>] argv appended to `bundle lock`
-      sig { params(declarations: T::Array[ScopedDeclaration], floating: T::Array[String], omitted: T::Array[ScopedDeclaration]).returns(T::Array[String]) }
-      def update_args(declarations, floating, omitted: [])
+      sig do
+        params(declarations: T::Array[ScopedDeclaration], floating: T::Array[String], omitted: T::Array[ScopedDeclaration], locked: T::Array[String])
+          .returns(T::Array[String])
+      end
+      def update_args(declarations, floating, omitted: [], locked: [])
         names = declarations.map(&:name).uniq
         gems = names & floating
         return [UPDATE_FLAG] if (omitted.map(&:name) & floating).any?
         return [UPDATE_FLAG] if !names.empty? && gems.size == names.size
 
-        gems.empty? ? [] : [UPDATE_FLAG, *gems]
+        unlockable = gems & locked
+        unlockable.empty? ? [] : [UPDATE_FLAG, *unlockable]
       end
 
       # Run `bundle lock` against the generated Gemfile to write Gemfile.lock

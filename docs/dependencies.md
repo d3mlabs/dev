@@ -588,7 +588,9 @@ what their integrations need re-resolve, and every other pin stays as the
 lock has it — whatever its declaration now says. A pin whose declaration
 changed and was not named is not moved; `dev deps check` and every
 command's guard report it as no longer answering `dependencies.rb` until
-it is named or the bare verb runs. A name `dependencies.rb` does not
+it is named or the bare verb runs. A named declaration may be one the
+lock does not hold yet: a gem just added to `dependencies.rb` is locked
+by name, and every other pin stays. A name `dependencies.rb` does not
 declare is refused, naming the declarations it has. A pin no declaration
 asks for any more is dropped by either verb.
 
