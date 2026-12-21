@@ -122,7 +122,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
   end
 
   test "lock floats the named gems through bundler's own unlock, ignoring names from other channels" do
-    Given "a locker over the spawn seam, two gems declared, one of them and a brew formula named"
+    Given "a locker over the spawn seam, two gems declared and locked, one of them and a brew formula named"
     dir = Dir.mktmpdir("dev-bundler-locker-test-")
     shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
     locker = build_locker(dir, shadowenv_exec)
@@ -132,7 +132,7 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     end
 
     When "dev deps update rake cmake"
-    locker.lock(decls, floating: ["rake", "cmake"], lockfile: lockfile)
+    locker.lock(decls, floating: ["rake", "cmake"], lockfile: lockfile_holding("ffi", "rake"))
 
     Then "bundle lock --update rake was sent"
     1 * shadowenv_exec.capture3("bundle", "--version") >> bundler
@@ -140,6 +140,41 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # The lock as it stands holding these gems, and no Ruby.
+  def lockfile_holding(*names)
+    Dev::Deps::Lockfile.new(names.map do |name|
+      Dev::Deps::Dependency.new(name:, integration: :bundler, group: :test, version: "1.0.0", hash: nil, metadata: {})
+    end)
+  end
+
+  test "lock never names a gem the lock lacks to bundler's --update (bundler refuses a name absent from Gemfile.lock): #{what}" do
+    Given "three gems declared, the lock holding two of them"
+    dir = Dir.mktmpdir("dev-bundler-locker-test-")
+    shadowenv_exec = Dev::Deps::ShadowenvExec.new(project_root: dir)
+    locker = build_locker(dir, shadowenv_exec)
+    decls = bundler_declarations do
+      gem "ffi"
+      gem "rake"
+      gem "simplecov-lcov"
+    end
+
+    When "dev deps update #{floating.join(" ")}"
+    locker.lock(decls, floating:, lockfile: lockfile_holding("ffi", "rake"))
+
+    Then "bundle lock unlocks the names the lock holds; a new gem is added by the plain lock"
+    1 * shadowenv_exec.capture3("bundle", "--version") >> bundler
+    1 * shadowenv_exec.capture3("bundle", "lock", *args, "--add-checksums", env: gemfile_env(dir)) >> succeeded
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                              | floating                   | args
+    "the new gem alone"               | ["simplecov-lcov"]         | []
+    "the new gem and one the lock has" | ["simplecov-lcov", "rake"] | ["--update", "rake"]
+    "every gem, the new one included"  | ["ffi", "rake", "simplecov-lcov"] | ["--update"]
   end
 
   test "lock keeps bundle lock conservative when no gem is named" do
@@ -434,8 +469,8 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
       group(:test) { gem "rake" }
     end
 
-    When
-    locker.lock(decls, floating:, lockfile: lockfile)
+    When "the lock holding every gem"
+    locker.lock(decls, floating:, lockfile: lockfile_holding("zeitwerk", "minitest", "rake"))
 
     Then
     1 * shadowenv_exec.capture3("bundle", "--version") >> bundler
