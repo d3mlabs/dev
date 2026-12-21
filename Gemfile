@@ -17,7 +17,7 @@ group :test do
   gem "rake"
   gem "rspock", ">= 3.0.0", "< 4.0.0"
   gem "simplecov", ">= 1.0.0", "< 2.0.0"
-  gem "simplecov-cobertura", ">= 4.0.0", "< 5.0.0"
+  gem "simplecov-lcov", ">= 0.9.0", "< 0.10.0"
   gem "simplecov-sorbet", ">= 0.2.0", "< 0.3.0", require: false
 end
 
