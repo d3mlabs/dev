@@ -13,8 +13,8 @@ class Dev::Cli::GlobalCatalogTest < Minitest::Test
     Given "a catalog over stand-in accessors"
     catalog = build_catalog
 
-    Expect "the eight global nouns, each a Command"
-    catalog.commands.keys.sort == %w[cd clone config cred engine learnings plan skills version]
+    Expect "the ten global nouns, each a Command"
+    catalog.commands.keys.sort == %w[agent cd clone config cred engine learnings plan skills version]
     catalog.commands.values.all? { |command| command.is_a?(Dev::Cli::Command) }
   end
 
@@ -62,6 +62,7 @@ class Dev::Cli::GlobalCatalogTest < Minitest::Test
 
   def build_catalog(**accessors)
     defaults = {
+      agent_accessor: typed_mock(Dev::Agent::Accessor),
       cd_accessor: typed_mock(Dev::Cd::Accessor),
       clone_accessor: typed_mock(Dev::Clone::Accessor),
       config_accessor: typed_mock(Dev::ConfigAccessor),

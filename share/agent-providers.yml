@@ -1,0 +1,57 @@
+# The catalogue of well-known ACP agents `dev agent run` can drive
+# (Dev::Agent::Catalogue). dev-core ships it org-blank: which entry an org
+# uses is the deployment's `agent.provider` setting, and an agent this file
+# lacks is a custom entry under the same schema in a config.yml's
+# `agent.providers:` (docs/configuration.md, "Agent provider"). This file is
+# the one place in dev that names a vendor.
+#
+# Per entry:
+#   command        the argv that starts the agent as an ACP server over stdio
+#   auth.env       the environment variable carrying the API key, read from
+#                  the process environment only; null when the CLI keeps its
+#                  own login and dev passes nothing
+#   install        the one line that installs the command on a host — what the
+#                  agent role's converge runs and a refusal prints
+#   default_model  the model a session is set to when nothing else names one;
+#                  null rides the agent's own default
+#   extensions     ACP methods beyond the core the agent answers, by the
+#                  capability dev asks for: `set_model` selects a model per
+#                  session; an agent lacking it refuses a `--model`
+cursor:
+  command: [cursor-agent, acp]
+  auth:
+    env: CURSOR_API_KEY
+  install: brew install --cask cursor-cli
+  default_model: null
+  extensions:
+    set_model: session/set_model
+codex:
+  command: [codex-acp]
+  auth:
+    env: OPENAI_API_KEY
+  install: npm install -g @agentclientprotocol/codex-acp
+  default_model: null
+  extensions:
+    set_model: session/set_model
+claude:
+  command: [claude-agent-acp]
+  auth:
+    env: ANTHROPIC_API_KEY
+  install: npm install -g @agentclientprotocol/claude-agent-acp
+  default_model: null
+  extensions:
+    set_model: session/set_model
+gemini:
+  command: [gemini, --acp]
+  auth:
+    env: GEMINI_API_KEY
+  install: npm install -g @google/gemini-cli
+  default_model: null
+  extensions: {}
+opencode:
+  command: [opencode, acp]
+  auth:
+    env: null
+  install: npm install -g opencode-ai
+  default_model: null
+  extensions: {}

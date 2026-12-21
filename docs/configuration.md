@@ -10,7 +10,8 @@ Each key resolves through three layers, highest precedence first:
 
 1. **Environment variable** — `DEV_PLANS_REPO`, `DEV_KNOWLEDGE_REPO`,
    `DEV_DEPLOYMENT_FORMULA`, `DEV_CONTAINER_ENGINE`, `DEV_DEFAULT_ORG`,
-   `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`.
+   `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`, `DEV_AGENT_PROVIDER`,
+   `DEV_AGENT_MODELS_DEFAULT`.
 2. **User file** — `~/.config/dev/config.yml` (or
    `$XDG_CONFIG_HOME/dev/config.yml`).
 3. **System file** — `<brew prefix>/etc/dev/config.yml`, installed by the
@@ -28,6 +29,9 @@ off.
 | `engine_resources` | `enforce` (default) fails a containerized command on an engine smaller than the repo's `engine:` hint; `warn` prints it and continues. |
 | `default_org` | The org a bare `dev clone <repo>` expands under. |
 | `lifecycle.runner` | The runner label a lifecycle verb dispatches to when this machine is not the build's environment. |
+| `agent.provider` | The ACP agent `dev agent run` drives, by its name in the [provider catalogue](#agent-providers). Unset: no agent to run. |
+| `agent.models.default` | The model the agent is set to when neither the caller nor the checkout names one. Set in the system file, it is a model of the deployment's provider and applies only where that provider is in effect. |
+| `agent.providers` | A mapping of custom catalogue rows (see below). Not an ENV or `dev config set` key: its value is a mapping, read from the two files. |
 
 Manage the user file with `dev config`:
 
@@ -36,6 +40,49 @@ dev config list              # every key, its value, and which layer set it
 dev config get plans_repo    # exit 1 when unset
 dev config set default_org d3mlabs
 ```
+
+## Agent providers
+
+`dev agent run` is dev's [ACP](https://agentclientprotocol.com) client:
+it spawns the configured provider's command as an ACP server over stdio,
+opens a session in the checkout it is pointed at, and runs one prompt to
+completion ([Agents](agents.md#dev-agent-run)). Which agent that is comes
+from configuration alone; dev's code names no vendor, and a test holds
+that line.
+
+The catalogue of agents dev can drive ships with dev-core as
+[`share/agent-providers.yml`](../share/agent-providers.yml). Each entry
+states, per provider:
+
+| Key | Meaning |
+|---|---|
+| `command` | The argv that starts the agent as an ACP server over stdio. |
+| `auth.env` | The environment variable carrying its API key; `null` when the CLI keeps its own login. dev reads the key from the environment only, never from its credential store. |
+| `install` | The one line that installs the command on a host — the agent role's install step runs it, and `dev agent run` refuses with it when the command is missing. |
+| `default_model` | Optional: the model a session is set to when nothing else names one. Absent, the agent's own default rides. |
+| `extensions` | ACP methods beyond the core the agent answers, by capability: `set_model` names the method that selects a model per session (unstable in the spec, so per agent). An agent without it refuses a `--model`. |
+
+A deployment names its provider in its `config.yml` (`agent.provider:
+cursor` in [`deploy/d3mlabs/`](../deploy/d3mlabs/config.yml)); the user
+file or `DEV_AGENT_PROVIDER` overrides it on one machine. An agent the
+catalogue lacks is declared under `agent.providers.<name>` in either
+file, with the same keys as a shipped row; a row with a shipped name
+replaces that entry:
+
+```yaml
+agent.provider: acme
+agent.providers:
+  acme:
+    command: [acme-agent, --acp]
+    auth: { env: ACME_API_KEY }
+    install: npm install -g @acme/agent
+    extensions: { set_model: session/set_model }
+```
+
+No agent CLI is a dependency of dev's or a row of the org Brewfile, and
+a laptop's `dev up` installs none: the CLI is the agent role's, installed
+by the host converge of a machine with the confined identity
+([Runners](runners.md#confined-identities)).
 
 ## Two formulas
 
@@ -110,9 +157,11 @@ What goes where:
 - A tool one project needs goes in that project's `dependencies.rb`.
 
 ai-flow is not part of dev's deployment. The d3mlabs Brewfile lists no
-agent CLI; ai-flow declares `cursor-cli` in its own `dependencies.rb`,
-and its runner roles — the labels, the runner group, the pinned
-workflows, the `ai-agent` job identity — in its own `dev.yml`. A host
+agent CLI — the one dev drives is the configured provider's, installed
+by the agent role's host converge from the catalogue's `install:` line
+([Agent providers](#agent-providers)); ai-flow declares its runner roles
+— the labels, the runner group, the pinned workflows, the `ai-agent` job
+identity — in its own `dev.yml`. A host
 becomes an agent host by `dev runner register --role agent` from an
 ai-flow checkout (or `--role d3mlabs/ai-flow:agent` from anywhere); which ai-flow its jobs run is the adopting
 project's lock to say, installed by the job's own `dev up`

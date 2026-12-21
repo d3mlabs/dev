@@ -84,6 +84,7 @@ map has its own section and table.
 | `commands` | map of name → [command](#commands) | no | none | The project's commands. |
 | `targets` | map of name → [target](#targets) | no | none | What the project builds. Declaring any makes `dev build` and `dev package` exist. |
 | `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `confined: true` for a work step that runs as a separate identity) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
+| `agent` | map, see [agent](#agent) | no | none | The project's policy for agents dev runs in this checkout (`dev agent run --cwd`, `dev plan build-node`): a model per verb, and the MCP servers the agent may be handed. See [Agents](agents.md#dev-agent-run). |
 
 ### engine
 
@@ -92,6 +93,22 @@ map has its own section and table.
 | `cpus` | integer | no | none | CPUs the engine needs. |
 | `memory_gib` | integer | no | none | Memory the engine needs, in GiB. |
 | `disk_gib` | integer | no | none | Disk the engine needs, in GiB. |
+
+### agent
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `models` | map of verb → string | no | none | The model id the agent is set to when the named dev verb (`run`, `build-node`) drives it and nothing higher names one (`DEV_AGENT_MODEL`, `--model`, a build node's `model:`). Beats the deployment's `agent.models.default`. |
+| `mcp.allow` | list of [MCP server](#mcp-server) | no | none | The MCP servers passed to the agent as ACP `mcpServers` when the session opens. Nothing outside this list reaches the agent from dev. |
+
+#### MCP server
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `name` | string | yes | — | The server's name, as the agent sees it. |
+| `command` | string | yes | — | The executable that starts the server. |
+| `args` | list of string | no | `[]` | Its arguments. |
+| `env` | list of string | no | `[]` | Environment variable *names* whose values, read from dev's own environment at session open, the server is started with. A variable unset there is left out. |
 
 ## Commands
 

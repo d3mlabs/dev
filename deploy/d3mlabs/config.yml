@@ -14,3 +14,8 @@ plans_repo: d3mlabs/plans
 knowledge_repo: d3mlabs/knowledge
 deployment_formula: d3mlabs/d3mlabs/dev
 default_org: d3mlabs
+# The ACP agent `dev agent run` drives (a row of dev-core's
+# share/agent-providers.yml). The org's choice; a laptop overrides it in
+# its user config.yml. Its CLI is installed by the agent role's host
+# converge alone, never by `dev up`.
+agent.provider: cursor

@@ -456,4 +456,72 @@ class Dev::SettingsTest < Minitest::Test
     saved ? ENV["HOMEBREW_PREFIX"] = saved : ENV.delete("HOMEBREW_PREFIX")
     FileUtils.rm_rf(dir)
   end
+
+  test "agent.provider resolves through the layers — ENV over the user file over the system file — and is a known key for `dev config`" do
+    Given "the deployment naming one provider, the user file another, then ENV a third"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    write_system(dir, "agent.provider: cursor\n")
+    settings = build_settings(dir)
+    from_system = settings.agent_provider
+    write_user(dir, "agent.provider: codex\n")
+    from_user = build_settings(dir).agent_provider
+    ENV["DEV_AGENT_PROVIDER"] = "claude"
+    from_env = build_settings(dir).agent_provider
+
+    Expect
+    from_system == "cursor"
+    from_user == "codex"
+    from_env == "claude"
+    Dev::Settings::KNOWN_KEYS["agent.provider"] == "DEV_AGENT_PROVIDER"
+    Dev::Settings::KNOWN_KEYS["agent.models.default"] == "DEV_AGENT_MODELS_DEFAULT"
+
+    Cleanup
+    ENV.delete("DEV_AGENT_PROVIDER")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an unset agent.provider is nil, not an error: no agent to run is a state the verb reports" do
+    Given
+    dir = Dir.mktmpdir("dev-settings-test-")
+
+    Expect
+    build_settings(dir).agent_provider.nil?
+    build_settings(dir).deployment_agent_provider.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "deployment_agent_provider is the system layer's alone, whatever the user file or ENV say" do
+    Given
+    dir = Dir.mktmpdir("dev-settings-test-")
+    write_system(dir, "agent.provider: cursor\n")
+    write_user(dir, "agent.provider: codex\n")
+    ENV["DEV_AGENT_PROVIDER"] = "claude"
+
+    Expect
+    build_settings(dir).deployment_agent_provider == "cursor"
+
+    Cleanup
+    ENV.delete("DEV_AGENT_PROVIDER")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "agent.providers merges the system file's custom rows under the user file's, by name; neither layer declaring any is empty" do
+    Given "a system row and two user rows, one of them shadowing the system's"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    write_system(dir, "agent.providers:\n  acme:\n    command: [acme, acp]\n    install: brew install acme\n  shared:\n    command: [shared-sys]\n    install: sys\n")
+    write_user(dir, "agent.providers:\n  shared:\n    command: [shared-user]\n    install: user\n  mine:\n    command: [mine]\n    install: npm i -g mine\n")
+    rows = build_settings(dir).agent_providers
+    empty = build_settings(Dir.mktmpdir("dev-settings-test-")).agent_providers
+
+    Expect
+    rows.keys.sort == %w[acme mine shared]
+    rows["shared"]["command"] == ["shared-user"]
+    rows["acme"]["install"] == "brew install acme"
+    empty == {}
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
 end

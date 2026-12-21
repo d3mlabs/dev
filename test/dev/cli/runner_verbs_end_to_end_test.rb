@@ -623,13 +623,14 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     end
 
     # `dev runner up`'s implementation over this host's seams: no runner
-    # user (a Mac), no data root step, no WSL side, no engine; the
-    # identity's admin steps recorded, its `_work` grant made for real so
-    # status reads it back.
+    # user (a Mac), no data root step, no WSL side, no engine, no agent
+    # provider configured; the identity's admin steps recorded, its
+    # `_work` grant made for real so status reads it back.
     def runner_host(ui)
       Dev::RunnerHost.new(
         ui: ui,
         runner_user_factory: ->(_ui) { nil },
+        agent_provider: -> {},
         identity_factory: ->(user, runner_user, _identity_ui, container) {
           @identities << [user, runner_user, container]
           @identity_double.call(user, @identity_events)

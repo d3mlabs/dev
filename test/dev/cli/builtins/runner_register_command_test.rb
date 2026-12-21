@@ -2812,11 +2812,13 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
       # same recording seams: the data root step, the WSL runner host
       # (dev#261: nil is any host but a WSL2 distro), the reach check, the
       # job identity factory (who it is, the runner user it is spawned
-      # from, the Ui it speaks on), the engine step.
+      # from, the Ui it speaks on), the engine step; no agent provider
+      # configured.
       runner_host_factory: ->(host_ui) {
         Dev::RunnerHost.new(
           ui: host_ui,
           runner_user_factory: runner_user_factory,
+          agent_provider: -> {},
           identity_factory: ->(user, runner_user_name, identity_ui, container) {
             identities << [user, runner_user_name, identity_ui, container]
             recorded_identity(events)
@@ -3011,14 +3013,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_user_factory: ->(_ui) { nil })
   end
 
-  # `dev runner up`'s implementation with its default wiring but the two
-  # platform seams the host-probe guard refuses answered off (no data
-  # root step, no WSL side) — and, when a test says so, the host rule
-  # too; the rest (RunnerUser.for_host, HostReach, JobIdentity.for_host,
-  # RunnerDiscovery) is the defaults, intercepted at their construction.
+  # `dev runner up`'s implementation with its default wiring but the
+  # seams the host-probe guard refuses answered off (no data root step,
+  # no WSL side, no agent provider configured) — and, when a test says
+  # so, the host rule too; the rest (RunnerUser.for_host, HostReach,
+  # JobIdentity.for_host, RunnerDiscovery) is the defaults, intercepted
+  # at their construction.
   def platform_free_runner_host(runner_user: :host_rule)
     ->(ui) {
-      seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil }
+      seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, agent_provider: -> {} }
       seams[:runner_user_factory] = ->(_ui) { runner_user } unless runner_user == :host_rule
       Dev::RunnerHost.new(**seams)
     }

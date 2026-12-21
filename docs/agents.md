@@ -1,7 +1,9 @@
-# Agents: plans, skills, learnings
+# Agents: plans, skills, learnings, agent runs
 
-dev carries three agent-facing features: plans as GitHub issues, skill
-distribution, and org learnings. All work without a `dev.yml`.
+dev carries four agent-facing features: plans as GitHub issues, skill
+distribution, org learnings, and `dev agent run` — dev's own client for
+running a coding agent over the Agent Client Protocol. All work without
+a `dev.yml`.
 
 ## dev plan
 
@@ -142,6 +144,61 @@ a node outside the ref's subtree. The code is `Dev::Plan`: `Plan`,
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
 its first adapter.
+
+## dev agent run
+
+```
+dev agent run <prompt-file> --cwd <dir> [--model <id>] [--force] [--json] [--resume <session>]
+```
+
+Runs one prompt to completion through the configured agent provider
+([Configuration](configuration.md#agent-providers)): the provider's
+command is spawned as an [ACP](https://agentclientprotocol.com) server
+over stdio in `--cwd`, the protocol's `initialize` reads what the agent
+can do, `authenticate` runs when the agent advertises a method (the API
+key is the provider's `auth.env` variable, read from the environment
+alone), a session opens, the model is set, and the prompt is one turn.
+The exit status is the run's verdict: a turn that ends on `end_turn`
+without the CLI's own error line is success, and the agent's final text
+is all that stdout carries — progress goes to stderr, so a shell may
+capture the answer. `dev plan build-node` drives the same code
+in-process.
+
+| Flag | Meaning |
+|---|---|
+| `--cwd <dir>` | The checkout the agent works in (required). Its `dev.yml` `agent:` block is the project's policy, below. |
+| `--model <id>` | The model for this run. Resolution, highest first: `DEV_AGENT_MODEL`, `--model`, the caller's model (a build node's `model:`), the checkout's `agent: models: <verb>`, the deployment's `agent.models.default`, the provider's `default_model`; absent everywhere, the agent's own default. An id the agent's catalogue lacks fails loudly, listing what it offers. A laptop whose provider differs from the deployment's passes the deployment's default over with a notice and rides its own provider's. The resolved id and its source are on the summary line and on the `--json` stream's first event. |
+| `--force` | Allow every permission request. Without it only read-only tool kinds (`read`, `search`, `fetch`, `think`) are allowed and anything that would change the checkout is rejected — an inspection pass. |
+| `--json` | Stream NDJSON on stdout: every `session/update` as the agent sent it, with dev's own events interleaved — `start` (provider, model, source), `decision` (a permission answered), `resume` (a transport error resumed), `notice`, `end`. Every line carries `"schema": "dev.agent.stream/1"`. |
+| `--resume <session>` | Load that session instead of opening a fresh one. An agent without `session/load` gets a fresh session and a prompt telling it what it continues, with a notice. |
+
+A turn the agent CLI ends on its own transport error (a text ending in
+`Error: RetriableError: …`) is resumed in the same session after a
+20-second backoff, for as long as it keeps ending that way; the final
+text keeps every turn as a paragraph. A stop reason other than
+`end_turn`, or a turn ending on another CLI error, fails the run, naming
+it.
+
+The checkout's `dev.yml` may carry an `agent:` block
+([dev.yml](dev-yml.md)):
+
+```yaml
+agent:
+  models:
+    run: <model id>          # per dev verb: run, build-node
+  mcp:
+    allow:
+      - name: github         # passed to the agent as ACP mcpServers on session/new
+        command: gh-mcp
+        args: [serve]
+        env: [GH_TOKEN]      # variable names; values come from the environment
+```
+
+Nothing else configures the agent: dev runs no vendor subcommand and
+reads no vendor config file. A provider whose command is not on PATH
+refuses with the catalogue's `install:` line; the CLI is installed by the
+agent role's host converge, never by `dev up`
+([Runners](runners.md#confined-identities)).
 
 ## Skills
 

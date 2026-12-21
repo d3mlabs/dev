@@ -28,6 +28,10 @@ module Dev
   #   engine_resources: enforce
   #   default_org: d3mlabs
   #   lifecycle.runner: ue-engine-hosted
+  #   agent.provider: <catalogue name>
+  #   agent.models.default: <model id>
+  #   agent.providers:
+  #     <name>: { command: [...], auth: { env: VAR }, install: "...", extensions: {} }
   #
   # `plans_repo` is the org-wide plans repo that `dev plan new --org` /
   # `dev plan link --org` target. `knowledge_repo` is the org knowledge repo
@@ -37,8 +41,12 @@ module Dev
   # `dev clone <repo>` expands under. `lifecycle.runner` is the runner
   # label a lifecycle verb that must leave this machine goes to by
   # default, ahead of the repo's enrolled runner ("build-check
-  # goes hosted" as user state, never a `dev.yml` key). Leaving a nilable
-  # key unset turns its feature off.
+  # goes hosted" as user state, never a `dev.yml` key). `agent.provider`
+  # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
+  # entry), `agent.models.default` the model it is set to when neither the
+  # caller nor the project names one, and `agent.providers` declares
+  # agents the shipped catalogue lacks. Leaving a nilable key unset turns
+  # its feature off.
   class Settings
     extend T::Sig
 
@@ -57,6 +65,19 @@ module Dev
     # steers, the way git spells `remote.origin.url`.
     LIFECYCLE_RUNNER_KEY = "lifecycle.runner"
 
+    # The ACP agent `dev agent run` drives, by its catalogue name.
+    AGENT_PROVIDER_KEY = "agent.provider"
+
+    # The model a session is set to when nothing closer names one
+    # (Dev::Agent::ModelSelection) — the deployment's layer by intention;
+    # read with #lookup, since its layer decides whether it applies.
+    AGENT_DEFAULT_MODEL_KEY = "agent.models.default"
+
+    # Custom catalogue rows, a mapping of name → provider row. Not a
+    # KNOWN_KEYS entry: its value is a mapping, which no ENV variable and
+    # no `dev config set` spells.
+    AGENT_PROVIDERS_KEY = "agent.providers"
+
     # The settings registry: every known key and its ENV override. The one
     # list `dev config` reads (never a duplicated copy that can drift) —
     # a new setting joins here and the command picks it up for free.
@@ -69,6 +90,8 @@ module Dev
         "engine_resources" => "DEV_ENGINE_RESOURCES",
         "default_org" => "DEV_DEFAULT_ORG",
         LIFECYCLE_RUNNER_KEY => "DEV_LIFECYCLE_RUNNER",
+        AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
+        AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
       }.freeze,
       T::Hash[String, String],
     )
@@ -158,6 +181,37 @@ module Dev
       lookup(LIFECYCLE_RUNNER_KEY).first
     end
 
+    # The ACP agent `dev agent run` drives, by catalogue name. Unset is a
+    # supported state: no agent to run, and the verb says so.
+    #
+    # @return [String, nil] the catalogue name, or nil
+    sig { returns(T.nilable(String)) }
+    def agent_provider
+      lookup(AGENT_PROVIDER_KEY).first
+    end
+
+    # The provider the deployment names — the system layer's value alone,
+    # whatever ENV or the user file say. What tells a laptop its provider
+    # differs from the org's, so the org's `agent.models.default` (a model
+    # of the org's provider) is not forced onto another agent.
+    #
+    # @return [String, nil]
+    sig { returns(T.nilable(String)) }
+    def deployment_agent_provider
+      present(load_yaml(@system_config_path)[AGENT_PROVIDER_KEY])
+    end
+
+    # Custom catalogue rows (`agent.providers:`), the user file's over the
+    # system file's by name — the raw rows, which Dev::Agent::Catalogue
+    # coerces. Empty when neither layer declares any.
+    #
+    # @return [Hash{String => Object}]
+    sig { returns(T::Hash[String, T.untyped]) }
+    def agent_providers
+      system_rows = mapping_at(load_yaml(@system_config_path)[AGENT_PROVIDERS_KEY])
+      system_rows.merge(mapping_at(load_yaml(@config_path)[AGENT_PROVIDERS_KEY]))
+    end
+
     # How an engine below a repo's `engine:` hint is treated
     # (see Dev::EngineResourcesCheck). Unset means `enforce`.
     #
@@ -218,6 +272,13 @@ module Dev
     sig { params(value: T.untyped).returns(T.nilable(String)) }
     def present(value)
       (value && !value.to_s.empty?) ? value.to_s : nil
+    end
+
+    # @param value [Object] a layer's value for a mapping-valued key
+    # @return [Hash{String => Object}] the mapping, string-keyed; empty for anything else
+    sig { params(value: T.untyped).returns(T::Hash[String, T.untyped]) }
+    def mapping_at(value)
+      value.is_a?(Hash) ? value.transform_keys(&:to_s) : {}
     end
 
     # @return [String]
