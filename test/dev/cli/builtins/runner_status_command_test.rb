@@ -147,11 +147,11 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   end
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
-    Given "status with every default, discovery over an empty home, the host rule intercepted at its platform seam"
+    Given "discovery over an empty home, the host rule intercepted at its platform seam"
     empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
-    command = Dev::Cli::Builtins::RunnerStatusCommand.new
 
-    When
+    When "status is built with every default and its completions read (built here, not in Given: the Then interactions arm before When, and the discovery default is taken at construction — built earlier it scans this machine's home)"
+    command = Dev::Cli::Builtins::RunnerStatusCommand.new
     candidates = command.completions([])
 
     Then "no runner user resolved (a Mac): the operator's home alone is scanned, and it is empty"
