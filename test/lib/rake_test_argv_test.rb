@@ -22,12 +22,14 @@ class RakeTestArgvTest < Minitest::Test
     argv == ["bundle", "exec", "rake", "test", "TEST=test/dev/command_parser_test.rb"]
   end
 
-  test "rake_test_argv joins multiple requested files into one brace glob" do
+  # Rake's TestTask splits TEST on commas itself; a brace glob reaches
+  # its loader as two literal paths (`{a`, `b}`) and aborts.
+  test "rake_test_argv joins multiple requested files into the comma list rake splits" do
     When "building the argv with two requested files"
     argv = rake_test_argv(["test/dev/command_parser_test.rb", "test/lib/ensure_bundler_test.rb"])
 
-    Then "TEST is a single brace glob over both files"
-    argv == ["bundle", "exec", "rake", "test", "TEST={test/dev/command_parser_test.rb,test/lib/ensure_bundler_test.rb}"]
+    Then "TEST is both files, comma-separated, no braces"
+    argv == ["bundle", "exec", "rake", "test", "TEST=test/dev/command_parser_test.rb,test/lib/ensure_bundler_test.rb"]
   end
 
   test "rake_test_argv does not mutate its input" do

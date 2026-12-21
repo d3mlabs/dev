@@ -10,9 +10,10 @@ extend T::Sig
 
 # Builds the `bundle exec rake test` argv for bin/test.rb (dev test).
 #
-# Rake's TestTask (rake 13.3) reads ENV["TEST"] as a single glob pattern,
-# so multiple requested files are joined into one brace glob ({a,b})
-# rather than passed as separate values.
+# Rake's TestTask splits ENV["TEST"] on commas (`FileList[ENV["TEST"].split(",")]`),
+# so several requested files are one comma-separated value. A brace glob
+# would be split too, reaching the loader as the literal paths `{a` and
+# `b}`, which it aborts on.
 #
 # @param test_files [Array<String>] test file paths relative to the repo
 #   root; empty means the full suite
@@ -22,6 +23,5 @@ def rake_test_argv(test_files)
   argv = ["bundle", "exec", "rake", "test"]
   return argv if test_files.empty?
 
-  pattern = test_files.size == 1 ? test_files.fetch(0) : "{#{test_files.join(",")}}"
-  argv + ["TEST=#{pattern}"]
+  argv + ["TEST=#{test_files.join(",")}"]
 end
