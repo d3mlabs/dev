@@ -27,7 +27,7 @@ conflict guard so local content can never clobber newer remote edits.
 | "canonize this plan" / "link this plan to an issue" | `dev plan link <file>` to create a new issue from it, or `dev plan link <n> <file>` to attach it to existing issue #n |
 | "create a plan / project brief / tech design for X" | `dev plan new "X"` — templated by default (brief sections + empty `## Tech design`), then edit the created file |
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
-| "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `owner/repo#n` or a URL |
+| "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `owner/repo#n` or a URL. The template is prefilled: Background with N's anchors, Out with N's other children, Consumes with one `` `<name>` — M `` placeholder per M |
 | "set up / update the plan template in this repo" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "address the open feedback on this plan" | see below |
@@ -46,9 +46,42 @@ only — nothing gates `/split` or `/build` on it.
 
 Template ownership: a `.github/ISSUE_TEMPLATE/plan.md` carrying dev's
 `<!-- mirrored from dev … -->` marker is a managed mirror — `dev plan init`
-updates it, and `dev plan new` warns when it is stale. A repo customizes its
+updates it, and `dev plan new` warns when it is stale, naming the Scope
+subsections it lacks when that is the drift. A repo customizes its
 template by editing the file and dropping the marker (then it is repo-owned
 and never touched or warned about).
+
+## One template at every level: Scope's In, Out, Provides, Consumes
+
+A node is a plan. A root plan, a sub-issue under it and a sub-plan fill the
+same template; `### Scope` carries four fixed subsections — `#### In`,
+`#### Out`, `#### Provides`, `#### Consumes` — that `dev plan graph --check`
+and `dev plan build-node` read by name. A body carrying them is *templated*;
+a body without them (a bug, a chore, a `--blank` plan, an issue filed from
+the web) is *opaque*: it builds and orders by `blocked_by` edge, but nothing
+can consume it by name — a Consumes entry naming an opaque issue fails the
+check.
+
+- **Provides** lists the contracts this plan exposes, one per line as
+  `` `name` — what it is ``. An entry names something a consumer pins,
+  calls, runs or reads at a release — a type, a flag, a verb, a target, a
+  file schema, a behaviour, a release. The state of another document is
+  never one: an edit to another plan is an `### Amends` entry (below). The
+  backticked name is the identity the check matches; for a root plan the
+  list is its deliverables, and after a split each entry is realized by a
+  child carrying the same name.
+- **Consumes** lists what this plan takes from other issues, as
+  `` `name` — <ref> ``. **A Consumes entry has a `blocked_by` edge to the
+  issue it names**, and the name is a Provides entry of that issue; an edge
+  without a Consumes entry is pure ordering and needs no entry. A plan that
+  stands alone writes "Nothing".
+- The freehand header lines (`Depends on: …`, `Follows …`, `Unblocks …`) are
+  Consumes and Provides without a section; `Part of` stays, since the native
+  parent link is the record.
+
+`### Amends` is the optional fifth fixed heading: one entry per edit this
+plan made to another plan's body, `<plan> § <anchor> — <what changed> (done
+<date>)`, made through `dev plan` when this plan is written.
 
 ## Multi-repo plans: the `Target repos:` line
 
@@ -184,9 +217,9 @@ the plan body says where it sits. An existing issue the plan turns out to
 depend on is parented the same way. Which of three cases applies is read
 from the plan's own text:
 
-- **Absorbed** — it blocks one of the plan's success criteria or trips one of
-  its tripwires: a row in the plan's implementation table, the plan's
-  milestone.
+- **Absorbed** — it blocks a Provides entry of the plan, or trips one of its
+  tripwires: a sub-issue under the plan, the plan's milestone, and its own
+  Provides carrying the entry's name.
 - **Deferred** — it needs a decision the plan reserved to itself, or a scope
   the plan lists as out: a later milestone, and an entry in the plan's Out
   list naming it.
@@ -195,8 +228,9 @@ from the plan's own text:
 
 Order it when it is placed: a blocked-by edge from the new issue to each
 issue it waits on (plan siblings or anything else, cross-repo included), and
-the same issues in the table row's "Depends on" cell. `/build --split` walks
-the edges, not the table; prose ordering alone is drift.
+a Consumes entry for each edge whose target it takes a named contract from.
+The edges are the only record — `/build --split` and `dev plan graph` walk
+them; prose ordering alone is drift.
 
 Whatever the case, the turn's summary reports each issue filed: number,
 parent, milestone, blocked by, the case, and the one-sentence reason —
@@ -217,7 +251,8 @@ A decision recorded in a plan's Key decisions can rework issues that were
 planned under the old one. Before pushing it, walk the issues it reaches and
 flag what it touches. The walk starts from:
 
-- the plan itself: table, Out list, Related, sub-issue render;
+- the plan itself: Scope (Provides, Consumes, Out), the implementation
+  table, Related, sub-issue render;
 - each ancestor's lines that name this plan or its theme, and the issues
   those lines point at;
 - every issue that mentions the plan: the issue timeline's
@@ -246,6 +281,17 @@ note) — and it is an ask, since it reworks scope the human set. A miss
 ("you forgot #n") is answered by adding the link that would have put #n in
 the set (an ancestor dependency line, a Related entry), so the next decision
 in the area is bounded by construction.
+
+The walk ends by making the edits it produced and writing them down: each
+edit to another plan's body goes through that plan's `pull`/`push` now, and
+the plan carrying the decision records it under `### Amends` as
+`<plan> § <anchor> — <what changed> (done <date>)`. An amendment is never a
+node of the plan: a plan's body is read by every node of that plan when it
+is dispatched, so whatever writes the body has to precede them all, and
+only authoring does — a node for it would be a sink nothing in its own plan
+consumes and nothing in the amended plan is edged to, valid by every
+structural check and unordered against its real readers. `graph --check`
+refuses an `### Amends` entry without its *(done)* mark.
 
 Reading produces links: an issue used as context for a decision is linked
 from the plan (Related) or by a one-line cross-reference comment on it.

@@ -43,6 +43,22 @@ module Dev
       # A leading YAML front-matter block (GitHub issue templates carry one).
       FRONT_MATTER_PATTERN = /\A---\n.*?\n---\n/m
 
+      # The Tech design heading a plan under a parent links the parent from.
+      BACKGROUND_HEADING = "### Background"
+
+      # The fixed subsections of `### Scope`, in template order. `dev plan
+      # graph --check` and `dev plan build-node` read them by name: a body
+      # carrying them is templated, one without is opaque (it builds and
+      # orders by edge, but nothing can consume it by name).
+      SCOPE_IN_HEADING = "#### In"
+      SCOPE_OUT_HEADING = "#### Out"
+      SCOPE_PROVIDES_HEADING = "#### Provides"
+      SCOPE_CONSUMES_HEADING = "#### Consumes"
+      SCOPE_SUBSECTIONS = T.let(
+        [SCOPE_IN_HEADING, SCOPE_OUT_HEADING, SCOPE_PROVIDES_HEADING, SCOPE_CONSUMES_HEADING].freeze,
+        T::Array[String],
+      )
+
       module_function
 
       # @return [String] the bundled template body (markdown sections only)
@@ -95,6 +111,16 @@ module Dev
       sig { params(content: String).returns(T::Boolean) }
       def stale?(content)
         mirrored?(content) && content != render_mirror
+      end
+
+      # The Scope subsections a template does not carry — the headings the
+      # plans it scaffolds will lack, making them opaque.
+      #
+      # @param content [String] a plan template file's content
+      # @return [Array<String>] the missing headings, template order
+      sig { params(content: String).returns(T::Array[String]) }
+      def missing_scope_subsections(content)
+        SCOPE_SUBSECTIONS.reject { |heading| content.match?(/^#{Regexp.escape(heading)}$/) }
       end
     end
   end
