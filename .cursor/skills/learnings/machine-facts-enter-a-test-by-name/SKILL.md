@@ -8,8 +8,7 @@ description: MUST be used when a constructor, factory or fixture default reads t
 The suite runs as `runner` on hosted CI, `ai-agent` on a self-hosted
 job, and a human on a laptop with its own OS, registered runners and
 deployment config. A default that answers from the machine makes every
-test reaching it a different test per host, green wherever the host
-agrees with CI. The leak has three shapes, each with one fix:
+test reaching it a different test per host. Three shapes, one fix each:
 
 - **A production default reads the machine** (`Platform.os`, the env,
   the settings layers). It resolves through `HostProbeGuard.probe("what",
@@ -20,8 +19,7 @@ agrees with CI. The leak has three shapes, each with one fix:
 - **A fixture default derives an identity from the process** (`operator:`
   defaulting to `ME`, `ENV["USER"]`). A test whose branch turns on who
   the operator is relative to a host rule names both:
-  `host_identity("runner")` with `operator: "human"`. The process user is
-  an input only to a test *about* this process's own identity.
+  `host_identity("runner")` with `operator: "human"`.
 - **A stub on a machine-reading default is armed too late.** RSpock arms
   `Then` interactions before `When`, not before `Given`: an object built
   in `Given` with `discovery: RunnerDiscovery.new` scanned `Dir.home`
@@ -37,8 +35,6 @@ command = RunnerStatusCommand.new
 command = RunnerStatusCommand.new
 ```
 
-learned-from: dev#1001 / PR d3mlabs/dev#1005 (fixture operator, red on
-hosted CI only); PR d3mlabs/dev#1111 (`RunnerHost` agent-provider default,
-67 tests); PR d3mlabs/dev#1114 (status/grant built in Given, red on a
-laptop with a registered runner); the WSL reds that birthed `HostProbeGuard`.
+learned-from: dev#1005 (fixture operator), dev#1111 (agent-provider
+default), dev#1114 (built in Given), the WSL reds behind `HostProbeGuard`.
 date: 2026-12-21
