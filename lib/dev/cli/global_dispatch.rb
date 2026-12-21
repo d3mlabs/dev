@@ -44,10 +44,6 @@ module Dev
       # catalog holds one entry per command.
       FLAG_SPELLINGS = T.let({ "--version" => "version" }.freeze, T::Hash[String, String])
 
-      # What a node's pass exits with when another pass holds the checkout
-      # (sysexits' EX_TEMPFAIL).
-      BUSY_EXIT = 75
-
       # @param catalog [Dev::Cli::GlobalCatalog] the global command tree
       # @param ui [Dev::Ui] the host half of the execution context — the tier
       #   bin/dev chose for the process; the plain tier is the default for
@@ -117,7 +113,7 @@ module Dev
         # another pass holds the checkout. EX_TEMPFAIL, so the driver
         # reads it apart from a failure.
         $stderr.puts "dev: #{e}"
-        Kernel.exit(BUSY_EXIT)
+        Kernel.exit(Dev::Plan::NodeCheckout::BUSY_EXIT)
       rescue Dev::Cd::Matcher::RepoNotFoundError, Dev::CredentialAccessor::UsageError, RuntimeError => e
         $stderr.puts "dev: #{e}"
         Kernel.exit(1)

@@ -156,7 +156,8 @@ an issue the caller cannot read. Notices: an opaque node; a node whose
 title or In reads as editing a plan body; a templated leaf with several
 Provides entries and a human step in its Rollout; a `Target repos:`
 entry no child routes to; a manual node with no assignee; an edge to an
-issue outside the plan; a node closed as completed with no PR.
+issue outside the plan's subtree (a node of a sub-plan beneath it is
+within); a node closed as completed with no PR.
 
 The rules read the `### Scope` subsections — In, Out, Provides, Consumes
 — that the plan template fixes (dev#1071). A body without them is
@@ -330,7 +331,10 @@ is its origin, else `$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default
 `~/src`, the `dev clone` layout) — with the dispatch on the environment
 as the job would have it, up to `--jobs` at once (default 1), the rest
 queued; a sub-plan's driver runs as `dev plan build <sub> --local --yes`
-in this checkout. The children's output lands on stderr. The lock is a
+in this checkout. Each child runs as the driver's own `bin/dev` — the
+checkout's when the driver runs from dev's checkout, the installed
+tree's otherwise — so a pass runs the code that drove it, whatever `dev`
+the node repo's PATH would find. The children's output lands on stderr. The lock is a
 `flock` per node under `$XDG_STATE_HOME/dev/plan-locks` (default
 `~/.local/state`), so two drivers on one machine converge: the second
 reads the node as `running` and waits. `--local` implies `--watch`: a

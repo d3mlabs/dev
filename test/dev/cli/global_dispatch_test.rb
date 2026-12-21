@@ -482,7 +482,7 @@ class Dev::Cli::GlobalDispatchTest < Minitest::Test
 
     Then "EX_TEMPFAIL, apart from a failure's 1"
     e = raises SystemExit
-    e.status == Dev::Cli::GlobalDispatch::BUSY_EXIT
+    e.status == Dev::Plan::NodeCheckout::BUSY_EXIT
     $stderr.string == "dev: another pass holds the-checkout\n"
 
     Cleanup
