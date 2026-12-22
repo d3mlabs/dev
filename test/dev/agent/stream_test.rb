@@ -62,14 +62,14 @@ class Dev::Agent::StreamTest < Minitest::Test
     Then
     out.string == "final\n"
     err.string.lines.map(&:chomp) == [
-      "dev agent: provider acme, model the agent's default",
+      "dev agent: provider acme, model the provider's current model",
       "dev agent: → Read a.rb",
       "dev agent: → Read a.rb (done)",
       "dev agent: → execute",
       "dev agent: permission: allow tool (Do)",
       "dev agent: transport error (Error: RetriableError: x) — resuming the turn in-session (resume 1) in 20s",
       "dev agent: a fact",
-      "dev agent: session s1, stop end_turn, 0 resume(s)",
+      "dev agent: session s1, stop end_turn, model m, 0 resume(s)",
     ]
   end
 

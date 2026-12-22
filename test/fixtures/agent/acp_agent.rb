@@ -10,7 +10,9 @@
 # permission (with its own `options` list, else the *_once pair), send
 # the client a `request` of any method, report `usage` updates (each a
 # `used`/`size` pair), end on a stop reason, or drop
-# the transport. Every request it receives is appended to the record
+# the transport. `current_model` is the id `session/new` and `session/load`
+# answer as the session's current model; without it none is answered.
+# Every request it receives is appended to the record
 # (argv[1]) as it came, so a test reads back what the client sent. A
 # scenario with `exit_at_start` dies before speaking, printing `stderr`
 # — the spawn that never opens.
@@ -47,6 +49,7 @@ ask = lambda do |method, params|
   JSON.parse(answer_line)
 end
 models = { "availableModels" => scenario.fetch("models", []) }
+models["currentModelId"] = scenario["current_model"] if scenario["current_model"]
 
 while (line = $stdin.gets)
   record.puts(line)

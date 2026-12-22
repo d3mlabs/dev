@@ -112,7 +112,7 @@ module Dev
           ### `dev plan build-node #{@job.plan} #{@job.node}`
 
           - #{result}
-          - model: `#{stamp.model || "the agent's default"}`
+          - model: `#{stamp.model || "unreported by the provider"}`
           - base: `#{stamp.base}`
           - parent `synced_at`: `#{stamp.parent_synced_at || "none"}`
           - dispatch: `#{@job.dispatch_id}`

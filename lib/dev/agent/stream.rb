@@ -190,7 +190,7 @@ module Dev
 
       sig { override.params(result: RunResult).void }
       def finish(result)
-        @err.puts("#{PREFIX} session #{result.session_id}, stop #{result.stop_reason}, #{result.resumes.length} resume(s)")
+        @err.puts("#{PREFIX} session #{result.session_id}, stop #{result.stop_reason}, model #{result.model || "unreported"}, #{result.resumes.length} resume(s)")
         @out.puts(result.text) unless result.text.empty?
         @out.flush
       end

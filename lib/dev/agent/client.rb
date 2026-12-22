@@ -44,11 +44,13 @@ module Dev
       end
 
       # A session opened: its id, the models it offers (empty when the
-      # agent lists none), and whether an earlier session was loaded into
-      # it rather than a fresh one made.
+      # agent lists none), the model it runs as opened (nil when the agent
+      # names none), and whether an earlier session was loaded into it
+      # rather than a fresh one made.
       class Opened < T::Struct
         const :session_id, String
         const :available_models, T::Array[T::Hash[String, T.untyped]]
+        const :current_model_id, T.nilable(String), default: nil
         const :resumed, T::Boolean
       end
 
@@ -115,7 +117,7 @@ module Dev
         if resume && handshake.load_session
           result = request("session/load", { "sessionId" => resume, "cwd" => cwd, "mcpServers" => mcp_servers })
           @session_id = resume
-          return Opened.new(session_id: resume, available_models: models_of(result), resumed: true)
+          return Opened.new(session_id: resume, available_models: models_of(result), current_model_id: current_model_of(result), resumed: true)
         end
 
         result = request("session/new", { "cwd" => cwd, "mcpServers" => mcp_servers })
@@ -123,7 +125,7 @@ module Dev
         raise ProtocolError, "session/new answered no sessionId" if session_id.empty?
 
         @session_id = session_id
-        Opened.new(session_id: session_id, available_models: models_of(result), resumed: false)
+        Opened.new(session_id: session_id, available_models: models_of(result), current_model_id: current_model_of(result), resumed: false)
       end
 
       # Set the session's model through the provider's method: the id
@@ -204,6 +206,14 @@ module Dev
       def models_of(result)
         catalogue = T.let(result.dig("models", "availableModels"), T.untyped)
         catalogue.is_a?(Array) ? catalogue.grep(Hash) : []
+      end
+
+      # @param result [Hash] a session/new or session/load result
+      # @return [String, nil] its `models.currentModelId`, or nil when the agent names none
+      sig { params(result: T::Hash[String, T.untyped]).returns(T.nilable(String)) }
+      def current_model_of(result)
+        id = T.let(result.dig("models", "currentModelId"), T.untyped)
+        id.is_a?(String) && !id.empty? ? id : nil
       end
 
       # One request/response round trip. While waiting, notifications and

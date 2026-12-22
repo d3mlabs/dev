@@ -79,6 +79,28 @@ class Dev::Agent::SessionTest < Minitest::Test
     result.text == "ok"
   end
 
+  test "no model named: the run's model is the one session/new answers as current (#{current.inspect}); a model named wins over it" do
+    Given
+    scenario = { "models" => [{ "modelId" => "acme-large-v2", "name" => "Acme Large" }], "turns" => [{ "chunks" => ["ok"] }] }
+    scenario["current_model"] = current if current
+    by_default = fixture_agent(scenario)
+    by_flag = fixture_agent(scenario)
+
+    When
+    unnamed = session(by_default, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    named = session(by_flag, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("Acme Large", Source::Flag))
+
+    Then
+    unnamed.model == current
+    by_default.requests("session/set_model").empty?
+    named.model == "acme-large-v2"
+
+    Where
+    current
+    "acme-mini[effort=high]"
+    nil
+  end
+
   test "a permission request is decided by tool kind and --force: read-only kinds pass, an edit is rejected unless forced, and the stream carries the decision" do
     Given
     agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => kind, "title" => "Tool" }, "chunks" => ["done"] }] })

@@ -39,9 +39,10 @@ module Dev
 
     # What a completed run leaves: the session it ran in (what `--resume`
     # takes), the last turn's stopReason, the agent's text across its
-    # turns, the model id the session was set to (nil for the agent's own
-    # default), the transport resumes it took, and the token usage the
-    # agent last reported (nil when it reported none).
+    # turns, the model id it ran as — the one selected, else the one the
+    # agent opened the session with (nil when it named none) — the
+    # transport resumes it took, and the token usage the agent last
+    # reported (nil when it reported none).
     class RunResult < T::Struct
       extend T::Sig
 

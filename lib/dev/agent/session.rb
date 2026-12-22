@@ -122,7 +122,9 @@ module Dev
             client.handshake
             opened = client.open_session(cwd: cwd, mcp_servers: mcp_servers, resume: resume)
             turn_prompt = (resume.nil? || opened.resumed) ? prompt : fallback_prompt(prompt, resume)
-            model_id = model.id && client.select_model(opened, method: @provider.set_model_method, model: T.must(model.id))
+            # The model the run reports: the one selected, else the one the
+            # agent opened the session as — the exact id, not "the default".
+            model_id = model.id ? client.select_model(opened, method: @provider.set_model_method, model: T.must(model.id)) : opened.current_model_id
             stop_reason = resume_transport_errors(client, chunks, client.turn(prompt: turn_prompt), resumes)
           rescue Client::ProtocolError => e
             # Captured, not raised: the transport closes and surfaces its
