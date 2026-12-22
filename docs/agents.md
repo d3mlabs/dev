@@ -265,15 +265,19 @@ edge — a blocker's, an ancestor's — whose author holds neither `write`
 nor `admin` on its repo is not spliced; the brief names the omission
 instead (the provenance gate ai-flow applies today). The node's own
 body is the task and always enters.
-The instructions tell the agent to implement the node alone, commit
-nothing, and — when the node calls for no change — change nothing and
-say why. They name the `dev-plan` skill that applies: the one shipped
+The instructions tell the agent to implement the node alone, run every
+check the repo configures (tests, and the `typecheck`, `style` and
+`coverage` verbs where `dev` lists them — coverage after the full suite,
+since it judges against the report that run wrote), commit nothing,
+and — when the node calls for no change — change nothing and say why.
+They name the `dev-plan` skill that applies: the one shipped
 with the dev running the pass (`share/cursor-skills/dev-plan/SKILL.md`
 under its root — a checkout's when `bin/dev` drives, the installed
 tree's otherwise), over any copy the agent's session discovered. And
 they keep file edits on the agent's editor tool: a shell that rewrites
-a file bypasses the permission policy, hides the change from the
-stream and fails silently on a missed match.
+a file hides the change from the stream and fails silently when its
+match misses (the permission policy treats both the same — an unforced
+pass allows only the read-only tool kinds).
 
 **The model** is the first of: `--model` (the dispatch input, a `dev
 plan build --model` passed through), the node body's `Model:` line, the
