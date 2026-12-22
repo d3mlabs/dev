@@ -272,8 +272,9 @@ with the dev running the pass (`share/cursor-skills/dev-plan/SKILL.md`
 under its root — a checkout's when `bin/dev` drives, the installed
 tree's otherwise), over any copy the agent's session discovered. And
 they keep file edits on the agent's editor tool: a shell that rewrites
-a file bypasses the permission policy, hides the change from the
-stream and fails silently on a missed match.
+a file hides the change from the stream and fails silently when its
+match misses (the permission policy treats both the same — an unforced
+pass allows only the read-only tool kinds).
 
 **The model** is the first of: `--model` (the dispatch input, a `dev
 plan build --model` passed through), the node body's `Model:` line, the
