@@ -33,8 +33,9 @@ module Dev
     # title or In reads as editing a plan body; a templated leaf with
     # several Provides entries and a human step in its Rollout; a `Target
     # repos:` entry no child routes to; a manual node with no assignee; a
-    # `blocked_by` edge to an issue outside the plan; a node closed as
-    # completed with no PR.
+    # `blocked_by` edge to an issue outside the plan's subtree (a
+    # sub-plan's node is within it); a node closed as completed with no
+    # PR.
     #
     # Whether a node's repo can run it (a stub, a runner) is the
     # executor's verdict, not the store's: the driver reads it there.
@@ -165,11 +166,29 @@ module Dev
           failure(node.ref, "is manual and names neither a command nor an observable end state") unless node.body.names_command_or_end_state?
           notice(node.ref, "is manual and has no assignee") if node.assignees.empty?
         end
-        node.blocked_by.reject { |blocker| plan.include?(blocker) }.each do |blocker|
+        node.blocked_by.reject { |blocker| within?(plan, blocker) }.each do |blocker|
           notice(node.ref, "waits on #{blocker} outside #{plan.ref}#{plan_label(blocker)} — an external blocker")
         end
         notice(node.ref, "was closed as completed with no PR — a human did it") if node.closure == Closure::Completed && node.pull_request.nil?
         notice_split_candidate(node) unless node.sub_plan?
+      end
+
+      # Whether a ref lies in the plan's subtree: one of its nodes, or a
+      # node of a sub-plan beneath it, however deep. A sibling's wait on a
+      # sub-plan's node is the plan's own order — the build reaches it
+      # through the sub-plan's driver — not an edge out of the plan.
+      #
+      # @param plan [Plan]
+      # @param ref [IssueRef]
+      # @return [Boolean]
+      sig { params(plan: Plan, ref: IssueRef).returns(T::Boolean) }
+      def within?(plan, ref)
+        return true if plan.include?(ref)
+
+        plan.nodes.any? do |node|
+          sub_plan = @reach.plans[node.ref]
+          sub_plan ? within?(sub_plan, ref) : false
+        end
       end
 
       sig { params(node: Node).void }

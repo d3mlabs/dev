@@ -253,6 +253,12 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a child runs as this dev's own bin/dev — the code that drives it, not whatever `dev` PATH finds" do
+    Expect
+    Dev::Plan::InProcessExecutor::OWN_DEV == [File.expand_path("../../../bin/dev", __dir__)]
+    File.executable?(Dev::Plan::InProcessExecutor::OWN_DEV.fetch(0))
+  end
+
   test "the locks live under $XDG_STATE_HOME when set, else ~/.local/state" do
     Expect
     Dev::Plan::InProcessExecutor.default_locks_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")

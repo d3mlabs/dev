@@ -105,6 +105,25 @@ class Dev::Plan::ChecksTest < Minitest::Test
     ]
   end
 
+  test "a wait on a node of a sub-plan beneath the plan is the plan's own order, not an external blocker" do
+    Given "a plan whose leaf waits on a node two sub-plans down, and on a node of another plan"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub", parent: "plans#1")
+      .add("plans#3", title: "Deeper", parent: "plans#2")
+      .add("dev#1", title: "Inner", parent: "plans#3")
+      .add("plans#9", title: "Other")
+      .add("dev#4", title: "Elsewhere", parent: "plans#9")
+      .add("dev#2", title: "Leaf", parent: "plans#1", blocked_by: ["dev#1", "dev#4"])
+
+    When
+    lines = findings(store, "plans#1")
+
+    Then "the inner node draws no notice; the other plan's node does"
+    lines.none? { |line| line.include?("waits on d3mlabs/dev#1") }
+    lines.include?("notice d3mlabs/dev#2: waits on d3mlabs/dev#4 outside d3mlabs/plans#1 (plan d3mlabs/plans#9) — an external blocker")
+  end
+
   test "deep checks each sub-plan once, though it is a node of its parent and a root of its own" do
     Given
     store = FakePlanStore.new

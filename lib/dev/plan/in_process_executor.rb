@@ -8,16 +8,18 @@ require_relative "dispatch"
 require_relative "dispatch_workflow"
 require_relative "executor"
 require_relative "issue_ref"
+require_relative "node_checkout"
 require_relative "run"
 
 module Dev
   module Plan
     # The `Plan::Executor` that runs on this machine (plans#104's phase 2,
     # the `--local` driver): `dispatch` runs `dev plan build-node` in a
-    # subprocess per node — in the node repo's checkout, the dispatch
-    # inputs on its environment under the stub's `DEV_PLAN_*` names, so
-    # the pass reads them as it would in a job — or `dev plan build` for a
-    # sub-plan's driver, up to `jobs` at once, the rest queued; `status`
+    # subprocess per node — this dev's own `bin/dev`, in the node repo's
+    # checkout, the dispatch inputs on its environment under the stub's
+    # `DEV_PLAN_*` names, so the pass reads them as it would in a job — or
+    # `dev plan build` for a sub-plan's driver, up to `jobs` at once, the
+    # rest queued; `status`
     # is that subprocess; the lock is a flock per node under the state
     # dir, so two drivers on one machine converge on a node instead of
     # running it twice: the second finds the lock held and reads the node
@@ -35,8 +37,13 @@ module Dev
       DEFAULT_JOBS = 1
       # How often a driver waiting on another driver's lock looks again.
       POLL_INTERVAL = 2.0
-      # What the node job exits with when another pass holds its checkout.
-      BUSY_EXIT = 75
+      # The dev a child runs as: this one — the checkout's `bin/dev` when
+      # the driver runs from dev's checkout, the installed tree's otherwise
+      # (lib/dev/plan/ → the repo or libexec root). A pass the laptop
+      # drives runs the code that drove it, never whatever `dev` PATH
+      # finds first: an installed release may predate the verb, and a
+      # checkout without one installed has no `dev` on PATH at all.
+      OWN_DEV = T.let([File.expand_path(File.join(T.must(__dir__), "..", "..", "..", "bin", "dev"))].freeze, T::Array[String])
       # The run URL's scheme for a run on this machine: `local:<dispatch id>`.
       LOCAL_SCHEME = "local:"
       # The run a foreign lock stands for: another driver on this machine
@@ -86,7 +93,7 @@ module Dev
 
       # @param checkouts [Checkouts] where each repo's checkout is
       # @param jobs [Integer] how many passes run at once
-      # @param dev [Array<String>] the dev command a child runs as
+      # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks_dir [Pathname] where the per-node locks live
       # @param err [IO] where the children's output lands
       # @param poll_interval [Float] seconds between looks at another driver's lock
@@ -95,7 +102,7 @@ module Dev
           checkouts: Checkouts, jobs: Integer, dev: T::Array[String], locks_dir: Pathname, err: IO, poll_interval: Float,
         ).void
       end
-      def initialize(checkouts:, jobs: DEFAULT_JOBS, dev: ["dev"], locks_dir: self.class.default_locks_dir, err: $stderr,
+      def initialize(checkouts:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir, err: $stderr,
         poll_interval: POLL_INTERVAL)
         super()
         @checkouts = checkouts
@@ -239,11 +246,11 @@ module Dev
       end
 
       # @param status [Process::Status]
-      # @return [Run::Outcome] success, busy (the node job's exit 75), else failure
+      # @return [Run::Outcome] success, busy (the node job's busy exit), else failure
       sig { params(status: Process::Status).returns(Run::Outcome) }
       def outcome_of(status)
         return Run::Outcome::Success if status.success?
-        return Run::Outcome::Busy if status.exitstatus == BUSY_EXIT
+        return Run::Outcome::Busy if status.exitstatus == NodeCheckout::BUSY_EXIT
 
         Run::Outcome::Failure
       end

@@ -18,6 +18,11 @@ module Dev
       # Another pass holds this checkout: the `busy` outcome.
       class BusyError < RuntimeError; end
 
+      # What the node job's process exits with on BusyError (sysexits'
+      # EX_TEMPFAIL): the one spelling the CLI boundary exits with and the
+      # driver reads a `busy` run from, so the two cannot drift apart.
+      BUSY_EXIT = 75
+
       # The tree has changes (tracked or untracked) the pass would sweep
       # into its commit; a pass starts from a clean tree only.
       class DirtyTreeError < RuntimeError; end

@@ -187,6 +187,29 @@ class RecordingNodePass < Dev::Plan::NodePass
   end
 end unless defined?(RecordingNodePass)
 
+# A store that shows the mark a node's pass left, as GitHub would on the
+# next read: a node whose number has a file under `marks_dir` carries an
+# open PR on `ai/<n>-built` from then on. What closes the loop between a
+# real `build-node` subprocess and the driver's next derivation.
+class MarkedPlanStore < FakePlanStore
+  def initialize(marks_dir)
+    super()
+    @marks_dir = marks_dir
+  end
+
+  def fetch(ref)
+    @issues.each do |issue_ref, facts|
+      next if facts[:pull_request] || !(@marks_dir / issue_ref.number.to_s).exist?
+
+      facts[:pull_request] = Dev::Plan::PullRequest.new(
+        url: "https://github.com/#{issue_ref.owner_repo}/pull/#{issue_ref.number + 100}",
+        head: "ai/#{issue_ref.number}-built", merged: false,
+      )
+    end
+    super
+  end
+end unless defined?(MarkedPlanStore)
+
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::AccessorTest < Minitest::Test
   REPO = "d3mlabs/demo"
@@ -1924,6 +1947,69 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("placeholder elsewhere#5  Far")
 
     Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The head of plans#104 end to end, in one process tree: the driver over
+  # the real in-process executor, each node a real `dev plan build-node`
+  # subprocess (a fake `dev` standing in for the pass: it records how it
+  # was run and leaves the node's mark), the store showing the mark on
+  # the next read as GitHub would, the driver re-deriving until the tally.
+  test "build over the in-process executor runs build-node per node in this checkout, the dispatch on its environment, the second stacked on the first's PR" do
+    Given "a linear plan in this repo, a fake `dev` that marks the node it built, and a store that shows the mark"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    marks = Pathname(dir) / "marks"
+    FileUtils.mkdir_p(marks)
+    fake_dev = Pathname(dir) / "dev"
+    fake_dev.write(<<~SH)
+      #!/bin/sh
+      number="${DEV_PLAN_NODE##*#}"
+      printf '%s\\n' "$*" > "#{marks}/argv.$number"
+      pwd -P > "#{marks}/cwd.$number"
+      env | grep '^DEV_PLAN_' | sort > "#{marks}/env.$number"
+      touch "#{marks}/$number"
+    SH
+    fake_dev.chmod(0o755)
+    store = MarkedPlanStore.new(marks)
+      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
+      .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    children_log = File.open(File.join(dir, "children.log"), "w")
+    executor_factory = lambda do |jobs|
+      Dev::Plan::InProcessExecutor.new(
+        checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO),
+        jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", err: children_log, poll_interval: 0.05,
+      )
+    end
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
+    )
+
+    When
+    accessor.build("1", local: true)
+
+    Then "each node ran once as build-node in this checkout; the dependent stood on the base's PR head; both ended built"
+    (marks / "argv.10").read == "plan build-node #{REPO}#1 #{REPO}#10\n"
+    (marks / "argv.11").read == "plan build-node #{REPO}#1 #{REPO}#11\n"
+    (marks / "cwd.11").read.chomp == File.realpath(project)
+    env = (marks / "env.11").read.lines(chomp: true).to_h { |line| line.split("=", 2) }
+    env.fetch("DEV_PLAN_PLAN") == "#{REPO}#1"
+    env.fetch("DEV_PLAN_NODE") == "#{REPO}#11"
+    env.fetch("DEV_PLAN_BASES") == "ai/10-built"
+    env.fetch("DEV_PLAN_REQUESTER") == "operator"
+    env.fetch("DEV_PLAN_DISPATCH_ID").match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
+    notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-built — #{env.fetch("DEV_PLAN_DISPATCH_ID")}")
+    notes(ui).last == "tally — built: demo#10, demo#11"
+
+    Cleanup
+    children_log.close
     FileUtils.rm_rf(dir)
   end
 
