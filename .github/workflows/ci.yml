@@ -48,5 +48,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./up
       - run: dev test
+      - name: diag
+        if: always()
+        run: |
+          set -x
+          which -a git
+          git --version; git --exec-path
+          ls -la /home/linuxbrew/.linuxbrew/bin/git /home/linuxbrew/.linuxbrew/opt/git
+          ls /home/linuxbrew/.linuxbrew/Cellar/git/
+          /home/linuxbrew/.linuxbrew/opt/git/libexec/git-core/git --version
+          brew list --versions git; brew info git | head -5
+          GIT_TRACE=1 git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main || true
+          GIT_EXEC_PATH=/home/linuxbrew/.linuxbrew/Cellar/git/2.56.1/libexec/git-core git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main && echo FETCH-OK-WITH-MATCHING-EXEC-PATH
       - run: git fetch --no-tags --depth=1 origin main:refs/remotes/origin/main
       - run: dev coverage
