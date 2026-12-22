@@ -58,6 +58,16 @@ class Dev::ActionsJobContextTest < Minitest::Test
     "the repository is missing"   | { "GITHUB_ACTIONS" => "true", "GITHUB_RUN_ID" => "1", "GITHUB_JOB" => "x" }
   end
 
+  test "run_url is the run's page on the job's server — GitHub's own unless the job names another (dev#1106)" do
+    Given
+    job_env = { "GITHUB_ACTIONS" => "true", "GITHUB_RUN_ID" => "7", "GITHUB_JOB" => "x", "GITHUB_REPOSITORY" => "a/b" }
+
+    Expect
+    Dev::ActionsJobContext.run_url(job_env) == "https://github.com/a/b/actions/runs/7"
+    Dev::ActionsJobContext.run_url(job_env.merge("GITHUB_SERVER_URL" => "https://ghe.example")) == "https://ghe.example/a/b/actions/runs/7"
+    Dev::ActionsJobContext.run_url(job_env.except("GITHUB_ACTIONS")).nil?
+  end
+
   test "a missing attempt reads as the first" do
     Expect
     Dev::ActionsJobContext.job({ "GITHUB_ACTIONS" => "true", "GITHUB_RUN_ID" => "1", "GITHUB_JOB" => "x",

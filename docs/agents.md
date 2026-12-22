@@ -19,7 +19,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
-| `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass in its repo's checkout on this machine, each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
+| `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
 | `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
@@ -368,26 +368,57 @@ or the closure changes it; the driver does not retry it. A node whose
 run succeeded is not started again while GitHub has yet to show its
 mark: the next read shows the PR or the closure.
 
-**The executor.** On this release the in-process executor is the only
-`Plan::Executor`: every build runs as `--local`, the verb says so when
-the flag is omitted, and dev#1106 adds the dispatched executor behind
-the same port. `--local` runs each node's pass as `dev plan build-node
-<plan> <node>` in the node repo's checkout — this checkout when the repo
-is its origin, else `$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default
-`~/src`, the `dev clone` layout) — with the dispatch on the environment
-as the job would have it, up to `--jobs` at once (default 1), the rest
-queued; a sub-plan's driver runs as `dev plan build <sub> --local --yes`
-in this checkout. Each child runs as the driver's own `bin/dev` — the
-checkout's when the driver runs from dev's checkout, the installed
-tree's otherwise — so a pass runs the code that drove it, whatever `dev`
-the node repo's PATH would find. The children's output lands on stderr. The lock is a
-`flock` per node under `$XDG_STATE_HOME/dev/plan-locks` (default
+**The executor.** Without a flag the build dispatches: each node's pass
+is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
+copy [`dev plan init`](#the-plan-workflow-stub) installs) on the node
+repo's default branch, with the dispatch's inputs — the plan, the node,
+the id, the requester, the runner label from `plan.runner` (the org's
+`ai-build`) and the bases — and the run is found in the listing by the
+name the stub computes from them. A sub-plan's driver is dispatched the
+same way in its plan's repo, on `plan.driver_runner` (`ai-orchestrator`),
+and runs there as `dev plan build <sub> --watch --yes`; the two labels
+come from the deployment's configuration (`DEV_PLAN_RUNNER`,
+`DEV_PLAN_DRIVER_RUNNER`), and a build without them refuses and names
+`--local`. The lock is GitHub's: the stub's concurrency group is
+`plan-node-<n>` per node and `plan-<p>` per plan's driver, the body's
+first step exits green *already underway* when an older run of the group
+is still going, and the executor keeps nothing GitHub does not — a
+driver killed after `gh workflow run` returned and before the run was
+listed re-derives the node as `ready`, dispatches again, and the second
+run queues behind the first and exits already underway while the driver
+watches the first; two drivers whose reaches share a node converge on
+the one run the same way. A driver dispatched from GitHub reads its
+requester and its own run URL off the job's environment; one started on
+a laptop first looks for a running driver of the plan in the listing and
+refuses with its link when there is one (`a driver of plans#106 is in
+progress on GitHub — <url>`). A node in a repo without the stub, or one
+this identity cannot see, is a `placeholder` — it waits, never fails.
+Without `--watch`, the dispatching driver makes one pass — dispatch what
+is ready, print each run's link after its `dispatch` line — and exits;
+with it, the driver polls the runs in flight every 15 seconds and passes
+again as each moves, saying once when a dispatch of its own has sat
+queued ten minutes (`no runner picked up ai-build for d3mlabs/x within
+10 minutes — ask the fleet owner to add d3mlabs/x to the pool's
+repos:`) and keeping on.
+
+`--local` selects the in-process executor instead: each node's pass runs
+as `dev plan build-node <plan> <node>` in the node repo's checkout —
+this checkout when the repo is its origin, else
+`$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default `~/src`, the `dev
+clone` layout) — with the dispatch on the environment as the job would
+have it, up to `--jobs` at once (default 1), the rest queued; a sub-plan's
+driver runs as `dev plan build <sub> --local --yes` in this checkout.
+Each child runs as the driver's own `bin/dev` — the checkout's when the
+driver runs from dev's checkout, the installed tree's otherwise — so a
+pass runs the code that drove it, whatever `dev` the node repo's PATH
+would find. The children's output lands on stderr. The lock is a `flock`
+per node under `$XDG_STATE_HOME/dev/plan-locks` (default
 `~/.local/state`), so two drivers on one machine converge: the second
 reads the node as `running` and waits. `--local` implies `--watch`: a
 node finishes inside the process, so the loop runs until the tally.
-`--model` rides on every node of the reach and wins over a node's own
-`Model:` line. There is no `--only` or `--until`: a plan is built whole or
-by its subtree.
+Under either executor `--model` rides on every node of the reach and
+wins over a node's own `Model:` line. There is no `--only` or `--until`:
+a plan is built whole or by its subtree.
 
 **The stream.** `--json` prints NDJSON on stdout, nothing else there (the
 frame, spins and notes go to stderr). Every line carries `schema`
@@ -396,7 +427,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false}
-{"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"local:20261221T134737Z-aa49","sub_plan":false,"bases":[],"dry":false}
+{"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":[],"busy":[],"held":[],"not_planned":[],"manual":[]}
 ```
 
@@ -405,18 +436,21 @@ failure ends the verb: `ChecksFailedError`); `state` is one node's
 derived state on one pass, every node of the reach including a
 sub-plan's descendants, each with its `plan`; `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
-one and the run the executor answered (`local:<id>` on this machine);
+one (a driver on GitHub) and the run the executor answered (the run's
+page when dispatched, `local:<id>` under `--local`);
 `tally` closes the stream with the refs that ended built, failed, busy,
 held, not planned or manual. `--dry` emits the same events with
 `"dry":true` on each dispatch and `run` null.
 
 The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
 (`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`), with
-`InProcessExecutor` as its adapter and `BuildEvent` as the stream; the
-orchestrator's tests run against a fake executor, so an adapter that
+`ActionsExecutor` (over `Lifecycle::WorkflowRuns` and `Plan::GithubRuns`)
+and `InProcessExecutor` as its adapters and `BuildEvent` as the stream;
+the orchestrator's tests run against a fake executor, so an adapter that
 keeps the port's rule — a node in flight is never started twice — passes
-them unchanged. `Plan::CommandLine` is the `gh`/`git` capture wrapper the
-stores use; it is not the executor.
+them unchanged, and `ActionsExecutor`'s run against a fake GitHub.
+`Plan::CommandLine` is the `gh`/`git` capture wrapper the stores use; it
+is not the executor.
 
 ## dev agent run
 

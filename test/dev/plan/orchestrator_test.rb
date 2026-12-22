@@ -334,6 +334,45 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     states_of(events).fetch("d3mlabs/plans#104") == "ready"
   end
 
+  test "a sub-plan's driver is dispatched to the driver pool, a node to the node pool; one label serves both when no driver pool is named (dev#1106)" do
+    Given
+    pooled = FakePlanExecutor.new
+    single = FakePlanExecutor.new
+    with_pool, _events = build(sub_plan_blocker_store, pooled, runner: "ai-build", driver_runner: "ai-orchestrator")
+    without, _events = build(sub_plan_blocker_store, single, runner: "ai-build")
+
+    When
+    with_pool.reconcile(ref("plans#106"))
+    without.reconcile(ref("plans#106"))
+
+    Then "106's pass starts 104's driver and 105's driver; both are drivers, so both carry the driver pool"
+    pooled.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.runner] } ==
+      [[ref("plans#104"), nil, "ai-orchestrator"], [ref("plans#105"), nil, "ai-orchestrator"]]
+    single.dispatches.map(&:runner) == ["ai-build", "ai-build"]
+  end
+
+  test "the executor is asked about the nodes and the sub-plans this driver starts, never about the plan driven or one above it — that run is its own driver's (dev#1106)" do
+    Given
+    plan_executor = FakePlanExecutor.new
+    leaf_executor = FakePlanExecutor.new
+    sub_plan_executor = FakePlanExecutor.new
+    plan_driver, _events = build(linear_store, plan_executor)
+    leaf_driver, _events = build(linear_store, leaf_executor)
+    sub_plan_driver, _events = build(sub_plan_blocker_store, sub_plan_executor)
+
+    When
+    plan_driver.reconcile(ref("plans#1"))
+    leaf_driver.reconcile(ref("dev#11"))
+    sub_plan_driver.reconcile(ref("plans#105"))
+
+    Then "a plan's driver skips the plan; a leaf's asks about the leaf, not its plan; 105's asks about 104, the blocker it starts, not 106 above"
+    plan_executor.asked == [refs("dev#10", "dev#11")]
+    leaf_executor.asked == [refs("dev#11", "dev#10")]
+    sub_plan_executor.asked.fetch(0).include?(ref("plans#104"))
+    sub_plan_executor.asked.fetch(0).include?(ref("dev#40"))
+    (sub_plan_executor.asked.fetch(0) & refs("plans#105", "plans#106")).empty?
+  end
+
   test "a held sub-plan blocker is never started and never lifted: it and its nodes read held, the dependent waits" do
     Given
     executor = FakePlanExecutor.new

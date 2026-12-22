@@ -44,12 +44,14 @@ require "dev/plan/brief"
 require "dev/plan/brief_assembler"
 require "dev/plan/build_stamp"
 require "dev/plan/node_job"
+require "dev/plan/driver_job"
 require "dev/plan/node_marks"
 require "dev/plan/node_checkout"
 require "dev/plan/node_pass"
 require "dev/plan/executor"
 require "dev/plan/checkouts"
 require "dev/plan/in_process_executor"
+require "dev/plan/actions_executor"
 require "dev/plan/build_event"
 require "dev/plan/orchestrator"
 require "dev/plan/accessor"
@@ -60,8 +62,8 @@ module Dev
   #
   # The graph core — Plan, Node, Edge, State, Reach, the Store and Executor
   # ports and the derivation over them (plans#104, *the domain model is
-  # dev's*) — requires itself and the standard library alone; GitHubStore
-  # and InProcessExecutor are the ports' first adapters, the Orchestrator
+  # dev's*) — requires itself and the standard library alone; GitHubStore,
+  # ActionsExecutor and InProcessExecutor are the ports' adapters, the Orchestrator
   # the driver over them, the Accessor the application service,
   # GraphRenderer its terminal view.
   module Plan

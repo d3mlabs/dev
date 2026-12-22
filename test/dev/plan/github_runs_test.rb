@@ -60,6 +60,23 @@ class Dev::Plan::GithubRunsTest < Minitest::Test
     latest.fetch(OTHER) == Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success, url: "https://github.com/d3mlabs/dev/actions/runs/2")
   end
 
+  test "a ref with a run still to end stands on the oldest such run: a second dispatch queued behind the first reads as the first (dev#1106)" do
+    Given "a driver restarted in the dispatch window: its second run queued behind the first, which is the one working"
+    executor = RecordingPlanExecutor.new([
+      listing(
+        run_json(NODE, id: "b", status: "queued", number: 3),
+        run_json(NODE, id: "a", status: "in_progress", number: 2),
+        run_json(NODE, id: "z", status: "completed", conclusion: "failure", number: 1),
+      ),
+    ])
+
+    When
+    run = Dev::Plan::GithubRuns.new(executor: executor).latest([NODE]).fetch(NODE)
+
+    Then
+    run == Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/2")
+  end
+
   test "a run named for a ref not asked about, or of another shape, is nobody's; a ref without a run has no entry" do
     Given
     executor = RecordingPlanExecutor.new([

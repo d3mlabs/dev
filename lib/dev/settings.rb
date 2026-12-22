@@ -28,6 +28,8 @@ module Dev
   #   engine_resources: enforce
   #   default_org: d3mlabs
   #   lifecycle.runner: ue-engine-hosted
+  #   plan.runner: ai-build
+  #   plan.driver_runner: ai-orchestrator
   #   agent.provider: <catalogue name>
   #   agent.models.default: <model id>
   #   agent.providers:
@@ -41,7 +43,10 @@ module Dev
   # `dev clone <repo>` expands under. `lifecycle.runner` is the runner
   # label a lifecycle verb that must leave this machine goes to by
   # default, ahead of the repo's enrolled runner ("build-check
-  # goes hosted" as user state, never a `dev.yml` key). `agent.provider`
+  # goes hosted" as user state, never a `dev.yml` key). `plan.runner` and
+  # `plan.driver_runner` are the labels `dev plan build` dispatches a
+  # node's pass and a sub-plan's driver to — the org's agent pool and its
+  # orchestrator pool, shipped by the deployment. `agent.provider`
   # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
   # entry), `agent.models.default` the model it is set to when neither the
   # caller nor the project names one, and `agent.providers` declares
@@ -64,6 +69,11 @@ module Dev
     # The key as `dev config set` spells it; dotted after the verbs it
     # steers, the way git spells `remote.origin.url`.
     LIFECYCLE_RUNNER_KEY = "lifecycle.runner"
+
+    # The runner label a node's pass is dispatched to, and the one a
+    # sub-plan's driver is: the org's pools, which the deployment names.
+    PLAN_RUNNER_KEY = "plan.runner"
+    PLAN_DRIVER_RUNNER_KEY = "plan.driver_runner"
 
     # The ACP agent `dev agent run` drives, by its catalogue name.
     AGENT_PROVIDER_KEY = "agent.provider"
@@ -90,6 +100,8 @@ module Dev
         "engine_resources" => "DEV_ENGINE_RESOURCES",
         "default_org" => "DEV_DEFAULT_ORG",
         LIFECYCLE_RUNNER_KEY => "DEV_LIFECYCLE_RUNNER",
+        PLAN_RUNNER_KEY => "DEV_PLAN_RUNNER",
+        PLAN_DRIVER_RUNNER_KEY => "DEV_PLAN_DRIVER_RUNNER",
         AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
         AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
       }.freeze,
@@ -181,6 +193,26 @@ module Dev
       lookup(LIFECYCLE_RUNNER_KEY).first
     end
 
+    # The runner label `dev plan build` dispatches a node's pass to. A
+    # dispatched build has nowhere to go without one, so unset is a
+    # refusal that names the local way round.
+    #
+    # @return [String] the label
+    # @raise [MissingSettingError] when unset in every layer
+    sig { returns(String) }
+    def plan_runner
+      required_runner(PLAN_RUNNER_KEY)
+    end
+
+    # The runner label `dev plan build` dispatches a sub-plan's driver to.
+    #
+    # @return [String] the label
+    # @raise [MissingSettingError] when unset in every layer
+    sig { returns(String) }
+    def plan_driver_runner
+      required_runner(PLAN_DRIVER_RUNNER_KEY)
+    end
+
     # The ACP agent `dev agent run` drives, by catalogue name. Unset is a
     # supported state: no agent to run, and the verb says so.
     #
@@ -266,6 +298,17 @@ module Dev
     end
 
     private
+
+    # @param key [String] one of the plan runner keys
+    # @return [String] the label
+    # @raise [MissingSettingError] when unset in every layer, naming the key and the local way round
+    sig { params(key: String).returns(String) }
+    def required_runner(key)
+      lookup(key).first ||
+        raise(MissingSettingError,
+          "no runner label configured for `#{key}` — the deployment sets it, or add `#{key}: <label>` " \
+          "to #{@config_path} (or set #{KNOWN_KEYS.fetch(key)}); `dev plan build --local` runs without one.")
+    end
 
     # @param value [String, nil]
     # @return [String, nil] the value, with empty strings counting as unset

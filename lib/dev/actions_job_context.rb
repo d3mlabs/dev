@@ -52,6 +52,8 @@ module Dev
     RUN_ATTEMPT = "GITHUB_RUN_ATTEMPT"
     JOB = "GITHUB_JOB"
     REPOSITORY = "GITHUB_REPOSITORY"
+    SERVER_URL = "GITHUB_SERVER_URL"
+    DEFAULT_SERVER_URL = "https://github.com"
 
     class << self
       extend T::Sig
@@ -82,6 +84,20 @@ module Dev
         return nil if run_id.nil? || name.nil? || repository.nil?
 
         ActionsJob.new(run_id:, attempt: env.fetch(RUN_ATTEMPT, "1"), name:, repository:)
+      end
+
+      # The page of the run this process runs in:
+      # `GITHUB_SERVER_URL/GITHUB_REPOSITORY/actions/runs/GITHUB_RUN_ID`.
+      #
+      # @param env [Hash{String => String}] the environment to read, the
+      #   process's own by default
+      # @return [String, nil] nil outside a job
+      sig { params(env: T::Hash[String, String]).returns(T.nilable(String)) }
+      def run_url(env = ENV.to_h)
+        current = job(env)
+        return nil if current.nil?
+
+        "#{env.fetch(SERVER_URL, DEFAULT_SERVER_URL)}/#{current.repository}/actions/runs/#{current.run_id}"
       end
     end
   end

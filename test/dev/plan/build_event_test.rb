@@ -67,6 +67,15 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     JSON.parse(would.json).values_at("ref", "sub_plan", "run", "dry") == ["d3mlabs/plans#1", true, nil, true]
   end
 
+  test "a dispatch whose run is a page on the forge prints its link after the id (dev#1106)" do
+    Given
+    run = Run.new(status: Run::Status::Queued, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/42")
+    started = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch, run: run, dry: false)
+
+    Expect
+    started.line(from: DEV) == "{{v}} dispatched dev#7 of plans#1 — 20261221T120000Z-abcd — https://github.com/d3mlabs/dev/actions/runs/42"
+  end
+
   test "a state event is the node's row — its plan, the reason, the PR or run — #{label}" do
     Given
     pull_request = pr_head && Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: pr_head, merged: false)

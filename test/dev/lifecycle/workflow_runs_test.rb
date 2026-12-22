@@ -39,6 +39,78 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
     ]
   end
 
+  test "a dispatch with no ref runs the workflow on the repo's default branch, in the repo named (dev#1106)" do
+    Given
+    @gh.answers(["workflow", "run"], with: "")
+
+    When
+    @runs.dispatch(workflow: "dev-plan.yml", repo: "d3mlabs/x", inputs: { "plan" => "d3mlabs/plans#9" })
+
+    Then
+    @gh.calls.map(&:argv) == [["workflow", "run", "dev-plan.yml", "-R", "d3mlabs/x", "-f", "plan=d3mlabs/plans#9"]]
+  end
+
+  test "carries? asks the forge for the workflow by file in the repo: #{what}" do
+    Given
+    found ? @gh.answers(["api"], with: { "id" => 7, "path" => ".github/workflows/dev-plan.yml" }) : @gh.refuses(["api"], with: "gh: Not Found (HTTP 404)")
+
+    When
+    carries = @runs.carries?(workflow: "dev-plan.yml", repo: "d3mlabs/x")
+
+    Then
+    carries == found
+    @gh.calls.map(&:argv) == [["api", "repos/d3mlabs/x/actions/workflows/dev-plan.yml"]]
+
+    Where
+    what                                   | found
+    "the repo carries it"                  | true
+    "no such workflow, or no access (404)" | false
+  end
+
+  test "a carries? the forge refuses for another reason raises as gh's complaint" do
+    Given
+    @gh.refuses(["api"], with: "gh: rate limit exceeded (HTTP 403)")
+
+    When
+    @runs.carries?(workflow: "dev-plan.yml", repo: "d3mlabs/x")
+
+    Then
+    raises Dev::Lifecycle::Gh::CommandFailedError
+  end
+
+  test "locate_by_name lists the workflow's recent dispatches in the repo and reads the run whose name is the one asked for" do
+    Given "an older run of the same name beneath the newest, and another plan's run above it"
+    named = QUEUED.merge("displayTitle" => "plan build-node d3mlabs/plans#9 d3mlabs/x#1 k7f2")
+    other = QUEUED.merge("databaseId" => 43, "displayTitle" => "plan build d3mlabs/plans#8 a1b2")
+    older = named.merge("databaseId" => 41, "status" => "completed", "conclusion" => "success")
+    @gh.answers(["run", "list"], with: [other, named, older])
+
+    When
+    run = @runs.locate_by_name(workflow: "dev-plan.yml", name: "plan build-node d3mlabs/plans#9 d3mlabs/x#1 k7f2", repo: "d3mlabs/x")
+
+    Then
+    run == RUN
+    @gh.calls.first.argv == [
+      "run", "list", "--workflow", "dev-plan.yml", "-R", "d3mlabs/x", "--event", "workflow_dispatch", "--limit", "20",
+      "--json", "databaseId,url,status,conclusion,displayTitle",
+    ]
+  end
+
+  test "locate_by_name polls while the listing lags the dispatch, and a run never listed is RunNotListedError naming the run" do
+    Given
+    @gh.answers(["run", "list"], with: []).answers(["run", "list"], with: [QUEUED.merge("displayTitle" => "another")])
+    (Dev::Lifecycle::WorkflowRuns::LOCATE_ATTEMPTS - 2).times { @gh.answers(["run", "list"], with: []) }
+
+    When
+    @runs.locate_by_name(workflow: "dev-plan.yml", name: "plan build d3mlabs/plans#9 k7f2")
+
+    Then
+    error = raises(Dev::Lifecycle::WorkflowRuns::RunNotListedError)
+    error.message == "GitHub listed no run of dev-plan.yml named \"plan build d3mlabs/plans#9 k7f2\" within 60s of the dispatch — " \
+      "look at the workflow's Actions page"
+    @slept.size == Dev::Lifecycle::WorkflowRuns::LOCATE_ATTEMPTS - 1
+  end
+
   test "locate lists the one workflow_dispatch run on the snapshot branch and reads it as a run" do
     Given
     @gh.answers(["run", "list"], with: [QUEUED])
