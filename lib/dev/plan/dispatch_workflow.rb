@@ -19,6 +19,9 @@ module Dev
       extend T::Sig
 
       FILE_NAME = "dev-plan.yml"
+      # The stub's one trigger: what a driver sends, and what a listing of
+      # the workflow's runs is narrowed to.
+      EVENT = "workflow_dispatch"
 
       # Ownership marker, the first line of the shipped file: present = a
       # dev-managed mirror `init` may overwrite; absent = repo-owned.

@@ -224,4 +224,71 @@ class Dev::Plan::BodyTest < Minitest::Test
     parse("# T\n\nA bug.\n").tldr == ""
     parse("# T\n\nA bug.\n").key_decisions == ""
   end
+
+  test "anchor of #{heading.inspect} is #{expected.inspect}, as GitHub slugs it" do
+    Expect
+    Dev::Plan::Body.anchor(heading) == expected
+
+    Where
+    heading                                  | expected
+    "### TL;DR"                              | "tldr"
+    "### Key decisions"                      | "key-decisions"
+    "#### Decision: the store is a port"     | "decision-the-store-is-a-port"
+    "## Problem / Opportunity"               | "problem--opportunity"
+    "Success criteria"                       | "success-criteria"
+    "#### `dev plan push` drift_report (v2)" | "dev-plan-push-drift_report-v2"
+  end
+
+  test "anchored_sections keys every section by its anchor, each with the subsections under it" do
+    Given
+    body = parse(<<~MARKDOWN)
+      # Plan
+
+      ## Tech design
+
+      ### Key decisions
+
+      The ones that bind.
+
+      #### Decision: one store
+
+      **Recommendation: one.**
+
+      ### Rollout
+
+      Merge.
+    MARKDOWN
+
+    When
+    sections = body.anchored_sections
+
+    Then
+    sections.keys == ["tech-design", "key-decisions", "decision-one-store", "rollout"]
+    sections.fetch("key-decisions") == "The ones that bind.\n\n#### Decision: one store\n\n**Recommendation: one.**"
+    sections.fetch("decision-one-store") == "**Recommendation: one.**"
+    sections.fetch("rollout") == "Merge."
+  end
+
+  test "anchors_linking lists the anchors the body links on the given issue, in order, each once" do
+    Given
+    parent = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 106)
+    body = parse(<<~MARKDOWN)
+      # Node
+
+      ## Background
+
+      Parent: https://github.com/d3mlabs/plans/issues/106#tldr — the TL;DR,
+      https://github.com/d3mlabs/plans/issues/106#key-decisions and
+      https://github.com/d3mlabs/plans/issues/106#decision-one-store (again:
+      https://github.com/d3mlabs/plans/issues/106#tldr).
+
+      A sibling's anchor is not this parent's: https://github.com/d3mlabs/plans/issues/107#rollout.
+      Nor is the issue itself: https://github.com/d3mlabs/plans/issues/106.
+    MARKDOWN
+
+    Expect
+    body.anchors_linking(parent) == ["tldr", "key-decisions", "decision-one-store"]
+    body.anchors_linking(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 107)) == ["rollout"]
+    parse("# T\n\nNo links.\n").anchors_linking(parent) == []
+  end
 end

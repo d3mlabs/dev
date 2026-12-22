@@ -11,8 +11,10 @@ require_relative "../lifecycle/git"
 require_relative "../ui"
 require_relative "build_event"
 require_relative "checkouts"
+require_relative "drift"
 require_relative "executor"
 require_relative "github_pull_requests"
+require_relative "github_runs"
 require_relative "in_process_executor"
 require_relative "node_checkout"
 require_relative "node_job"
@@ -56,11 +58,21 @@ module Dev
       # agree — declined at the terminal, or nobody to ask and no `--yes`.
       class DeparturesDeclinedError < RuntimeError; end
 
+      # The push edits a section a node links while that node's pass is
+      # dispatched or running: the pass read the previous text and would
+      # open its PR against it. `--force` pushes anyway; a `held` plan is
+      # exempt, its nodes being paused by hand.
+      class AffectedNodeInFlightError < RuntimeError; end
+
       # Builds the executor a `build` runs its nodes through, sized to `--jobs`.
       ExecutorFactory = T.type_alias { T.proc.params(jobs: Integer).returns(Executor) }
 
       # The runner label a laptop's dispatches carry: no runner, this machine.
       LOCAL_RUNNER = "local"
+
+      # The states under which a node's pass has read the parent's body
+      # and not yet opened its PR: what a drifting push refuses over.
+      IN_FLIGHT = T.let([State::Queued, State::Running].freeze, T::Array[State])
 
       # Where an issue sits among the plans: the plan it is a sub-issue of and
       # the issues it waits on, read from what was typed. Both empty is the
@@ -127,6 +139,8 @@ module Dev
       # @param executor_factory [Proc, nil] builds the `Plan::Executor` a `build`
       #   runs its nodes through, sized to `--jobs`; the in-process one over this
       #   machine's checkouts by default
+      # @param runs [Dev::Plan::GithubRuns, nil] where `push` reads the runs of
+      #   the nodes an edit reaches; GitHub's listing of the plan workflow by default
       sig do
         params(
           project_root: Pathname,
@@ -142,11 +156,12 @@ module Dev
           agent: T.nilable(Dev::Agent::Accessor),
           node_pass: T.nilable(NodePass),
           executor_factory: T.nilable(ExecutorFactory),
+          runs: T.untyped,
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
-                     node_pass: nil, executor_factory: nil)
+                     node_pass: nil, executor_factory: nil, runs: nil)
         @project_root = project_root
         @ui = ui
         @command_line = command_line
@@ -162,6 +177,7 @@ module Dev
         @agent = agent
         @node_pass = node_pass
         @executor_factory = T.let(executor_factory || ->(jobs) { in_process_executor(jobs) }, ExecutorFactory)
+        @runs = T.let(runs || GithubRuns.new(executor: command_line), T.untyped)
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -508,12 +524,23 @@ module Dev
       # a file path never needs `--org` — the target repo comes from the
       # file's header, so org-wide plans push transparently.
       #
+      # A plan with nodes is pushed through the drift report (dev#1079): the
+      # sections whose anchors nodes link, compared against the body on
+      # GitHub — the one the nodes were written against — name the nodes
+      # the edit reaches, and the push refuses while one of them is
+      # dispatched or running, since its pass read the previous text.
+      # `--force` pushes anyway and the report says so; a `held` plan is
+      # exempt, its nodes being paused by hand.
+      #
       # @param target [String, nil] a plan file or issue number; nil for the
       #   workspace's sole linked plan
       # @param org [Boolean] resolve a number against the org plans repo
+      # @param force [Boolean] push under an affected node's pass
       # @return [void]
-      sig { params(target: T.nilable(String), org: T::Boolean).void }
-      def push(target, org:)
+      # @raise [AffectedNodeInFlightError] without `--force`, when the edit
+      #   reaches a node whose pass is dispatched or running
+      sig { params(target: T.nilable(String), org: T::Boolean, force: T::Boolean).void }
+      def push(target, org:, force: false)
         path = push_path(target, org:)
         plan = Content.parse(path.read)
         raise UsageError, "#{path} has no ai-flow header — link it first with `dev plan link`." unless plan.header
@@ -538,6 +565,7 @@ module Dev
             record_sync(path, plan, issue)
             @ui.note("{{v}} #{header.issue_ref} is already in sync.")
           else
+            report_drift(header, before: remote_body, after: plan.body, force:)
             updated = @ui.spin("Updating #{header.issue_ref}") { update_issue(header, plan, issue) }
             record_sync(path, plan, updated)
             @ui.note("{{v}} pushed #{path} to #{header.issue_ref} (#{updated.html_url})")
@@ -1015,6 +1043,55 @@ module Dev
           body: Dev::Plan.to_issue_body(plan.body),
           title: (title if title && title != issue.title),
         )
+      end
+
+      # The drift report: which nodes the edit reaches, and the refusal.
+      # Nothing is read off GitHub unless an anchored section changed;
+      # a leaf plan, or an edit no open node links, reports nothing.
+      #
+      # @param header [Dev::Plan::Header]
+      # @param before [String] the body on GitHub — the one the nodes were written against
+      # @param after [String] the body being pushed
+      # @param force [Boolean] push under an affected node's pass
+      # @return [void]
+      # @raise [AffectedNodeInFlightError]
+      sig { params(header: Header, before: String, after: String, force: T::Boolean).void }
+      def report_drift(header, before:, after:, force:)
+        ref = IssueRef.new(owner_repo: header.owner_repo, number: header.number)
+        drift = Drift.new(
+          before: Body.parse(before, owner_repo: header.owner_repo),
+          after: Body.parse(after, owner_repo: header.owner_repo),
+        )
+        return if drift.changed_anchors.empty?
+
+        reach = @ui.spin(graph_reading(ref)) { @graph_reader.reach(ref) }
+        plan = reach.plans[ref]
+        return if plan.nil? || plan.leaf?
+
+        affected = drift.affected(plan)
+        return if affected.empty?
+
+        runs = @ui.spin("Reading the affected nodes' runs off GitHub") { @runs.latest(affected.map { |each| each.node.ref }) }
+        derived = Derivation.new(reach: reach, runs: runs).call
+        affected.each do |each|
+          state = derived.fetch(each.node.ref).state.serialize
+          @ui.note("{{i}} #{each.node.ref.relative_to(ref.owner_repo)} (#{state}) links #{each.anchors.map { |anchor| "##{anchor}" }.join(", ")} — changed by this push")
+        end
+        @ui.note("{{i}} re-run `dev plan split #{ref}` to bring the affected nodes' specs along.")
+
+        in_flight = affected.select { |each| IN_FLIGHT.include?(derived.fetch(each.node.ref).state) }
+        return if in_flight.empty?
+
+        names = in_flight.map { |each| each.node.ref.relative_to(ref.owner_repo) }.join(", ")
+        if plan.root.held?
+          @ui.note("{{i}} #{ref} is held; pushing over #{names}.")
+        elsif force
+          @ui.note("{{!}} #{names} built against the previous body (the PR's `parent-synced-at` stamp names it).")
+        else
+          raise AffectedNodeInFlightError,
+            "#{names} #{in_flight.size == 1 ? "is" : "are"} dispatched or running against the previous body — " \
+            "wait for the pass, or push with --force."
+        end
       end
 
       sig { params(header: Header, local_body: String, remote_body: String).returns(String) }

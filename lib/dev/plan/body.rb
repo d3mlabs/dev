@@ -61,6 +61,9 @@ module Dev
       # A staged `/split --dry` proposal: the `## Subtasks` section still
       # holds its fenced-yaml spec (applied, the section is deleted).
       STAGED_SPEC_FENCE = "```yaml"
+      # What GitHub drops from a heading to make its anchor: everything
+      # but letters, digits, spaces, hyphens and underscores.
+      ANCHOR_DROPPED = /[^\p{L}\p{N}\s_-]/
 
       # One Provides entry: a contract this plan exposes, `` `name` — what it
       # is ``. The name is the identity the check matches on — across a
@@ -208,6 +211,44 @@ module Dev
           end
           new(text: text, owner_repo: owner_repo, title: title, sections: sections)
         end
+
+        # The anchor GitHub gives a heading — what a link to the section
+        # carries after `#`: lowercase, punctuation dropped, spaces as
+        # hyphens (`TL;DR` → `tldr`, `Decision: the unit` → `decision-the-unit`).
+        #
+        # @param heading [String] a heading line as written, or its title alone
+        # @return [String]
+        sig { params(heading: String).returns(String) }
+        def anchor(heading)
+          title = HEADING.match(heading)&.[](:title) || heading
+          title.downcase.gsub(ANCHOR_DROPPED, "").strip.tr(" ", "-")
+        end
+      end
+
+      # Every section by the anchor of its heading, each with the
+      # subsections under it — what a link to the anchor lands a reader
+      # on, up to the next heading of the same or a higher level. What
+      # the push drift report diffs (dev#1079): a node that links
+      # `#key-decisions` relies on every decision beneath it. The title
+      # is not a section: its anchor is the whole page, the issue itself.
+      #
+      # @return [Hash{String => String}] anchor → the section as written
+      sig { returns(T::Hash[String, String]) }
+      def anchored_sections
+        @sections.keys.reject { |heading| heading_level(heading) == 1 }
+          .to_h { |heading| [self.class.anchor(heading), section_with_subsections(heading)] }
+      end
+
+      # The anchors this body links on another issue's page — the parent's
+      # sections a node's Background leans on (`Prefill#background` writes
+      # the first two): every `https://github.com/<ref's repo>/issues/<n>#<anchor>`.
+      #
+      # @param ref [IssueRef] the issue whose anchors are read
+      # @return [Array<String>] the anchors, in order, each once
+      sig { params(ref: IssueRef).returns(T::Array[String]) }
+      def anchors_linking(ref)
+        link = %r{https://github\.com/#{Regexp.escape(ref.owner_repo)}/issues/#{ref.number}#(?<anchor>[\w-]+)}
+        @text.scan(link).flatten.uniq
       end
 
       # @return [Boolean] whether the four Scope subsections are present

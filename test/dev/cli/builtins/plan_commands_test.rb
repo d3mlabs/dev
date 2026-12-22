@@ -97,8 +97,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:link]   | :link     | ["x.plan.md", "--org"] | ["x.plan.md"] | { file: nil, org: true, parent: nil, blocked_by: [] }
     LEAVES[:link]   | :link     | ["x.plan.md", "--parent", "176"] | ["x.plan.md"] | { file: nil, org: false, parent: "176", blocked_by: [] }
     LEAVES[:pull]   | :pull     | ["12", "--merge"]      | [12]          | { merge: true, org: false }
-    LEAVES[:push]   | :push     | ["--org"]              | [nil]         | { org: true }
-    LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false }
+    LEAVES[:push]   | :push     | ["--org"]              | [nil]         | { org: true, force: false }
+    LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false, force: false }
+    LEAVES[:push]   | :push     | ["7", "--force"]       | ["7"]         | { org: false, force: true }
     LEAVES[:status] | :status   | []                     | []            | {}
     LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { subtree: false, json: false, check: false, deep: false, org: false }
     LEAVES[:graph]  | :graph    | ["ai-flow#253", "--subtree", "--json"] | ["ai-flow#253"] | { subtree: true, json: true, check: false, deep: false, org: false }

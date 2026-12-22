@@ -23,7 +23,7 @@ conflict guard so local content can never clobber newer remote edits.
 | User intent | Action |
 |---|---|
 | "load issue 123 as a plan" / "open issue 123 as a plan" | `dev plan pull 123`, then open the file it reports (under `.cursor/plans/`) |
-| "push this plan" / "sync this plan to GitHub" | `dev plan push` (add the issue number or file path if several plans are linked, e.g. `dev plan push 123`; `--org` for org plans pushed by number) |
+| "push this plan" / "sync this plan to GitHub" | `dev plan push` (add the issue number or file path if several plans are linked, e.g. `dev plan push 123`; `--org` for org plans pushed by number). A plan with sub-issues reports the nodes whose linked sections the edit changed and refuses under a dispatched or running one; `--force` pushes anyway, and a `held` plan is never refused |
 | "canonize this plan" / "link this plan to an issue" | `dev plan link <file>` to create a new issue from it, or `dev plan link <n> <file>` to attach it to existing issue #n |
 | "create a plan / project brief / tech design for X" | `dev plan new "X"` — templated by default (brief sections + empty `## Tech design`), then edit the created file |
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
@@ -222,6 +222,15 @@ the file.
 - If `dev plan push` refuses because the remote changed, run
   `dev plan pull <n> --merge`, resolve any conflict markers in the file, then
   push again.
+- If `dev plan push` reports nodes `changed by this push`, the edit reached
+  sections those sub-issues were written against (their Background links,
+  plus TL;DR and Key decisions, which every node gets): re-run `dev plan
+  split` as the report says so their specs follow. If it refuses because a
+  node is dispatched or running, wait for the pass or, when the edit must
+  land now, `dev plan push --force` — the node's PR then carries a
+  `parent-synced-at` stamp older than the body, so review it against the
+  new text. Hold the plan first (`dev plan hold <n>`) to edit it freely
+  while passes finish; a held plan is never refused.
 
 ## Issues a plan should own
 

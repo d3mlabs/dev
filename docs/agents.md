@@ -16,7 +16,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan new "<title>" [--blank] [--org] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. A dev-managed mirror that lacks the Scope subsections draws a warning naming them. |
 | `dev plan link <n> [<file>]` / `link <file>` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue, or create an issue from it; placed the same way. |
 | `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
-| `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
+| `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
 | `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass in its repo's checkout on this machine, each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
@@ -52,6 +52,42 @@ For auto-push on save, add a Cursor `afterFileEdit` hook to
 the edited file is a linked plan. What happens to a plan once it is an
 issue — `/ask`, `/edit`, `/split`, `/build` — is ai-flow's side:
 [plan-lifecycle.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/plan-lifecycle.md).
+
+### Drift
+
+A node's Background links the sections of its plan it was written
+against (`…/issues/<n>#tldr`, `#key-decisions`, `#decision-…`), and
+`build-node` hands every node the plan's TL;DR and Key decisions whether
+or not its body spells the links. Editing one of those sections and
+pushing leaves the nodes' specs — and a running pass's brief — behind
+the body. So `push` of a plan with sub-issues diffs every section, by
+its GitHub anchor and with the subsections under it, between the body
+on GitHub (the one the nodes were written against) and the body being
+pushed, and reports each open node that links a changed anchor, with
+its state and the anchors:
+
+```
+ℹ demo#2 (running) links #key-decisions, #decision-one-store — changed by this push
+ℹ demo#3 (ready) links #key-decisions — changed by this push
+ℹ re-run `dev plan split d3mlabs/demo#1` to bring the affected nodes' specs along.
+```
+
+A section no node links — Open questions, say — reports nothing, and
+nothing is read off GitHub unless an anchored section changed. The
+states are the graph's, the nodes' runs read off the plan workflow's
+listing in each node's repo (a repo without the stub has none).
+
+A node whose run is `queued` or `in_progress` read the previous body
+and will open its PR against it, so the push refuses naming it:
+`demo#2 is dispatched or running against the previous body — wait for
+the pass, or push with --force`. `--force` pushes anyway and the report
+says the node built against the previous body; the PR's
+`parent-synced-at` stamp (see [Building a node](#building-a-node)) names
+which. A plan carrying the `held` label pushes without the refusal
+whatever its nodes show: the hold keeps the driver from dispatching
+more, and `dev plan hold` then edit then `resume` is how an author
+reworks a plan deliberately while passes finish. Once the run completed,
+the push reports without refusing.
 
 ### The plan workflow stub
 
