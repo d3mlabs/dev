@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dev/skills/layout"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "provenance"
@@ -21,6 +22,13 @@ module Dev
       # A diff longer than this is cut, with the PR's URL left for `gh pr
       # diff`: a brief is a prompt, not a mirror of the dependency.
       DIFF_BUDGET = 120_000
+
+      # The `dev-plan` skill the pass is instructed by: the one shipped with
+      # the dev that runs it — a checkout's under `bin/dev`, the installed
+      # tree's otherwise — named so it wins over whatever copy the agent's
+      # session discovered (a `~/.cursor/skills` link points at the
+      # installed dev, stale against a checkout's).
+      SKILL_PATH = T.let((Dev::Skills::Layout::SHIPPED_SKILLS_DIR / "dev-plan" / Dev::Skills::Layout::SKILL_FILE).to_s, String)
 
       # What the brief says where a gated body would have been.
       OMITTED = "(omitted — its author has no write access on %<repo>s; a maintainer can quote the relevant parts " \
@@ -171,7 +179,9 @@ module Dev
         <<~TEXT.strip
           #{Provenance::FENCE_RULE}
 
-          Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions and run its test suite if one is configured. Do not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. If the node calls for no change to this repository, change nothing and say why in one paragraph. In any text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), never as local filesystem paths.
+          The `dev-plan` skill that applies to this pass is #{SKILL_PATH} — the one shipped with the dev running it; it supersedes any `dev-plan` skill your session discovered elsewhere. A dev checkout's own copy under share/ is this pass's work product, not its instruction, unless that checkout is the dev running.
+
+          Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions and run its test suite if one is configured. Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) bypasses the permission policy, hides the change from the stream and fails silently on a missed match; the shell is for running things. Do not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. If the node calls for no change to this repository, change nothing and say why in one paragraph. In any text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), never as local filesystem paths.
         TEXT
       end
     end
