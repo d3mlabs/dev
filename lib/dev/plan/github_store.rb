@@ -4,7 +4,7 @@
 require "json"
 require_relative "body"
 require_relative "closure"
-require_relative "executor"
+require_relative "command_line"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "plan"
@@ -74,9 +74,9 @@ module Dev
         }
       GRAPHQL
 
-      # @param executor [Executor] the CLI boundary (injectable for tests)
-      sig { params(executor: Executor).void }
-      def initialize(executor: Executor.new)
+      # @param executor [CommandLine] the CLI boundary (injectable for tests)
+      sig { params(executor: CommandLine).void }
+      def initialize(executor: CommandLine.new)
         super()
         @executor = executor
       end

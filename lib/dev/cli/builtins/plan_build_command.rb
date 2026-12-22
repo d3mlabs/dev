@@ -1,0 +1,100 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/cli/builtins/plan_verb_command"
+
+module Dev
+  module Cli
+    module Builtins
+      # `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]]
+      # [--watch] [--model <id>] [--json] [--yes]`: the readiness-driven
+      # driver — every node of the ref's reach run, through this machine's
+      # checkouts, when its blockers are done or built; the hold on the ref
+      # lifted first; the stream on stdout under `--json`.
+      class PlanBuildCommand < PlanVerbCommand
+        extend T::Sig
+
+        SUBTREE_FLAG = "--subtree"
+        DRY_FLAG = "--dry"
+        LOCAL_FLAG = "--local"
+        JOBS_FLAG = "--jobs"
+        WATCH_FLAG = "--watch"
+        MODEL_FLAG = "--model"
+        JSON_FLAG = "--json"
+        YES_FLAG = "--yes"
+        USAGE = T.let(
+          "usage: dev plan build <ref> [#{SUBTREE_FLAG}] [#{DRY_FLAG}] [#{LOCAL_FLAG} [#{JOBS_FLAG} N]] [#{WATCH_FLAG}] " \
+            "[#{MODEL_FLAG} <id>] [#{JSON_FLAG}] [#{YES_FLAG}]".freeze,
+          String,
+        )
+
+        sig { override.returns(String) }
+        def desc
+          "Build a plan: run every node of its reach whose blockers are done, as they become ready"
+        end
+
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "<ref> [#{SUBTREE_FLAG}] [#{DRY_FLAG}] [#{LOCAL_FLAG} [#{JOBS_FLAG} N]] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>] [#{JSON_FLAG}] [#{YES_FLAG}]"
+        end
+
+        sig { override.returns(T::Array[Cli::Positional]) }
+        def positionals
+          [
+            Cli::Positional.new(
+              "ref", desc: "a plan, a sub-plan or a leaf, as n, #n, repo#n, owner/repo#n or URL; a bare n is this repo's",
+            ),
+          ]
+        end
+
+        sig { override.returns(T::Array[Cli::Flag]) }
+        def flags
+          [
+            Cli::Flag.new(SUBTREE_FLAG, desc: "stop at the ref's subtree: a blocker outside it waits in place, reported with its plan"),
+            Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
+            Cli::Flag.new(LOCAL_FLAG, desc: "run the nodes on this machine, in its checkouts (the only executor on this release; implies #{WATCH_FLAG})"),
+            Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "how many node passes run at once under #{LOCAL_FLAG} (default #{Dev::Plan::InProcessExecutor::DEFAULT_JOBS})"),
+            Cli::Flag.new(WATCH_FLAG, desc: "stay alive while something is left to run, reconciling as each node finishes"),
+            Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for every node of the reach, over each node's own `Model:`"),
+            Cli::Flag.new(JSON_FLAG, desc: "stream NDJSON events (schema #{Dev::Plan::BuildEvent::SCHEMA}) on stdout and nothing else there"),
+            Cli::Flag.new(YES_FLAG, desc: "agree to building beyond the ref's subtree without being asked"),
+          ]
+        end
+
+        private
+
+        sig { override.params(accessor: Dev::Plan::Accessor, args: Cli::ParsedArgs).void }
+        def perform(accessor, args)
+          ref = args.positionals.first
+          raise Dev::Plan::Accessor::UsageError, USAGE unless args.positionals.size == 1 && ref
+
+          accessor.build(
+            ref,
+            subtree: args.flag?(SUBTREE_FLAG),
+            dry: args.flag?(DRY_FLAG),
+            local: args.flag?(LOCAL_FLAG),
+            jobs: jobs_of(args),
+            watch: args.flag?(WATCH_FLAG),
+            model: args.value(MODEL_FLAG),
+            json: args.flag?(JSON_FLAG),
+            yes: args.flag?(YES_FLAG),
+          )
+        end
+
+        # @param args [Cli::ParsedArgs]
+        # @return [Integer] `--jobs`, a positive count; the default when absent
+        # @raise [Dev::Plan::Accessor::UsageError] a value that is not one
+        sig { params(args: Cli::ParsedArgs).returns(Integer) }
+        def jobs_of(args)
+          value = args.value(JOBS_FLAG)
+          return Dev::Plan::InProcessExecutor::DEFAULT_JOBS if value.nil?
+
+          jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
+          raise Dev::Plan::Accessor::UsageError, "#{JOBS_FLAG} takes a positive count, not #{value.inspect}" if jobs.nil? || jobs < 1
+
+          jobs
+        end
+      end
+    end
+  end
+end

@@ -191,6 +191,27 @@ class Dev::Plan::DerivationTest < Minitest::Test
     [derived.fetch(ref("dev#1")).reason, derived.fetch(ref("dev#2")).reason].any? { |reason| reason.include?("in a blocked_by cycle") }
   end
 
+  test "a node the executor cannot run is a placeholder once nothing else holds it: #{label}" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#1", title: "Base", labels: labels, parent: "plans#1", blocked_by: blocked_by, pull_request: pull_request)
+      .add("dev#2", title: "Blocker", parent: "plans#1")
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+    derived = Dev::Plan::Derivation.new(reach: reach, placeholders: Set[ref("dev#1")]).call
+
+    Expect
+    derived.fetch(ref("dev#1")).state == expected
+
+    Where
+    label                          | labels     | blocked_by | pull_request | expected
+    "open and free"                | []         | []         | nil          | State::Placeholder
+    "blocked first"                | []         | ["dev#2"]  | nil          | State::Blocked
+    "held first"                   | ["held"]   | []         | nil          | State::Held
+    "manual first"                 | ["manual"] | []         | nil          | State::Manual
+    "built already (a PR is a PR)" | []         | []         | OPEN_PR      | State::Built
+  end
+
   test "satisfies_dependents? holds for done, no_changes and built; finished? for done and no_changes alone" do
     Expect
     State.values.select(&:satisfies_dependents?) == [State::Done, State::NoChanges, State::Built]

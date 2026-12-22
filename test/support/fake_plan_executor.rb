@@ -1,0 +1,80 @@
+# typed: false
+# frozen_string_literal: true
+
+require "dev/plan"
+
+# An in-memory Dev::Plan::Executor — the port the orchestrator runs nodes
+# through, so its tests hold for any adapter. `dispatch` records the
+# dispatch and answers a run in progress (or the run already in flight
+# for that node: the port's one rule); `status` answers the runs it knows;
+# `runnable?` is false for the repos the test names; `wait` plays the next
+# scripted completion — the node's outcome and, through the block the
+# test gave, what GitHub shows afterwards (a PR on the node) — and raises
+# when nothing is scripted, so a loop that would never end fails instead.
+class FakePlanExecutor < Dev::Plan::Executor
+  class NothingScriptedError < RuntimeError; end
+
+  # @return [Array<Dev::Plan::Dispatch>] every dispatch accepted, in order
+  attr_reader :dispatches
+
+  # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
+  def initialize(unrunnable: [])
+    super()
+    @unrunnable = unrunnable
+    @dispatches = []
+    @runs = {}
+    @script = []
+  end
+
+  # A run the executor already knows (another driver's, or one from before
+  # this driver restarted).
+  #
+  # @param ref [Dev::Plan::IssueRef]
+  # @param run [Dev::Plan::Run]
+  # @return [FakePlanExecutor] self
+  def seed(ref, run)
+    @runs[ref] = run
+    self
+  end
+
+  # Script what the next `wait` finishes: the node's run completes with
+  # the outcome, then the block runs (the test's "GitHub now shows…").
+  #
+  # @param ref [Dev::Plan::IssueRef]
+  # @param outcome [Dev::Plan::Run::Outcome]
+  # @return [FakePlanExecutor] self
+  def finish(ref, outcome = Dev::Plan::Run::Outcome::Success, &then_block)
+    @script << [ref, outcome, then_block]
+    self
+  end
+
+  def dispatch(dispatch)
+    ref = dispatch.node || dispatch.plan
+    known = @runs[ref]
+    return known if known && known.status != Dev::Plan::Run::Status::Completed
+
+    @dispatches << dispatch
+    @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "fake:#{dispatch.id}")
+  end
+
+  def status(refs)
+    refs.to_h { |ref| [ref, @runs[ref]] }.compact
+  end
+
+  def runnable?(owner_repo)
+    !@unrunnable.include?(owner_repo)
+  end
+
+  def in_flight?
+    @runs.values.any? { |run| run.status != Dev::Plan::Run::Status::Completed }
+  end
+
+  def wait
+    ref, outcome, then_block = @script.shift
+    raise NothingScriptedError, "a run is in flight and nothing is scripted to finish it" if ref.nil?
+
+    run = @runs.fetch(ref) { raise NothingScriptedError, "#{ref} was never dispatched" }
+    @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: outcome, url: run.url)
+    then_block&.call
+  end
+end

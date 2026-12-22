@@ -1,0 +1,425 @@
+# typed: false
+# frozen_string_literal: true
+
+require "json"
+require "test_helper"
+require "dev/plan"
+require "support/fake_plan_store"
+require "support/fake_plan_executor"
+
+# The driver against the port alone: every test here holds for any
+# `Plan::Executor`, so dev#1106's dispatched adapter runs them unchanged.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::OrchestratorTest < Minitest::Test
+  State = Dev::Plan::State
+  Run = Dev::Plan::Run
+  PLANS = "d3mlabs/plans"
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: PLANS)
+  end
+
+  def refs(*texts)
+    texts.map { |text| ref(text) }
+  end
+
+  def pr(head, merged: false)
+    Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/#{head.hash.abs % 1000}", head: head, merged: merged)
+  end
+
+  OPEN_PR = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/10", head: "ai/10-x", merged: false)
+
+  def run_of(status, outcome = nil)
+    Run.new(status: status, outcome: outcome, url: "https://github.com/d3mlabs/dev/actions/runs/1")
+  end
+
+  # A plan of two nodes in one repo, the second waiting on the first.
+  def linear_store
+    FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Base", parent: "plans#1")
+      .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
+  end
+
+  # Two sub-plans under one: 95's node 253 waits on its sibling 231 and on
+  # 252, a node of 105 — the cross-plan edge.
+  def org_store
+    FakePlanStore.new
+      .add("plans#106", title: "Plan the driver")
+      .add("plans#95", title: "Carve ai-flow", parent: "plans#106")
+      .add("plans#105", title: "The executor", parent: "plans#106")
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+  end
+
+  # 105's node 252 waits on a whole sub-plan, 104, with a node of its own.
+  def sub_plan_blocker_store(held: false)
+    FakePlanStore.new
+      .add("plans#106", title: "Plan the driver")
+      .add("plans#104", title: "The model", parent: "plans#106", labels: held ? ["held"] : [])
+      .add("plans#105", title: "The executor", parent: "plans#106")
+      .add("dev#40", title: "Model A", parent: "plans#104")
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105", blocked_by: ["plans#104"])
+  end
+
+  # The orchestrator over the store and executor, every event kept.
+  # Returns [orchestrator, events].
+  def build(store, executor, **options)
+    events = []
+    orchestrator = Dev::Plan::Orchestrator.new(
+      graph_reader: Dev::Plan::GraphReader.new(store: store),
+      executor: executor,
+      listener: ->(event) { events << event },
+      requester: "operator",
+      runner: "local",
+      **options,
+    )
+    [orchestrator, events]
+  end
+
+  def states_of(events)
+    events.select { |event| event.kind == "state" }.to_h { |event| [event.fields.fetch("ref"), event.fields.fetch("state")] }
+  end
+
+  def dispatched_refs(executor)
+    executor.dispatches.map { |dispatch| dispatch.node || dispatch.plan }
+  end
+
+  test "one pass reports every node of the plan and starts the ready ones, as nodes of their plan" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(linear_store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then "both nodes are members and reported; the unblocked one was dispatched for its plan, on no base"
+    pass.members == refs("dev#10", "dev#11")
+    states_of(events) == { "d3mlabs/dev#10" => "ready", "d3mlabs/dev#11" => "blocked" }
+    pass.dispatched.size == 1
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [[ref("plans#1"), ref("dev#10"), []]]
+    dispatch_event = events.find { |event| event.kind == "dispatch" }
+    dispatch_event.fields.fetch("id") == executor.dispatches.fetch(0).id
+    dispatch_event.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
+    dispatch_event.line(from: "d3mlabs/dev") == "{{v}} dispatched dev#10 of plans#1 — #{executor.dispatches.fetch(0).id}"
+  end
+
+  test "the loop runs a node when its own blockers finish, stacked on their PRs, and ends on the tally" do
+    Given "the first node's run ends with a PR on it, then the second's"
+    store = linear_store
+    executor = FakePlanExecutor.new
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+      .finish(ref("dev#11")) do
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+      end
+    orchestrator, events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "the dependent was dispatched once its blocker was built, on the blocker's head; both end built"
+    dispatched_refs(executor) == refs("dev#10", "dev#11")
+    executor.dispatches.fetch(1).bases == ["ai/10-base"]
+    tally.refs(State::Built) == refs("dev#10", "dev#11")
+    tally.fields == {
+      "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
+      "held" => [], "not_planned" => [], "manual" => []
+    }
+    events.last.equal?(tally)
+    tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
+  end
+
+  test "a run that failed leaves the node failed, not retried, its dependent blocked; the tally names it" do
+    Given
+    store = linear_store
+    executor = FakePlanExecutor.new.finish(ref("dev#10"), Run::Outcome::Failure)
+    orchestrator, events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then
+    dispatched_refs(executor) == refs("dev#10")
+    states_of(events) == { "d3mlabs/dev#10" => "failed", "d3mlabs/dev#11" => "blocked" }
+    tally.refs(State::Failed) == refs("dev#10")
+    tally.line(from: PLANS) == "tally — failed: dev#10"
+  end
+
+  test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do
+    Given
+    executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(status))
+    orchestrator, events = build(linear_store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    executor.dispatches.empty?
+    states_of(events).fetch("d3mlabs/dev#10") == expected
+
+    Where
+    label           | status                  | expected
+    "in progress"   | Run::Status::InProgress | "running"
+    "still queued"  | Run::Status::Queued     | "queued"
+  end
+
+  test "a node whose run succeeded is not started again while GitHub has yet to show its mark" do
+    Given "the executor ran the node to success; the store shows no PR yet"
+    executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(Run::Status::Completed, Run::Outcome::Success))
+    orchestrator, events = build(linear_store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then "the node still reads ready; nothing was dispatched"
+    states_of(events).fetch("d3mlabs/dev#10") == "ready"
+    executor.dispatches.empty?
+    pass.dispatched.empty?
+  end
+
+  test "two drivers over one executor converge: the second pass starts nothing the first did" do
+    Given
+    store = linear_store
+    executor = FakePlanExecutor.new
+    first, _events = build(store, executor)
+    second, events = build(store, executor)
+
+    When
+    first.reconcile(ref("plans#1"))
+    second.reconcile(ref("plans#1"))
+
+    Then
+    executor.dispatches.size == 1
+    states_of(events).fetch("d3mlabs/dev#10") == "running"
+  end
+
+  test "a node ending #{label} lands in the tally under `#{key}`" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Node", parent: "plans#1", labels: labels, closure: closure, pull_request: pull_request)
+    executor = FakePlanExecutor.new
+    executor.seed(ref("dev#10"), run_of(Run::Status::Completed, outcome)) if outcome
+    orchestrator, _events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "that bucket names it and no other does"
+    tally.fields.fetch(key) == ["d3mlabs/dev#10"]
+    tally.fields.except("plan", key).values.all?(&:empty?)
+    executor.dispatches.empty?
+
+    Where
+    label              | labels     | closure                        | pull_request    | outcome               | key
+    "built (open PR)"  | []         | nil                            | OPEN_PR         | nil                   | "built"
+    "failed"           | []         | nil                            | nil             | Run::Outcome::Failure | "failed"
+    "busy"             | []         | nil                            | nil             | Run::Outcome::Busy    | "busy"
+    "held"             | ["held"]   | nil                            | nil             | nil                   | "held"
+    "not planned"      | []         | Dev::Plan::Closure::NotPlanned | nil             | nil                   | "not_planned"
+    "manual"           | ["manual"] | nil                            | nil             | nil                   | "manual"
+  end
+
+  test "a plan whose nodes are all done tallies nothing" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Node", parent: "plans#1", closure: Dev::Plan::Closure::Completed)
+    orchestrator, _events = build(store, FakePlanExecutor.new)
+
+    Expect
+    orchestrator.run(ref("plans#1"), watch: true).line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
+  end
+
+  test "a bare build follows a cross-plan edge: the other plan's blocker runs as a node of its plan, reported external with it" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(org_store, executor)
+
+    When
+    departures = orchestrator.departures(ref("plans#95"))
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then "the departure names 105 and the node it would run there; the pass covers 95's nodes then 252, " \
+         "dispatching 231 for 95 and 252 for 105"
+    departures == { ref("plans#105") => refs("ai-flow#252") }
+    pass.members == refs("ai-flow#231", "ai-flow#253", "ai-flow#252")
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.plan] } ==
+      [[ref("ai-flow#231"), ref("plans#95")], [ref("ai-flow#252"), ref("plans#105")]]
+    external = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }
+    external.fields.fetch("plan") == "d3mlabs/plans#105"
+    external.fields.fetch("external") == true
+    external.line(from: "d3mlabs/ai-flow") == "ready      ai-flow#252  Executor port (plans#105)"
+  end
+
+  test "--subtree on a plan leaves the external blocker in place: the dependent waits, naming it, and nothing departs" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(org_store, executor, subtree: true)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    orchestrator.departures(ref("plans#95")) == {}
+    pass.members == refs("ai-flow#231", "ai-flow#253")
+    dispatched_refs(executor) == refs("ai-flow#231")
+    waiting = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#253" }
+    waiting.fields.fetch("state") == "blocked"
+    waiting.fields.fetch("reason") == "blocked by d3mlabs/ai-flow#231 (ready), d3mlabs/ai-flow#252 (ready)"
+  end
+
+  test "--subtree on a leaf a blocker without a PR holds back is refused, naming the blocker" do
+    Given
+    orchestrator, _events = build(org_store, FakePlanExecutor.new, subtree: true)
+
+    When
+    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { orchestrator.reconcile(ref("ai-flow#253")) }
+
+    Then
+    error.message == "d3mlabs/ai-flow#253 is blocked by ai-flow#231 (ready), ai-flow#252 (ready) — a blocker with no PR to stack on; " \
+      "run without --subtree to build it first"
+  end
+
+  test "--subtree on a leaf whose blockers have open PRs stacks it on their heads, in edge order" do
+    Given
+    store = org_store
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", pull_request: pr("ai/231-build-node"))
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105", pull_request: pr("ai/252-port"))
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor, subtree: true)
+
+    When
+    pass = orchestrator.reconcile(ref("ai-flow#253"))
+
+    Then
+    pass.members == refs("ai-flow#253")
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } ==
+      [[ref("plans#95"), ref("ai-flow#253"), ["ai/231-build-node", "ai/252-port"]]]
+    events.find { |event| event.kind == "dispatch" }.line(from: "d3mlabs/ai-flow") ==
+      "{{v}} dispatched ai-flow#253 of plans#95 on ai/231-build-node, ai/252-port — #{executor.dispatches.fetch(0).id}"
+  end
+
+  test "a bare build on a leaf runs its blockers first, each as a node of its own plan" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(org_store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("ai-flow#253"))
+
+    Then "the leaf is a member beside its upstream; both blockers start, the leaf waits"
+    pass.members == refs("ai-flow#253", "ai-flow#231", "ai-flow#252")
+    dispatched_refs(executor) == refs("ai-flow#231", "ai-flow#252")
+    pass.state(ref("ai-flow#253")) == State::Blocked
+  end
+
+  test "a sub-plan blocker runs as its own driver; its nodes are reported with their plan, never started here" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(sub_plan_blocker_store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#105"))
+
+    Then "one dispatch: 104's driver, no node, no base"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [[ref("plans#104"), nil, []]]
+    dispatch_event = events.find { |event| event.kind == "dispatch" }
+    dispatch_event.fields.fetch("sub_plan") == true
+    dispatch_event.line(from: PLANS) == "{{v}} dispatched plans#104's driver — #{executor.dispatches.fetch(0).id}"
+    inner = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#40" }
+    inner.fields.fetch("plan") == "d3mlabs/plans#104"
+    inner.fields.fetch("state") == "ready"
+    states_of(events).fetch("d3mlabs/plans#104") == "ready"
+  end
+
+  test "a held sub-plan blocker is never started and never lifted: it and its nodes read held, the dependent waits" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(sub_plan_blocker_store(held: true), executor)
+
+    When
+    orchestrator.reconcile(ref("plans#105"))
+
+    Then
+    executor.dispatches.empty?
+    states_of(events) == { "d3mlabs/ai-flow#252" => "blocked", "d3mlabs/plans#104" => "held", "d3mlabs/dev#40" => "held" }
+    events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#40" }.fields.fetch("reason") == "held by its plan"
+  end
+
+  test "a node in a repo with no checkout here is a placeholder, never started; a sub-plan's driver is not" do
+    Given
+    executor = FakePlanExecutor.new(unrunnable: ["d3mlabs/ai-flow", PLANS])
+    orchestrator, events = build(sub_plan_blocker_store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#105"))
+
+    Then "252 waits behind its blocker; 104 still runs as a driver"
+    states_of(events).fetch("d3mlabs/ai-flow#252") == "blocked"
+    dispatched_refs(executor) == refs("plans#104")
+  end
+
+  test "an unblocked node in a repo with no checkout here reads placeholder and is never started" do
+    Given "the sub-plan it waited on is done"
+    store = sub_plan_blocker_store.add("plans#104", title: "The model", parent: "plans#106", closure: Dev::Plan::Closure::Completed)
+    executor = FakePlanExecutor.new(unrunnable: ["d3mlabs/ai-flow"])
+    orchestrator, events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#105"), watch: true)
+
+    Then
+    states_of(events).fetch("d3mlabs/ai-flow#252") == "placeholder"
+    executor.dispatches.empty?
+    tally.fields.except("plan").values.all?(&:empty?)
+  end
+
+  test "--dry derives and reports, starting nothing: one pass even when asked to watch" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(linear_store, executor, dry: true)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then
+    executor.dispatches.empty?
+    would = events.find { |event| event.kind == "dispatch" }
+    would.fields.fetch("dry") == true
+    would.fields.fetch("run").nil?
+    would.line(from: "d3mlabs/dev") == "would dispatch dev#10 of plans#1"
+    tally.fields.values_at("built", "failed").all?(&:empty?)
+  end
+
+  test "--model and the driver's run ride on every dispatch" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(org_store, executor, model: "opus", driver_run: "https://github.com/d3mlabs/plans/actions/runs/7")
+
+    When
+    orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    executor.dispatches.size == 2
+    executor.dispatches.all? { |dispatch| dispatch.model == "opus" && dispatch.driver_run == "https://github.com/d3mlabs/plans/actions/runs/7" }
+    executor.dispatches.all? { |dispatch| dispatch.requester == "operator" && dispatch.runner == "local" }
+  end
+
+  test "the stream is NDJSON: every event one line, each carrying the schema and its kind" do
+    Given
+    orchestrator, events = build(linear_store, FakePlanExecutor.new)
+
+    When
+    orchestrator.run(ref("plans#1"), watch: false)
+
+    Then
+    lines = events.map(&:json)
+    lines.all? { |line| line.end_with?("\n") && line.count("\n") == 1 }
+    parsed = lines.map { |line| JSON.parse(line) }
+    parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
+    parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "tally"]
+    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "reason", "pr", "run", "external", "sub_plan"]
+  end
+end

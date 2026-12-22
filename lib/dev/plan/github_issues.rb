@@ -17,9 +17,9 @@ module Dev
       # endpoints key on, distinct from the per-repo `number`.
       Issue = Struct.new(:id, :number, :title, :body, :updated_at, :html_url, keyword_init: true)
 
-      # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
+      # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
-      def initialize(executor: Executor.new)
+      def initialize(executor: CommandLine.new)
         @executor = executor
       end
 
@@ -154,6 +154,46 @@ module Dev
         gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}", method: "PATCH", input: payload)
       end
 
+      # The issue's labels, by name — what `hold`/`resume` and the build's
+      # lift read before they act.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @return [Array<String>]
+      # @raise [Error] when the list can't be fetched
+      sig { params(ref: IssueRef).returns(T::Array[String]) }
+      def labels(ref)
+        gh_api_list("repos/#{ref.owner_repo}/issues/#{ref.number}/labels").map { |data| data.fetch("name").to_s }
+      rescue KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Put labels on an issue (a `held` at creation, a `hold`). GitHub
+      # creates a label the repo lacks; the response is the issue's labels
+      # after the write, the readback the caller judges by.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param labels [Array<String>]
+      # @return [Array<String>] the issue's labels, read back
+      # @raise [Error] when the write fails
+      sig { params(ref: IssueRef, labels: T::Array[String]).returns(T::Array[String]) }
+      def add_labels(ref, labels)
+        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/labels", method: "POST", input: JSON.generate({ labels: labels }))
+        label_names(out)
+      end
+
+      # Take one label off an issue (a `resume`, the build's lift). The
+      # response is the issue's labels after the write.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param label [String]
+      # @return [Array<String>] the issue's labels, read back
+      # @raise [Error] when the write fails, the label not being on the issue included
+      sig { params(ref: IssueRef, label: String).returns(T::Array[String]) }
+      def remove_label(ref, label)
+        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{label}", method: "DELETE")
+        label_names(out)
+      end
+
       # A login's permission on a repo — what the provenance gate reads.
       #
       # @param owner_repo [String] "owner/repo"
@@ -245,6 +285,16 @@ module Dev
 
         T.cast(JSON.parse(out), T::Array[T::Array[T::Hash[String, T.untyped]]]).flatten(1)
       rescue JSON::ParserError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param json [String] a labels array as the labels endpoints answer
+      # @return [Array<String>] the names
+      # @raise [Error] when the response is not a labels array
+      sig { params(json: String).returns(T::Array[String]) }
+      def label_names(json)
+        T.cast(JSON.parse(json), T::Array[T::Hash[String, T.untyped]]).map { |label| label.fetch("name").to_s }
+      rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end
 

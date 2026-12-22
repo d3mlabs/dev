@@ -22,7 +22,8 @@ module Dev
     # label on it or its plan's root → held; a run that failed / exited
     # busy → failed / busy; a blocker that is not done, not built, not
     # closed as not planned → blocked, naming each; the `manual` label →
-    # manual; else ready. A sub-plan derives from its nodes: done when all
+    # manual; a repo the executor cannot run → placeholder; else ready. A
+    # sub-plan derives from its nodes: done when all
     # are finished, else the hold, its blockers, then what its nodes are
     # doing — running, queued, failed, busy, built (every node built or
     # finished), else ready for its driver.
@@ -95,10 +96,13 @@ module Dev
 
       # @param reach [Reach] the graph, every plan it touches loaded
       # @param runs [Hash{IssueRef => Run}] each node's latest run, from the executor
-      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).void }
-      def initialize(reach:, runs: {})
+      # @param placeholders [Set<IssueRef>] the nodes whose repo the executor
+      #   cannot run — its verdict, not the store's
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], placeholders: T::Set[IssueRef]).void }
+      def initialize(reach:, runs: {}, placeholders: Set.new)
         @reach = reach
         @runs = runs
+        @placeholders = placeholders
         @derived = T.let({}, T::Hash[IssueRef, Derived])
         @visiting = T.let(Set.new, T::Set[IssueRef])
       end
@@ -144,6 +148,7 @@ module Dev
         waits = waits_of(node)
         return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?
         return Derived.new(state: State::Manual) if node.manual?
+        return Derived.new(state: State::Placeholder) if @placeholders.include?(node.ref)
 
         Derived.new(state: State::Ready)
       end

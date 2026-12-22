@@ -19,7 +19,9 @@ The GitHub issue is the canonical plan; the local
 | `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
+| `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass in its repo's checkout on this machine, each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
+| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
 | `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
@@ -125,18 +127,20 @@ every open plan of the org plans repo and takes no ref.
 | `no_changes` | closed as not planned |
 | `built` | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | its run is in progress / accepted and waiting — the executor's fact |
-| `held` | the `held` label on the node, or on its plan's root (*held by its plan*) |
+| `held` | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
 | `failed` / `busy` | its latest run failed / ended in the node job's busy exit — the executor's fact |
 | `blocked` | a blocker that is none of done, no_changes, built; each named with why |
 | `manual` | the `manual` label, nothing left to wait for |
+| `placeholder` | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `ready` | open, unblocked, nothing dispatched |
 
 A blocker that is `built` is a base, not a wait: its dependent stacks on
 the open PR. `held` and `busy` are distinct — a label a human set, and an
 exit the node job took because another pass held its workspace. Runs are
-the executor's facts: until `Plan::Executor` (dev#1077) supplies them the
-graph shows none, and a node is never `running`, `queued`, `failed` or
-`busy` here.
+the executor's facts: `dev plan build` reads them off its `Plan::Executor`
+and derives `running`, `queued`, `failed`, `busy` and `placeholder` from
+them; `dev plan graph` asks no executor, shows no run, and never derives
+those states.
 
 `--check` applies the validity rules to the ref's plan (each sub-plan
 too under `--deep`, every open plan under `--org`), reporting each
@@ -263,6 +267,106 @@ pass holds this checkout's lock (the `busy` state; the process exits
 checkout is returned to the ref it was on when the pass began, the
 branch left behind; a tree the pass left dirty stays on the branch, with
 a note.
+
+### Driving a plan
+
+```
+dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]
+```
+
+The readiness-driven driver, what ai-flow's `/build` runs: one pass reads
+the ref's reach off GitHub, asks the executor for the runs it knows,
+derives every node's state (the table above), reports each, and starts
+every node whose blockers are done or built — a leaf as a `build-node`
+pass stacked on its blockers' open PRs, a sub-plan as a `plan build
+<sub>` driver of its own. Then, while something is left to run, it waits
+for a run to finish and passes again, and ends on a tally. Nothing is
+stored between passes: a restarted driver derives the same answer from
+GitHub and the executor, and two drivers on one node converge through
+the executor's lock — a node in flight is never started twice.
+
+```bash
+dev plan build 106                  # the plan and everything its nodes wait on, across plans
+dev plan build 95 --subtree         # the subtree alone; a blocker outside it waits in place
+dev plan build ai-flow#253          # a leaf: its blockers first, then itself on their PRs
+dev plan build 106 --dry            # derive and report every node, run nothing, lift nothing
+dev plan build 106 --json | jq .    # the stream, one event per line
+dev plan build 106 --local --jobs 3 # three node passes at once on this machine
+```
+
+**The reach.** A bare `build <ref>` covers the ref's subtree plus,
+transitively, every node its nodes are blocked by, in whatever plan —
+what `dev plan graph <ref>` shows. Before leaving the subtree the verb
+names each plan it would enter and the nodes it would run there (`enters
+plans#105 — would run ai-flow#252`) and asks; `--yes` answers for a
+script, and a stream with no terminal refuses unless it is passed. An
+external node of the stream carries its own `plan`. `--subtree` stops at
+the subtree: an external blocker waits in place and the node waiting on
+it reads `blocked by ai-flow#252 (ready)`; on a leaf, `--subtree` stacks
+it on its blockers' open PRs and is refused, naming the blocker, when one
+has no PR to stand on — run without `--subtree` to build it first.
+
+**Sub-plans and holds.** A sub-plan the reach covers runs as its own
+driver, and its nodes are reported with their plan on every pass, never
+started by the outer driver. A held issue — `held` on the node or on its
+plan's root — is never started and never lifted by a build that recurses
+into it: `new` and `link` hold the plan they create so nothing runs
+before a human means it; `build <ref>` lifts the hold on its ref alone,
+says so (`✓ lifted the hold on plans#95 — its nodes may run; a held plan
+it reaches stays held.`), and `hold` / `resume` set and lift it by hand.
+A node in a repo this machine has no checkout of is a `placeholder`: it
+waits, and its dependents wait on it. A `manual` node waits for a human.
+A node whose run failed or exited busy keeps that state until the label
+or the closure changes it; the driver does not retry it. A node whose
+run succeeded is not started again while GitHub has yet to show its
+mark: the next read shows the PR or the closure.
+
+**The executor.** On this release the in-process executor is the only
+`Plan::Executor`: every build runs as `--local`, the verb says so when
+the flag is omitted, and dev#1106 adds the dispatched executor behind
+the same port. `--local` runs each node's pass as `dev plan build-node
+<plan> <node>` in the node repo's checkout — this checkout when the repo
+is its origin, else `$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default
+`~/src`, the `dev clone` layout) — with the dispatch on the environment
+as the job would have it, up to `--jobs` at once (default 1), the rest
+queued; a sub-plan's driver runs as `dev plan build <sub> --local --yes`
+in this checkout. The children's output lands on stderr. The lock is a
+`flock` per node under `$XDG_STATE_HOME/dev/plan-locks` (default
+`~/.local/state`), so two drivers on one machine converge: the second
+reads the node as `running` and waits. `--local` implies `--watch`: a
+node finishes inside the process, so the loop runs until the tally.
+`--model` rides on every node of the reach and wins over a node's own
+`Model:` line. There is no `--only` or `--until`: a plan is built whole or
+by its subtree.
+
+**The stream.** `--json` prints NDJSON on stdout, nothing else there (the
+frame, spins and notes go to stderr). Every line carries `schema`
+(`dev-plan-build/1`) and `event`:
+
+```json
+{"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false}
+{"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"local:20261221T134737Z-aa49","sub_plan":false,"bases":[],"dry":false}
+{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":[],"busy":[],"held":[],"not_planned":[],"manual":[]}
+```
+
+`check` is one finding of the validity rules, before anything runs (a
+failure ends the verb: `ChecksFailedError`); `state` is one node's
+derived state on one pass, every node of the reach including a
+sub-plan's descendants, each with its `plan`; `dispatch` is one run
+started, with the dispatch `id`, the driver's own run URL when it has
+one and the run the executor answered (`local:<id>` on this machine);
+`tally` closes the stream with the refs that ended built, failed, busy,
+held, not planned or manual. `--dry` emits the same events with
+`"dry":true` on each dispatch and `run` null.
+
+The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
+(`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`), with
+`InProcessExecutor` as its adapter and `BuildEvent` as the stream; the
+orchestrator's tests run against a fake executor, so an adapter that
+keeps the port's rule — a node in flight is never started twice — passes
+them unchanged. `Plan::CommandLine` is the `gh`/`git` capture wrapper the
+stores use; it is not the executor.
 
 ## dev agent run
 

@@ -30,6 +30,8 @@ conflict guard so local content can never clobber newer remote edits.
 | "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `repo#n` (under the `default_org` setting, else the target's owner), `owner/repo#n` or a URL. The template is prefilled: Background with N's anchors, Out with N's other children, Consumes with one `` `<name>` — M `` placeholder per M |
 | "set up / update the plan template in this repo" / "install the dev plan workflow stub" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md` and `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
+| "build this plan" / "run the plan" / "build everything it waits on" | `dev plan build <ref>` — every node of the reach (the subtree plus what it waits on, across plans) run as its blockers finish; `--subtree` stops at the subtree, `--dry` shows what would run, `--json` streams events. A new plan is held at creation: `build <ref>` lifts the hold on that ref alone |
+| "pause this plan" / "don't build this yet" / "let it run again" | `dev plan hold <ref>` / `dev plan resume <ref>` — the `held` label; a held plan holds every node under it and a build that reaches into it never lifts it |
 | "address the open feedback on this plan" | see below |
 | org-wide / cross-repo plan (not tied to this repo) | add `--org` to `new`/`link`/`pull` — targets the configured org plans repo |
 
@@ -103,9 +105,13 @@ refine the body, `/split --dry` stages an editable `## Subtasks` yaml
 section in the plan body (review/edit it, then `/split --apply`; bare
 `/split` does both), `/build` builds a PR (or iterates when commented on a
 PR), `/build --split` orchestrates the sub-issues in dependency waves;
-`dev plan build-node <plan> <node>` is one node's pass run by the plan
-workflow (or `--local` on a laptop), leaving a PR on `ai/<n>-…` or the
-node closed as not planned, and a ⏳ start / ❌ / 🔒 comment trail. A
+`dev plan build <ref>` is the driver behind `/build`: it runs every
+node of the ref's reach as its blockers finish (on this release in this
+machine's checkouts, `--local`), and `dev plan build-node <plan> <node>`
+is one node's pass run by the plan workflow (or the local driver),
+leaving a PR on `ai/<n>-…` or the node closed as not planned, and a ⏳
+start / ❌ / 🔒 comment trail. A plan is created `held` and stays so until
+`dev plan build <ref>` or `dev plan resume <ref>` lifts it. A
 staged (unapplied) `## Subtasks` spec blocks `/build` until applied or
 deleted; the section round-trips through `dev plan pull`/`push` like any
 other body content. Full reference:

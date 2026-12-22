@@ -1,0 +1,110 @@
+# typed: false
+# frozen_string_literal: true
+
+require "json"
+require "test_helper"
+require "dev/plan"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::BuildEventTest < Minitest::Test
+  State = Dev::Plan::State
+  Run = Dev::Plan::Run
+  DEV = "d3mlabs/dev"
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: DEV)
+  end
+
+  WAIT_ON_SIX = Dev::Plan::Derivation::Wait.new(ref: Dev::Plan::IssueRef.new(owner_repo: DEV, number: 6), why: "ready")
+
+  def node(text, title: "Node", parent: "plans#1", pull_request: nil, sub_issue_count: 0)
+    Dev::Plan::Node.new(
+      ref: ref(text), title: title, body: Dev::Plan::Body.parse("# #{title}\n", owner_repo: DEV), closure: nil, labels: [],
+      assignees: [], blocked_by: [], pull_request: pull_request, parent: parent && ref(parent), sub_issue_count: sub_issue_count,
+      author: "maintainer", updated_at: "2026-12-19T09:00:00Z",
+    )
+  end
+
+  def dispatch(node: "dev#7", bases: [])
+    Dev::Plan::Dispatch.new(
+      plan: ref("plans#1"), node: node && ref(node), bases: bases, requester: "operator", id: "20261221T120000Z-abcd",
+      driver_run: "https://github.com/d3mlabs/plans/actions/runs/3", runner: "local",
+    )
+  end
+
+  test "a check finding: #{level.serialize} reads as #{glyph}, the ref shortened, the JSON whole" do
+    Given
+    check = Dev::Plan::Check.new(level: level, message: "has no Provides", ref: ref_text && ref(ref_text))
+    event = Dev::Plan::BuildEvent::CheckFinding.new(check: check, plan: "d3mlabs/plans#1")
+
+    Expect
+    event.line(from: DEV) == "#{glyph} #{level.serialize}: #{shown}has no Provides"
+    JSON.parse(event.json) == {
+      "schema" => "dev-plan-build/1", "event" => "check", "plan" => "d3mlabs/plans#1", "level" => level.serialize,
+      "ref" => ref_text && ref(ref_text).to_s, "message" => "has no Provides"
+    }
+
+    Where
+    level                               | ref_text | glyph   | shown
+    Dev::Plan::Check::Level::Failure    | "dev#7"  | "{{x}}" | "dev#7 "
+    Dev::Plan::Check::Level::Notice     | nil      | "{{i}}" | ""
+  end
+
+  test "a dispatch event carries the id, the driver's run and the run started; dry, it only would" do
+    Given
+    run = Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:20261221T120000Z-abcd")
+    started = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(bases: ["ai/5-base"]), run: run, dry: false)
+    would = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(node: nil), run: nil, dry: true)
+
+    Expect
+    started.line(from: DEV) == "{{v}} dispatched dev#7 of plans#1 on ai/5-base — 20261221T120000Z-abcd"
+    JSON.parse(started.json) == {
+      "schema" => "dev-plan-build/1", "event" => "dispatch", "ref" => "d3mlabs/dev#7", "plan" => "d3mlabs/plans#1",
+      "id" => "20261221T120000Z-abcd", "driver_run" => "https://github.com/d3mlabs/plans/actions/runs/3",
+      "run" => "local:20261221T120000Z-abcd", "sub_plan" => false, "bases" => ["ai/5-base"], "dry" => false
+    }
+    would.line(from: DEV) == "would dispatch plans#1's driver"
+    JSON.parse(would.json).values_at("ref", "sub_plan", "run", "dry") == ["d3mlabs/plans#1", true, nil, true]
+  end
+
+  test "a state event is the node's row — its plan, the reason, the PR or run — #{label}" do
+    Given
+    pull_request = pr_head && Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: pr_head, merged: false)
+    derived = Dev::Plan::Derivation::Derived.new(state: state, hold: hold, waits_on: waits_on)
+    run = run_url && Run.new(status: Run::Status::InProgress, outcome: nil, url: run_url)
+    event = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: run, external: external)
+
+    Expect
+    event.line(from: DEV) == line
+    JSON.parse(event.json).values_at("event", "ref", "plan", "state", "reason", "pr", "run", "external", "sub_plan") ==
+      ["state", "d3mlabs/dev#7", "d3mlabs/plans#1", state.serialize, reason, pull_request&.url, run_url, external, false]
+
+    Where
+    label                 | state          | hold              | waits_on                                                     | pr_head | run_url      | external | reason                       | line
+    "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "ready      dev#7  Node"
+    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "held       dev#7  Node (plans#1) — held by its plan"
+    "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "blocked    dev#7  Node — blocked by dev#6 (ready)"
+    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "built      dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
+    "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "running    dev#7  Node — local:abcd"
+  end
+
+  test "a tally names each node under the state it ended in, nothing when none did" do
+    Given
+    states = {
+      ref("dev#1") => State::Built, ref("dev#2") => State::Failed, ref("dev#3") => State::Busy, ref("dev#4") => State::Held,
+      ref("dev#5") => State::NoChanges, ref("dev#6") => State::Manual, ref("dev#7") => State::Done, ref("dev#8") => State::Blocked,
+    }
+    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states)
+    empty = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#7") => State::Done })
+
+    Expect
+    full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 · busy: dev#3 · held: dev#4 · not planned: dev#5 · manual: dev#6"
+    JSON.parse(full.json) == {
+      "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
+      "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "not_planned" => ["d3mlabs/dev#5"],
+      "manual" => ["d3mlabs/dev#6"]
+    }
+    full.refs(State::Failed) == [ref("dev#2")]
+    empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
+  end
+end

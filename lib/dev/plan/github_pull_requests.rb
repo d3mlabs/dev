@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
-require_relative "executor"
+require_relative "command_line"
 
 module Dev
   module Plan
@@ -34,9 +34,9 @@ module Dev
         const :body, String
       end
 
-      # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
+      # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
-      def initialize(executor: Executor.new)
+      def initialize(executor: CommandLine.new)
         @executor = executor
       end
 

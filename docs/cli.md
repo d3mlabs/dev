@@ -75,6 +75,7 @@ happens without a verb.
 | `new` / `init` | Create a remote thing, or scaffold local files. |
 | `path`, `get`, `list` | Print a value and nothing else. |
 | `exec` | Hand this process to a command run where the noun says (`dev container exec -- <command>`): the command's stdio and exit status become the caller's; dev is gone. |
+| `hold` / `resume` | Set or lift the flag that keeps a remote thing from being acted on (`dev plan hold <ref>`): a readback of the flag is the verdict. |
 
 A noun does not carry two verbs that answer the same question. `dev deps
 check` is the verdict on the dependency state; there is no `dev deps status`
@@ -199,7 +200,9 @@ Each builtin runs in one of three scopes:
 | `dev runner up\|register\|status\|unregister [<scope>\|<dir>] [--yes]` | Runner host convergence and self-hosted runner enrollment. |
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org [--deep] [--check] [--json]` | The plan's DAG read off GitHub: nodes in topological order with derived states; `--check` exits non-zero on a validity failure; `--json` prints the snapshot alone. |
+| `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: each node of the ref's reach run as its blockers finish, a sub-plan as its own driver; the hold on the ref lifted first. `--subtree` stops at the subtree; `--dry` runs and lifts nothing; `--yes` agrees to building into other plans; `--json` streams NDJSON (`dev-plan-build/1`) on stdout alone. `--local` (implied on this release) runs the nodes on this machine, `--jobs` at once. |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: a PR on `ai/<n>-…` or the node closed as not planned; a ❌/🔒 comment otherwise. Exits 75 when another pass holds the checkout. `--local` runs it outside a dispatched job. |
+| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off: a held node never runs, a held plan holds every node under it. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |
 | `dev cache status [--ttl <span>] [--sizes]` | What the data root holds, and what `gc` would do with each entry. |

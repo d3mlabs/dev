@@ -5,9 +5,9 @@ require "test_helper"
 require "dev/plan"
 require "json"
 
-# Records gh invocations and replays canned responses — a real Executor
+# Records gh invocations and replays canned responses — a real CommandLine
 # subclass, since the store's typed seam takes one.
-class RecordingGraphqlExecutor < Dev::Plan::Executor
+class RecordingGraphqlExecutor < Dev::Plan::CommandLine
   attr_reader :calls
 
   def initialize(responses)
