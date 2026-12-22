@@ -152,6 +152,16 @@ class Dev::Plan::BriefTest < Minitest::Test
     text.include?("https://github.com/<owner>/<repo>/blob/HEAD/<path>")
   end
 
+  test "the instructions name the running dev's own dev-plan skill as the one that applies, over any the session discovered, and keep file edits on the editor tool" do
+    When
+    text, = assemble(store, trusted: EVERYONE)
+
+    Then "the skill is the one shipped with the dev that runs the pass — a checkout's under bin/dev, the installed tree's otherwise"
+    text.include?("The `dev-plan` skill that applies to this pass is #{Dev::Skills::Layout::SHIPPED_SKILLS_DIR / "dev-plan" / "SKILL.md"}")
+    text.include?("supersedes any `dev-plan` skill your session discovered elsewhere")
+    text.include?("Edit files with your editor tool")
+  end
+
   test "the provenance gate: a blocker's Provides and an ancestor's sections enter only when their author is trusted on their repo, else the omission is spelled; PR text and sibling titles are never gated" do
     When "only dev#1072's author and the root's author are trusted"
     text, = assemble(store, trusted: [["b", "d3mlabs/dev"], ["root-author", "d3mlabs/plans"]])
