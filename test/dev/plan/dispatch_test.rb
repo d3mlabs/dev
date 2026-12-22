@@ -66,4 +66,21 @@ class Dev::Plan::DispatchTest < Minitest::Test
     Dev::Plan::Dispatch.mint_id(now: at) != Dev::Plan::Dispatch.mint_id(now: at)
     Dev::Plan::Dispatch.mint_id.match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
   end
+
+  test "subject_of reads the issue a run is for back off its name: the node of a node's run, the plan of a driver's" do
+    Expect
+    Dev::Plan::Dispatch.subject_of(node_dispatch.run_name) == NODE
+    Dev::Plan::Dispatch.subject_of(node_dispatch(node: nil, bases: [], model: nil, driver_run: nil).run_name) == PLAN
+  end
+
+  test "subject_of is nil for #{label}" do
+    Expect
+    Dev::Plan::Dispatch.subject_of(run_name).nil?
+
+    Where
+    label                          | run_name
+    "a run of another shape"       | "Deploy"
+    "a node's run with no id"      | "plan build-node d3mlabs/plans#104 d3mlabs/dev#1078"
+    "a bare ref the stub never writes" | "plan build #104 20261219T091502Z-7f3a1b"
+  end
 end

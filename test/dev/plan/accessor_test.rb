@@ -9,6 +9,7 @@ require "json"
 require "pathname"
 require "stringio"
 require "support/fake_plan_store"
+require "support/fake_plan_runs"
 require "support/recording_ui"
 require "support/fake_plan_executor"
 require "support/answering_ui"
@@ -210,6 +211,28 @@ class MarkedPlanStore < FakePlanStore
   end
 end unless defined?(MarkedPlanStore)
 
+# A store over a FakePlanIssues: every issue the fake API holds reads as a
+# leaf plan, so a push's drift report finds the plan it just fetched, as
+# it does on GitHub where both read the same issue. Nothing has nodes.
+class IssuesPlanStore < Dev::Plan::Store
+  def initialize(issues)
+    super()
+    @issues = issues
+  end
+
+  def fetch(ref)
+    issue = @issues.get(ref.owner_repo, ref.number)
+    body = Dev::Plan::Body.parse(Dev::Plan.from_issue_body(issue.body), owner_repo: ref.owner_repo)
+    Dev::Plan::Plan.new(root: Dev::Plan::Node.new(ref: ref, title: issue.title, body: body), nodes: [])
+  rescue KeyError
+    raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read"
+  end
+
+  def open_plans(_owner_repo)
+    []
+  end
+end unless defined?(IssuesPlanStore)
+
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::AccessorTest < Minitest::Test
   REPO = "d3mlabs/demo"
@@ -232,6 +255,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new,
+      store: IssuesPlanStore.new(issues),
     )
     [accessor, root, issues]
   end
@@ -597,13 +621,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.push(nil, org: false)
 
     Then "the issue body is updated and synced_at advances to the new updated_at; the verb frames the push, " \
-         "spins the fetch and the update (both gh), and ends on the one-line result"
+         "spins the fetch, the reach (sections changed: are there nodes?) and the update (all gh), and ends on the one-line result"
     issues.get(REPO, 1).body == "# Carve system\n\nNew section.\n"
     new_header, _new_body = Dev::Plan::Header.split(path.read)
     new_header.synced_at == issues.get(REPO, 1).updated_at
     ui.rows == [
       [:frame, "Pushing #{path} to #{REPO}#1", 0],
       [:spin, "Fetching #{REPO}#1", 1],
+      [:spin, "Reading #{REPO}#1's reach off GitHub", 1],
       [:spin, "Updating #{REPO}#1", 1],
       [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
     ]
@@ -723,6 +748,202 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "the guard rejects the clobber"
     raises RuntimeError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The body of a plan with nodes, as synced: what the nodes' specs were
+  # written against. Its decision and rollout are what the drift tests edit.
+  DRIFT_SYNCED = <<~MARKDOWN
+    # Graph verb
+
+    ## Tech design
+
+    ### TL;DR
+
+    One paragraph of the whole.
+
+    ### Key decisions
+
+    #### Decision: one store
+
+    **Recommendation: one.**
+
+    ### Rollout
+
+    Merge.
+
+    ## Open questions
+
+    None.
+  MARKDOWN
+
+  # A linked plan at REPO#1 whose two open nodes (REPO#2 linking the
+  # decision, REPO#3 linking the rollout) the store shows, the plan's
+  # runs read from the given fake. Returns [accessor, path, issues].
+  def build_drift_env(dir, ui:, runs:, plan_labels: [])
+    project = File.join(dir, "repo")
+    FileUtils.mkdir_p(project)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    root = Pathname.new(project)
+    issues = FakePlanIssues.new
+    issues.create(REPO, title: "Graph verb", body: DRIFT_SYNCED)
+    store = FakePlanStore.new
+      .add("#{REPO}#1", title: "Graph verb", body: DRIFT_SYNCED, labels: plan_labels)
+      .add("#{REPO}#2", title: "The store", parent: "#{REPO}#1",
+        body: "# The store\n\n## Background\n\n- https://github.com/#{REPO}/issues/1#decision-one-store\n")
+      .add("#{REPO}#3", title: "The label", parent: "#{REPO}#1",
+        body: "# The label\n\n## Background\n\n- https://github.com/#{REPO}/issues/1#rollout\n")
+    accessor = Dev::Plan::Accessor.new(
+      project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
+      merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
+      host_service: NoopHostService.new, store: store, runs: runs,
+    )
+    draft = root / ".cursor" / "plans" / "draft.plan.md"
+    FileUtils.mkdir_p(draft.dirname)
+    draft.write(DRIFT_SYNCED)
+    accessor.link("1", file: draft.to_s, org: false)
+    ui.events.clear
+    [accessor, root / ".cursor" / "plans" / "gh-1-graph-verb.plan.md", issues]
+  end
+
+  def edit_plan(path, from, to)
+    header, body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + body.sub(from, to))
+  end
+
+  def in_flight_run
+    Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/7")
+  end
+
+  test "push reports the nodes an edited decision reaches — the linking node by its link, every open node through Key decisions — and names `dev plan split` as the remedy" do
+    Given "a plan whose nodes are not dispatched"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    runs = FakePlanRuns.new
+    accessor, path, issues = build_drift_env(dir, ui: ui, runs: runs)
+    edit_plan(path, "**Recommendation: one.**", "**Recommendation: two.**")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then "the body is pushed, the report between the fetch and the update, the runs read for the affected nodes alone"
+    issues.get(REPO, 1).body.include?("**Recommendation: two.**")
+    runs.asked == [[Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), Dev::Plan::IssueRef.new(owner_repo: REPO, number: 3)]]
+    ui.rows == [
+      [:frame, "Pushing #{path} to #{REPO}#1", 0],
+      [:spin, "Fetching #{REPO}#1", 1],
+      [:spin, "Reading #{REPO}#1's reach off GitHub", 1],
+      [:spin, "Reading the affected nodes' runs off GitHub", 1],
+      [:note, "{{i}} demo#2 (ready) links #key-decisions, #decision-one-store — changed by this push", 1],
+      [:note, "{{i}} demo#3 (ready) links #key-decisions — changed by this push", 1],
+      [:note, "{{i}} re-run `dev plan split #{REPO}#1` to bring the affected nodes' specs along.", 1],
+      [:spin, "Updating #{REPO}#1", 1],
+      [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push of an edit to a section no node links reports nothing and reads no runs" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    runs = FakePlanRuns.new.seed(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), in_flight_run)
+    accessor, path, issues = build_drift_env(dir, ui: ui, runs: runs)
+    edit_plan(path, "None.", "One: who flips the label?")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then
+    issues.get(REPO, 1).body.include?("One: who flips the label?")
+    runs.asked == []
+    ui.rows.map(&:first) == [:frame, :spin, :spin, :spin, :note]
+    ui.rows.none? { |row| row[1].include?("changed by this push") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push refuses, naming the node, when an affected node's run is in flight; the body stays" do
+    Given "a run in progress on the node linking the decision"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    runs = FakePlanRuns.new.seed(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), in_flight_run)
+    accessor, path, issues = build_drift_env(dir, ui: RecordingUi.new, runs: runs)
+    edit_plan(path, "**Recommendation: one.**", "**Recommendation: two.**")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then
+    error = raises(Dev::Plan::Accessor::AffectedNodeInFlightError)
+    error.message.include?("demo#2 is dispatched or running against the previous body")
+    error.message.include?("--force")
+    issues.get(REPO, 1).body == DRIFT_SYNCED
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push --force pushes under an in-flight run and says the node built against the previous body" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    runs = FakePlanRuns.new.seed(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), in_flight_run)
+    accessor, path, issues = build_drift_env(dir, ui: ui, runs: runs)
+    edit_plan(path, "**Recommendation: one.**", "**Recommendation: two.**")
+
+    When
+    accessor.push(nil, org: false, force: true)
+
+    Then
+    issues.get(REPO, 1).body.include?("**Recommendation: two.**")
+    ui.rows.include?([:note, "{{i}} demo#2 (running) links #key-decisions, #decision-one-store — changed by this push", 1])
+    ui.rows.include?([:note, "{{!}} demo#2 built against the previous body (the PR's `parent-synced-at` stamp names it).", 1])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push reports without refusing once the affected node's run completed" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    completed = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success, url: "u")
+    runs = FakePlanRuns.new.seed(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), completed)
+    accessor, path, issues = build_drift_env(dir, ui: ui, runs: runs)
+    edit_plan(path, "**Recommendation: one.**", "**Recommendation: two.**")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then
+    issues.get(REPO, 1).body.include?("**Recommendation: two.**")
+    ui.rows.include?([:note, "{{i}} demo#2 (ready) links #key-decisions, #decision-one-store — changed by this push", 1])
+    ui.rows.none? { |row| row[1].include?("previous body") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push of a held plan is never refused, whatever its nodes' runs show" do
+    Given "a held plan with a run in flight on an affected node"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    runs = FakePlanRuns.new.seed(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2), in_flight_run)
+    accessor, path, issues = build_drift_env(dir, ui: ui, runs: runs, plan_labels: [Dev::Plan::Node::HELD_LABEL])
+    edit_plan(path, "**Recommendation: one.**", "**Recommendation: two.**")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then
+    issues.get(REPO, 1).body.include?("**Recommendation: two.**")
+    ui.rows.include?([:note, "{{i}} #{REPO}#1 is held; pushing over demo#2.", 1])
 
     Cleanup
     FileUtils.rm_rf(dir)

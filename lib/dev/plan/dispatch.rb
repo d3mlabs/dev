@@ -24,9 +24,30 @@ module Dev
       ID_INSTANT_FORMAT = "%Y%m%dT%H%M%SZ"
       # What keeps two ids minted in one second apart.
       ID_NONCE_BYTES = 2
+      # The two run names, read back: a node's pass names the plan, the
+      # node and the id; a driver's the plan and the id.
+      NODE_RUN_NAME = /\Aplan build-node (?<plan>\S+) (?<node>\S+) (?<id>\S+)\z/
+      DRIVER_RUN_NAME = /\Aplan build (?<plan>\S+) (?<id>\S+)\z/
 
       class << self
         extend T::Sig
+
+        # The issue a run is for, read off the name the stub gave it: the
+        # node of a `plan build-node …` run, the plan of a `plan build …`
+        # one — how a reader of the workflow's listing finds a node's run
+        # when `workflow_dispatch` returned no id.
+        #
+        # @param run_name [String] the run's display title
+        # @return [IssueRef, nil] nil for a run of another shape, or one
+        #   whose ref is not the `owner/repo#n` the inputs carry
+        sig { params(run_name: String).returns(T.nilable(IssueRef)) }
+        def subject_of(run_name)
+          match = NODE_RUN_NAME.match(run_name)
+          ref = match ? match[:node] : DRIVER_RUN_NAME.match(run_name)&.[](:plan)
+          return nil unless ref&.match?(IssueRef::QUALIFIED)
+
+          IssueRef.parse(ref, default_repo: "")
+        end
 
         # A fresh dispatch id: `<utc instant>-<nonce>`, what the stub names
         # the run from, and what a `--local` pass mints for itself since no
