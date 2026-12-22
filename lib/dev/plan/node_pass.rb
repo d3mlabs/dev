@@ -299,7 +299,7 @@ module Dev
 
       sig { params(run: Dev::Agent::RunResult).returns(String) }
       def model_label(run)
-        run.model || "the agent's default"
+        run.model || "unreported by the provider"
       end
     end
   end

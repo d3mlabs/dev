@@ -43,10 +43,10 @@ class Dev::Agent::ModelSelectionTest < Minitest::Test
     selection.notice == "agent.models.default (org-model) is a model of the deployment's provider (cursor); this machine's is codex — using its default"
   end
 
-  test "the label names the id and its source, or the agent's default" do
+  test "the label names the id and its source, or that the provider's current model runs" do
     Expect
     Dev::Agent::ModelSelection.new(id: "m", source: Source::Flag).label == "m (--model)"
-    Dev::Agent::ModelSelection.new(id: nil, source: Source::Provider).label == "the agent's default"
+    Dev::Agent::ModelSelection.new(id: nil, source: Source::Provider).label == "the provider's current model"
   end
 
   test "two selections are the same selection exactly when their id, source and notice are" do

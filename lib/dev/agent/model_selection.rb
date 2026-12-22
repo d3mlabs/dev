@@ -120,13 +120,13 @@ module Dev
       end
 
       # The summary's word for the selection: the id and its source, or
-      # the agent's own default.
+      # that the provider's current model runs — the run's result names it.
       #
       # @return [String]
       sig { returns(String) }
       def label
         id = @id
-        id ? "#{id} (#{@source.serialize})" : "the agent's default"
+        id ? "#{id} (#{@source.serialize})" : "the provider's current model"
       end
 
       # @return [Array] the members that constitute identity

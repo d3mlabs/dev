@@ -104,7 +104,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       ### `dev plan build-node d3mlabs/plans#104 d3mlabs/dev#1075`
 
       - opened https://github.com/d3mlabs/dev/pull/9
-      - model: `the agent's default`
+      - model: `unreported by the provider`
       - base: `abc1234`
       - parent `synced_at`: `2026-12-19T09:15:02Z`
       - dispatch: `20261219T091502Z-7f3a`

@@ -29,10 +29,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
     Then
     out.string == "all done\n"
     err.string.lines.map(&:chomp) == [
-      "dev agent: provider fixture, model the agent's default",
+      "dev agent: provider fixture, model the provider's current model",
       "dev agent: permission: allow edit (Write x)",
       "dev agent: → Write x",
-      "dev agent: session sess-new, stop end_turn, 0 resume(s)",
+      "dev agent: session sess-new, stop end_turn, model unreported, 0 resume(s)",
     ]
     result.text == "all done"
     agent.requests("session/prompt").first["params"]["prompt"].first["text"] == "fix it"

@@ -250,7 +250,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     pull_requests.writes.empty?
     !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
     result.pull_request_url.nil?
-    result.line == "{{v}} closed d3mlabs/demo#12 as not planned — no changes; model the agent's default, token usage not reported"
+    result.line == "{{v}} closed d3mlabs/demo#12 as not planned — no changes; model unreported by the provider, token usage not reported"
 
     Cleanup
     FileUtils.rm_rf(dir)
