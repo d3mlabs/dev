@@ -50,6 +50,17 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     Dev::Plan::Dispatch.new(plan: SUB_PLAN, node: nil, requester: "JPDuchesne", id: id, driver_run: DRIVER_RUN, runner: "ai-orchestrator")
   end
 
+  test "the default sleeper is Kernel.sleep and the default clock is monotonic seconds: the wait really waits outside tests" do
+    When "the defaults every test here replaces are asked directly"
+    Dev::Plan::ActionsExecutor::DEFAULT_SLEEPER.call(3)
+    now = Dev::Plan::ActionsExecutor::DEFAULT_CLOCK.call
+
+    Then
+    1 * Kernel.sleep(3)
+    now.is_a?(Float)
+    now <= Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
   test "dispatch runs the stub on the node repo's default branch with the dispatch's inputs, finds the run by its name and answers it queued" do
     When
     run = executor.dispatch(node_dispatch)

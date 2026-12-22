@@ -41,6 +41,14 @@ module Dev
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
       Clock = T.type_alias { T.proc.returns(Float) }
 
+      # The wait as production takes it: Kernel#sleep — the one definition
+      # the constructor defaults to, so a test injecting a recorder
+      # replaces one thing.
+      DEFAULT_SLEEPER = T.let(->(seconds) { Kernel.sleep(seconds) }, Sleeper)
+      # Time as production reads it: monotonic seconds, immune to the wall
+      # clock moving under a long wait.
+      DEFAULT_CLOCK = T.let(-> { Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f }, Clock)
+
       # One dispatch this driver made: when, so a long queue is reported once.
       class OwnDispatch < T::Struct
         const :dispatch, Dispatch
@@ -53,8 +61,8 @@ module Dev
       # @param err [IO, StringIO] where the executor speaks: the queue report
       # @param poll_interval [Integer] seconds between looks while waiting
       # @param queue_wait [Integer] seconds a dispatch may sit queued before the report
-      # @param sleeper [Proc] how `wait` pauses between looks (injectable for tests)
-      # @param clock [Proc] monotonic seconds (injectable for tests)
+      # @param sleeper [Proc] how `wait` pauses between looks — DEFAULT_SLEEPER, injectable for tests
+      # @param clock [Proc] monotonic seconds — DEFAULT_CLOCK, injectable for tests
       sig do
         params(
           workflow_runs: Lifecycle::WorkflowRuns, runs: T.untyped, err: T.any(IO, StringIO), poll_interval: Integer,
@@ -62,7 +70,7 @@ module Dev
         ).void
       end
       def initialize(workflow_runs:, runs:, err: $stderr, poll_interval: POLL_INTERVAL, queue_wait: QUEUE_WAIT,
-        sleeper: ->(seconds) { Kernel.sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f })
+        sleeper: DEFAULT_SLEEPER, clock: DEFAULT_CLOCK)
         super()
         @workflow_runs = workflow_runs
         @runs = runs
