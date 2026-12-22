@@ -158,4 +158,70 @@ class Dev::Plan::BodyTest < Minitest::Test
     "an amend verb with no ref"            | "# Amend the README\n"                                          | false
     "a ref with no editing verb"           | "# Build plans#104's graph verb\n"                              | false
   end
+
+  test "model is #{expected.inspect} for #{label}" do
+    Expect
+    parse(text).model == expected
+
+    Where
+    label                           | text                                                       | expected
+    "a Model: line"                 | "# T\n\nModel: acme-large-v2\n\nBody.\n"                   | "acme-large-v2"
+    "a Model: line with a comment"  | "# T\n\nModel: acme-mini <!-- cheap is fine here -->\n"    | "acme-mini"
+    "a blank Model: line"           | "# T\n\nModel:\n"                                          | nil
+    "a comment alone"               | "# T\n\nModel: <!-- the provider's id -->\n"               | nil
+    "no Model: line"                | "# T\n\nBody.\n"                                           | nil
+  end
+
+  test "tldr is the TL;DR section's prose, and key_decisions the section with every decision under it, headings kept" do
+    Given
+    body = parse(<<~MARKDOWN)
+      # Plan
+
+      ## Tech design
+
+      ### TL;DR
+
+      One paragraph of the whole.
+
+      ### Key decisions
+
+      The ones that bind.
+
+      #### Decision: the store is a port
+
+      **Recommendation: one Store.**
+
+      Rejected: two.
+
+      #### Decision: marks are GitHub's
+
+      A PR or a closure.
+
+      ### Rollout
+
+      Not a decision.
+    MARKDOWN
+
+    Expect
+    body.tldr == "One paragraph of the whole."
+    body.key_decisions == <<~TEXT.strip
+      The ones that bind.
+
+      #### Decision: the store is a port
+
+      **Recommendation: one Store.**
+
+      Rejected: two.
+
+      #### Decision: marks are GitHub's
+
+      A PR or a closure.
+    TEXT
+  end
+
+  test "tldr and key_decisions are empty when the sections are absent" do
+    Expect
+    parse("# T\n\nA bug.\n").tldr == ""
+    parse("# T\n\nA bug.\n").key_decisions == ""
+  end
 end

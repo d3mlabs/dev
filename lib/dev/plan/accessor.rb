@@ -5,8 +5,15 @@ require "fileutils"
 require "json"
 require "pathname"
 require "stringio"
+require_relative "../agent/accessor"
 require_relative "../footprint"
+require_relative "../lifecycle/git"
 require_relative "../ui"
+require_relative "github_pull_requests"
+require_relative "node_checkout"
+require_relative "node_job"
+require_relative "node_pass"
+require_relative "provenance"
 
 module Dev
   module Plan
@@ -94,6 +101,10 @@ module Dev
       #   hook point (shipped skill links + org learnings artifacts)
       # @param store [Dev::Plan::Store, nil] where `graph` reads plans; GitHub by default
       # @param executor [Dev::Plan::Executor] CLI boundary (injectable for tests)
+      # @param pull_requests [Dev::Plan::GithubPullRequests, nil]
+      # @param agent [Dev::Agent::Accessor, nil] the launcher `build-node` runs its pass through
+      # @param node_pass [Dev::Plan::NodePass, nil] the pass itself; built from the
+      #   parts above by default (the checkout is the project root)
       sig do
         params(
           project_root: Pathname,
@@ -105,10 +116,14 @@ module Dev
           merge_base: T.nilable(MergeBase),
           host_service: T.nilable(Dev::HostService),
           store: T.nilable(Store),
+          pull_requests: T.untyped,
+          agent: T.nilable(Dev::Agent::Accessor),
+          node_pass: T.nilable(NodePass),
         ).void
       end
       def initialize(project_root:, ui:, executor: Executor.new, workspace: nil, issues: nil,
-                     settings: nil, merge_base: nil, host_service: nil, store: nil)
+                     settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
+                     node_pass: nil)
         @project_root = project_root
         @ui = ui
         @executor = executor
@@ -117,8 +132,12 @@ module Dev
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
-        @graph_reader = T.let(GraphReader.new(store: store || GitHubStore.new(executor: executor)), GraphReader)
+        @store = T.let(store || GitHubStore.new(executor: executor), Store)
+        @graph_reader = T.let(GraphReader.new(store: @store), GraphReader)
         @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
+        @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: executor), T.untyped)
+        @agent = agent
+        @node_pass = node_pass
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -599,7 +618,68 @@ module Dev
           "#{snapshot.reach.scope}: #{failures} check failure#{"s" unless failures == 1} — the plan does not build until fixed"
       end
 
+      # `dev plan build-node <plan> <node> [--model <id>] [--local]` — one
+      # node's agent pass in this checkout (NodePass): the brief from the
+      # node's body, its blockers' Provides and PR diffs, the parent's
+      # TL;DR and Key decisions, its siblings' titles and the base refs;
+      # the result a PR on `ai/<n>-…` with the requester as reviewer, or
+      # the node closed as not planned. Inside the plan workflow's job the
+      # dispatch inputs are read from the environment the stub set
+      # (`DEV_PLAN_*`); `local` runs the same pass for the operator, who is
+      # then the requester, with the bases read off the blockers' open PRs.
+      #
+      # @param plan [String] the plan, as typed
+      # @param node [String] the node, as typed; the plan itself for a leaf
+      # @param model [String, nil] `--model`, over the node's own
+      # @param local [Boolean] run outside a job
+      # @param environment [Hash{String => String, nil}] the process environment
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [NodeJob::IncompleteDispatchError] outside a job without `local`
+      # @raise [NodePass::ManualNodeError, NodePass::NotReadyError, NodePass::NotANodeError] a preflight refusal
+      # @raise [NodeCheckout::BusyError] another pass holds the checkout
+      sig do
+        params(
+          plan: String, node: String, model: T.nilable(String), local: T::Boolean,
+          environment: T::Hash[String, T.nilable(String)],
+        ).void
+      end
+      def build_node(plan, node, model: nil, local: false, environment: ENV.to_h)
+        plan_ref = parse_ref(plan)
+        node_ref = parse_ref(node)
+        job = if local
+          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, model: model)
+        else
+          NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, env: environment)
+        end
+        @ui.frame("Building #{job.node} of #{job.plan}") { node_pass.call(job) }
+      end
+
       private
+
+      # The pass, built on first use: its agent launcher reads the layered
+      # settings, which only this verb needs.
+      #
+      # @return [NodePass]
+      sig { returns(NodePass) }
+      def node_pass
+        @node_pass ||= NodePass.new(
+          ui: @ui, graph_reader: @graph_reader, store: @store, issues: @issues, pull_requests: @pull_requests,
+          provenance: Provenance.new(issues: @issues),
+          checkout: NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: @project_root)),
+          agent: @agent || Dev::Agent::Accessor.new(settings: @settings),
+        )
+      end
+
+      # @param text [String] an issue ref as typed, read against this repo
+      # @return [IssueRef]
+      # @raise [UsageError]
+      sig { params(text: String).returns(IssueRef) }
+      def parse_ref(text)
+        IssueRef.parse(text, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
+      rescue IssueRef::MalformedError => e
+        raise UsageError, e.message
+      end
 
       # What the graph stands on: the issue as typed, or nil for the org's.
       #
@@ -616,9 +696,7 @@ module Dev
         end
         raise UsageError, "usage: dev plan graph <ref> … (or --org)" if ref.nil?
 
-        IssueRef.parse(ref, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
-      rescue IssueRef::MalformedError => e
-        raise UsageError, e.message
+        parse_ref(ref)
       end
 
       # Read, derive and check: the snapshot of an issue's reach or of the

@@ -144,7 +144,46 @@ module Dev
       end
       def run(prompt_file, cwd:, model: nil, force: false, json: false, resume: nil, caller_model: nil, verb: RUN_VERB,
               out: $stdout, err: $stderr)
-        prompt = read_prompt(prompt_file)
+        run_prompt(
+          read_prompt(prompt_file), cwd: cwd, model: model, force: force, json: json, resume: resume,
+          caller_model: caller_model, verb: verb, out: out, err: err,
+        )
+      end
+
+      # The same pass over a prompt already in hand — what `dev plan
+      # build-node` hands in after assembling a node's brief. Parameters
+      # and errors as #run, less the prompt file's.
+      #
+      # @param prompt [String] the prompt text
+      # @param cwd [String] the checkout the agent works in
+      # @param model [String, nil] `--model`
+      # @param force [Boolean] allow every permission request
+      # @param json [Boolean] stream NDJSON events on `out`
+      # @param resume [String, nil] a session to load
+      # @param caller_model [String, nil] the caller's model
+      # @param verb [String] the verb the project's `agent: models:` is read for
+      # @param out [IO, StringIO] stdout
+      # @param err [IO, StringIO] stderr
+      # @return [RunResult]
+      # @raise [UsageError] an empty prompt or a cwd that is not there
+      sig do
+        params(
+          prompt: String,
+          cwd: String,
+          model: T.nilable(String),
+          force: T::Boolean,
+          json: T::Boolean,
+          resume: T.nilable(String),
+          caller_model: T.nilable(String),
+          verb: String,
+          out: T.any(IO, StringIO),
+          err: T.any(IO, StringIO),
+        ).returns(RunResult)
+      end
+      def run_prompt(prompt, cwd:, model: nil, force: false, json: false, resume: nil, caller_model: nil, verb: RUN_VERB,
+                     out: $stdout, err: $stderr)
+        raise UsageError, "the prompt is empty" if prompt.strip.empty?
+
         root = Pathname(cwd).expand_path
         raise UsageError, "no such directory: #{cwd}" unless root.directory?
 

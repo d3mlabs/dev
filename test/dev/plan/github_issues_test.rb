@@ -254,4 +254,77 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     Cleanup
     nil
   end
+
+  test "comment POSTs the body on stdin and returns the comment's URL read back" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate(html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-1"), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    url = Dev::Plan::GithubIssues.new(executor: executor).comment(ref, "> ⏳ Building")
+
+    Then
+    url == "https://github.com/d3mlabs/demo/issues/5#issuecomment-1"
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/5/comments"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "body" => "> ⏳ Building" }
+  end
+
+  test "comment on a response without a URL raises the typed error" do
+    Given
+    executor = RecordingPlanExecutor.new([["{}", "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).comment(ref, "x")
+
+    Then
+    raises Dev::Plan::GithubIssues::Error
+  end
+
+  test "close_not_planned PATCHes the state and its reason" do
+    Given
+    executor = RecordingPlanExecutor.new([["{}", "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).close_not_planned(ref)
+
+    Then
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "PATCH", "--input", "-", "repos/d3mlabs/demo/issues/5"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "state" => "closed", "state_reason" => "not_planned" }
+  end
+
+  test "collaborator_permission, default_branch and viewer_login read one field each off their endpoint" do
+    Given
+    executor = RecordingPlanExecutor.new([
+      [JSON.generate(permission: "write"), "", true],
+      [JSON.generate(default_branch: "main"), "", true],
+      [JSON.generate(login: "JPDuchesne"), "", true],
+    ])
+    issues = Dev::Plan::GithubIssues.new(executor: executor)
+
+    Expect
+    issues.collaborator_permission("d3mlabs/demo", "maintainer") == "write"
+    issues.default_branch("d3mlabs/demo") == "main"
+    issues.viewer_login == "JPDuchesne"
+    executor.calls.map { |call| call[:argv].last } == ["repos/d3mlabs/demo/collaborators/maintainer/permission", "repos/d3mlabs/demo", "user"]
+  end
+
+  test "#{reader} raises the typed error on a response missing its field" do
+    Given
+    executor = RecordingPlanExecutor.new([["{}", "", true]])
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).public_send(reader, *args)
+
+    Then
+    raises Dev::Plan::GithubIssues::Error
+
+    Where
+    reader                     | args
+    :collaborator_permission   | ["d3mlabs/demo", "x"]
+    :default_branch            | ["d3mlabs/demo"]
+    :viewer_login              | []
+    :get                       | ["d3mlabs/demo", 5]
+  end
 end

@@ -8,7 +8,8 @@
 # (argv[0], a JSON file) says what the agent advertises at `initialize`
 # and what each `session/prompt` turn does — stream chunks, ask a
 # permission (with its own `options` list, else the *_once pair), send
-# the client a `request` of any method, end on a stop reason, or drop
+# the client a `request` of any method, report `usage` updates (each a
+# `used`/`size` pair), end on a stop reason, or drop
 # the transport. Every request it receives is appended to the record
 # (argv[1]) as it came, so a test reads back what the client sent. A
 # scenario with `exit_at_start` dies before speaking, printing `stderr`
@@ -86,6 +87,9 @@ while (line = $stdin.gets)
     end
     turn.fetch("chunks", []).each do |text|
       notify.call(session_id, { "sessionUpdate" => "agent_message_chunk", "content" => { "type" => "text", "text" => text } })
+    end
+    turn.fetch("usage", []).each do |usage|
+      notify.call(session_id, { "sessionUpdate" => "usage_update" }.merge(usage))
     end
     reply.call(message["id"], { "stopReason" => turn.fetch("stop", "end_turn") })
   else

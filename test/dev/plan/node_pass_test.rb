@@ -1,0 +1,495 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+require "fileutils"
+require "pathname"
+require "support/fake_plan_store"
+require "support/recording_ui"
+require "tmpdir"
+
+# The GitHub writes a node's pass makes, recorded in order; the reads it
+# needs answered from a table.
+class RecordingNodeIssues
+  attr_reader :writes
+
+  # @param comments_allowed [Integer, nil] how many comments succeed before
+  #   GitHub refuses them; nil for all
+  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil)
+    @permissions = permissions
+    @default_branch = default_branch
+    @viewer = viewer
+    @comments_allowed = comments_allowed
+    @writes = []
+  end
+
+  def comment(ref, body)
+    raise Dev::Plan::GithubIssues::Error, "HTTP 403" if @comments_allowed && comments.size >= @comments_allowed
+
+    @writes << [:comment, ref.to_s, body]
+    "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{@writes.size}"
+  end
+
+  def close_not_planned(ref)
+    @writes << [:close_not_planned, ref.to_s]
+  end
+
+  def collaborator_permission(owner_repo, login)
+    @permissions.fetch([login, owner_repo], "read")
+  end
+
+  def default_branch(_owner_repo)
+    @default_branch
+  end
+
+  def viewer_login
+    @viewer
+  end
+
+  # The comments left, bodies only.
+  def comments
+    @writes.select { |write| write.first == :comment }.map(&:last)
+  end
+end
+
+# The PR side: what the pass opened or refreshed, and the blockers' PRs
+# the brief reads.
+class RecordingNodePullRequests
+  attr_reader :writes
+
+  def initialize(open: {}, refuse_review: false)
+    @open = open
+    @refuse_review = refuse_review
+    @writes = []
+    @next_number = 40
+  end
+
+  def find_open(owner_repo, head:)
+    number = @open[head]
+    number && detail(owner_repo, number, head)
+  end
+
+  def open(owner_repo, head:, base:, title:, body:)
+    @next_number += 1
+    @writes << [:open, head, base, title, body]
+    detail(owner_repo, @next_number, head)
+  end
+
+  def update_body(_owner_repo, number, body:)
+    @writes << [:update_body, number, body]
+  end
+
+  def request_reviewers(_owner_repo, number, logins:)
+    raise Dev::Plan::GithubPullRequests::Error, "HTTP 422: Review cannot be requested from pull request author." if @refuse_review
+
+    @writes << [:request_reviewers, number, logins]
+  end
+
+  def fetch(url)
+    detail("d3mlabs/demo", Integer(url.split("/").last), "ai/x", body: "Summary of #{url}")
+  end
+
+  def diff(url)
+    "diff of #{url}\n"
+  end
+
+  private
+
+  def detail(owner_repo, number, head, body: "")
+    Dev::Plan::GithubPullRequests::Detail.new(
+      number: number, html_url: "https://github.com/#{owner_repo}/pull/#{number}", head: head, title: "PR", body: body,
+    )
+  end
+end
+
+# An agent whose pass is a script over the checkout: what it writes, what
+# it says, how its turn ends — recording the prompt and the model rungs
+# it was handed.
+class ScriptedAgent < Dev::Agent::Accessor
+  attr_reader :calls
+
+  def initialize(write: {}, text: "Done.", stop: "end_turn", model: "acme-large-v2", usage: nil)
+    super()
+    @write = write
+    @text = text
+    @stop = stop
+    @model = model
+    @usage = usage
+    @calls = []
+  end
+
+  def run_prompt(prompt, cwd:, model: nil, force: false, json: false, resume: nil, caller_model: nil, verb: RUN_VERB, out: $stdout, err: $stderr)
+    @calls << { prompt: prompt, cwd: cwd, model: model, force: force, caller_model: caller_model, verb: verb }
+    @write.each { |path, content| (Pathname(cwd) / path).write(content) }
+    Dev::Agent::RunResult.new(session_id: "s", stop_reason: @stop, text: @text, model: @model, resumes: [], usage: @usage)
+  end
+end
+
+# Dev::Plan::NodePass end to end over the fakes above and a real checkout:
+# the preflight refusals, the start comment, the agent pass, and the one
+# terminal mark each outcome leaves.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::NodePassTest < Minitest::Test
+  REPO = "d3mlabs/demo"
+  PLAN = "d3mlabs/demo#10"
+  NODE = "d3mlabs/demo#12"
+  RUN = "https://github.com/d3mlabs/demo/actions/runs/777"
+  PR_A = "https://github.com/d3mlabs/demo/pull/11"
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: REPO)
+  end
+
+  BLOCKER_PR = Dev::Plan::PullRequest.new(url: PR_A, head: "ai/11-first", merged: false)
+
+  # A plan of three: #11 the node's blocker — built (open PR), done
+  # (closed) or ready (nothing yet) — #12 the node waiting on it, #13 a
+  # sibling.
+  def store(node_labels: [], node_closure: nil, blocker: :built)
+    FakePlanStore.new
+      .add(PLAN, title: "The plan", author: "maintainer", updated_at: "2026-12-19T09:15:02Z",
+        body: "# The plan\n\n### TL;DR\n\nShort.\n\n### Key decisions\n\n#### Decision: one\n\nYes.\n")
+      .add("d3mlabs/demo#11", title: "First", parent: PLAN, author: "maintainer",
+        pull_request: (BLOCKER_PR if blocker == :built), closure: (Dev::Plan::Closure::Completed if blocker == :done),
+        body: FakePlanStore.templated_body(title: "First", provides: ["`first` — the first thing"]))
+      .add(NODE, title: "Second thing", parent: PLAN, blocked_by: ["d3mlabs/demo#11"], labels: node_labels, closure: node_closure,
+        body: "# Second thing\n\nModel: acme-mini\n\nDo the second thing.\n")
+      .add("d3mlabs/demo#13", title: "Third", parent: PLAN)
+  end
+
+  def job(bases: ["ai/11-first"], run_url: RUN, summary_path: nil, model: nil)
+    Dev::Plan::NodeJob.new(
+      plan: ref(PLAN), node: ref(NODE), bases: bases, requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
+      driver_run: "https://github.com/d3mlabs/demo/actions/runs/700", run_url: run_url, summary_path: summary_path,
+    )
+  end
+
+  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new)
+    Dev::Plan::NodePass.new(
+      ui: ui, graph_reader: Dev::Plan::GraphReader.new(store: store), store: store, issues: issues, pull_requests: pull_requests,
+      provenance: Dev::Plan::Provenance.new(issues: issues),
+      checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)), agent: agent, err: StringIO.new,
+    )
+  end
+
+  test "a built outcome: the start comment first, the checkout stood on the base, the brief handed to the agent with the node's model as the caller's, the commit pushed, the PR opened on the base with the stamp and the requester as reviewer, the result line with model and usage, the job summary written" do
+    Given
+    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { "second.txt" => "second\n" }, usage: Dev::Agent::Usage.new(used: 53_000, size: 200_000))
+    summary = dir / "summary.md"
+    ui = RecordingUi.new
+
+    When
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui)
+      .call(job(summary_path: summary))
+
+    Then "the start comment is the first GitHub write and the only comment"
+    issues.writes.size == 1
+    issues.comments.fetch(0).start_with?("> ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
+    issues.comments.fetch(0).include?("> 🗣️ Requested by `@JPDuchesne`")
+
+    # the agent ran in the clone, forced, under the build-node verb, the node's Model: as the caller's rung, the brief carrying the sections
+    call = agent.calls.fetch(0)
+    call[:cwd] == clone.to_s
+    call[:force]
+    call[:verb] == "build-node"
+    call[:caller_model] == "acme-mini"
+    call[:model].nil?
+    call[:prompt].include?("NODE d3mlabs/demo#12: Second thing")
+    call[:prompt].include?("<<<DEPENDENCY d3mlabs/demo#11: First>>>\nProvides:\n- `first` — the first thing\nPR: #{PR_A}\nSummary:\nSummary of #{PR_A}\nDiff:\ndiff of #{PR_A}")
+    call[:prompt].include?("TL;DR:\nShort.\nKey decisions:\n#### Decision: one\n\nYes.")
+    call[:prompt].include?("implement only this node:\n- First\n- Third\n")
+    call[:prompt].include?("- ai/11-first")
+
+    # the branch on origin carries the base's file and the agent's, committed as dev
+    git(origin, "ls-tree", "--name-only", "ai/12-second-thing").lines.map(&:strip).sort == %w[README.md first.txt second.txt]
+    git(origin, "log", "-1", "--format=%an|%s|%b", "ai/12-second-thing").strip == "dev|dev plan build-node: Second thing|Requested by @JPDuchesne"
+
+    # the PR on the base, its body stamped with base sha, model and the parent's synced_at, the requester as reviewer
+    open = pull_requests.writes.fetch(0)
+    open[0..3] == [:open, "ai/12-second-thing", "ai/11-first", "Second thing"]
+    stamp = Dev::Plan::BuildStamp.parse(open[4])
+    stamp.node == ref(NODE)
+    stamp.base == git(origin, "rev-parse", "ai/11-first")
+    stamp.model == "acme-large-v2"
+    stamp.parent_synced_at == "2026-12-19T09:15:02Z"
+    open[4].include?("Requested by @JPDuchesne.\n\nCloses d3mlabs/demo#12")
+    pull_requests.writes.fetch(1) == [:request_reviewers, 41, ["JPDuchesne"]]
+
+    # the result and the summary
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    result.model == "acme-large-v2"
+    result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, 53000/200000 tokens"
+    ui.events.last.text == result.line
+    summary.read.include?("- opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, 53000/200000 tokens\n- model: `acme-large-v2`\n")
+    summary.read.include?("- parent `synced_at`: `2026-12-19T09:15:02Z`")
+
+    # the operator's checkout is back where it was
+    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a no-changes outcome: the node is closed as not planned under a comment carrying the agent's account; no branch is pushed" do
+    Given
+    dir, origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: {}, text: "Nothing to do: the second thing already exists.", model: nil)
+
+    When
+    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(bases: []))
+
+    Then
+    issues.writes.map(&:first) == [:comment, :comment, :close_not_planned]
+    issues.comments.fetch(1) == "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nNothing to do: the second thing already exists."
+    pull_requests.writes.empty?
+    !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
+    result.pull_request_url.nil?
+    result.line == "{{v}} closed d3mlabs/demo#12 as not planned — no changes; model the agent's default, token usage not reported"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a second pass on a node whose branch already has an open PR refreshes that PR's body instead of opening another" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+
+    When
+    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
+      .call(job(bases: []))
+
+    Then
+    pull_requests.writes.map(&:first) == [:update_body, :request_reviewers]
+    pull_requests.writes.fetch(0)[1] == 39
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/39"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a review request GitHub refuses is noted, not fatal: the PR is the mark" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    ui = RecordingUi.new
+
+    When
+    result = node_pass(
+      store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new(refuse_review: true),
+      agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, ui: ui,
+    ).call(job(bases: []))
+
+    Then
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    ui.events.any? { |event| event.kind == :note && event.text.include?("could not request @JPDuchesne's review") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, and the marks name the requester's machine" do
+    Given
+    dir, _origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { "x" => "x\n" })
+    local = Dev::Plan::NodeJob.local(plan: ref(PLAN), node: ref(NODE), requester: "me", dispatch_id: "20261219T091502Z-0001")
+
+    When
+    node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(local)
+
+    Then
+    issues.comments.fetch(0).start_with?("> ⏳ Building – on me's machine · dispatch 20261219T091502Z-0001\n")
+    agent.calls.fetch(0)[:prompt].include?("- ai/11-first")
+    (clone / "first.txt").exist? == false
+    pull_requests.writes.fetch(0)[2] == "ai/11-first"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a failure after the start comment leaves exactly one ❌ mark with the reason's first line and re-raises" do
+    Given "an agent whose turn ends without completing"
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(stop: "refusal"), clone: clone)
+      .call(job(bases: []))
+
+    Then
+    error = raises(Dev::Plan::NodePass::AgentStoppedError)
+    error.message.include?("refusal")
+    issues.writes.map(&:first) == [:comment, :comment]
+    issues.comments.fetch(1) == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> the agent stopped without completing (refusal)"
+    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a dirty checkout is a failure after the start comment, marked ❌, the tree left as it was" do
+    Given
+    dir, _origin, clone = fixture
+    (clone / "wip.txt").write("wip\n")
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new, clone: clone)
+      .call(job(bases: []))
+
+    Then
+    raises Dev::Plan::NodeCheckout::DirtyTreeError
+    issues.comments.fetch(1).start_with?("> ❌ Failed")
+    (clone / "wip.txt").exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "another pass holding the checkout is the busy outcome: one 🔒 mark, BusyError re-raised, nothing else touched" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    agent = ScriptedAgent.new
+    holder = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+
+    When
+    holder.with_lock do
+      node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
+    end
+
+    Then
+    raises Dev::Plan::NodeCheckout::BusyError
+    issues.writes.map(&:first) == [:comment, :comment]
+    issues.comments.fetch(1).start_with?("> 🔒 Busy – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> another pass holds")
+    agent.calls.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a terminal mark GitHub refuses is noted and does not hide the pass's own failure" do
+    Given "GitHub accepting the start comment and refusing the next"
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, comments_allowed: 1)
+    ui = RecordingUi.new
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(stop: "refusal"), clone: clone, ui: ui)
+      .call(job(bases: []))
+
+    Then
+    raises Dev::Plan::NodePass::AgentStoppedError
+    issues.comments.size == 1
+    ui.events.any? { |event| event.kind == :note && event.text.include?("could not leave the mark on d3mlabs/demo#12") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a preflight refusal — #{label} — raises before any GitHub write" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new
+    agent = ScriptedAgent.new
+
+    When
+    node_pass(store: plan_store(label), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job)
+
+    Then
+    error = raises(error_class)
+    error.message.include?(words)
+    issues.writes.empty?
+    agent.calls.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                    | error_class                           | words
+    "a manual node"          | Dev::Plan::NodePass::ManualNodeError  | "`manual` label"
+    "a held node"            | Dev::Plan::NodePass::NotReadyError    | "is held"
+    "a blocked node"         | Dev::Plan::NodePass::NotReadyError    | "blocked by demo#11 (ready)"
+    "a built node"           | Dev::Plan::NodePass::NotReadyError    | "is built (https://github.com/d3mlabs/demo/pull/5)"
+    "a done node"            | Dev::Plan::NodePass::NotReadyError    | "is done"
+    "not a node of the plan" | Dev::Plan::NodePass::NotANodeError    | "is not a node of d3mlabs/demo#10"
+  end
+
+  # The plan each preflight refusal is read from, by its label.
+  def plan_store(label)
+    case label
+    when "a manual node" then store(node_labels: ["manual"])
+    when "a held node" then store(node_labels: ["held"])
+    when "a blocked node" then store(blocker: :ready)
+    when "a built node"
+      store.add(NODE, title: "Second thing", parent: PLAN,
+        pull_request: Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/demo/pull/5", head: "ai/12-x", merged: false))
+    when "a done node" then store(node_closure: Dev::Plan::Closure::Completed)
+    when "not a node of the plan" then store.add(NODE, title: "Elsewhere", parent: "d3mlabs/demo#99")
+    else raise ArgumentError, label
+    end
+  end
+
+  test "a leaf is built as its own plan: the node ref equal to the plan's, no ancestors, no siblings" do
+    Given
+    dir, _origin, clone = fixture
+    leaf = FakePlanStore.new.add("d3mlabs/demo#7", title: "A bug", body: "# A bug\n\nFix it.\n")
+    issues = RecordingNodeIssues.new
+    agent = ScriptedAgent.new(write: { "fix.txt" => "fixed\n" })
+    leaf_job = Dev::Plan::NodeJob.new(
+      plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: "me", dispatch_id: "20261219T091502Z-0001", model: nil,
+      driver_run: nil, run_url: nil, summary_path: nil,
+    )
+
+    When
+    result = node_pass(store: leaf, issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(leaf_job)
+
+    Then
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    agent.calls.fetch(0)[:prompt].include?("BACKGROUND — none: this node is a plan of its own.")
+    agent.calls.fetch(0)[:prompt].include?("implement only this node:\n(none)")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  private
+
+  # A bare origin with `main` (README.md) and the given branches, each one
+  # file ahead of main; a clone of it on main.
+  def fixture(branches: {})
+    dir = Pathname(Dir.mktmpdir("node-pass-"))
+    seed = dir / "seed"
+    seed.mkpath
+    git(seed, "init", "-q", "-b", "main")
+    (seed / "README.md").write("readme\n")
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+    git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    origin = dir / "origin.git"
+    system("git", "init", "-q", "--bare", "-b", "main", origin.to_s, exception: true)
+    git(seed, "push", "-q", origin.to_s, "main")
+    branches.each do |branch, file|
+      git(seed, "checkout", "-q", "-b", branch, "main")
+      (seed / file).write("#{file}\n")
+      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "add", file)
+      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file)
+      git(seed, "push", "-q", origin.to_s, branch)
+    end
+    clone = dir / "clone"
+    system("git", "clone", "-q", origin.to_s, clone.to_s, exception: true)
+    [dir, origin, clone]
+  end
+
+  def git(root, *args)
+    Dev::Lifecycle::Git.new(root: root).capture(args).strip
+  end
+end

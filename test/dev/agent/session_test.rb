@@ -47,6 +47,25 @@ class Dev::Agent::SessionTest < Minitest::Test
     stream.events == [[:update, "agent_message_chunk"], [:update, "agent_message_chunk"], [:finish, "end_turn", "hello world"]]
   end
 
+  test "the last usage_update the agent reports is the run's usage; a malformed one is skipped; none leaves it nil" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "chunks" => ["ok"], "usage" => updates }] })
+
+    When
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    result.usage&.to_s == label
+    result.usage_label == (label || "token usage not reported")
+
+    Where
+    updates                                                                   | label
+    []                                                                        | nil
+    [{ "used" => 1000, "size" => 200_000 }]                                   | "1000/200000 tokens"
+    [{ "used" => 1000, "size" => 200_000 }, { "used" => 53_000, "size" => 200_000 }] | "53000/200000 tokens"
+    [{ "used" => 1000, "size" => 200_000 }, { "used" => "lots" }] | "1000/200000 tokens"
+  end
+
   test "an agent advertising no auth method is not authenticated, and no model named sets none" do
     Given
     agent = fixture_agent({ "turns" => [{ "chunks" => ["ok"] }] })

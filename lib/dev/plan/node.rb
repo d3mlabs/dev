@@ -24,6 +24,10 @@ module Dev
       # node or on its plan's root (plans#104, *readiness and holds are one
       # flag*).
       HELD_LABEL = "held"
+      # The head branch a node's pass opens its PR from: `ai/<n>-<slug>`.
+      BRANCH_PREFIX = "ai/"
+      # What the branch's slug is bounded to.
+      SLUG_LENGTH = 40
 
       sig { returns(IssueRef) }
       attr_reader :ref
@@ -33,6 +37,17 @@ module Dev
 
       sig { returns(Body) }
       attr_reader :body
+
+      # @return [String] the login that wrote the body — what the brief's
+      #   provenance gate reads; "" for a deleted account
+      sig { returns(String) }
+      attr_reader :author
+
+      # @return [String, nil] when the issue last changed (GitHub's
+      #   `updated_at`, the instant `dev plan` records as `synced_at`);
+      #   nil from a store that does not carry it
+      sig { returns(T.nilable(String)) }
+      attr_reader :updated_at
 
       # @return [Closure, nil] how the issue was closed; nil while open
       sig { returns(T.nilable(Closure)) }
@@ -69,6 +84,8 @@ module Dev
       # @param pull_request [PullRequest, nil] the open or merged PR of its pass
       # @param parent [IssueRef, nil]
       # @param sub_issue_count [Integer]
+      # @param author [String] the body's author login
+      # @param updated_at [String, nil] GitHub's `updated_at`
       sig do
         params(
           ref: IssueRef,
@@ -81,10 +98,12 @@ module Dev
           pull_request: T.nilable(PullRequest),
           parent: T.nilable(IssueRef),
           sub_issue_count: Integer,
+          author: String,
+          updated_at: T.nilable(String),
         ).void
       end
       def initialize(ref:, title:, body:, closure: nil, labels: [], assignees: [], blocked_by: [], pull_request: nil,
-        parent: nil, sub_issue_count: 0)
+        parent: nil, sub_issue_count: 0, author: "", updated_at: nil)
         @ref = ref
         @title = title
         @body = body
@@ -95,6 +114,27 @@ module Dev
         @pull_request = pull_request
         @parent = parent
         @sub_issue_count = sub_issue_count
+        @author = author
+        @updated_at = updated_at
+      end
+
+      # The branch a pass of this node works on: `ai/<n>-<slug>`, the slug
+      # from the title, bounded; a title with nothing to slug gives
+      # `ai/<n>-build`. The store finds the pass's PR by the `ai/<n>-`
+      # prefix, so the slug may drift with the title.
+      #
+      # @return [String]
+      sig { returns(String) }
+      def branch
+        slug = title.downcase.gsub(/[^a-z0-9]+/, "-").gsub(/\A-|-\z/, "")
+        slug = slug[0, SLUG_LENGTH].to_s.sub(/-\z/, "")
+        "#{branch_prefix}#{slug.empty? ? "build" : slug}"
+      end
+
+      # @return [String] `ai/<n>-`, what every pass's branch of this node starts with
+      sig { returns(String) }
+      def branch_prefix
+        "#{BRANCH_PREFIX}#{ref.number}-"
       end
 
       # @return [String] "owner/repo"

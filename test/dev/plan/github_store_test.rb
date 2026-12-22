@@ -29,7 +29,8 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   def issue_json(number, repo: "d3mlabs/plans", **overrides)
     {
       "number" => number, "title" => "Issue #{number}", "body" => "# Issue #{number}\n", "state" => "OPEN",
-      "stateReason" => nil, "repository" => { "nameWithOwner" => repo },
+      "stateReason" => nil, "updatedAt" => "2026-12-19T09:15:02Z", "author" => { "login" => "maintainer" },
+      "repository" => { "nameWithOwner" => repo },
       "labels" => { "nodes" => [] }, "assignees" => { "nodes" => [] }, "parent" => nil,
       "subIssuesSummary" => { "total" => 0 },
       "blockedBy" => { "pageInfo" => { "hasNextPage" => false }, "nodes" => [] },
@@ -83,6 +84,16 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     node.sub_plan?
     node.blocked_by == [ref("ai-flow#3")]
     node.pull_request == Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7-leaf", merged: true)
+    node.author == "maintainer"
+    node.updated_at == "2026-12-19T09:15:02Z"
+  end
+
+  test "a deleted account's issue has a null author, read as the ghost (\"\")" do
+    Given
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(1, "author" => nil), [])])
+
+    Expect
+    Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#1")).root.author == ""
   end
 
   test "a closed issue reads as #{closure.inspect} when its reason is #{reason.inspect}" do

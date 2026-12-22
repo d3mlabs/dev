@@ -106,6 +106,7 @@ module Dev
       def run(prompt:, cwd:, model:, mcp_servers: [], resume: nil)
         chunks = T.let([], T::Array[String])
         resumes = T.let([], T::Array[String])
+        usage = T.let([], T::Array[Usage])
         opened = T.let(nil, T.nilable(Client::Opened))
         model_id = T.let(nil, T.nilable(String))
         stop_reason = T.let(nil, T.nilable(String))
@@ -114,7 +115,7 @@ module Dev
         exit = spawn(cwd) do |to_agent, from_agent|
           client = Client.new(
             input: from_agent, output: to_agent,
-            on_update: ->(params) { collect(params, chunks) },
+            on_update: ->(params) { collect(params, chunks, usage) },
             on_permission: ->(params) { decide(params) },
           )
           begin
@@ -135,6 +136,7 @@ module Dev
 
         result = RunResult.new(
           session_id: opened.session_id, stop_reason: stop_reason.to_s, text: chunks.join, model: model_id, resumes: resumes,
+          usage: usage.last,
         )
         @stream.finish(result)
         verdict!(result, exit)
@@ -156,13 +158,18 @@ module Dev
 
       # @param params [Hash] a session/update's params
       # @param chunks [Array<String>] the run's text accumulator
+      # @param usage [Array<Usage>] the run's usage reports, last one standing
       # @return [void]
-      sig { params(params: T::Hash[String, T.untyped], chunks: T::Array[String]).void }
-      def collect(params, chunks)
+      sig { params(params: T::Hash[String, T.untyped], chunks: T::Array[String], usage: T::Array[Usage]).void }
+      def collect(params, chunks, usage)
         update = T.let(params["update"] || {}, T::Hash[String, T.untyped])
-        if update["sessionUpdate"] == "agent_message_chunk"
+        case update["sessionUpdate"]
+        when "agent_message_chunk"
           text = update.dig("content", "text").to_s
           chunks << text unless text.empty?
+        when "usage_update"
+          reported = Usage.from_update(update)
+          usage << reported if reported
         end
         @stream.update(params)
       end

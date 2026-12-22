@@ -126,6 +126,73 @@ module Dev
         gh_api("repos/#{issue.owner_repo}/issues/#{issue.number}/dependencies/blocked_by", method: "POST", input: payload)
       end
 
+      # Leave a comment on an issue — a node's start mark, its failure mark,
+      # the reason it was closed as not planned.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param body [String] the comment's markdown
+      # @return [String] the comment's URL, read back from the response
+      # @raise [Error] when the write fails or the response carries no URL
+      sig { params(ref: IssueRef, body: String).returns(String) }
+      def comment(ref, body)
+        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/comments", method: "POST", input: JSON.generate({ body: body }))
+        JSON.parse(out).fetch("html_url").to_s
+      rescue JSON::ParserError, KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Close an issue as not planned — the mark a node's pass leaves when
+      # it found nothing to change (plans#104, *every node outcome leaves a
+      # durable mark*).
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @return [void]
+      # @raise [Error] when the write fails
+      sig { params(ref: IssueRef).void }
+      def close_not_planned(ref)
+        payload = JSON.generate({ state: "closed", state_reason: "not_planned" })
+        gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}", method: "PATCH", input: payload)
+      end
+
+      # A login's permission on a repo — what the provenance gate reads.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @param login [String]
+      # @return [String] `admin`, `write`, `read` or `none`
+      # @raise [Error] when the lookup fails (a login that is no collaborator included)
+      sig { params(owner_repo: String, login: String).returns(String) }
+      def collaborator_permission(owner_repo, login)
+        out = gh_api("repos/#{owner_repo}/collaborators/#{login}/permission")
+        JSON.parse(out).fetch("permission").to_s
+      rescue JSON::ParserError, KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # The login `gh` is authenticated as — the requester of a `--local`
+      # pass, where no driver passed one.
+      #
+      # @return [String]
+      # @raise [Error] when the lookup fails
+      sig { returns(String) }
+      def viewer_login
+        JSON.parse(gh_api("user")).fetch("login").to_s
+      rescue JSON::ParserError, KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # The repo's default branch — the base of a PR from a node with no
+      # dependency PR to stack on.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @return [String]
+      # @raise [Error] when the repo can't be read
+      sig { params(owner_repo: String).returns(String) }
+      def default_branch(owner_repo)
+        JSON.parse(gh_api("repos/#{owner_repo}")).fetch("default_branch").to_s
+      rescue JSON::ParserError, KeyError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
       # Fetch a file's raw content from a repo's default branch — the same gh
       # boundary, used for org-plan template resolution. Absence and
       # unreachability both mean "no repo template here": the caller falls

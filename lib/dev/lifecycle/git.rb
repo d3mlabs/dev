@@ -26,6 +26,20 @@ module Dev
       Argv = T.type_alias { T::Array[String] }
       NO_PROMPT_ENV = T.let({ "GIT_TERMINAL_PROMPT" => "0" }.freeze, T::Hash[String, String])
 
+      # The identity of every commit dev makes on its own behalf (a
+      # snapshot, a node pass's commit). Fixed rather than the operator's
+      # `user.*` so the step works on a host with no git identity
+      # configured.
+      DEV_IDENTITY_ENV = T.let(
+        {
+          "GIT_AUTHOR_NAME" => "dev",
+          "GIT_AUTHOR_EMAIL" => "dev@d3mlabs",
+          "GIT_COMMITTER_NAME" => "dev",
+          "GIT_COMMITTER_EMAIL" => "dev@d3mlabs",
+        }.freeze,
+        T::Hash[String, String],
+      )
+
       # @return [Pathname] the checkout every call runs in
       sig { returns(Pathname) }
       attr_reader :root

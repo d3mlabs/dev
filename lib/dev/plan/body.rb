@@ -31,11 +31,18 @@ module Dev
       SUCCESS_CRITERIA_HEADING = "## Success criteria"
       ROLLOUT_HEADING = "### Rollout"
       SUBTASKS_HEADING = "## Subtasks"
+      TLDR_HEADING = "### TL;DR"
+      KEY_DECISIONS_HEADING = "### Key decisions"
       TEMPLATE_HEADINGS = T.let([IN_HEADING, OUT_HEADING, PROVIDES_HEADING, CONSUMES_HEADING].freeze, T::Array[String])
 
       # `Target repos: owner/a, owner/b` near the top of an org plan: the
       # repos its children may route to.
       TARGET_REPOS_LINE = /^Target repos:(?<repos>.*)$/
+      # `Model: <id>` near the top of a node: the agent model its pass is
+      # set to when the launch names none (plans#104, *`Dev::Agent`*: the
+      # node's `model:` sits under `--model` and over the verb's). Written
+      # by the split from the `## Subtasks` yaml, read by `build-node`.
+      MODEL_LINE = /^Model:(?<id>.*)$/
       HEADING = /\A(?<level>\#{1,6}) (?<title>.+?)\s*\z/
       LIST_ITEM = /\A\s*[-*] (?<text>.+)\z/
       CODE_SPAN = /`(?<name>[^`]+)`/
@@ -151,7 +158,8 @@ module Dev
       # @param text [String] the markdown body
       # @param owner_repo [String] "owner/repo" the body belongs to
       # @param title [String, nil] the H1
-      # @param sections [Hash{String => Array<String>}] each heading's lines, heading excluded
+      # @param sections [Hash{String => Array<String>}] each heading's
+      #   lines, heading excluded, in the order the headings were written
       sig do
         params(
           text: String, owner_repo: String, title: T.nilable(String), sections: T::Hash[String, T::Array[String]],
@@ -270,6 +278,33 @@ module Dev
         T.must(match[:repos]).gsub(/<!--.*?-->/, "").split(",").map(&:strip).reject(&:empty?)
       end
 
+      # @return [String, nil] the `Model:` line's id; nil when the line is
+      #   absent or blank (the node rides the launch's or the verb's model)
+      sig { returns(T.nilable(String)) }
+      def model
+        match = MODEL_LINE.match(@text)
+        return nil if match.nil?
+
+        id = T.must(match[:id]).gsub(/<!--.*?-->/, "").strip
+        id.empty? ? nil : id
+      end
+
+      # @return [String] the TL;DR prose, "" when absent or blank
+      sig { returns(String) }
+      def tldr
+        section_text(TLDR_HEADING)
+      end
+
+      # The Key decisions with every `#### Decision:` under them, headings
+      # kept — the section as a reader sees it, since its content is its
+      # subsections (`section_text` would read it as empty).
+      #
+      # @return [String] "" when absent or blank
+      sig { returns(String) }
+      def key_decisions
+        section_with_subsections(KEY_DECISIONS_HEADING)
+      end
+
       # @return [Boolean] whether a `/split --dry` proposal is staged and unapplied
       sig { returns(T::Boolean) }
       def staged_subtasks?
@@ -310,6 +345,35 @@ module Dev
       sig { params(heading: String).returns(String) }
       def section_text(heading)
         (@sections[heading] || []).map(&:strip).reject(&:empty?).join("\n")
+      end
+
+      # A section and the subsections under it, heading lines kept and
+      # paragraphs as written: from the heading to the next heading of its
+      # level or higher, in written order.
+      #
+      # @param heading [String] a heading line, as written
+      # @return [String] "" when absent or blank
+      sig { params(heading: String).returns(String) }
+      def section_with_subsections(heading)
+        level = heading_level(heading)
+        headings = @sections.keys
+        start = headings.index(heading)
+        return "" if start.nil?
+
+        following = T.must(headings[(start + 1)..]).take_while { |candidate| heading_level(candidate) > level }
+        lines = (@sections[heading] || []).dup
+        following.each do |subheading|
+          lines << "" << subheading
+          lines.concat(@sections.fetch(subheading))
+        end
+        lines.map(&:rstrip).join("\n").gsub(/\n{3,}/, "\n\n").strip
+      end
+
+      # @param heading [String] a heading line, as written
+      # @return [Integer] how many `#` it opens with
+      sig { params(heading: String).returns(Integer) }
+      def heading_level(heading)
+        T.must(T.must(HEADING.match(heading))[:level]).size
       end
 
       # @param heading [String] a heading line, as written

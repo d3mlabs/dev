@@ -35,13 +35,12 @@ module Dev
       class TooLargeError < RuntimeError; end
 
       PAGE = 100
-      # The head branch a node's pass opens its PR from: `ai/<n>-<slug>`.
-      NODE_BRANCH_PREFIX = "ai/"
       UNREADABLE_TYPES = T.let(%w[NOT_FOUND FORBIDDEN].freeze, T::Array[String])
 
       NODE_FIELDS = T.let(<<~GRAPHQL.freeze, String)
         fragment NodeFields on Issue {
-          number title body state stateReason
+          number title body state stateReason updatedAt
+          author { login }
           repository { nameWithOwner }
           labels(first: 50) { nodes { name } }
           assignees(first: 20) { nodes { login } }
@@ -196,6 +195,10 @@ module Dev
           pull_request: pull_request_of(ref, data.dig("closedByPullRequestsReferences", "nodes")),
           parent: data["parent"].nil? ? nil : ref_of(data.fetch("parent")),
           sub_issue_count: Integer(data.dig("subIssuesSummary", "total")),
+          # A deleted account's issue has a null author: the ghost, whom
+          # the provenance gate never trusts.
+          author: data.dig("author", "login").to_s,
+          updated_at: data["updatedAt"]&.to_s,
         )
       end
 
@@ -226,7 +229,7 @@ module Dev
 
           PullRequest.new(url: data.fetch("url").to_s, head: data.fetch("headRefName").to_s, merged: merged)
         end
-        candidates.find { |pr| pr.head.start_with?("#{NODE_BRANCH_PREFIX}#{ref.number}-") } ||
+        candidates.find { |pr| pr.head.start_with?("#{Node::BRANCH_PREFIX}#{ref.number}-") } ||
           candidates.find(&:merged?) || candidates.first
       end
     end

@@ -199,6 +199,7 @@ Each builtin runs in one of three scopes:
 | `dev runner up\|register\|status\|unregister [<scope>\|<dir>] [--yes]` | Runner host convergence and self-hosted runner enrollment. |
 | `dev plan new <title>\|link <n> [<file>] \| <file>\|pull <n>\|push [<plan>]\|status\|init` | Plans as GitHub issues. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org [--deep] [--check] [--json]` | The plan's DAG read off GitHub: nodes in topological order with derived states; `--check` exits non-zero on a validity failure; `--json` prints the snapshot alone. |
+| `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: a PR on `ai/<n>-…` or the node closed as not planned; a ❌/🔒 comment otherwise. Exits 75 when another pass holds the checkout. `--local` runs it outside a dispatched job. |
 | `dev learnings sync\|status\|invariants\|init` | Org learnings read path. |
 | `dev skills status [--json]\|sync` | Agent skill links. |
 | `dev cache status [--ttl <span>] [--sizes]` | What the data root holds, and what `gc` would do with each entry. |

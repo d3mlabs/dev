@@ -1,0 +1,203 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+require "support/fake_plan_store"
+
+# A GithubPullRequests stand-in serving a summary and a diff per PR URL,
+# recording which were read.
+class FakePullRequestReads
+  attr_reader :read
+
+  def initialize(details)
+    @details = details
+    @read = []
+  end
+
+  def fetch(url)
+    @read << [:fetch, url]
+    summary = @details.fetch(url).fetch(:summary)
+    Dev::Plan::GithubPullRequests::Detail.new(number: 1, html_url: url, head: "ai/x", title: "PR", body: summary)
+  end
+
+  def diff(url)
+    @read << [:diff, url]
+    @details.fetch(url).fetch(:diff)
+  end
+end
+
+# A GithubIssues stand-in answering the provenance gate's permission
+# lookups from the set of [login, repo] pairs that hold write.
+class WriteHolders
+  def initialize(pairs)
+    @pairs = pairs
+  end
+
+  def collaborator_permission(owner_repo, login)
+    @pairs.include?([login, owner_repo]) ? "write" : "read"
+  end
+end
+
+# Dev::Plan::Brief and its assembler: the prompt a node's pass hands the
+# agent, assembled off the reach, the blockers' PRs and the provenance
+# gate — the listed sections and nothing from comments.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::BriefTest < Minitest::Test
+  PR_A = "https://github.com/d3mlabs/dev/pull/1"
+  PR_B = "https://github.com/d3mlabs/dev/pull/2"
+
+  PARENT_BODY = <<~MARKDOWN
+    # The head
+
+    ## Tech design
+
+    ### TL;DR
+
+    One paragraph.
+
+    ### Key decisions
+
+    #### Decision: one store
+
+    **Recommendation: one.**
+
+    ### Rollout
+
+    Not background.
+  MARKDOWN
+
+  GRANDPARENT_BODY = <<~MARKDOWN
+    # plans#104
+
+    ### TL;DR
+
+    The whole.
+
+    ### Key decisions
+
+    #### Decision: marks
+
+    Durable.
+  MARKDOWN
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: "d3mlabs/dev")
+  end
+
+  def store
+    FakePlanStore.new
+      .add("plans#104", title: "plans#104", body: GRANDPARENT_BODY, author: "root-author")
+      .add("dev#1105", title: "The head", body: PARENT_BODY, parent: "plans#104", author: "parent-author")
+      .add(
+        "dev#1071", title: "Template", parent: "dev#1105", author: "a",
+        body: FakePlanStore.templated_body(title: "Template", provides: ["`plan template` — the Scope headings"]),
+        pull_request: Dev::Plan::PullRequest.new(url: PR_A, head: "ai/1071-template", merged: false),
+      )
+      .add(
+        "dev#1072", title: "Graph", parent: "dev#1105", author: "b", body: "# Graph\n\nA chore.\n",
+        pull_request: Dev::Plan::PullRequest.new(url: PR_B, head: "ai/1072-graph", merged: true),
+      )
+      .add(
+        "dev#1073", title: "Agent", parent: "dev#1105", author: "a", closure: Dev::Plan::Closure::NotPlanned,
+        body: FakePlanStore.templated_body(title: "Agent", provides: ["`agent` — the launcher"]),
+      )
+      .add(
+        "dev#1075", title: "Build node", parent: "dev#1105", blocked_by: %w[dev#1071 dev#1072 dev#1073],
+        body: "# Build node\n\nModel: acme-mini\n\nThe node's own body.\n",
+      )
+      .add("dev#1076", title: "Stub", parent: "dev#1105")
+  end
+
+  def assemble(store, trusted:, bases: ["ai/1071-template"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1105"))
+    reads = FakePullRequestReads.new(
+      PR_A => { summary: "Adds the template.", diff: "diff --git a/t b/t\n+template\n" },
+      PR_B => { summary: "Adds graph.", diff: "diff --git a/g b/g\n+graph\n" },
+    )
+    brief = Dev::Plan::BriefAssembler.new(store: store, pull_requests: reads, provenance: Dev::Plan::Provenance.new(issues: WriteHolders.new(trusted)))
+      .assemble(reach, reach.node(ref("dev#1075")), bases: bases)
+    [brief.render, reads]
+  end
+
+  EVERYONE = [["a", "d3mlabs/dev"], ["b", "d3mlabs/dev"], ["parent-author", "d3mlabs/dev"], ["root-author", "d3mlabs/plans"]].freeze
+
+  test "the brief carries exactly the listed sections: the node's body, each blocker's Provides with its PR's summary and diff, the ancestors' TL;DR and Key decisions, the siblings' titles, the bases, the fence and the instructions" do
+    When
+    text, reads = assemble(store, trusted: EVERYONE)
+
+    Then "the node's own body, verbatim"
+    text.include?("NODE d3mlabs/dev#1075: Build node\n<<<BODY>>>\n# Build node\n\nModel: acme-mini\n\nThe node's own body.\n<<<END BODY>>>")
+
+    # each blocker in edge order: Provides, PR summary and diff; an untemplated blocker says so; a not-planned one has no PR
+    text.index("<<<DEPENDENCY d3mlabs/dev#1071") < text.index("<<<DEPENDENCY d3mlabs/dev#1072")
+    text.index("<<<DEPENDENCY d3mlabs/dev#1072") < text.index("<<<DEPENDENCY d3mlabs/dev#1073")
+    text.include?("Provides:\n- `plan template` — the Scope headings\nPR: #{PR_A}\nSummary:\nAdds the template.\nDiff:\ndiff --git a/t b/t\n+template")
+    text.include?("Provides:\n#{Dev::Plan::BriefAssembler::UNTEMPLATED_PROVIDES}\nPR: #{PR_B}")
+    text.include?("<<<DEPENDENCY d3mlabs/dev#1073: Agent>>>\nProvides:\n- `agent` — the launcher\nPR: none (closed as not planned, or not yet on GitHub)")
+    reads.read == [[:fetch, PR_A], [:diff, PR_A], [:fetch, PR_B], [:diff, PR_B]]
+
+    # the parent first, then its parent, each its TL;DR and Key decisions with the decisions' headings, nothing else of the body
+    text.index("<<<PLAN d3mlabs/dev#1105: The head>>>") < text.index("<<<PLAN d3mlabs/plans#104: plans#104>>>")
+    text.include?("TL;DR:\nOne paragraph.\nKey decisions:\n#### Decision: one store\n\n**Recommendation: one.**\n<<<END PLAN>>>")
+    text.include?("TL;DR:\nThe whole.\nKey decisions:\n#### Decision: marks\n\nDurable.\n<<<END PLAN>>>")
+    !text.include?("Not background.")
+
+    # the siblings' titles as out of scope, the node's own absent; the bases; the fence; the instructions
+    text.include?("OUT OF SCOPE — sibling nodes of the same plan, each built by its own pass; implement only this node:\n- Template\n- Graph\n- Agent\n- Stub\n")
+    !text.include?("- Build node\n")
+    text.include?("BASES — the checkout stands on these refs, the dependencies' PR heads:\n- ai/1071-template")
+    text.include?(Dev::Plan::Provenance::FENCE_RULE)
+    text.include?("Do not create commits, branches, or PRs")
+    text.include?("https://github.com/<owner>/<repo>/blob/HEAD/<path>")
+  end
+
+  test "the provenance gate: a blocker's Provides and an ancestor's sections enter only when their author is trusted on their repo, else the omission is spelled; PR text and sibling titles are never gated" do
+    When "only dev#1072's author and the root's author are trusted"
+    text, = assemble(store, trusted: [["b", "d3mlabs/dev"], ["root-author", "d3mlabs/plans"]])
+
+    Then
+    text.include?("<<<DEPENDENCY d3mlabs/dev#1071: Template>>>\nProvides:\n(omitted — its author has no write access on d3mlabs/dev;")
+    text.include?("PR: #{PR_A}\nSummary:\nAdds the template.")
+    text.include?("<<<PLAN d3mlabs/dev#1105: The head>>>\nTL;DR:\n(omitted — its author has no write access on d3mlabs/dev;")
+    !text.include?("One paragraph.")
+    text.include?("TL;DR:\nThe whole.")
+    text.include?("- Template\n- Graph\n- Agent\n- Stub\n")
+  end
+
+  test "a root node has no ancestors, no siblings; a node without blockers or bases says so" do
+    Given
+    root_store = FakePlanStore.new.add("dev#7", title: "A bug", body: "# A bug\n\nFix it.\n")
+    reach = Dev::Plan::GraphReader.new(store: root_store).reach(ref("dev#7"))
+
+    When
+    text = Dev::Plan::BriefAssembler.new(store: root_store, pull_requests: FakePullRequestReads.new({}), provenance: Dev::Plan::Provenance.new(issues: WriteHolders.new([])))
+      .assemble(reach, reach.node(ref("dev#7")), bases: []).render
+
+    Then
+    text.include?("DEPENDENCIES — none: this node waits on nothing.")
+    text.include?("BACKGROUND — none: this node is a plan of its own.")
+    text.include?("implement only this node:\n(none)")
+    text.include?("BASES — the checkout is the repository's default branch.")
+  end
+
+  test "a diff past the budget is cut, with the PR's URL left for the rest" do
+    Given
+    long = "+" * (Dev::Plan::Brief::DIFF_BUDGET + 10)
+    brief = Dev::Plan::Brief.new(
+      node: Dev::Plan::Node.new(ref: ref("dev#1"), title: "T", body: Dev::Plan::Body.parse("# T\n", owner_repo: "d3mlabs/dev")),
+      dependencies: [Dev::Plan::Brief::Dependency.new(
+        ref: ref("dev#2"), title: "D", provides: "- `x` — y",
+        pull_request: Dev::Plan::Brief::PullRequestContext.new(url: PR_A, summary: "S", diff: long),
+      )],
+      ancestors: [], siblings: [], bases: [],
+    )
+
+    When
+    text = brief.render
+
+    Then
+    text.include?("(diff cut at #{Dev::Plan::Brief::DIFF_BUDGET} characters — the rest is at #{PR_A})")
+    !text.include?(long)
+  end
+end

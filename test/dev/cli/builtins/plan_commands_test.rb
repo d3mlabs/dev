@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/cli/builtins/plan_build_node_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
@@ -29,6 +30,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     push: Dev::Cli::Builtins::PlanPushCommand,
     status: Dev::Cli::Builtins::PlanStatusCommand,
     graph: Dev::Cli::Builtins::PlanGraphCommand,
+    build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     hook: Dev::Cli::Builtins::PlanHookAfterEditCommand,
   }.freeze
@@ -52,6 +54,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:push]  | false
     LEAVES[:status] | false
     LEAVES[:graph] | false
+    LEAVES[:build_node] | false
     LEAVES[:init]  | false
     LEAVES[:hook]  | true
   end
@@ -91,8 +94,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { subtree: false, json: false, check: false, deep: false, org: false }
     LEAVES[:graph]  | :graph    | ["ai-flow#253", "--subtree", "--json"] | ["ai-flow#253"] | { subtree: true, json: true, check: false, deep: false, org: false }
     LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { subtree: false, json: false, check: true, deep: true, org: false }
-    LEAVES[:graph]  | :graph    | ["--org"]              | [nil]         | { subtree: false, json: false, check: false, deep: false, org: true }
-    LEAVES[:init]   | :init     | []                     | []            | {}
+    LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { subtree: false, json: false, check: false, deep: false, org: true }
+    LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
+    LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
+    LEAVES[:init] | :init | [] | [] | {}
   end
 
   test "#{klass} rejects #{args.inspect} with the accessor's usage error: #{reason}" do
@@ -119,7 +124,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:pull] | ["1", "2"]           | "one number only"
     LEAVES[:push] | ["a", "b"]           | "at most one target"
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
-    LEAVES[:init] | ["extra"]            | "init takes no arguments"
+    LEAVES[:build_node] | ["104"]        | "a plan and a node"
+    LEAVES[:build_node] | ["1", "2", "3"] | "exactly two refs"
+    LEAVES[:init] | ["extra"] | "init takes no arguments"
   end
 
   test "hook-after-edit refreshes the host, then hands the injected stdin payload to the accessor" do

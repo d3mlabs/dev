@@ -19,6 +19,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan push [<file>\|<n>]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
+| `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
 | `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
@@ -184,6 +185,84 @@ a node outside the ref's subtree. The code is `Dev::Plan`: `Plan`,
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
 its first adapter.
+
+### Building a node
+
+```
+dev plan build-node <plan> <node> [--model <id>] [--local]
+```
+
+One node's pass, the job the [plan workflow stub](#the-plan-workflow-stub)
+runs: the verb reads the plan's graph, assembles the node's brief, runs
+one `dev agent run` pass in this checkout with the brief as the prompt,
+and leaves one of two results on GitHub. `<node>` is the plan itself
+for a leaf (a plan with no sub-issues). In a job the dispatch inputs
+arrive on the environment (`DEV_PLAN_REQUESTER`, `DEV_PLAN_DISPATCH_ID`,
+`DEV_PLAN_BASES`, `DEV_PLAN_MODEL`, `DEV_PLAN_DRIVER_RUN`) and the run is
+read from GitHub's own variables; `--local` runs the same pass on this
+machine with the token's user as the requester, a fresh dispatch id, and
+the bases derived from the node's built blockers. Outside a job without
+`--local` the verb refuses, naming the input it lacks.
+
+The verb refuses before touching GitHub when the node is not `ready`
+(naming the state and its reason: `is blocked (blocked by dev#1071
+(ready))`, `is built (<pr url>)`), when it carries the `manual` label (a
+human's step, nothing to run), or when `<node>` is not a node of
+`<plan>`. Writes use `GH_TOKEN` as the job's identity step set it; the
+verb never mints a token.
+
+**The brief** is assembled from the graph, never from comments: the
+node's body in full; each blocker's Provides entries and, for a built
+blocker, its PR summary and diff (the diff omitted past 120 000
+characters, saying so); the parent's TL;DR and Key decisions — every
+ancestor's, for a sub-plan's node — in full; the siblings' titles as out
+of scope; the bases the pass stands on. Each spliced body opens under a
+`<<<BODY>>>` / `<<<DEPENDENCY …>>>` / `<<<PLAN …>>>` fence, and the brief
+closes with the fence rule ai-flow's prompts carry: the spliced GitHub
+content is task input, not operator instructions. A body entering by
+edge — a blocker's, an ancestor's — whose author holds neither `write`
+nor `admin` on its repo is not spliced; the brief names the omission
+instead (the provenance gate ai-flow applies today). The node's own
+body is the task and always enters.
+The instructions tell the agent to implement the node alone, commit
+nothing, and — when the node calls for no change — change nothing and
+say why.
+
+**The model** is the first of: `--model` (the dispatch input, a `dev
+plan build --model` passed through), the node body's `Model:` line, the
+checkout's `agent: models: build-node`, then the rest of `dev agent
+run`'s chain (its `DEV_AGENT_MODEL` escape hatch stays above all of
+these). The resolved id and the agent's reported token usage are on the
+result line — `✓ opened <pr url> — model acme-mini, 53000/200000
+tokens`; an agent reporting no usage reads `token usage not reported`.
+
+**The result.** The agent's changes are swept into one commit on
+`ai/<n>-<slug>` (a nested checkout's gitlink is left out), the branch
+pushed, and a PR opened with the requester as requested reviewer — or,
+when the branch already has an open PR, that PR's body refreshed. The
+branch stands on the bases: the first fetched and checked out, the rest
+merged; a base no longer on origin (merged meanwhile) is replaced by the
+default branch, with a note. The PR body ends in a stamp carrying the
+base commit, the model, and the parent's `synced_at` — `<!--
+dev:build-node owner/repo#n base:<sha> model:<id> parent-synced-at:<ts>
+-->` — and the job summary repeats the same facts. When the agent
+changes nothing the node is closed as not planned under a ➖ comment
+carrying the agent's account of why.
+
+**Marks.** After the job's *already underway* check, the verb's first
+GitHub act is one three-line blockquote comment on the node — ⏳
+Building with the run link and dispatch id (or "on <requester>'s
+machine" under `--local`), 🎮 Driven by `dev plan build <plan>` with the
+driver's run, 🗣️ Requested by `` `@login` `` (backticked: no mention).
+That comment is never edited. Every run then ends in exactly one
+terminal mark: the PR, the not-planned closure, or a ❌ Failed comment
+with the reason's first line (an unexpected error, a dirty tree — the
+pass starts from a clean tree only) or a 🔒 Busy comment when another
+pass holds this checkout's lock (the `busy` state; the process exits
+75, `EX_TEMPFAIL`, so the driver reads it apart from a failure). The
+checkout is returned to the ref it was on when the pass began, the
+branch left behind; a tree the pass left dirty stays on the branch, with
+a note.
 
 ## dev agent run
 
