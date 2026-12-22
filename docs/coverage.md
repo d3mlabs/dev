@@ -3,7 +3,9 @@
 `dev coverage` judges the lines a branch adds or changes against the
 coverage report the test suite wrote. A line the suite never ran fails the
 gate. Nothing else about the report is judged: the project's total may move
-freely, and a line the branch did not touch is never listed.
+freely, and a line the branch did not touch is never listed. Why the gate
+is a builtin over an LCOV report, and what it replaced, is
+[ADR-0017](DECISIONS.md#adr-0017--the-patch-coverage-gate-is-a-dev-builtin-over-an-lcov-report).
 
 ```sh
 dev test        # writes coverage/lcov.info
