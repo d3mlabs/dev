@@ -10,6 +10,9 @@ dev test        # writes coverage/lcov.info
 dev coverage    # judges the branch's lines by it
 ```
 
+Why a builtin, why LCOV, and what was rejected:
+[ADR-0017](DECISIONS.md#adr-0017--the-patch-coverage-gate-is-a-dev-builtin-over-an-lcov-report).
+
 ## What it prints
 
 Each added or changed line no test ran prints first, one per line, as
