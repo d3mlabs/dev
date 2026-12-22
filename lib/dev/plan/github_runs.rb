@@ -30,16 +30,6 @@ module Dev
       # GitHub's page ceiling; the listing is newest first, so one page
       # holds every node's latest run for a plan of any realistic size.
       PAGE = 100
-      # How a completed run's conclusion reads as an outcome; a conclusion
-      # not listed (cancelled, timed out, a startup failure) is a failure.
-      OUTCOMES = T.let(
-        {
-          "success" => Run::Outcome::Success,
-          "neutral" => Run::Outcome::Neutral,
-          "skipped" => Run::Outcome::Neutral,
-        }.freeze,
-        T::Hash[String, Run::Outcome],
-      )
 
       # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
@@ -65,8 +55,12 @@ module Dev
 
       private
 
-      # Every ref's latest run in one repo's listing, the first run named
-      # for a ref standing — GitHub lists newest first.
+      # Every ref's latest run in one repo's listing — GitHub lists newest
+      # first. A ref with a run still to end stands on its oldest such
+      # run: a driver restarted in the dispatch window queues a second run
+      # behind the first under the node's concurrency group, and the first
+      # is the one doing the work (plans#104, *the second exits already
+      # underway*); the newest run of a ref stands otherwise.
       #
       # @param owner_repo [String] "owner/repo"
       # @return [Hash{IssueRef => Run}]
@@ -81,26 +75,21 @@ module Dev
         runs = T.cast(JSON.parse(out).fetch("workflow_runs"), T::Array[T::Hash[String, T.untyped]])
         runs.each_with_object({}) do |data, latest|
           subject = Dispatch.subject_of(data.fetch("display_title").to_s)
-          latest[subject] = to_run(data) if subject && !latest.key?(subject)
+          next unless subject
+
+          run = to_run(data)
+          standing = latest[subject]
+          latest[subject] = run if standing.nil? || run.in_flight?
         end
       rescue JSON::ParserError, KeyError, TypeError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end
 
       # @param data [Hash] a workflow run object
-      # @return [Run] in progress, completed with its outcome, else queued
-      #   (GitHub's queued, waiting, pending and requested all wait for a slot)
+      # @return [Run]
       sig { params(data: T::Hash[String, T.untyped]).returns(Run) }
       def to_run(data)
-        url = data.fetch("html_url").to_s
-        case data.fetch("status").to_s
-        when "in_progress"
-          Run.new(status: Run::Status::InProgress, outcome: nil, url: url)
-        when "completed"
-          Run.new(status: Run::Status::Completed, outcome: OUTCOMES.fetch(data["conclusion"].to_s, Run::Outcome::Failure), url: url)
-        else
-          Run.new(status: Run::Status::Queued, outcome: nil, url: url)
-        end
+        Run.as_listed(status: data.fetch("status").to_s, conclusion: data["conclusion"].to_s, url: data.fetch("html_url").to_s)
       end
 
       # @param path [String] API path

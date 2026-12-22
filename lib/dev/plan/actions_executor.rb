@@ -1,0 +1,156 @@
+# typed: strict
+# frozen_string_literal: true
+
+require_relative "../lifecycle/workflow_runs"
+require_relative "dispatch"
+require_relative "dispatch_workflow"
+require_relative "executor"
+require_relative "github_runs"
+require_relative "issue_ref"
+require_relative "run"
+
+module Dev
+  module Plan
+    # The `Plan::Executor` that runs on GitHub Actions (plans#104's
+    # default driver): `dispatch` is a `workflow_dispatch` of the plan
+    # workflow stub on the node repo's default branch, the run found by
+    # the name the stub computed from the inputs; `status` is each node's
+    # latest run as GitHub lists it (GithubRuns, the one reading `dev plan
+    # push` makes too). The lock is GitHub's — the stub's concurrency
+    # group and its *already underway* step — so this executor holds
+    # nothing GitHub does not: a restarted driver re-derives off the
+    # listing, and two drivers meeting on a node converge on whichever
+    # run GitHub started first. A repo without the stub, or one this
+    # identity cannot see, cannot run here; its nodes are placeholders.
+    #
+    # `wait` polls the listing of the runs in flight until one moves —
+    # queued to in progress, or to its conclusion — and says so once when
+    # a dispatch of this driver's has sat queued past the queue wait: no
+    # runner of the label serves the repo, a fleet fact the driver cannot
+    # fix, so it reports and keeps waiting.
+    class ActionsExecutor < Executor
+      extend T::Sig
+
+      # Seconds between looks at the runs in flight. A forty-leaf plan
+      # polling at this pace stays far under GitHub's per-repo API budget.
+      POLL_INTERVAL = 15
+      # How long a dispatch of this driver's may sit queued before the
+      # driver names the pool (plans#104's N minutes).
+      QUEUE_WAIT = T.let(10 * 60, Integer)
+
+      Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
+      Clock = T.type_alias { T.proc.returns(Float) }
+
+      # One dispatch this driver made: when, so a long queue is reported once.
+      class OwnDispatch < T::Struct
+        const :dispatch, Dispatch
+        const :at, Float
+        prop :reported, T::Boolean, default: false
+      end
+
+      # @param workflow_runs [Lifecycle::WorkflowRuns] the forge's side of a dispatch, over gh
+      # @param runs [GithubRuns] the plan workflow's runs as GitHub lists them
+      # @param err [IO, StringIO] where the executor speaks: the queue report
+      # @param poll_interval [Integer] seconds between looks while waiting
+      # @param queue_wait [Integer] seconds a dispatch may sit queued before the report
+      # @param sleeper [Proc] how `wait` pauses between looks (injectable for tests)
+      # @param clock [Proc] monotonic seconds (injectable for tests)
+      sig do
+        params(
+          workflow_runs: Lifecycle::WorkflowRuns, runs: T.untyped, err: T.any(IO, StringIO), poll_interval: Integer,
+          queue_wait: Integer, sleeper: Sleeper, clock: Clock,
+        ).void
+      end
+      def initialize(workflow_runs:, runs:, err: $stderr, poll_interval: POLL_INTERVAL, queue_wait: QUEUE_WAIT,
+        sleeper: ->(seconds) { Kernel.sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f })
+        super()
+        @workflow_runs = workflow_runs
+        @runs = runs
+        @err = err
+        @poll_interval = poll_interval
+        @queue_wait = queue_wait
+        @sleeper = sleeper
+        @clock = clock
+        # Every run this executor dispatched or observed, by its node.
+        @known = T.let({}, T::Hash[IssueRef, Run])
+        @own = T.let({}, T::Hash[IssueRef, OwnDispatch])
+        @carrying = T.let({}, T::Hash[String, T::Boolean])
+      end
+
+      sig { override.params(dispatch: Dispatch).returns(Run) }
+      def dispatch(dispatch)
+        ref = dispatch.node || dispatch.plan
+        known = @known[ref]
+        return known if known&.in_flight?
+
+        @workflow_runs.dispatch(workflow: DispatchWorkflow::FILE_NAME, inputs: dispatch.inputs, repo: ref.owner_repo)
+        located = @workflow_runs.locate_by_name(workflow: DispatchWorkflow::FILE_NAME, name: dispatch.run_name, repo: ref.owner_repo)
+        run = Run.as_listed(status: located.status, conclusion: located.conclusion.to_s, url: located.url)
+        @known[ref] = run
+        @own[ref] = OwnDispatch.new(dispatch: dispatch, at: @clock.call)
+        run
+      end
+
+      sig { override.params(refs: T::Array[IssueRef]).returns(T::Hash[IssueRef, Run]) }
+      def status(refs)
+        @known.merge!(@runs.latest(refs))
+        refs.to_h { |ref| [ref, @known[ref]] }.compact
+      end
+
+      sig { override.params(owner_repo: String).returns(T::Boolean) }
+      def runnable?(owner_repo)
+        @carrying[owner_repo] = @workflow_runs.carries?(workflow: DispatchWorkflow::FILE_NAME, repo: owner_repo) unless @carrying.key?(owner_repo)
+        @carrying.fetch(owner_repo)
+      end
+
+      sig { override.returns(T::Boolean) }
+      def in_flight?
+        @known.values.any?(&:in_flight?)
+      end
+
+      sig { override.void }
+      def wait
+        return unless in_flight?
+
+        loop do
+          @sleeper.call(@poll_interval)
+          return if refresh_in_flight
+          report_unserved
+        end
+      end
+
+      private
+
+      # Read the runs in flight again.
+      #
+      # @return [Boolean] whether any moved
+      sig { returns(T::Boolean) }
+      def refresh_in_flight
+        watched = @known.select { |_ref, run| run.in_flight? }
+        latest = @runs.latest(watched.keys)
+        moved = latest.reject { |ref, run| run == watched.fetch(ref) }
+        @known.merge!(moved)
+        !moved.empty?
+      end
+
+      # Say once, per dispatch of this driver's still queued past the
+      # queue wait, that no runner of its label picked it up.
+      #
+      # @return [void]
+      sig { void }
+      def report_unserved
+        now = @clock.call
+        @own.each do |ref, dispatched|
+          next if dispatched.reported || now - dispatched.at < @queue_wait
+          next unless @known[ref]&.status == Run::Status::Queued
+
+          dispatched.reported = true
+          @err.puts(
+            "no runner picked up `#{dispatched.dispatch.runner}` for #{ref.owner_repo} within #{@queue_wait / 60} minutes — " \
+              "ask the fleet owner to add #{ref.owner_repo} to the pool's `repos:`",
+          )
+        end
+      end
+    end
+  end
+end

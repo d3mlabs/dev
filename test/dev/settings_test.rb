@@ -270,6 +270,59 @@ class Dev::SettingsTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "#{reader} is the label `dev plan build` dispatches to, read from the layers like every other key (dev#1106)" do
+    Given "a system file setting the key, then a user override, then an ENV override"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete(env_name)
+    write_system(dir, "#{key}: org-pool\n")
+    from_system = build_settings(dir).public_send(reader)
+    settings = build_settings(dir)
+    settings.set(key, "my-pool")
+    from_file = settings.public_send(reader)
+    ENV[env_name] = "env-pool"
+    from_env = build_settings(dir).public_send(reader)
+
+    Expect
+    Dev::Settings::KNOWN_KEYS.fetch(key) == env_name
+    from_system == "org-pool"
+    from_file == "my-pool"
+    from_env == "env-pool"
+
+    Cleanup
+    saved_env ? ENV[env_name] = saved_env : ENV.delete(env_name)
+    FileUtils.rm_rf(dir)
+
+    Where
+    reader               | key                                     | env_name
+    :plan_runner         | Dev::Settings::PLAN_RUNNER_KEY          | "DEV_PLAN_RUNNER"
+    :plan_driver_runner  | Dev::Settings::PLAN_DRIVER_RUNNER_KEY   | "DEV_PLAN_DRIVER_RUNNER"
+  end
+
+  test "an unset #{reader} is MissingSettingError naming the key, its ENV and the local way round" do
+    Given "no config file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete(env_name)
+    settings = build_settings(dir)
+
+    When
+    settings.public_send(reader)
+
+    Then
+    error = raises(Dev::Settings::MissingSettingError)
+    error.message.include?("`#{key}`")
+    error.message.include?(env_name)
+    error.message.include?("`dev plan build --local`")
+
+    Cleanup
+    ENV[env_name] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+
+    Where
+    reader               | key                                     | env_name
+    :plan_runner         | Dev::Settings::PLAN_RUNNER_KEY          | "DEV_PLAN_RUNNER"
+    :plan_driver_runner  | Dev::Settings::PLAN_DRIVER_RUNNER_KEY   | "DEV_PLAN_DRIVER_RUNNER"
+  end
+
   test "engine_resources defaults to enforce and reads the layers like every other key" do
     Given "an engine_resources value in one layer"
     dir = Dir.mktmpdir("dev-settings-test-")

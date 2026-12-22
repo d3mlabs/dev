@@ -22,9 +22,7 @@ module Dev
       # pass cannot attribute or name itself.
       class IncompleteDispatchError < RuntimeError; end
 
-      SERVER_URL_ENV = "GITHUB_SERVER_URL"
       STEP_SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
-      DEFAULT_SERVER_URL = "https://github.com"
 
       const :plan, IssueRef
       const :node, IssueRef
@@ -65,7 +63,7 @@ module Dev
             dispatch_id: required(env, DispatchWorkflow::DISPATCH_ID_ENV),
             model: model || presence(env[DispatchWorkflow::MODEL_ENV]),
             driver_run: presence(env[DispatchWorkflow::DRIVER_RUN_ENV]),
-            run_url: run_url_of(env),
+            run_url: Dev::ActionsJobContext.run_url(env.compact),
             summary_path: presence(env[STEP_SUMMARY_ENV])&.then { |path| Pathname(path) },
           )
         end
@@ -106,18 +104,6 @@ module Dev
         sig { params(value: T.nilable(String)).returns(T.nilable(String)) }
         def presence(value)
           value.nil? || value.strip.empty? ? nil : value.strip
-        end
-
-        # `GITHUB_SERVER_URL/GITHUB_REPOSITORY/actions/runs/GITHUB_RUN_ID`.
-        #
-        # @param env [Hash]
-        # @return [String, nil] nil outside a job
-        sig { params(env: T::Hash[String, T.nilable(String)]).returns(T.nilable(String)) }
-        def run_url_of(env)
-          job = Dev::ActionsJobContext.job(env.compact)
-          return nil if job.nil?
-
-          "#{env.fetch(SERVER_URL_ENV, DEFAULT_SERVER_URL)}/#{job.repository}/actions/runs/#{job.run_id}"
         end
       end
 

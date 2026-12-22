@@ -17,11 +17,15 @@ class FakePlanExecutor < Dev::Plan::Executor
   # @return [Array<Dev::Plan::Dispatch>] every dispatch accepted, in order
   attr_reader :dispatches
 
+  # @return [Array<Array<Dev::Plan::IssueRef>>] the refs of each `status` call, in order
+  attr_reader :asked
+
   # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
   def initialize(unrunnable: [])
     super()
     @unrunnable = unrunnable
     @dispatches = []
+    @asked = []
     @runs = {}
     @script = []
   end
@@ -58,6 +62,7 @@ class FakePlanExecutor < Dev::Plan::Executor
   end
 
   def status(refs)
+    @asked << refs
     refs.to_h { |ref| [ref, @runs[ref]] }.compact
   end
 

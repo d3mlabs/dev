@@ -35,6 +35,43 @@ module Dev
         end
       end
 
+      # How a completed run's conclusion, as GitHub spells it, reads as an
+      # outcome; a conclusion not listed (cancelled, timed out, a startup
+      # failure) is a failure.
+      OUTCOMES = T.let(
+        {
+          "success" => Outcome::Success,
+          "neutral" => Outcome::Neutral,
+          "skipped" => Outcome::Neutral,
+        }.freeze,
+        T::Hash[String, Outcome],
+      )
+
+      class << self
+        extend T::Sig
+
+        # A run as GitHub lists it, whichever listing (`gh api`, `gh run
+        # list`) it came from: in progress, completed with its outcome,
+        # else queued — GitHub's queued, waiting, pending and requested
+        # all wait for a slot.
+        #
+        # @param status [String] GitHub's status word
+        # @param conclusion [String] GitHub's conclusion word; empty until the run completes
+        # @param url [String] the run's page
+        # @return [Run]
+        sig { params(status: String, conclusion: String, url: String).returns(Run) }
+        def as_listed(status:, conclusion:, url:)
+          case status
+          when Status::InProgress.serialize
+            new(status: Status::InProgress, outcome: nil, url: url)
+          when Status::Completed.serialize
+            new(status: Status::Completed, outcome: OUTCOMES.fetch(conclusion, Outcome::Failure), url: url)
+          else
+            new(status: Status::Queued, outcome: nil, url: url)
+          end
+        end
+      end
+
       sig { returns(Status) }
       attr_reader :status
 
@@ -53,6 +90,19 @@ module Dev
         @status = status
         @outcome = outcome
         @url = url
+      end
+
+      # @return [Boolean] whether the run is still to end — queued or in progress
+      sig { returns(T::Boolean) }
+      def in_flight?
+        status != Status::Completed
+      end
+
+      # @return [Boolean] whether the url is a page to open — a run on the
+      #   forge; an in-process run's `local:` record is not one
+      sig { returns(T::Boolean) }
+      def page?
+        url.start_with?("http://", "https://")
       end
 
       sig { override.returns(T::Array[T.anything]) }

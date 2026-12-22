@@ -119,7 +119,9 @@ module Dev
           bases = @dispatch.bases.empty? ? "" : " on #{@dispatch.bases.join(", ")}"
           return "would dispatch #{what}#{bases}" if @dry
 
-          "{{v}} dispatched #{what}#{bases} — #{@dispatch.id}"
+          run = @run
+          link = run&.page? ? " — #{run.url}" : ""
+          "{{v}} dispatched #{what}#{bases} — #{@dispatch.id}#{link}"
         end
 
         private

@@ -106,8 +106,10 @@ section in the plan body (review/edit it, then `/split --apply`; bare
 `/split` does both), `/build` builds a PR (or iterates when commented on a
 PR), `/build --split` orchestrates the sub-issues in dependency waves;
 `dev plan build <ref>` is the driver behind `/build`: it runs every
-node of the ref's reach as its blockers finish (on this release in this
-machine's checkouts, `--local`), and `dev plan build-node <plan> <node>`
+node of the ref's reach as its blockers finish — each dispatched to its
+repo's plan workflow and linked, `--watch` to stay until the tally, or
+`--local` to run them in this machine's checkouts — and `dev plan
+build-node <plan> <node>`
 is one node's pass run by the plan workflow (or the local driver),
 leaving a PR on `ai/<n>-…` or the node closed as not planned, and a ⏳
 start / ❌ / 🔒 comment trail. A plan is created `held` and stays so until

@@ -162,7 +162,8 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
       Dev::Plan::DispatchWorkflow::INPUT_ENV.to_h { |input, env| [env, "${{ inputs.#{input} }}"] }
     others.none? { |step| step.dig("env", "GH_TOKEN") == "${{ steps.app-token.outputs.token }}" }
     verb.fetch("run").include?("dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\"")
-    verb.fetch("run").include?("dev plan build \"$DEV_PLAN_PLAN\"")
+    # A sub-plan's driver is its plan's long orchestrator job, with no terminal to agree to departures (dev#1106).
+    verb.fetch("run").include?("dev plan build \"$DEV_PLAN_PLAN\" --watch --yes")
   end
 
   test "the body ends with `dev cache gc`, whatever the verb concluded" do

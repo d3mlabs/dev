@@ -10,8 +10,8 @@ Each key resolves through three layers, highest precedence first:
 
 1. **Environment variable** — `DEV_PLANS_REPO`, `DEV_KNOWLEDGE_REPO`,
    `DEV_DEPLOYMENT_FORMULA`, `DEV_CONTAINER_ENGINE`, `DEV_DEFAULT_ORG`,
-   `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`, `DEV_AGENT_PROVIDER`,
-   `DEV_AGENT_MODELS_DEFAULT`.
+   `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`, `DEV_PLAN_RUNNER`,
+   `DEV_PLAN_DRIVER_RUNNER`, `DEV_AGENT_PROVIDER`, `DEV_AGENT_MODELS_DEFAULT`.
 2. **User file** — `~/.config/dev/config.yml` (or
    `$XDG_CONFIG_HOME/dev/config.yml`).
 3. **System file** — `<brew prefix>/etc/dev/config.yml`, installed by the
@@ -29,6 +29,8 @@ off.
 | `engine_resources` | `enforce` (default) fails a containerized command on an engine smaller than the repo's `engine:` hint; `warn` prints it and continues. |
 | `default_org` | The org a bare `dev clone <repo>` expands under. |
 | `lifecycle.runner` | The runner label a lifecycle verb dispatches to when this machine is not the build's environment. |
+| `plan.runner` | The runner label `dev plan build` dispatches a node's pass to (the org's agent pool, `ai-build`). Unset: a dispatched build refuses and names `--local`. |
+| `plan.driver_runner` | The runner label `dev plan build` dispatches a sub-plan's driver to (the org's orchestrator pool, `ai-orchestrator`). |
 | `agent.provider` | The ACP agent `dev agent run` drives, by its name in the [provider catalogue](#agent-providers). Unset: no agent to run. |
 | `agent.models.default` | The model the agent is set to when neither the caller nor the checkout names one. Set in the system file, it is a model of the deployment's provider and applies only where that provider is in effect. |
 | `agent.providers` | A mapping of custom catalogue rows (see below). Not an ENV or `dev config set` key: its value is a mapping, read from the two files. |

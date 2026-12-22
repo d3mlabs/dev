@@ -14,6 +14,11 @@ plans_repo: d3mlabs/plans
 knowledge_repo: d3mlabs/knowledge
 deployment_formula: d3mlabs/d3mlabs/dev
 default_org: d3mlabs
+# Where `dev plan build` dispatches: a node's pass to the agent pool, a
+# sub-plan's driver to the orchestrator pool — ai-flow's `runner_roles`
+# labels. `dev plan build --local` runs without them.
+plan.runner: ai-build
+plan.driver_runner: ai-orchestrator
 # The ACP agent `dev agent run` drives (a row of dev-core's
 # share/agent-providers.yml). The org's choice; a laptop overrides it in
 # its user config.yml. Its CLI is installed by the agent role's host

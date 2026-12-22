@@ -8,6 +8,7 @@ require "fileutils"
 require "json"
 require "pathname"
 require "stringio"
+require "support/fake_plan_actions"
 require "support/fake_plan_store"
 require "support/fake_plan_runs"
 require "support/recording_ui"
@@ -134,12 +135,34 @@ end unless defined?(FakePlanIssues)
 
 # A settings stand-in with a fixed org plans repo (no config file needed).
 class FakePlanSettings
+  # @param pools [Boolean] whether the deployment named the plan pools;
+  #   without them a dispatched build has nowhere to go
+  def initialize(pools: true)
+    @pools = pools
+  end
+
   def plans_repo
     "d3mlabs/plans"
   end
 
   def default_org
     "d3mlabs"
+  end
+
+  def plan_runner
+    pool(Dev::Settings::PLAN_RUNNER_KEY, "ai-build")
+  end
+
+  def plan_driver_runner
+    pool(Dev::Settings::PLAN_DRIVER_RUNNER_KEY, "ai-orchestrator")
+  end
+
+  private
+
+  def pool(key, label)
+    raise Dev::Settings::MissingSettingError, "no runner label configured for `#{key}`" unless @pools
+
+    label
   end
 end unless defined?(FakePlanSettings)
 
@@ -2006,18 +2029,26 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # The accessor over an in-memory store and a fake executor: `build`
   # reads the graph off the store, runs nodes through the executor and
   # speaks through the given Ui. Returns [accessor, issues, executor].
-  def build_plan_env(dir, store, ui: RecordingUi.new)
+  def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
-    executor = FakePlanExecutor.new
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store, executor_factory: ->(_jobs) { executor },
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err) { executor },
     )
     [accessor, issues, executor]
+  end
+
+  # The environment of a driver the plan workflow dispatched: GitHub's
+  # variables and the requester the stub set.
+  def driver_job_env
+    {
+      "GITHUB_ACTIONS" => "true", "GITHUB_REPOSITORY" => REPO, "GITHUB_RUN_ID" => "777", "GITHUB_JOB" => "plan",
+      "DEV_PLAN_REQUESTER" => "JPDuchesne",
+    }
   end
 
   def demo_ref(number)
@@ -2045,7 +2076,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows.select { |kind, _text, _depth| kind == :note }.map { |_kind, text, _depth| text }
   end
 
-  test "build drives the plan to its tally: says --local is implied on this release, runs each node as it becomes ready, frames it all" do
+  test "build --watch drives the plan to its tally: dispatches each node to the pool as it becomes ready, frames it all" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2059,40 +2090,166 @@ class Dev::Plan::AccessorTest < Minitest::Test
       end
 
     When
-    accessor.build("1")
+    accessor.build("1", watch: true, environment: {})
 
-    Then "both nodes ran, the second on the first's head; the frame says what was implied, each pass's rows, the tally"
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner] } ==
-      [[demo_ref(10), [], "operator", "local"], [demo_ref(11), ["ai/10-base"], "operator", "local"]]
+    Then "both nodes ran on the agent pool, the second on the first's head; the frame holds each pass's rows and the tally"
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), [], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "ai-build", nil]]
     ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
-    notes(ui).take(2) == [
-      "{{i}} on this release the in-process executor is the only one — running as --local; dev#1106 adds the dispatched executor.",
-      "{{i}} --local implies --watch: a node finishes inside this process.",
-    ]
+    notes(ui).none? { |text| text.include?("implies --watch") }
     notes(ui).include?("ready      demo#10  Base")
     notes(ui).include?("blocked    demo#11  Dependent — blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
     ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
     ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
+    ui.rows.include?([:spin, "Reading whether a driver of #{REPO}#1 is running", 1])
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "build --local --watch says neither implication" do
-    Given
+  test "build without --watch dispatches what is ready and exits on the tally, the runs left to GitHub (dev#1106)" do
+    Given "a finish scripted that a watching driver would consume"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, _issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    executor.finish(demo_ref(10))
+
+    When
+    accessor.build("1", environment: {})
+
+    Then "one pass: the base dispatched, the dependent still blocked, nothing waited on"
+    executor.dispatches.map(&:node) == [demo_ref(10)]
+    executor.in_flight?
+    notes(ui).last == "tally: nothing built, failed, busy, held, not planned or manual"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --local runs the nodes here through the in-process executor and says --watch is implied; with --watch it says nothing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, settings: FakePlanSettings.new(pools: false))
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build("1", local: true, watch: true)
+    accessor.build("1", local: true, watch: watch, environment: {})
 
-    Then "no implication is said: the notes are the checks' notices, the rows and the tally"
-    notes(ui).none? { |text| text.include?("running as --local") || text.include?("implies --watch") }
+    Then "the pools are never read; the dispatches are this machine's; the implication is said only when it applies"
+    executor.dispatches.map(&:runner) == ["local"]
+    notes(ui).include?("{{i}} --local implies --watch: a node finishes inside this process.") == !watch
+    ui.rows.none? { |_kind, text, _depth| text.include?("a driver of") }
     notes(ui).last == "tally — failed: demo#10"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    watch | _
+    false | nil
+    true  | nil
+  end
+
+  test "build without --local refuses when no pool is configured, before anything is read or lifted" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, settings: FakePlanSettings.new(pools: false))
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    accessor.build("1", environment: {})
+
+    Then
+    raises Dev::Settings::MissingSettingError
+    executor.dispatches.empty?
+    issues.labels(demo_ref(1)) == ["held"]
+    ui.rows.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a hosted driver takes the requester and its run from the job, asks GitHub nothing about itself and refuses no running driver" do
+    Given "a driver of the plan already in flight, as the job's own listing would show its concurrency-group predecessor"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    executor = FakePlanExecutor.new.seed(
+      demo_ref(1), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/700"),
+    )
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: executor)
+
+    When
+    accessor.build("1", environment: driver_job_env)
+
+    Then
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), "JPDuchesne", "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
+    ui.rows.none? { |_kind, text, _depth| text == "Reading who you are on GitHub" || text.include?("a driver of") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a laptop driver finds a driver of the plan #{status.serialize} on GitHub and refuses with its link, lifting nothing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    run = Dev::Plan::Run.new(status: status, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/700")
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: FakePlanExecutor.new.seed(demo_ref(1), run))
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    accessor.build("1", environment: {})
+
+    Then
+    error = raises(Dev::Plan::Accessor::DriverRunningError)
+    error.message == "a driver of #{REPO}#1 is #{said} on GitHub — https://github.com/#{REPO}/actions/runs/700; " \
+      "it dispatches the plan's nodes as they become ready. Watch it there."
+    executor.dispatches.empty?
+    issues.labels(demo_ref(1)) == ["held"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    status                                  | said
+    Dev::Plan::Run::Status::Queued          | "queued"
+    Dev::Plan::Run::Status::InProgress      | "in progress"
+  end
+
+  test "a driver of the plan that ended is no refusal: the laptop driver re-derives and goes on" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    run = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success, url: "https://github.com/#{REPO}/actions/runs/700")
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, executor: FakePlanExecutor.new.seed(demo_ref(1), run))
+
+    When
+    accessor.build("1", environment: {})
+
+    Then
+    executor.dispatches.map(&:node) == [demo_ref(10)]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a leaf's own run is the node's, not a driver's: building the leaf reads it as running and refuses nothing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    run = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/701")
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: FakePlanExecutor.new.seed(demo_ref(10), run))
+
+    When
+    accessor.build("10", environment: {})
+
+    Then
+    executor.dispatches.empty?
+    notes(ui).include?("running    demo#10  Base — https://github.com/#{REPO}/actions/runs/701")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2108,7 +2265,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.seed_label(demo_ref(2), "held")
 
     When
-    accessor.build("1", yes: true)
+    accessor.build("1", yes: true, environment: {})
 
     Then "#1's label is gone and #2's stays; the held prerequisite never ran and #10 waits on it"
     issues.labels(demo_ref(1)) == []
@@ -2132,7 +2289,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.seed_label(demo_ref(1), "held")
 
     When
-    accessor.build("1", dry: true)
+    accessor.build("1", dry: true, environment: {})
 
     Then
     issues.labels(demo_ref(1)) == ["held"]
@@ -2145,7 +2302,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build without an injected executor drives through the in-process one over this checkout (dry: it runs nothing)" do
+  test "build --local without an injected executor drives through the in-process one over this checkout (dry: it runs nothing)" do
     Given "an accessor with the default executor factory, over a store whose node is in this repo"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2161,11 +2318,126 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
 
     When
-    accessor.build("1", dry: true, local: true)
+    accessor.build("1", dry: true, local: true, environment: {})
 
     Then "this repo's node would run; the node in a repo with no checkout here is a placeholder"
     notes(ui).include?("would dispatch demo#10 of demo#1")
     notes(ui).include?("placeholder elsewhere#5  Far")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build without --local drives through the dispatched executor over the plan workflow; a node in a repo without the stub is a placeholder (dry)" do
+    Given "an accessor with the default executor factory over a fake GitHub Actions where this repo carries the stub and another does not"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    actions = FakePlanActions.new(carrying: [REPO])
+    store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
+    accessor = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store, runs: Dev::Plan::GithubRuns.new(executor: actions.command_line),
+      workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
+    )
+
+    When
+    accessor.build("1", dry: true, environment: {})
+
+    Then "the stub's presence was asked of GitHub per repo; nothing was dispatched"
+    notes(ui).include?("would dispatch demo#10 of demo#1")
+    notes(ui).include?("placeholder elsewhere#5  Far")
+    actions.calls.include?(["api", "repos/#{REPO}/actions/workflows/dev-plan.yml"])
+    actions.calls.include?(["api", "repos/d3mlabs/elsewhere/actions/workflows/dev-plan.yml"])
+    actions.dispatched.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The accessor over the real dispatched executor and a fake GitHub
+  # Actions: the executor built as the verb builds it, the wait's sleep
+  # standing in for the world moving.
+  def dispatched_plan_env(dir, store, actions, ui: RecordingUi.new, &on_sleep)
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    executor_factory = lambda do |_local, _jobs, err|
+      Dev::Plan::ActionsExecutor.new(
+        workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
+        runs: Dev::Plan::GithubRuns.new(executor: actions.command_line), err: err,
+        sleeper: ->(_seconds) { on_sleep.call(actions) }, clock: -> { 0.0 },
+      )
+    end
+    Dev::Plan::Accessor.new(
+      project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
+    )
+  end
+
+  # plans#104 end to end over GitHub Actions, faked: the driver dispatches
+  # the stub per ready node, finds each run by name, watches the listing,
+  # and the store shows each node's PR once its run ends green.
+  test "build --watch over the dispatched executor dispatches each node to its repo's stub as it becomes ready and prints each run's link" do
+    Given "a linear plan in this repo, GitHub running each dispatched node to a PR while the driver sleeps"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    actions = FakePlanActions.new(carrying: [REPO])
+    store = linear_plan_store
+    accessor = dispatched_plan_env(dir, store, actions, ui: ui) do |world|
+      run = world.dispatched.find(&:in_flight?)
+      next if run.nil?
+
+      world.start(run)
+      world.finish(run)
+      number = Integer(run.inputs.fetch("node").split("#").last)
+      pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/#{number + 100}", head: "ai/#{number}-built", merged: false)
+      facts = { title: number == 10 ? "Base" : "Dependent", parent: "#{REPO}#1", pull_request: pull_request }
+      facts[:blocked_by] = ["#{REPO}#10"] if number == 11
+      store.add("#{REPO}##{number}", **facts)
+    end
+
+    When
+    accessor.build("1", watch: true, environment: {})
+
+    Then "two runs, one per node, named by the scheme, the second's bases the first's PR head; the lines carry each run's page"
+    actions.dispatched.map { |run| [run.name.split.first(2).join(" "), run.inputs.fetch("node"), run.inputs.fetch("bases"), run.inputs.fetch("runner")] } ==
+      [["plan build-node", "#{REPO}#10", "", "ai-build"], ["plan build-node", "#{REPO}#11", "ai/10-built", "ai-build"]]
+    actions.dispatched.all? { |run| run.inputs.fetch("requester") == "operator" && run.inputs.fetch("driver_run") == "" }
+    notes(ui).include?("{{v}} dispatched demo#10 of demo#1 — #{actions.dispatched.fetch(0).inputs.fetch("id")} — #{actions.dispatched.fetch(0).url}")
+    notes(ui).last == "tally — built: demo#10, demo#11"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "two drivers whose reaches share a node converge on its run: the second finds it dispatched and opens no second run" do
+    Given "plan 1's driver dispatched node 10; plan 2's node waits on node 10"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    actions = FakePlanActions.new(carrying: [REPO])
+    store = FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
+      .add("#{REPO}#2", title: "Other plan")
+      .add("#{REPO}#20", title: "Dependent elsewhere", parent: "#{REPO}#2", blocked_by: ["#{REPO}#10"])
+    first = dispatched_plan_env(dir, store, actions) { |_world| nil }
+    second_ui = RecordingUi.new
+    second = dispatched_plan_env(dir, store, actions, ui: second_ui) { |_world| nil }
+
+    When "each driver makes its one pass"
+    first.build("1", environment: {})
+    second.build("2", yes: true, environment: {})
+
+    Then "one run of node 10, which the second driver reports as queued with the first's link"
+    actions.dispatched.map { |run| run.inputs.fetch("node") } == ["#{REPO}#10"]
+    notes(second_ui).include?("queued     demo#10  Base (demo#1) — #{actions.dispatched.fetch(0).url}")
+    notes(second_ui).include?("blocked    demo#20  Dependent elsewhere — blocked by demo#10 (queued)")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2202,7 +2474,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     children_log = File.open(File.join(dir, "children.log"), "w")
-    executor_factory = lambda do |jobs|
+    executor_factory = lambda do |_local, jobs, _err|
       Dev::Plan::InProcessExecutor.new(
         checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO),
         jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", err: children_log, poll_interval: 0.05,
@@ -2214,7 +2486,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
 
     When
-    accessor.build("1", local: true)
+    accessor.build("1", local: true, environment: {})
 
     Then "each node ran once as build-node in this checkout; the dependent stood on the base's PR head; both ended built"
     (marks / "argv.10").read == "plan build-node #{REPO}#1 #{REPO}#10\n"
@@ -2243,7 +2515,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build("1", json: true, out: out, err: err)
+    accessor.build("1", json: true, watch: true, out: out, err: err, environment: {})
 
     Then "every out line is an event of the schema — the check notices first, then states, dispatch, tally"
     events = out.string.lines.map { |line| JSON.parse(line) }
@@ -2252,7 +2524,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     events.fetch(0).values_at("level", "ref") == ["notice", "#{REPO}#1"]
     events.last.fetch("failed") == ["#{REPO}#10"]
     err.string.include?("Building #{REPO}#1 (the reach)")
-    err.string.include?("running as --local")
+    !err.string.include?("dev-plan-build/1")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2268,7 +2540,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     error = nil
     begin
-      accessor.build("1", yes: yes, subtree: subtree)
+      accessor.build("1", yes: yes, subtree: subtree, environment: {})
     rescue Dev::Plan::Accessor::DeparturesDeclinedError => e
       error = e
     end
@@ -2299,7 +2571,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
 
     When
-    error = assert_raises(Dev::Plan::Accessor::ChecksFailedError) { accessor.build("1") }
+    error = assert_raises(Dev::Plan::Accessor::ChecksFailedError) { accessor.build("1", environment: {}) }
 
     Then
     error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
@@ -2316,7 +2588,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, _issues, executor = build_plan_env(dir, two_plan_store)
 
     When
-    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { accessor.build("10", subtree: true) }
+    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { accessor.build("10", subtree: true, environment: {}) }
 
     Then
     error.message.start_with?("#{REPO}#10 is blocked by demo#20 (ready) — a blocker with no PR to stack on")

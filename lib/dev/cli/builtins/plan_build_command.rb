@@ -8,9 +8,10 @@ module Dev
     module Builtins
       # `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]]
       # [--watch] [--model <id>] [--json] [--yes]`: the readiness-driven
-      # driver — every node of the ref's reach run, through this machine's
-      # checkouts, when its blockers are done or built; the hold on the ref
-      # lifted first; the stream on stdout under `--json`.
+      # driver — every node of the ref's reach dispatched to its repo's
+      # plan workflow (or, under `--local`, run through this machine's
+      # checkouts) when its blockers are done or built; the hold on the
+      # ref lifted first; the stream on stdout under `--json`.
       class PlanBuildCommand < PlanVerbCommand
         extend T::Sig
 
@@ -52,9 +53,9 @@ module Dev
           [
             Cli::Flag.new(SUBTREE_FLAG, desc: "stop at the ref's subtree: a blocker outside it waits in place, reported with its plan"),
             Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
-            Cli::Flag.new(LOCAL_FLAG, desc: "run the nodes on this machine, in its checkouts (the only executor on this release; implies #{WATCH_FLAG})"),
+            Cli::Flag.new(LOCAL_FLAG, desc: "run the nodes on this machine, in its checkouts, instead of dispatching each to its repo's plan workflow (implies #{WATCH_FLAG})"),
             Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "how many node passes run at once under #{LOCAL_FLAG} (default #{Dev::Plan::InProcessExecutor::DEFAULT_JOBS})"),
-            Cli::Flag.new(WATCH_FLAG, desc: "stay alive while something is left to run, reconciling as each node finishes"),
+            Cli::Flag.new(WATCH_FLAG, desc: "stay alive while something is left to run, reconciling as each node finishes; without it the driver dispatches what is ready and exits"),
             Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for every node of the reach, over each node's own `Model:`"),
             Cli::Flag.new(JSON_FLAG, desc: "stream NDJSON events (schema #{Dev::Plan::BuildEvent::SCHEMA}) on stdout and nothing else there"),
             Cli::Flag.new(YES_FLAG, desc: "agree to building beyond the ref's subtree without being asked"),

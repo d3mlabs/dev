@@ -104,11 +104,13 @@ module Dev
       # @param executor [Executor] what runs the nodes
       # @param listener [Proc] told every event
       # @param requester [String] the login the dispatches carry
-      # @param runner [String] the runner label the dispatches carry
+      # @param runner [String] the runner label a node's dispatch carries
       # @param subtree [Boolean] stop the build at the ref's subtree
       # @param model [String, nil] `--model`, passed to every node of the reach
       # @param dry [Boolean] derive and report, start nothing
       # @param driver_run [String, nil] this driver's run URL; nil on a laptop
+      # @param driver_runner [String, nil] the runner label a sub-plan's
+      #   driver dispatch carries — the orchestrator pool; the node's label when nil
       sig do
         params(
           graph_reader: GraphReader,
@@ -120,10 +122,11 @@ module Dev
           model: T.nilable(String),
           dry: T::Boolean,
           driver_run: T.nilable(String),
+          driver_runner: T.nilable(String),
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, subtree: false, model: nil, dry: false,
-        driver_run: nil)
+        driver_run: nil, driver_runner: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -133,6 +136,7 @@ module Dev
         @model = model
         @dry = dry
         @driver_run = driver_run
+        @driver_runner = T.let(driver_runner || runner, String)
       end
 
       # The plans the build would enter beyond the ref's subtree, each
@@ -200,13 +204,19 @@ module Dev
       end
 
       # The executor's runs and the derivation over them, the nodes of
-      # repos it cannot run as placeholders.
+      # repos it cannot run as placeholders. A plan's own run is a driver
+      # of it, so the executor is asked about the plans this driver
+      # starts — a sub-plan blocker — and every node, never about the
+      # plan being driven or one above it: that run is this driver's own,
+      # when dispatched, and would keep it watching itself.
       #
       # @param reach [Reach]
       # @return [Array(Hash{IssueRef => Run}, Hash{IssueRef => Derivation::Derived})]
       sig { params(reach: Reach).returns([T::Hash[IssueRef, Run], T::Hash[IssueRef, Derivation::Derived]]) }
       def derive(reach)
-        runs = @executor.status(reach.nodes.keys)
+        started_here = scheduled(reach)
+        asked = reach.nodes.keys.select { |ref| !reach.plans.key?(ref) || started_here.include?(ref) }
+        runs = @executor.status(asked)
         placeholders = reach.nodes.values.select { |node| node.open? && !node.sub_plan? && !@executor.runnable?(node.repo) }
         derived = Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set).call
         [runs, derived]
@@ -313,7 +323,7 @@ module Dev
       def dispatch_of(reach, node)
         if node.sub_plan?
           Dispatch.new(plan: node.ref, node: nil, requester: @requester, id: Dispatch.mint_id, model: @model,
-            driver_run: @driver_run, runner: @runner)
+            driver_run: @driver_run, runner: @driver_runner)
         else
           Dispatch.new(
             plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester,

@@ -1,0 +1,250 @@
+# typed: false
+# frozen_string_literal: true
+
+require "stringio"
+require "test_helper"
+require "dev/plan"
+require "support/fake_plan_actions"
+
+# The dispatched executor over a fake GitHub Actions: what it asks the
+# forge, how it finds the run it dispatched, what it reads back, and how
+# it waits.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::ActionsExecutorTest < Minitest::Test
+  Run = Dev::Plan::Run
+  PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)
+  NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/x", number: 7)
+  SUB_PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 105)
+  DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/1"
+
+  def setup
+    @actions = FakePlanActions.new(carrying: ["d3mlabs/x", "d3mlabs/plans"])
+    @slept = []
+    @now = 0.0
+    @err = StringIO.new
+  end
+
+  def executor(actions = @actions, poll_interval: 15, queue_wait: 600)
+    Dev::Plan::ActionsExecutor.new(
+      workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
+      runs: Dev::Plan::GithubRuns.new(executor: actions.command_line),
+      err: @err, poll_interval: poll_interval, queue_wait: queue_wait,
+      sleeper: ->(seconds) { sleep_for(seconds) }, clock: -> { @now },
+    )
+  end
+
+  # The fake clock advances by each sleep.
+  def sleep_for(seconds)
+    @slept << seconds
+    @now += seconds
+  end
+
+  def node_dispatch(id: "20261222T100000Z-aaaa", bases: ["ai/6-base"])
+    Dev::Plan::Dispatch.new(
+      plan: PLAN, node: NODE, bases: bases, requester: "JPDuchesne", id: id, model: "acme-mini",
+      driver_run: DRIVER_RUN, runner: "ai-build",
+    )
+  end
+
+  def driver_dispatch(id: "20261222T100000Z-bbbb")
+    Dev::Plan::Dispatch.new(plan: SUB_PLAN, node: nil, requester: "JPDuchesne", id: id, driver_run: DRIVER_RUN, runner: "ai-orchestrator")
+  end
+
+  test "dispatch runs the stub on the node repo's default branch with the dispatch's inputs, finds the run by its name and answers it queued" do
+    When
+    run = executor.dispatch(node_dispatch)
+
+    Then "the dispatch is a workflow run of the stub in the node's repo, no --ref, every input as -f"
+    @actions.calls.first == [
+      "workflow", "run", "dev-plan.yml", "-R", "d3mlabs/x",
+      "-f", "plan=d3mlabs/plans#104", "-f", "node=d3mlabs/x#7", "-f", "bases=ai/6-base", "-f", "requester=JPDuchesne",
+      "-f", "id=20261222T100000Z-aaaa", "-f", "model=acme-mini", "-f", "driver_run=#{DRIVER_RUN}", "-f", "runner=ai-build",
+    ]
+    @actions.calls.fetch(1).first(6) == ["run", "list", "--workflow", "dev-plan.yml", "-R", "d3mlabs/x"]
+    # The run GitHub made is the one answered: queued, named by the scheme, grouped per node.
+    listed = @actions.dispatched.fetch(0)
+    listed.name == "plan build-node d3mlabs/plans#104 d3mlabs/x#7 20261222T100000Z-aaaa"
+    listed.group == "plan-node-d3mlabs/x#7"
+    run == Run.new(status: Run::Status::Queued, outcome: nil, url: listed.url)
+    run.page?
+  end
+
+  test "a sub-plan's driver is dispatched in the plan's repo, without a node, to the driver pool" do
+    When
+    run = executor.dispatch(driver_dispatch)
+
+    Then
+    @actions.calls.first.first(5) == ["workflow", "run", "dev-plan.yml", "-R", "d3mlabs/plans"]
+    @actions.calls.first.include?("runner=ai-orchestrator")
+    @actions.dispatched.fetch(0).name == "plan build d3mlabs/plans#105 20261222T100000Z-bbbb"
+    @actions.dispatched.fetch(0).group == "plan-d3mlabs/plans#105"
+    run.status == Run::Status::Queued
+  end
+
+  test "the run is found once the listing shows it, the listing lagging the dispatch" do
+    Given
+    actions = FakePlanActions.new(carrying: ["d3mlabs/x"], listing_lag: 2)
+
+    When
+    run = executor(actions).dispatch(node_dispatch)
+
+    Then
+    run.status == Run::Status::Queued
+    actions.calls.count { |argv| argv.first(2) == ["run", "list"] } == 3
+  end
+
+  test "a node whose run is in flight — observed through status — is not dispatched again: the run in flight is the answer" do
+    Given "another driver's run of the node, in progress"
+    other = @actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-ffff"))
+    @actions.start(other)
+    executor = executor()
+    executor.status([NODE])
+
+    When
+    run = executor.dispatch(node_dispatch)
+
+    Then
+    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: other.url)
+    @actions.dispatched.size == 1
+    @actions.calls.none? { |argv| argv.first(2) == ["workflow", "run"] }
+  end
+
+  test "a restart in the dispatch window dispatches once more: the second run queues behind the first under the node's group, and status reads the first" do
+    Given "a driver killed after its dispatch was accepted and before the run was listed; its successor asks GitHub"
+    actions = FakePlanActions.new(carrying: ["d3mlabs/x"], listing_lag: 1)
+    first = actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-dead"))
+    executor = executor(actions)
+    before = executor.status([NODE])
+
+    When "the successor derives the node ready and dispatches; GitHub runs the first, the second exits already underway"
+    second_run = executor.dispatch(node_dispatch)
+    second = actions.dispatched.fetch(1)
+    actions.start(first)
+    during = executor.status([NODE])
+    actions.finish(second, "neutral")
+    after = executor.status([NODE])
+
+    Then
+    before == {}
+    second != first
+    second.group == first.group
+    second_run.url == second.url
+    during.fetch(NODE) == Run.new(status: Run::Status::InProgress, outcome: nil, url: first.url)
+    after.fetch(NODE) == Run.new(status: Run::Status::InProgress, outcome: nil, url: first.url)
+  end
+
+  test "status is each node's latest run as GitHub lists it, one listing per repo; a node never dispatched has none" do
+    Given
+    run = @actions.dispatched_by_another(node_dispatch)
+    @actions.finish(run, "failure")
+
+    When
+    status = executor.status([NODE, SUB_PLAN])
+
+    Then
+    status == { NODE => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: run.url) }
+    @actions.calls == [
+      ["gh", "api", "repos/d3mlabs/x/actions/workflows/dev-plan.yml/runs?event=workflow_dispatch&per_page=100"],
+      ["gh", "api", "repos/d3mlabs/plans/actions/workflows/dev-plan.yml/runs?event=workflow_dispatch&per_page=100"],
+    ]
+  end
+
+  test "runnable? is whether the repo carries the stub as this identity sees it, asked once per repo" do
+    Given
+    executor = executor()
+
+    When
+    carrying = executor.runnable?("d3mlabs/x")
+    again = executor.runnable?("d3mlabs/x")
+    without = executor.runnable?("d3mlabs/no-stub")
+
+    Then
+    carrying == true
+    again == true
+    without == false
+    @actions.calls == [
+      ["api", "repos/d3mlabs/x/actions/workflows/dev-plan.yml"],
+      ["api", "repos/d3mlabs/no-stub/actions/workflows/dev-plan.yml"],
+    ]
+  end
+
+  test "a dispatch to a repo without the stub is gh's refusal — the driver should have read runnable? first" do
+    When
+    executor.dispatch(Dev::Plan::Dispatch.new(
+      plan: PLAN, node: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/no-stub", number: 1), requester: "JPDuchesne",
+      id: "20261222T100000Z-cccc", runner: "ai-build",
+    ))
+
+    Then
+    raises Dev::Lifecycle::Gh::CommandFailedError
+  end
+
+  test "wait returns at once with nothing in flight, and otherwise polls the runs in flight until one moves: #{what}" do
+    Given
+    executor = executor()
+    run = executor.dispatch(node_dispatch)
+    move.call(@actions, @actions.dispatched.fetch(0))
+
+    When
+    in_flight = executor.in_flight?
+    executor.wait
+    after = executor.status([NODE]).fetch(NODE)
+    executor.wait if after.status == Run::Status::Completed
+
+    Then
+    in_flight == true
+    run.status == Run::Status::Queued
+    after == Run.new(status: expected_status, outcome: expected_outcome, url: run.url)
+    @slept == [15]
+    executor.in_flight? == (expected_status != Run::Status::Completed)
+
+    Where
+    what                    | move                                                | expected_status          | expected_outcome
+    "picked up by a runner" | ->(actions, run) { actions.start(run) }             | Run::Status::InProgress  | nil
+    "ended green"           | ->(actions, run) { actions.finish(run) }            | Run::Status::Completed   | Run::Outcome::Success
+    "ended red"             | ->(actions, run) { actions.finish(run, "failure") } | Run::Status::Completed   | Run::Outcome::Failure
+  end
+
+  test "wait keeps polling while nothing moves, sleeping the interval between looks" do
+    Given "the dispatch's locate is the first listing; a runner picks the run up before the wait's third look"
+    executor = executor(poll_interval: 10)
+    executor.dispatch(node_dispatch)
+    @actions.before_listing(4) { |actions| actions.start(actions.dispatched.fetch(0)) }
+
+    When
+    executor.wait
+
+    Then
+    @slept == [10, 10, 10]
+    executor.status([NODE]).fetch(NODE).status == Run::Status::InProgress
+  end
+
+  test "a dispatch of this driver's queued past the queue wait is reported once, naming the label, the repo and the pool's repos:, and the wait goes on" do
+    Given
+    executor = executor(poll_interval: 60, queue_wait: 120)
+    executor.dispatch(node_dispatch)
+    @actions.before_listing(5) { |actions| actions.start(actions.dispatched.fetch(0)) }
+
+    When
+    executor.wait
+
+    Then "the report came once, at the look past the wait, and the looks went on until the run moved"
+    @slept == [60, 60, 60, 60]
+    @err.string == "no runner picked up `ai-build` for d3mlabs/x within 2 minutes — ask the fleet owner to add d3mlabs/x to the pool's `repos:`\n"
+  end
+
+  test "another driver's queued run is watched without the report: only this driver's dispatches name the pool" do
+    Given
+    other = @actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-ffff"))
+    executor = executor(poll_interval: 60, queue_wait: 60)
+    executor.status([NODE])
+    @actions.before_listing(4) { |actions| actions.start(other) }
+
+    When
+    executor.wait
+
+    Then
+    @slept == [60, 60, 60]
+    @err.string == ""
+  end
+end

@@ -7,11 +7,15 @@ require "pathname"
 require "stringio"
 require_relative "../agent/accessor"
 require_relative "../footprint"
+require_relative "../lifecycle/gh"
 require_relative "../lifecycle/git"
+require_relative "../lifecycle/workflow_runs"
 require_relative "../ui"
+require_relative "actions_executor"
 require_relative "build_event"
 require_relative "checkouts"
 require_relative "drift"
+require_relative "driver_job"
 require_relative "executor"
 require_relative "github_pull_requests"
 require_relative "github_runs"
@@ -64,10 +68,17 @@ module Dev
       # exempt, its nodes being paused by hand.
       class AffectedNodeInFlightError < RuntimeError; end
 
-      # Builds the executor a `build` runs its nodes through, sized to `--jobs`.
-      ExecutorFactory = T.type_alias { T.proc.params(jobs: Integer).returns(Executor) }
+      # A laptop driver found a driver of the plan running on GitHub: the
+      # plan is being built there, and a second driver would only
+      # converge on its runs. The message carries the run's link.
+      class DriverRunningError < RuntimeError; end
 
-      # The runner label a laptop's dispatches carry: no runner, this machine.
+      # Builds the executor a `build` runs its nodes through: the
+      # dispatched one, speaking on `err` where the verb's own lines go,
+      # or under `--local` the in-process one sized to `--jobs`.
+      ExecutorFactory = T.type_alias { T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO)).returns(Executor) }
+
+      # The runner label a `--local` build's dispatches carry: no runner, this machine.
       LOCAL_RUNNER = "local"
 
       # The states under which a node's pass has read the parent's body
@@ -137,10 +148,13 @@ module Dev
       # @param node_pass [Dev::Plan::NodePass, nil] the pass itself; built from the
       #   parts above by default (the checkout is the project root)
       # @param executor_factory [Proc, nil] builds the `Plan::Executor` a `build`
-      #   runs its nodes through, sized to `--jobs`; the in-process one over this
-      #   machine's checkouts by default
-      # @param runs [Dev::Plan::GithubRuns, nil] where `push` reads the runs of
-      #   the nodes an edit reaches; GitHub's listing of the plan workflow by default
+      #   runs its nodes through: by default the dispatched one over the plan
+      #   workflow, or under `--local` the in-process one over this machine's
+      #   checkouts sized to `--jobs`
+      # @param runs [Dev::Plan::GithubRuns, nil] where `push` and the dispatched
+      #   executor read the runs of nodes; GitHub's listing of the plan workflow by default
+      # @param workflow_runs [Dev::Lifecycle::WorkflowRuns, nil] the forge's side of
+      #   a dispatch, what the dispatched executor dispatches and locates with
       sig do
         params(
           project_root: Pathname,
@@ -157,11 +171,12 @@ module Dev
           node_pass: T.nilable(NodePass),
           executor_factory: T.nilable(ExecutorFactory),
           runs: T.untyped,
+          workflow_runs: T.nilable(Dev::Lifecycle::WorkflowRuns),
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
-                     node_pass: nil, executor_factory: nil, runs: nil)
+                     node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil)
         @project_root = project_root
         @ui = ui
         @command_line = command_line
@@ -176,8 +191,15 @@ module Dev
         @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: command_line), T.untyped)
         @agent = agent
         @node_pass = node_pass
-        @executor_factory = T.let(executor_factory || ->(jobs) { in_process_executor(jobs) }, ExecutorFactory)
         @runs = T.let(runs || GithubRuns.new(executor: command_line), T.untyped)
+        @workflow_runs = T.let(
+          workflow_runs || Dev::Lifecycle::WorkflowRuns.new(gh: Dev::Lifecycle::Gh.new(root: project_root)),
+          Dev::Lifecycle::WorkflowRuns,
+        )
+        @executor_factory = T.let(
+          executor_factory || ->(local, jobs, err) { local ? in_process_executor(jobs) : actions_executor(err) },
+          ExecutorFactory,
+        )
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -717,26 +739,36 @@ module Dev
       # on, in whatever plan; before the build leaves the subtree the plans
       # it enters and the nodes it would run there are shown and asked
       # about (`yes` answers). `subtree` stops at the subtree, an external
-      # blocker waiting in place. On this release the in-process executor
-      # is the only one, so `local` is implied and said when omitted; it
-      # implies `watch`, since a node finishes inside this process and
-      # nothing else would wake the driver. `json` is the plumbing form:
-      # the NDJSON stream alone on `out`, the verb's own lines on `err`.
+      # blocker waiting in place. The nodes run through the dispatched
+      # executor — each a `workflow_dispatch` of the plan workflow stub in
+      # its repo, to the `plan.runner` pool (a sub-plan's driver to
+      # `plan.driver_runner`) — and the driver exits after the pass, the
+      # runs left to GitHub, unless `watch`; a driver of the ref already
+      # running on GitHub is a refusal naming its run. `local` runs the
+      # nodes in this process instead and implies `watch`, since a node
+      # finishes inside it and nothing else would wake the driver. In a
+      # job, the requester is the dispatch's and the run is this one's.
+      # `json` is the plumbing form: the NDJSON stream alone on `out`, the
+      # verb's own lines on `err`.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param subtree [Boolean] stop at the subtree
       # @param dry [Boolean] derive and report, run nothing, lift nothing
       # @param local [Boolean] run the nodes on this machine
-      # @param jobs [Integer] how many passes run at once
+      # @param jobs [Integer] how many passes run at once under `local`
       # @param watch [Boolean] stay alive while something is left to run
       # @param model [String, nil] the agent model for every node of the reach
       # @param json [Boolean] stream NDJSON on `out`
       # @param yes [Boolean] agree to building beyond the subtree unasked
       # @param out [IO, StringIO] where the stream goes
       # @param err [IO, StringIO] where the verb speaks under `json`
+      # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref
+      # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
+      # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure
+      # @raise [DriverRunningError] a driver of the ref is running on GitHub
       # @raise [HoldError] the hold did not lift
       # @raise [DeparturesDeclinedError] the build would leave the subtree unagreed
       # @raise [Orchestrator::BlockedLeafError] `subtree` on a leaf whose blocker has no PR
@@ -744,31 +776,33 @@ module Dev
         params(
           ref: String, subtree: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: Integer, watch: T::Boolean,
           model: T.nilable(String), json: T::Boolean, yes: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
+          environment: T::Hash[String, T.nilable(String)],
         ).void
       end
       def build(ref, subtree: false, dry: false, local: false, jobs: InProcessExecutor::DEFAULT_JOBS, watch: false,
-        model: nil, json: false, yes: false, out: $stdout, err: $stderr)
+        model: nil, json: false, yes: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
         listener = T.let(
           json ? ->(event) { out.write(event.json) } : ->(event) { ui.note(event.line(from: issue.owner_repo)) },
           Orchestrator::Listener,
         )
+        driver = DriverJob.from_environment(environment)
+        runner = local ? LOCAL_RUNNER : @settings.plan_runner
+        driver_runner = local ? LOCAL_RUNNER : @settings.plan_driver_runner
         ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
-          unless local
-            ui.note("{{i}} on this release the in-process executor is the only one — running as --local; " \
-              "dev#1106 adds the dispatched executor.")
-          end
-          ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry
-          check_before_build(issue, listener, ui)
+          ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if local && !watch && !dry
+          reach = check_before_build(issue, listener, ui)
+          executor = @executor_factory.call(local, jobs, err)
+          refuse_running_driver(reach, executor, ui) if !local && !dry && !driver.hosted?
           lift_hold(issue, ui, dry:)
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: @executor_factory.call(jobs), listener: listener,
-            requester: ui.spin("Reading who you are on GitHub") { @issues.viewer_login }, runner: LOCAL_RUNNER,
-            subtree: subtree, model: model, dry: dry,
+            graph_reader: @graph_reader, executor: executor, listener: listener,
+            requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
+            runner: runner, driver_runner: driver_runner, subtree: subtree, model: model, dry: dry, driver_run: driver.run_url,
           )
           confirm_departures(orchestrator, issue, ui, yes:)
-          orchestrator.run(issue, watch: !dry)
+          orchestrator.run(issue, watch: !dry && (watch || local))
         end
       end
 
@@ -822,18 +856,44 @@ module Dev
       # @param issue [IssueRef]
       # @param listener [Proc]
       # @param ui [Dev::Ui]
-      # @return [void]
+      # @return [Reach] the ref's reach, as checked
       # @raise [ChecksFailedError]
-      sig { params(issue: IssueRef, listener: Orchestrator::Listener, ui: Dev::Ui).void }
+      sig { params(issue: IssueRef, listener: Orchestrator::Listener, ui: Dev::Ui).returns(Reach) }
       def check_before_build(issue, listener, ui)
         reach = ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }
         checks = Checks.new(reach: reach).call
         checks.each { |check| listener.call(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
         failures = checks.count(&:failure?)
-        return if failures.zero?
+        return reach if failures.zero?
 
         plural = failures == 1 ? "" : "s"
         raise ChecksFailedError, "#{reach.scope}: #{failures} check failure#{plural} — the plan does not build until fixed"
+      end
+
+      # A laptop driver of a plan GitHub is already driving would only
+      # converge on the runs that driver makes: it refuses and points at
+      # the run (plans#104, *a laptop driver is outside every group*). A
+      # leaf has no driver run — its run is the node's own, which the
+      # derivation reads — and a hosted driver is inside the plan's
+      # concurrency group, deduplicated by GitHub before it started.
+      #
+      # @param reach [Reach] the ref's reach
+      # @param executor [Executor] where the ref's run is read
+      # @param ui [Dev::Ui]
+      # @return [void]
+      # @raise [DriverRunningError]
+      sig { params(reach: Reach, executor: Executor, ui: Dev::Ui).void }
+      def refuse_running_driver(reach, executor, ui)
+        root = T.must(reach.root)
+        plan = reach.plans[root]
+        return if plan.nil? || plan.leaf?
+
+        run = ui.spin("Reading whether a driver of #{root} is running") { executor.status([root])[root] }
+        return unless run&.in_flight?
+
+        raise DriverRunningError,
+          "a driver of #{root} is #{run.status.serialize.tr("_", " ")} on GitHub — #{run.url}; " \
+            "it dispatches the plan's nodes as they become ready. Watch it there."
       end
 
       # Lift the hold on the ref the operator gave — and on nothing the
@@ -903,7 +963,17 @@ module Dev
           "#{issue} reaches into #{plans} — pass --yes to build there too, or --subtree to stop at the subtree"
       end
 
-      # The default executor: `build-node` in a subprocess per node, in
+      # The default executor: a `workflow_dispatch` of the plan workflow
+      # per node, in the node's repo, the runs read off GitHub's listing.
+      #
+      # @param err [IO, StringIO] where the queue report goes
+      # @return [Executor]
+      sig { params(err: T.any(IO, StringIO)).returns(Executor) }
+      def actions_executor(err)
+        ActionsExecutor.new(workflow_runs: @workflow_runs, runs: @runs, err: err)
+      end
+
+      # The `--local` executor: `build-node` in a subprocess per node, in
       # this machine's checkouts.
       #
       # @param jobs [Integer]
