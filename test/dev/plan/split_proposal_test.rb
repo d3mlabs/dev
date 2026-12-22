@@ -1,0 +1,89 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+require "json"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::SplitProposalTest < Minitest::Test
+  REPO = "d3mlabs/demo"
+
+  class << self
+    # A well-formed node as the agent answers it; `overrides` replace fields.
+    def node(overrides = {})
+      {
+        "title" => "Base", "repo" => REPO, "manual" => false, "goal" => "Why.", "success_criteria" => ["it works"],
+        "in" => "The work.", "out" => "The rest.", "provides" => [{ "name" => "thing", "text" => "the thing" }],
+      }.merge(overrides)
+    end
+
+    def json(nodes, amends: nil)
+      data = { "nodes" => nodes }
+      data["amends"] = amends if amends
+      JSON.generate(data)
+    end
+  end
+
+  test "parse reads the one JSON object out of the agent's prose, every field typed, refs against the plan's repo" do
+    Given "two nodes, the second consuming the first and an issue of another repo, with prose around the object"
+    output = <<~TEXT
+      Here is the decomposition:
+      #{self.class.json([
+        self.class.node,
+        self.class.node(
+          "title" => "Dependent", "repo" => nil, "manual" => true, "model" => "acme-mini", "near" => [0],
+          "consumes" => [{ "name" => "thing", "from" => 0 }, { "name" => "verb", "from" => "plans#104" }],
+          "design" => "A line.",
+        ),
+      ], amends: [{ "plan" => "plans#104", "anchor" => "scope", "change" => "name the verb" }])}
+      Done.
+    TEXT
+
+    When
+    proposal = Dev::Plan::SplitProposal.parse(output, default_repo: REPO)
+
+    Then "the entries carry the facts, defaults filled; the amendment names its plan"
+    proposal.entries.map(&:title) == ["Base", "Dependent"]
+    base, dependent = proposal.entries
+    [base.repo, base.manual, base.model, base.near, base.consumes, base.design] == [REPO, false, nil, [], [], nil]
+    [dependent.repo, dependent.manual, dependent.model, dependent.near, dependent.design] == [REPO, true, "acme-mini", [0], "A line."]
+    dependent.consumes.map(&:name) == ["thing", "verb"]
+    dependent.consumes.map(&:from) == [0, Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)]
+    base.provides.map { |contract| [contract.name, contract.text] } == [["thing", "the thing"]]
+    proposal.amends.map(&:to_s) == ["d3mlabs/plans#104 § scope — name the verb"]
+  end
+
+  test "parse refuses #{label} with the malformed error naming it" do
+    When
+    Dev::Plan::SplitProposal.parse(output, default_repo: REPO)
+
+    Then
+    e = raises Dev::Plan::SplitProposal::MalformedError
+    e.message.include?(fragment)
+
+    Where
+    label                          | output                                                                              | fragment
+    "no JSON object"               | "I cannot."                                                                         | "no JSON object"
+    "invalid JSON"                 | "{not json}"                                                                        | "not valid JSON"
+    "an array"                     | "[1]"                                                                               | "no JSON object"
+    "no nodes"                     | json([])                                                                            | "lists no nodes"
+    "a node that is not an object" | json([1])                                                                           | "node 0 is not an object"
+    "an empty title"               | json([node("title" => " ")])                                                        | "lacks a non-empty \"title\""
+    "an overlong title"            | json([node("title" => "x" * 257)])                                                  | "longer than 256"
+    "a repo not owner/repo"        | json([node("repo" => "demo")])                                                      | "repo must be owner/repo"
+    "an empty goal"                | json([node("goal" => "")])                                                          | "lacks a non-empty \"goal\""
+    "no success criteria"          | json([node("success_criteria" => [])])                                              | "\"success_criteria\" list"
+    "empty provides"               | json([node("provides" => [])])                                                      | "\"provides\" list"
+    "a provides entry not an object" | json([node("provides" => ["x"])])                                                 | "provides entry that is not"
+    "a near index out of range"    | json([node("near" => [3])])                                                         | "not a node index (0 to 0)"
+    "a node near itself"           | json([node("near" => [0])])                                                         | "names the node itself"
+    "a consumes entry not an object" | json([node("consumes" => ["x"])])                                                 | "consumes entry that is not"
+    "a consumes from nothing"      | json([node("consumes" => [{ "name" => "x", "from" => nil }])])                     | "not a node index or an issue ref"
+    "a consumes from a bad ref"    | json([node("consumes" => [{ "name" => "x", "from" => "nope" }])])                  | "is not an issue reference"
+    "a model that is not a string" | json([node("model" => 3)])                                                          | "\"model\" must be a string"
+    "two nodes with one title"     | json([node, node])                                                                  | "share the title \"Base\""
+    "amends not a list"            | json([node], amends: { "plan" => "x" })                                             | "\"amends\" must be a list"
+    "an amends entry without anchor" | json([node], amends: [{ "plan" => "#1", "change" => "x" }])                       | "lacks a non-empty \"anchor\""
+  end
+end

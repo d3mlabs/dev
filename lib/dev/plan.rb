@@ -54,6 +54,11 @@ require "dev/plan/in_process_executor"
 require "dev/plan/actions_executor"
 require "dev/plan/build_event"
 require "dev/plan/orchestrator"
+require "dev/plan/split_proposal"
+require "dev/plan/split_prompt"
+require "dev/plan/node_draft"
+require "dev/plan/split_stage"
+require "dev/plan/proposed_plan_store"
 require "dev/plan/accessor"
 
 module Dev

@@ -60,6 +60,11 @@ class Dev::Plan::IssueRefTest < Minitest::Test
     "a/b/c#1"
   end
 
+  test "url is the issue's page" do
+    Expect
+    Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5).url == "https://github.com/d3mlabs/demo/issues/5"
+  end
+
   test "relative_to shortens #{ref} to #{expected} when read from #{from}: same owner drops it, another keeps the full form" do
     Expect
     Dev::Plan::IssueRef.parse(ref, default_repo: "d3mlabs/demo").relative_to(from) == expected

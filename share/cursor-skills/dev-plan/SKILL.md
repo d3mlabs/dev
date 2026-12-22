@@ -95,21 +95,28 @@ plan made to another plan's body, `<plan> § <anchor> — <what changed> (done
 When canonizing a plan whose work lands in other repos (especially
 `dev plan link --org`), include a `Target repos: owner/a, owner/b` line near
 the top of the plan body. It declares the plan's scope and narrows the repo
-menu `/split` routes sub-issues within (`dev plan new --org` scaffolds the
-line; fill it in). Without it, `/split` may route to any repo of the org.
+menu `dev plan split` routes sub-issues within (`dev plan new --org`
+scaffolds the line; fill it in). Without it, every node routes to the
+plan's own repo.
 
 ## Remote lifecycle (the GitHub-side commands)
 
 Once canonical, the plan is driven from GitHub comments — `/ask` and `/edit`
-refine the body, `/split --dry` stages an editable `## Subtasks` yaml
-section in the plan body (review/edit it, then `/split --apply`; bare
-`/split` does both), `/build` builds a PR (or iterates when commented on a
-PR), `/build --split` orchestrates the sub-issues in dependency waves;
-`dev plan build <ref>` is the driver behind `/build`: it runs every
-node of the ref's reach as its blockers finish — each dispatched to its
-repo's plan workflow and linked, `--watch` to stay until the tally, or
-`--local` to run them in this machine's checkouts — and `dev plan
-build-node <plan> <node>`
+refine the body — and from dev's verbs. `dev plan split <ref> --dry`
+proposes the decomposition with the agent and stages one templated draft
+plan file per node under `.cursor/plans/split/gh-<n>/` (review/edit them,
+then bare `dev plan split <ref>` applies the stage as sub-issues with
+their `blocked_by` edges; bare `split` with nothing staged does both). A
+re-run reconciles by title and rewrites only a node resting on an anchor
+the plan lost. A node never edits a plan body: a decomposition needing one
+names the `### Amends` entry the author makes first, and the split
+refuses until it carries *(done <date>)*. `/build` builds a PR (or
+iterates when commented on a PR), `/build --split` orchestrates the
+sub-issues in dependency waves; `dev plan build <ref>` is the driver
+behind `/build`: it runs every node of the ref's reach as its blockers
+finish — each dispatched to its repo's plan workflow and linked,
+`--watch` to stay until the tally, or `--local` to run them in this
+machine's checkouts — and `dev plan build-node <plan> <node>`
 is one node's pass run by the plan workflow (or the local driver),
 leaving a PR on `ai/<n>-…` or the node closed as not planned, and a ⏳
 start / ❌ / 🔒 comment trail. A plan is created `held` and stays so until

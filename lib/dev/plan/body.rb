@@ -43,6 +43,9 @@ module Dev
       # node's `model:` sits under `--model` and over the verb's). Written
       # by the split from the `## Subtasks` yaml, read by `build-node`.
       MODEL_LINE = /^Model:(?<id>.*)$/
+      # `Champion: @login` under `## Team`: the human the split assigns the
+      # plan's nodes to (plans#104, *assignees are ownership*).
+      CHAMPION_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Champion(?:\*\*)?:\s*@?(?<login>[A-Za-z0-9][A-Za-z0-9-]*)/
       HEADING = /\A(?<level>\#{1,6}) (?<title>.+?)\s*\z/
       LIST_ITEM = /\A\s*[-*] (?<text>.+)\z/
       CODE_SPAN = /`(?<name>[^`]+)`/
@@ -328,6 +331,23 @@ module Dev
 
         id = T.must(match[:id]).gsub(/<!--.*?-->/, "").strip
         id.empty? ? nil : id
+      end
+
+      # @return [String, nil] the `Champion:` line's login; nil when the plan names none
+      sig { returns(T.nilable(String)) }
+      def champion
+        CHAMPION_LINE.match(@text)&.[](:login)
+      end
+
+      # The anchors GitHub gives this body's headings, the title's among
+      # them — what a link into the plan (`<issue url>#key-decisions`)
+      # resolves against; a split re-run reads them to decide whether a
+      # node's body still stands (`anchors_linking` on the node's side).
+      #
+      # @return [Array<String>] every heading's anchor, in order
+      sig { returns(T::Array[String]) }
+      def heading_anchors
+        @sections.keys.map { |heading| self.class.anchor(heading) }
       end
 
       # @return [String] the TL;DR prose, "" when absent or blank

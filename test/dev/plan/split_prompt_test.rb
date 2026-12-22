@@ -1,0 +1,47 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/plan"
+require "support/fake_plan_store"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::SplitPromptTest < Minitest::Test
+  REPO = "d3mlabs/demo"
+  PLAN = Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)
+
+  test "render carries the plan's body, each existing node with its state, the repo menu, the rules and the output shape" do
+    Given "a plan with one closed node that has a PR"
+    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/3", head: "ai/10-base", merged: true)
+    store = FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan", body: "# Plan\n\nThe body.\n")
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed, pull_request: pull_request)
+
+    When
+    text = Dev::Plan::SplitPrompt.new(plan: store.fetch(PLAN), repos: [REPO, "d3mlabs/other"], champion: "jp").render
+
+    Then
+    text.include?("PLAN d3mlabs/demo#1: Plan\n<<<BODY>>>\n# Plan\n\nThe body.\n<<<END BODY>>>")
+    text.include?("NODE d3mlabs/demo#10: Base (closed, has a PR)")
+    text.include?("REPOS — a node's \"repo\" is one of: d3mlabs/demo, d3mlabs/other. The first is the default.")
+    text.include?("assigned to @jp, the plan's champion")
+    text.include?("A node never edits a plan body.")
+    text.include?("lists it under \"amends\"")
+    text.include?(Dev::Plan::Provenance::FENCE_RULE)
+    text.include?("OUTPUT — one JSON object, nothing else:")
+    !text.include?("PREVIOUS PROPOSAL REFUSED")
+  end
+
+  test "a first split says so, a plan without a champion forbids manual nodes, and a repair round quotes the refusal" do
+    Given
+    store = FakePlanStore.new.add("#{REPO}#1", title: "Plan")
+
+    When
+    text = Dev::Plan::SplitPrompt.new(plan: store.fetch(PLAN), repos: [REPO], champion: nil, repair: "node 0 lacks a goal").render
+
+    Then
+    text.include?("EXISTING NODES — none: this is the plan's first split.")
+    text.include?("the plan names no champion, so propose no manual node")
+    text.end_with?("PREVIOUS PROPOSAL REFUSED — fix this and answer again:\nnode 0 lacks a goal\n")
+  end
+end

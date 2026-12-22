@@ -19,6 +19,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
+| `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
@@ -49,8 +50,9 @@ raises `PlacementError` naming the issue, which is created and linked.
 
 For auto-push on save, add a Cursor `afterFileEdit` hook to
 `.cursor/hooks.json` running `dev plan hook-after-edit`; it no-ops unless
-the edited file is a linked plan. What happens to a plan once it is an
-issue — `/ask`, `/edit`, `/split`, `/build` — is ai-flow's side:
+the edited file is a linked plan. Once a plan is an issue, `dev plan
+split` decomposes it and `dev plan build` drives it (below); the
+comment-driven verbs — `/ask`, `/edit`, `/build` — are ai-flow's side:
 [plan-lifecycle.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/plan-lifecycle.md).
 
 ### Drift
@@ -166,7 +168,7 @@ every open plan of the org plans repo and takes no ref.
 | `held` | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
 | `failed` / `busy` | its latest run failed / ended in the node job's busy exit — the executor's fact |
 | `blocked` | a blocker that is none of done, no_changes, built; each named with why |
-| `manual` | the `manual` label, nothing left to wait for |
+| `manual` | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
 | `placeholder` | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `ready` | open, unblocked, nothing dispatched |
 
@@ -226,6 +228,74 @@ a node outside the ref's subtree. The code is `Dev::Plan`: `Plan`,
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
 its first adapter.
+
+### Splitting a plan
+
+```
+dev plan split <ref> [--dry] [--model <id>]
+```
+
+A plan is built node by node, and a node is a plan: the same template,
+one PR's worth of work in one repo. `split` writes that decomposition.
+The agent reads the plan's body and its existing nodes and proposes the
+nodes as facts — title, repo, goal, success criteria, In, Out, Provides,
+Consumes, whether a human does it — and dev renders each as a templated
+body: `## Problem / Opportunity`, `## Success criteria`, a `### Background`
+linking the plan's TL;DR and Key decisions by anchor, and the four
+`### Scope` subsections. A dependency is a Consumes entry naming a
+Provides entry of the node it waits on; there is no other way to order
+nodes, so the edges and the Consumes can never disagree.
+
+Under `--dry` the nodes are staged as draft plan files,
+`.cursor/plans/split/gh-<n>/NN-<slug>.plan.md`, one per node in proposal
+order. A draft is the node's body under a few fact lines the issue never
+carries — `Repo: owner/repo`, `Manual: yes`, and for a rewrite `Node:
+owner/repo#m @ <updated_at>` — with `Model:` kept, since `build-node`
+reads it from the issue. A sibling has no number yet, so a draft names
+it by its file, `[owner/repo#?](00-base.plan.md)`, in Consumes and in
+Out; the apply resolves every token to the ref it created. Edit the
+drafts freely; the facts are read off the lines wherever they sit.
+Before anything is staged the plan as it would stand — the real root,
+its nodes as the drafts leave them — is run through `graph --check`,
+each finding named by its draft; a failure stages nothing.
+
+Bare `split` applies a staged split as it stands, or proposes, stages and
+applies in one run when none is staged. The apply creates each draft by
+`link`'s machinery — the issue, a linked `gh-<n>-<slug>.plan.md` in place
+of the draft, the sub-issue edge to the plan, one `blocked_by` edge per
+Consumes target — in an order that creates every blocker first; a
+`Manual: yes` draft gets the `manual` label and the plan's `Champion:`
+as assignee (a plan naming no champion cannot carry a manual node).
+Applied drafts leave the stage, so an apply that stops midway resumes
+from what is left. The plan's nodes are then read back and the native
+sub-issue list is put in topological order through GitHub's priority
+endpoint, so the issue page reads as `graph` does, and the plan is
+checked once more. The nodes are not held: the plan's own hold (set by
+`new` and `link`) covers them until `build <ref>` lifts it.
+
+A re-run reconciles by exact title. A proposed node whose title an
+existing node carries is kept as it is when the node is closed, has a
+PR, or rests only on anchors the plan still has (the `<plan url>#anchor`
+links in its body against the plan's headings); an open node without a
+PR whose body links an anchor the plan lost is rewritten from the
+proposal, the draft carrying the node and the `updated_at` it was read
+at — the apply refuses when the node moved since, as `push` refuses a
+changed remote. A node the proposal leaves out is reported, never
+closed. `--dry` shows all of it: `kept`, `rewrite`, `create`, the stale
+ones.
+
+A node never edits a plan body (plans#104, *a Provides entry is a
+contract*): a plan's body is read by every node of it when dispatched, so
+whatever changes the body precedes them all, and only authoring does. A
+proposal that needs another plan to say something different lists the
+edit under `amends`, and the split refuses until the plan's `### Amends`
+carries it — `<plan> § <anchor> — <what changed> (done <date>)` — so the
+author makes the edit through `dev plan pull`/`push` first. A proposed
+node whose title or In reads as amending or rewriting an issue is refused
+outright.
+
+The model of the proposal pass is `--model`, else the checkout's
+`agent: models: split`, then the rest of `dev agent run`'s resolution.
 
 ### Building a node
 

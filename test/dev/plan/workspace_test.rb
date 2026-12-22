@@ -90,6 +90,20 @@ class Dev::Plan::WorkspaceTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "split_stage_dir is a directory per plan under .cursor/plans/split, another repo's prefixed as plan_path does" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-ws-test-")
+    root = build_repo(dir)
+    workspace = Dev::Plan::Workspace.new(project_root: root)
+
+    Expect
+    workspace.split_stage_dir("d3mlabs/demo", 42) == root / ".cursor" / "plans" / "split" / "gh-42"
+    workspace.split_stage_dir("d3mlabs/plans", 7) == root / ".cursor" / "plans" / "split" / "gh-plans-7"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "linked_plan_files returns only plans carrying an ai-flow header" do
     Given "one linked and one unlinked plan file"
     dir = Dir.mktmpdir("ai-flow-ws-test-")
