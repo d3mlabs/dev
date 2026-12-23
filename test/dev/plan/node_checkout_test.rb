@@ -7,27 +7,52 @@ require "fileutils"
 require "pathname"
 require "tmpdir"
 
-# Dev::Plan::NodeCheckout against real repositories: a bare origin with a
-# default branch and dependency branches, and a clone the pass works in.
+# Dev::Plan::NodeCheckout and the Dev::Plan::NodeWorktree it adds, against
+# real repositories: a bare origin with a default branch and dependency
+# branches, a clone read for its common dir and remote, and the worktree
+# under that common dir the pass works in.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::NodeCheckoutTest < Minitest::Test
   IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@t"].freeze
 
-  test "prepare with no bases stands the clone on origin's default branch as the node's branch; the base read back is that branch and its sha" do
+  test "worktree_path is <common dir>/dev/worktrees/<n>, whether or not it exists" do
+    Given
+    dir, _origin, clone = fixture
+    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+
+    Expect
+    checkout.common_dir == clone / ".git"
+    checkout.worktree_path(5) == clone / ".git" / "dev" / "worktrees" / "5"
+    !checkout.worktree_path(5).exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "prepare with no bases adds the worktree on origin's default branch as the node's branch, the clone untouched; the base read back is that branch and its sha" do
     Given
     dir, origin, clone = fixture
     checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
 
     When
-    base = checkout.prepare(branch: "ai/5-thing", bases: [], default_branch: "main")
+    worktree = checkout.prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
 
-    Then
-    base.branch == "main"
-    base.sha == git(origin, "rev-parse", "main")
-    base.stacked == []
-    base.gone == []
-    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-thing"
-    git(clone, "rev-parse", "HEAD") == base.sha
+    Then "the worktree is under the common dir, on the node's branch, at origin's main"
+    worktree.path == clone / ".git" / "dev" / "worktrees" / "5"
+    worktree.branch == "ai/5-thing"
+    worktree.base.branch == "main"
+    worktree.base.sha == git(origin, "rev-parse", "main")
+    worktree.base.stacked == []
+    worktree.base.gone == []
+    git(worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-thing"
+    git(worktree.path, "rev-parse", "HEAD") == worktree.base.sha
+    Pathname(git(worktree.path, "rev-parse", "--git-common-dir")).realpath == (clone / ".git").realpath
+    (worktree.path / "README.md").exist?
+
+    # the clone stays on main, clean, the branch not checked out there
+    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    git(clone, "status", "--porcelain") == ""
+    git(clone, "worktree", "list").lines.size == 2
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -41,31 +66,107 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
 
     When
-    base = checkout.prepare(branch: "ai/5-thing", bases: ["ai/1-a", "ai/9-merged-and-deleted", "ai/2-b"], default_branch: "main")
+    worktree = checkout.prepare(number: 5, branch: "ai/5-thing", bases: ["ai/1-a", "ai/9-merged-and-deleted", "ai/2-b"], default_branch: "main")
 
-    Then "the clone has both files, on the node's branch, the merge authored as dev"
-    (clone / "a.txt").exist?
-    (clone / "b.txt").exist?
-    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-thing"
-    base.branch == "ai/2-b"
-    base.stacked == ["ai/1-a", "ai/2-b"]
-    base.gone == ["ai/9-merged-and-deleted"]
-    base.sha == git(clone, "rev-parse", "HEAD")
-    git(clone, "log", "-1", "--format=%an").strip == "dev"
+    Then "the worktree has both files, on the node's branch, the merge authored as dev"
+    (worktree.path / "a.txt").exist?
+    (worktree.path / "b.txt").exist?
+    git(worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-thing"
+    worktree.base.branch == "ai/2-b"
+    worktree.base.stacked == ["ai/1-a", "ai/2-b"]
+    worktree.base.gone == ["ai/9-merged-and-deleted"]
+    worktree.base.sha == git(worktree.path, "rev-parse", "HEAD")
+    git(worktree.path, "log", "-1", "--format=%an").strip == "dev"
+    !(clone / "a.txt").exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "prepare replaces the worktree a previous pass left at the node's path — #{label}" do
+    Given "a worktree from an earlier pass, with uncommitted work and a commit on the node's branch"
+    dir, origin, clone = fixture
+    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    earlier = checkout.prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (earlier.path / "committed.txt").write("x\n")
+    earlier.stage_changes
+    earlier.commit("earlier pass")
+    (earlier.path / "wip.txt").write("wip\n")
+    FileUtils.rm_rf(earlier.path) if removed_by_hand
+
+    When
+    worktree = checkout.prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+
+    Then "the new worktree is at the same path, fresh at origin's main, and the only one besides the clone"
+    worktree.path == earlier.path
+    !(worktree.path / "wip.txt").exist?
+    !(worktree.path / "committed.txt").exist?
+    git(worktree.path, "rev-parse", "HEAD") == git(origin, "rev-parse", "main")
+    git(worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-thing"
+    git(clone, "worktree", "list").lines.size == 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                    | removed_by_hand
+    "the tree still there"                   | false
+    "the tree removed by hand, registered"   | true
+  end
+
+  test "remove deletes the worktree and its local branch; the branch lives on at origin" do
+    Given "a worktree whose branch was pushed"
+    dir, origin, clone = fixture
+    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = checkout.prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (worktree.path / "new.txt").write("new\n")
+    worktree.stage_changes
+    sha = worktree.commit("pass")
+    worktree.push
+
+    When
+    checkout.remove(worktree)
+
+    Then
+    !worktree.path.exist?
+    git(clone, "worktree", "list").lines.size == 1
+    git(clone, "branch", "--list", "ai/5-thing") == ""
+    git(origin, "rev-parse", "ai/5-thing") == sha
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "two nodes of one repo have two worktrees side by side, each on its own branch" do
+    Given
+    dir, _origin, clone = fixture
+    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+
+    When
+    five = checkout.prepare(number: 5, branch: "ai/5-five", bases: [], default_branch: "main")
+    six = checkout.prepare(number: 6, branch: "ai/6-six", bases: [], default_branch: "main")
+    (five.path / "five.txt").write("5\n")
+
+    Then
+    five.path != six.path
+    git(five.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/5-five"
+    git(six.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/6-six"
+    !(six.path / "five.txt").exist?
+    git(clone, "worktree", "list").lines.size == 3
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
   test "stage_changes sweeps additions, edits and deletions but never a nested checkout's gitlink; commit is authored as dev; push lands the branch on origin" do
-    Given "a prepared clone the agent left changes in, one of them a nested checkout"
+    Given "a worktree the agent left changes in, one of them a nested checkout"
     dir, origin, clone = fixture
     checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    checkout.prepare(branch: "ai/5-thing", bases: [], default_branch: "main")
-    (clone / "README.md").write("edited\n")
-    (clone / "new.txt").write("new\n")
-    (clone / "gone.txt").delete
-    nested = clone / ".ai-flow"
+    worktree = checkout.prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (worktree.path / "README.md").write("edited\n")
+    (worktree.path / "new.txt").write("new\n")
+    (worktree.path / "gone.txt").delete
+    nested = worktree.path / ".ai-flow"
     nested.mkpath
     git(nested, "init", "-q")
     (nested / "x").write("x\n")
@@ -73,29 +174,30 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     git(nested, *IDENTITY, "commit", "-q", "-m", "nested")
 
     When
-    staged = checkout.stage_changes
-    sha = checkout.commit("dev plan build-node: Thing\n\nRequested by @me")
-    checkout.push("ai/5-thing")
+    staged = worktree.stage_changes
+    sha = worktree.commit("dev plan build-node: Thing\n\nRequested by @me")
+    worktree.push
 
     Then
     staged
-    git(clone, "show", "--name-only", "--format=", "HEAD").lines.map(&:strip) == %w[README.md gone.txt new.txt]
-    !git(clone, "ls-tree", "HEAD").include?(".ai-flow")
-    git(clone, "log", "-1", "--format=%an <%ae>|%s").strip == "dev <dev@d3mlabs>|dev plan build-node: Thing"
+    git(worktree.path, "show", "--name-only", "--format=", "HEAD").lines.map(&:strip) == %w[README.md gone.txt new.txt]
+    !git(worktree.path, "ls-tree", "HEAD").include?(".ai-flow")
+    git(worktree.path, "log", "-1", "--format=%an <%ae>|%s").strip == "dev <dev@d3mlabs>|dev plan build-node: Thing"
     git(origin, "rev-parse", "ai/5-thing") == sha
+    (clone / "README.md").read == "readme\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "stage_changes on an untouched tree stages nothing" do
+  test "stage_changes on an untouched worktree stages nothing" do
     Given
     dir, _origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    checkout.prepare(branch: "ai/5-thing", bases: [], default_branch: "main")
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
 
     Expect
-    !checkout.stage_changes
+    !worktree.stage_changes
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -105,14 +207,14 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Given "origin already carries a previous pass's branch"
     dir, origin, clone = fixture
     branch_with_file(origin, "ai/5-thing", "old.txt")
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    checkout.prepare(branch: "ai/5-thing", bases: [], default_branch: "main")
-    (clone / "fresh.txt").write("fresh\n")
-    checkout.stage_changes
-    sha = checkout.commit("second pass")
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (worktree.path / "fresh.txt").write("fresh\n")
+    worktree.stage_changes
+    sha = worktree.commit("second pass")
 
     When
-    checkout.push("ai/5-thing")
+    worktree.push
 
     Then
     git(origin, "rev-parse", "ai/5-thing") == sha
@@ -122,19 +224,21 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "ensure_clean! passes a clean tree and refuses one with #{label}, naming the path" do
+  test "ensure_clean! passes a fresh worktree and refuses one with #{label}, naming the path" do
     Given
     dir, _origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    checkout.ensure_clean!
-    (clone / path).write("x\n")
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    worktree.ensure_clean!
+    (worktree.path / path).write("x\n")
 
     When
-    checkout.ensure_clean!
+    worktree.ensure_clean!
 
     Then
-    error = raises(Dev::Plan::NodeCheckout::DirtyTreeError)
+    error = raises(Dev::Plan::NodeWorktree::DirtyTreeError)
     error.message.include?(path)
+    error.message.include?(worktree.path.to_s)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -143,65 +247,6 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     label                | path
     "an untracked file"  | "stray.txt"
     "a modified file"    | "README.md"
-  end
-
-  test "current_ref is the operator's branch; restore returns there when the tree is clean and leaves a dirty tree where it is" do
-    Given
-    dir, _origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    git(clone, "checkout", "-q", "-b", "work")
-    before = checkout.current_ref
-    checkout.prepare(branch: "ai/5-thing", bases: [], default_branch: "main")
-    (clone / "stray.txt").write("x\n")
-
-    When
-    left_dirty = checkout.restore(before)
-    (clone / "stray.txt").delete
-    restored = checkout.restore(before)
-
-    Then
-    before == "work"
-    !left_dirty
-    restored
-    checkout.current_ref == "work"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "current_ref on a detached HEAD is the commit" do
-    Given
-    dir, _origin, clone = fixture
-    git(clone, "checkout", "-q", "--detach")
-
-    Expect
-    Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)).current_ref == git(clone, "rev-parse", "HEAD")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "with_lock holds the checkout's lock for the block and a second holder is busy, not waiting" do
-    Given
-    dir, _origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    other = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
-    inner = nil
-
-    When
-    value = checkout.with_lock do
-      inner = assert_raises(Dev::Plan::NodeCheckout::BusyError) { other.with_lock { :never } }
-      :done
-    end
-
-    Then
-    value == :done
-    inner.message.include?(clone.to_s)
-    other.with_lock { :free } == :free
-    (clone / ".git" / Dev::Plan::NodeCheckout::LOCK_FILE).exist?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "origin_url is the remote's URL, and a checkout without one is the typed refusal" do

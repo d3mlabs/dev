@@ -14,20 +14,25 @@ require_relative "node"
 require_relative "node_checkout"
 require_relative "node_job"
 require_relative "node_marks"
+require_relative "node_worktree"
 require_relative "provenance"
 require_relative "reach"
 require_relative "state"
 require_relative "store"
+require_relative "worktree_toolchain"
 
 module Dev
   module Plan
     # One node's agent pass (plans#104, *what a node job receives*, *every
     # node outcome leaves a durable mark*): read the plan's reach, refuse
-    # a node that is not ready, mark the node as building, then — under the
-    # checkout's lock — stand the checkout on the node's bases, hand the
-    # agent the brief, and leave exactly one terminal mark: a PR on the
-    # node's branch with the requester as reviewer, a closure as not
-    # planned with the agent's account, or a ❌/🔒 comment with the reason.
+    # a node that is not ready, mark the node as building, then — in a
+    # worktree of the node repo added for this pass alone (dev#1143) —
+    # stand on the node's bases, make the tree runnable, hand the agent
+    # the brief, and leave exactly one terminal mark: a PR on the node's
+    # branch with the requester as reviewer, a closure as not planned
+    # with the agent's account, or a ❌ comment with the reason. The
+    # worktree goes once the mark is on GitHub; a failed pass keeps it,
+    # and the mark names its path.
     #
     # The start comment is never edited and nothing here is ever read
     # back: state derives from the run, the PR and the closure.
@@ -68,7 +73,8 @@ module Dev
       # @param issues [GithubIssues] the node's comments and closure
       # @param pull_requests [GithubPullRequests] the PR and the blockers' PRs
       # @param provenance [Provenance] the gate on bodies entering the brief by edge
-      # @param checkout [NodeCheckout] the git half, over the checkout the agent works in
+      # @param checkout [NodeCheckout] the node repo's checkout, read for its common dir and remote
+      # @param toolchain [WorktreeToolchain] what makes the worktree runnable before the agent
       # @param agent [Dev::Agent::Accessor] the agent launcher
       # @param err [IO, StringIO] where the agent's stream lands (the terminal's stderr)
       sig do
@@ -80,16 +86,18 @@ module Dev
           pull_requests: T.untyped,
           provenance: Provenance,
           checkout: NodeCheckout,
+          toolchain: WorktreeToolchain,
           agent: Dev::Agent::Accessor,
           err: T.any(IO, StringIO),
         ).void
       end
-      def initialize(ui:, graph_reader:, store:, issues:, pull_requests:, provenance:, checkout:, agent:, err: $stderr)
+      def initialize(ui:, graph_reader:, store:, issues:, pull_requests:, provenance:, checkout:, toolchain:, agent:, err: $stderr)
         @ui = ui
         @graph_reader = graph_reader
         @issues = issues
         @pull_requests = pull_requests
         @checkout = checkout
+        @toolchain = toolchain
         @agent = agent
         @err = err
         @assembler = T.let(BriefAssembler.new(store: store, pull_requests: pull_requests, provenance: provenance), BriefAssembler)
@@ -98,7 +106,6 @@ module Dev
       # @param job [NodeJob] the job's facts
       # @return [Result]
       # @raise [ManualNodeError, NotReadyError, NotANodeError] a preflight refusal, before any mark
-      # @raise [NodeCheckout::BusyError] another pass holds the checkout (the 🔒 mark left)
       # @raise [StandardError] anything after the start comment, re-raised once the ❌ mark is left
       sig { params(job: NodeJob).returns(Result) }
       def call(job)
@@ -108,12 +115,11 @@ module Dev
         marks = NodeMarks.new(job: job, node: node)
         @ui.spin("Marking #{node.ref} as building") { @issues.comment(node.ref, marks.start_comment) }
         begin
-          @checkout.with_lock { build(job, reach, node, marks) }
-        rescue NodeCheckout::BusyError => e
-          leave_mark(node, marks.busy_comment(e.message))
-          raise
+          build(job, reach, node, marks)
         rescue StandardError => e
-          leave_mark(node, marks.failed_comment(e.message))
+          kept = kept_worktree(node)
+          leave_mark(node, marks.failed_comment(e.message, worktree: kept))
+          @ui.note("worktree kept at #{kept} — `dev plan build-node` again replaces it.") if kept
           raise
         end
       end
@@ -152,37 +158,71 @@ module Dev
         raise NotReadyError, "#{node.ref} is #{state.serialize}#{detail.empty? ? "" : " (#{detail})"} — nothing to build"
       end
 
-      # The pass proper, under the lock.
+      # The pass proper, in the node's worktree: stood, made runnable,
+      # worked in, marked, removed.
       #
       # @return [Result]
       sig { params(job: NodeJob, reach: Reach, node: Node, marks: NodeMarks).returns(Result) }
       def build(job, reach, node, marks)
-        @checkout.ensure_clean!
-        previous = @checkout.current_ref
-        begin
-          base = stand_on_bases(job, reach, node)
-          brief = @ui.spin("Assembling #{node.ref}'s brief") { @assembler.assemble(reach, node, bases: base.stacked) }
-          run = run_agent(job, node, brief)
-          stamp = BuildStamp.new(node: node.ref, base: base.sha, model: run.model, parent_synced_at: parent_synced_at(reach, node))
-          result = leave_result(job, node, marks, base, run, stamp)
-          write_summary(job, marks, stamp, result)
-          @ui.note(result.line)
-          result
-        ensure
-          @ui.note("#{@checkout.root} left on #{node.branch} — its tree is not clean.") unless @checkout.restore(previous)
-        end
+        worktree = stand_on_bases(job, reach, node)
+        worktree.ensure_clean!
+        make_runnable(worktree)
+        brief = @ui.spin("Assembling #{node.ref}'s brief") { @assembler.assemble(reach, node, bases: worktree.base.stacked) }
+        run = run_agent(job, node, brief, worktree)
+        stamp = BuildStamp.new(node: node.ref, base: worktree.base.sha, model: run.model, parent_synced_at: parent_synced_at(reach, node))
+        result = leave_result(job, node, marks, worktree, run, stamp)
+        remove(worktree)
+        write_summary(job, marks, stamp, result)
+        @ui.note(result.line)
+        result
       end
 
-      # @return [NodeCheckout::Base]
-      sig { params(job: NodeJob, reach: Reach, node: Node).returns(NodeCheckout::Base) }
+      # @return [NodeWorktree] the pass's worktree, stood on the bases
+      sig { params(job: NodeJob, reach: Reach, node: Node).returns(NodeWorktree) }
       def stand_on_bases(job, reach, node)
         bases = job.bases || bases_of(reach, node)
         default_branch = @ui.spin("Reading #{node.repo}'s default branch") { @issues.default_branch(node.repo) }
-        base = @ui.spin("Standing #{@checkout.root} on #{bases.empty? ? default_branch : bases.join(", ")} as #{node.branch}") do
-          @checkout.prepare(branch: node.branch, bases: bases, default_branch: default_branch)
+        path = @checkout.worktree_path(node.ref.number)
+        @ui.note("replacing the worktree a previous pass left at #{path}.") if path.exist?
+        worktree = @ui.spin("Adding worktree #{path} on #{bases.empty? ? default_branch : bases.join(", ")} as #{node.branch}") do
+          @checkout.prepare(number: node.ref.number, branch: node.branch, bases: bases, default_branch: default_branch)
         end
-        base.gone.each { |gone| @ui.note("base #{gone} is no longer on origin — merged; standing on #{default_branch} instead.") }
-        base
+        worktree.base.gone.each { |gone| @ui.note("base #{gone} is no longer on origin — merged; standing on #{default_branch} instead.") }
+        worktree
+      end
+
+      # `dev up` in the worktree, so the checks the brief asks for can run
+      # there; a tree without a dev.yml has nothing to set up.
+      #
+      # @return [void]
+      # @raise [WorktreeToolchain::SetupFailedError] the pass refuses before the agent starts
+      sig { params(worktree: NodeWorktree).void }
+      def make_runnable(worktree)
+        ran = @ui.step("dev up in #{worktree.path}") { @toolchain.install(worktree.path) }
+        @ui.note("#{worktree.path} has no #{WorktreeToolchain::PROJECT_FILE} — nothing to set up.") unless ran
+      end
+
+      # The worktree and its local branch go once the mark is on GitHub;
+      # a removal git refuses is noted, never a failure of a pass that
+      # already left its PR or closure.
+      #
+      # @return [void]
+      sig { params(worktree: NodeWorktree).void }
+      def remove(worktree)
+        @ui.spin("Removing worktree #{worktree.path}") { @checkout.remove(worktree) }
+      rescue Dev::Lifecycle::Git::CommandFailedError => e
+        @ui.note("{{x}} could not remove the worktree at #{worktree.path}: #{e.message}")
+      end
+
+      # @return [Pathname, nil] the worktree a failed pass leaves, when it exists
+      sig { params(node: Node).returns(T.nilable(Pathname)) }
+      def kept_worktree(node)
+        path = @checkout.worktree_path(node.ref.number)
+        path.directory? ? path : nil
+      rescue Dev::Lifecycle::Git::CommandFailedError
+        # The checkout could not even say where its common dir is: the
+        # failure being marked is that, and there is no tree to name.
+        nil
       end
 
       # A `--local` pass derives its bases as the driver would: the
@@ -199,11 +239,11 @@ module Dev
 
       # @return [Dev::Agent::RunResult]
       # @raise [AgentStoppedError]
-      sig { params(job: NodeJob, node: Node, brief: Brief).returns(Dev::Agent::RunResult) }
-      def run_agent(job, node, brief)
-        run = @ui.step("Agent pass on #{node.ref}") do
+      sig { params(job: NodeJob, node: Node, brief: Brief, worktree: NodeWorktree).returns(Dev::Agent::RunResult) }
+      def run_agent(job, node, brief, worktree)
+        run = @ui.step("Agent pass on #{node.ref} in #{worktree.path}") do
           @agent.run_prompt(
-            brief.render, cwd: @checkout.root.to_s, model: job.model, force: true, caller_model: node.body.model, verb: VERB,
+            brief.render, cwd: worktree.path.to_s, model: job.model, force: true, caller_model: node.body.model, verb: VERB,
             out: @err, err: @err,
           )
         end
@@ -218,13 +258,13 @@ module Dev
       # @return [Result]
       sig do
         params(
-          job: NodeJob, node: Node, marks: NodeMarks, base: NodeCheckout::Base, run: Dev::Agent::RunResult, stamp: BuildStamp,
+          job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
         ).returns(Result)
       end
-      def leave_result(job, node, marks, base, run, stamp)
+      def leave_result(job, node, marks, worktree, run, stamp)
         outcome = run.usage_label
-        if @checkout.stage_changes
-          url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, base, stamp) }
+        if worktree.stage_changes
+          url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, worktree, stamp) }
           Result.new(pull_request_url: url, model: run.model, line: "{{v}} opened #{url} — model #{model_label(run)}, #{outcome}")
         else
           @ui.spin("Closing #{node.ref} as not planned") do
@@ -243,18 +283,18 @@ module Dev
       #
       # @return [String] the PR's URL
       sig do
-        params(job: NodeJob, node: Node, marks: NodeMarks, base: NodeCheckout::Base, stamp: BuildStamp).returns(String)
+        params(job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, stamp: BuildStamp).returns(String)
       end
-      def publish(job, node, marks, base, stamp)
-        @checkout.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}")
-        @checkout.push(node.branch)
+      def publish(job, node, marks, worktree, stamp)
+        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}")
+        worktree.push
         body = marks.pull_request_body(stamp)
         existing = @pull_requests.find_open(node.repo, head: node.branch)
         detail = if existing
           @pull_requests.update_body(node.repo, existing.number, body: body)
           existing
         else
-          @pull_requests.open(node.repo, head: node.branch, base: base.branch, title: marks.pull_request_title, body: body)
+          @pull_requests.open(node.repo, head: node.branch, base: worktree.base.branch, title: marks.pull_request_title, body: body)
         end
         request_review(node, detail, job.requester)
         detail.html_url

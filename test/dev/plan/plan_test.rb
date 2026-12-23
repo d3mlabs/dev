@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "pathname"
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
@@ -86,6 +87,8 @@ class Dev::Plan::PlanTest < Minitest::Test
     Dev::Plan::Closure.deserialize("not_planned") == Dev::Plan::Closure::NotPlanned
     run.outcome == Dev::Plan::Run::Outcome::Busy
     run.url == "u"
+    run.worktree.nil?
     run == Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Busy, url: "u")
+    run != Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Busy, url: "u", worktree: Pathname("/w"))
   end
 end

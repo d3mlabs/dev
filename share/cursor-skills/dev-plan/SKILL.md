@@ -115,11 +115,13 @@ iterates when commented on a PR), `/build --split` orchestrates the
 sub-issues in dependency waves; `dev plan build <ref>` is the driver
 behind `/build`: it runs every node of the ref's reach as its blockers
 finish — each dispatched to its repo's plan workflow and linked,
-`--watch` to stay until the tally, or `--local` to run them in this
-machine's checkouts — and `dev plan build-node <plan> <node>`
-is one node's pass run by the plan workflow (or the local driver),
+`--watch` to stay until the tally, or `--local` to run them on this
+machine — and `dev plan build-node <plan> <node>`
+is one node's pass run by the plan workflow (or the local driver) in a
+git worktree of its own under the repo's `.git/dev/worktrees/<n>`,
 leaving a PR on `ai/<n>-…` or the node closed as not planned, and a ⏳
-start / ❌ / 🔒 comment trail. A plan is created `held` and stays so until
+start / ❌ comment trail (the ❌ names the worktree a failed pass kept).
+A plan is created `held` and stays so until
 `dev plan build <ref>` or `dev plan resume <ref>` lifts it. A
 staged (unapplied) `## Subtasks` spec blocks `/build` until applied or
 deleted; the section round-trips through `dev plan pull`/`push` like any

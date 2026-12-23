@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require "set"
 require_relative "build_event"
 require_relative "derivation"
@@ -90,6 +91,13 @@ module Dev
         sig { returns(T::Hash[IssueRef, State]) }
         def states
           members.to_h { |ref| [ref, derived.fetch(ref).state] }
+        end
+
+        # @return [Hash{IssueRef => Pathname}] the worktree each member's
+        #   run kept on this machine, for those that did
+        sig { returns(T::Hash[IssueRef, Pathname]) }
+        def worktrees
+          members.to_h { |ref| [ref, runs[ref]&.worktree] }.compact
         end
 
         # @param ref [IssueRef]
@@ -191,7 +199,7 @@ module Dev
             pass = reconcile(plan)
           end
         end
-        tally = BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states)
+        tally = BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, worktrees: pass.worktrees)
         emit(tally)
         tally
       end

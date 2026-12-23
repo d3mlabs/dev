@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "pathname"
 require "test_helper"
 require "dev/plan"
 
@@ -97,23 +98,26 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "running    dev#7  Node — local:abcd"
   end
 
-  test "a tally names each node under the state it ended in, nothing when none did" do
+  test "a tally names each node under the state it ended in — a failed node with the worktree its pass kept — nothing when none did" do
     Given
     states = {
       ref("dev#1") => State::Built, ref("dev#2") => State::Failed, ref("dev#3") => State::Busy, ref("dev#4") => State::Held,
       ref("dev#5") => State::NoChanges, ref("dev#6") => State::Manual, ref("dev#7") => State::Done, ref("dev#8") => State::Blocked,
     }
-    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states)
+    worktrees = { ref("dev#2") => Pathname("/src/dev/.git/dev/worktrees/2") }
+    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states, worktrees: worktrees)
     empty = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#7") => State::Done })
 
     Expect
-    full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 · busy: dev#3 · held: dev#4 · not planned: dev#5 · manual: dev#6"
+    full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 (worktree: /src/dev/.git/dev/worktrees/2) · busy: dev#3 · held: dev#4 · " \
+      "not planned: dev#5 · manual: dev#6"
     JSON.parse(full.json) == {
       "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
       "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "not_planned" => ["d3mlabs/dev#5"],
-      "manual" => ["d3mlabs/dev#6"]
+      "manual" => ["d3mlabs/dev#6"], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" }
     }
     full.refs(State::Failed) == [ref("dev#2")]
     empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
+    JSON.parse(empty.json).fetch("worktrees") == {}
   end
 end

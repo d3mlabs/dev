@@ -3,7 +3,9 @@
 
 require "fileutils"
 require "pathname"
+require_relative "../lifecycle/git"
 require_relative "checkouts"
+require_relative "child_dev"
 require_relative "dispatch"
 require_relative "dispatch_workflow"
 require_relative "executor"
@@ -19,14 +21,17 @@ module Dev
     # checkout, the dispatch inputs on its environment under the stub's
     # `DEV_PLAN_*` names, so the pass reads them as it would in a job — or
     # `dev plan build` for a sub-plan's driver, up to `jobs` at once, the
-    # rest queued; `status`
+    # rest queued — each node's pass in a worktree of its own, so two
+    # nodes of one repo run side by side (dev#1143); `status`
     # is that subprocess; the lock is a flock per node under the state
     # dir, so two drivers on one machine converge on a node instead of
     # running it twice: the second finds the lock held and reads the node
     # as running. A completed run keeps its outcome for this process's
     # life (a failed node is not retried by this driver; a restarted one
-    # re-derives). The child's output lands on the driver's stderr, so a
-    # `--json` stream on stdout stays clean.
+    # re-derives) and, for a node's pass that failed, the worktree it
+    # kept — read back from the checkout, for the tally to name. The
+    # child's output lands on the driver's stderr, so a `--json` stream
+    # on stdout stays clean.
     class InProcessExecutor < Executor
       extend T::Sig
 
@@ -37,13 +42,8 @@ module Dev
       DEFAULT_JOBS = 1
       # How often a driver waiting on another driver's lock looks again.
       POLL_INTERVAL = 2.0
-      # The dev a child runs as: this one — the checkout's `bin/dev` when
-      # the driver runs from dev's checkout, the installed tree's otherwise
-      # (lib/dev/plan/ → the repo or libexec root). A pass the laptop
-      # drives runs the code that drove it, never whatever `dev` PATH
-      # finds first: an installed release may predate the verb, and a
-      # checkout without one installed has no `dev` on PATH at all.
-      OWN_DEV = T.let([File.expand_path(File.join(T.must(__dir__), "..", "..", "..", "bin", "dev"))].freeze, T::Array[String])
+      # The dev a child runs as: this one, as every plan verb spawns it.
+      OWN_DEV = ChildDev::OWN_DEV
       # The run URL's scheme for a run on this machine: `local:<dispatch id>`.
       LOCAL_SCHEME = "local:"
       # The run a foreign lock stands for: another driver on this machine
@@ -51,9 +51,6 @@ module Dev
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
       # Where the per-node locks live under `$XDG_STATE_HOME` (`~/.local/state`).
       LOCKS_SUBDIRS = T.let(["dev", "plan-locks"].freeze, T::Array[String])
-      # The env the harness marks a spawned dev with, removed so a child in
-      # another checkout activates its own shadowenv.
-      SHADOWENV_RECORD_ENV = "__shadowenv_data"
 
       # One dispatch this process owns, from acceptance to its exit.
       class Job
@@ -72,12 +69,17 @@ module Dev
         sig { returns(T.nilable(Run::Outcome)) }
         attr_accessor :outcome
 
+        # @return [Pathname, nil] the worktree the pass kept, once it ended
+        sig { returns(T.nilable(Pathname)) }
+        attr_accessor :worktree
+
         sig { params(dispatch: Dispatch, lock: File).void }
         def initialize(dispatch:, lock:)
           @dispatch = dispatch
           @lock = lock
           @status = T.let(Run::Status::Queued, Run::Status)
           @outcome = T.let(nil, T.nilable(Run::Outcome))
+          @worktree = T.let(nil, T.nilable(Pathname))
         end
 
         sig { returns(T::Boolean) }
@@ -87,7 +89,7 @@ module Dev
 
         sig { returns(Run) }
         def run
-          Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}")
+          Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree)
         end
       end
 
@@ -172,6 +174,7 @@ module Dev
             job, outcome = finished
             job.status = Run::Status::Completed
             job.outcome = outcome
+            job.worktree = kept_worktree(job.dispatch)
             job.lock.close
             pump
             return
@@ -225,7 +228,7 @@ module Dev
       # @return [Hash{String => String, nil}]
       sig { params(dispatch: Dispatch).returns(T::Hash[String, T.nilable(String)]) }
       def environment_of(dispatch)
-        env = T.let({ SHADOWENV_RECORD_ENV => nil }, T::Hash[String, T.nilable(String)])
+        env = ChildDev::SCRUBBED_ENV.dup
         dispatch.inputs.each do |input, value|
           name = DispatchWorkflow::INPUT_ENV[input]
           env[name] = value if name
@@ -250,9 +253,25 @@ module Dev
       sig { params(status: Process::Status).returns(Run::Outcome) }
       def outcome_of(status)
         return Run::Outcome::Success if status.success?
-        return Run::Outcome::Busy if status.exitstatus == NodeCheckout::BUSY_EXIT
+        return Run::Outcome::Busy if status.exitstatus == Run::BUSY_EXIT
 
         Run::Outcome::Failure
+      end
+
+      # The worktree a node's pass kept, read back from the checkout once
+      # the child ended: the pass removes its worktree when its mark is a
+      # PR or a closure, so one still there is a failed pass's. A driver's
+      # run has none.
+      #
+      # @param dispatch [Dispatch]
+      # @return [Pathname, nil]
+      sig { params(dispatch: Dispatch).returns(T.nilable(Pathname)) }
+      def kept_worktree(dispatch)
+        node = dispatch.node
+        return nil if node.nil?
+
+        path = NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: cwd_of(dispatch))).worktree_path(node.number)
+        path.directory? ? path : nil
       end
 
       # @param ref [IssueRef]

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "pathname"
 require_relative "check"
 require_relative "derivation"
 require_relative "dispatch"
@@ -183,7 +184,8 @@ module Dev
       end
 
       # What the driver ends on: each node of the reach that ended in a
-      # state the operator acts on, by state.
+      # state the operator acts on, by state — and, for a failed node
+      # whose pass kept its worktree on this machine, where (dev#1143).
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -201,11 +203,13 @@ module Dev
 
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
-        sig { params(plan: String, states: T::Hash[IssueRef, State]).void }
-        def initialize(plan:, states:)
+        # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed pass kept, by node
+        sig { params(plan: String, states: T::Hash[IssueRef, State], worktrees: T::Hash[IssueRef, Pathname]).void }
+        def initialize(plan:, states:, worktrees: {})
           super()
           @plan = plan
           @states = states
+          @worktrees = worktrees
         end
 
         sig { override.returns(String) }
@@ -222,16 +226,27 @@ module Dev
 
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
-          { "plan" => @plan }.merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
+          { "plan" => @plan }
+            .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
+            .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
         end
 
         sig { override.params(from: String).returns(String) }
         def line(from:)
           parts = COUNTED.filter_map do |state, key|
             named = refs(state)
-            "#{key.tr("_", " ")}: #{named.map { |ref| ref.relative_to(from) }.join(", ")}" unless named.empty?
+            "#{key.tr("_", " ")}: #{named.map { |ref| named_ref(ref, from) }.join(", ")}" unless named.empty?
           end
           parts.empty? ? "tally: nothing built, failed, busy, held, not planned or manual" : "tally — #{parts.join(" · ")}"
+        end
+
+        private
+
+        # @return [String] the ref, with the worktree its pass kept when one did
+        sig { params(ref: IssueRef, from: String).returns(String) }
+        def named_ref(ref, from)
+          worktree = @worktrees[ref]
+          worktree ? "#{ref.relative_to(from)} (worktree: #{worktree})" : ref.relative_to(from)
         end
       end
     end

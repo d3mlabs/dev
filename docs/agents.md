@@ -166,15 +166,17 @@ every open plan of the org plans repo and takes no ref.
 | `built` | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | its run is in progress / accepted and waiting — the executor's fact |
 | `held` | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
-| `failed` / `busy` | its latest run failed / ended in the node job's busy exit — the executor's fact |
+| `failed` / `busy` | its latest run failed / exited 75 (`EX_TEMPFAIL`) — the executor's fact |
 | `blocked` | a blocker that is none of done, no_changes, built; each named with why |
 | `manual` | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
 | `placeholder` | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `ready` | open, unblocked, nothing dispatched |
 
 A blocker that is `built` is a base, not a wait: its dependent stacks on
-the open PR. `held` and `busy` are distinct — a label a human set, and an
-exit the node job took because another pass held its workspace. Runs are
+the open PR. `held` and `busy` are distinct — a label a human set, and a
+run's own exit status (a pass works in a worktree of its own since
+dev#1143 and no longer takes that exit for a held checkout; the state
+stays in the stream's schema). Runs are
 the executor's facts: `dev plan build` reads them off its `Plan::Executor`
 and derives `running`, `queued`, `failed`, `busy` and `placeholder` from
 them; `dev plan graph` asks no executor, shows no run, and never derives
@@ -305,8 +307,9 @@ dev plan build-node <plan> <node> [--model <id>] [--local]
 
 One node's pass, the job the [plan workflow stub](#the-plan-workflow-stub)
 runs: the verb reads the plan's graph, assembles the node's brief, runs
-one `dev agent run` pass in this checkout with the brief as the prompt,
-and leaves one of two results on GitHub. `<node>` is the plan itself
+one `dev agent run` pass in a worktree of this checkout's repo with the
+brief as the prompt, and leaves one of two results on GitHub. `<node>`
+is the plan itself
 for a leaf (a plan with no sub-issues). In a job the dispatch inputs
 arrive on the environment (`DEV_PLAN_REQUESTER`, `DEV_PLAN_DISPATCH_ID`,
 `DEV_PLAN_BASES`, `DEV_PLAN_MODEL`, `DEV_PLAN_DRIVER_RUN`) and the run is
@@ -357,18 +360,37 @@ these). The resolved id and the agent's reported token usage are on the
 result line — `✓ opened <pr url> — model acme-mini, 53000/200000
 tokens`; an agent reporting no usage reads `token usage not reported`.
 
+**The worktree.** The pass never works in the checkout it runs from —
+the driver's, the operator's, a job's clone. It reads that checkout for
+two facts, its git common dir and its `origin`, and adds a worktree of
+its own under the common dir, `<checkout>/.git/dev/worktrees/<n>` (`git
+worktree add --detach`), stood on the bases: the first still on origin
+fetched and checked out (the default branch when none is), the rest
+merged — a base no longer on origin (merged meanwhile) is replaced by
+the default branch, with a note — and `ai/<n>-<slug>` cut there. That
+worktree is the pass's cwd for `dev up`, the agent, the sweep, the
+commit and the push. A worktree shares the repo's objects and nothing
+else, so the pass runs `dev up` in it before the agent starts, making
+`dev test` and the other checks the brief asks for runnable there; a
+tree without a `dev.yml` has nothing to set up and is left as it is, and
+an `up` that fails refuses the pass before the agent starts, naming the
+tree and what `up` said. A fresh worktree is clean by construction; the
+operator's tree is never inspected — a dirty clone on another branch
+builds the node all the same and is left exactly as it was. Two nodes
+of one repo under `--jobs 2` run at once in two worktrees.
+
 **The result.** The agent's changes are swept into one commit on
 `ai/<n>-<slug>` (a nested checkout's gitlink is left out), the branch
 pushed, and a PR opened with the requester as requested reviewer — or,
 when the branch already has an open PR, that PR's body refreshed. The
-branch stands on the bases: the first fetched and checked out, the rest
-merged; a base no longer on origin (merged meanwhile) is replaced by the
-default branch, with a note. The PR body ends in a stamp carrying the
-base commit, the model, and the parent's `synced_at` — `<!--
-dev:build-node owner/repo#n base:<sha> model:<id> parent-synced-at:<ts>
--->` — and the job summary repeats the same facts. When the agent
-changes nothing the node is closed as not planned under a ➖ comment
-carrying the agent's account of why.
+PR body ends in a stamp carrying the base commit, the model, and the
+parent's `synced_at` — `<!-- dev:build-node owner/repo#n base:<sha>
+model:<id> parent-synced-at:<ts> -->` — and the job summary repeats the
+same facts. When the agent changes nothing the node is closed as not
+planned under a ➖ comment carrying the agent's account of why. Once the
+PR is open or the node closed, the worktree is removed (`git worktree
+remove`) and its local branch deleted: a built node leaves no worktree
+and no local branch, only the branch on origin under its PR.
 
 **Marks.** After the job's *already underway* check, the verb's first
 GitHub act is one three-line blockquote comment on the node — ⏳
@@ -377,13 +399,16 @@ machine" under `--local`), 🎮 Driven by `dev plan build <plan>` with the
 driver's run, 🗣️ Requested by `` `@login` `` (backticked: no mention).
 That comment is never edited. Every run then ends in exactly one
 terminal mark: the PR, the not-planned closure, or a ❌ Failed comment
-with the reason's first line (an unexpected error, a dirty tree — the
-pass starts from a clean tree only) or a 🔒 Busy comment when another
-pass holds this checkout's lock (the `busy` state; the process exits
-75, `EX_TEMPFAIL`, so the driver reads it apart from a failure). The
-checkout is returned to the ref it was on when the pass began, the
-branch left behind; a tree the pass left dirty stays on the branch, with
-a note.
+with the reason's first line (an agent that stopped without completing,
+a refused push, a failed `dev up`). A failed pass keeps its worktree —
+the agent's half-done work, on the node's branch — and the ❌ comment
+names it on a third line, `worktree: <path>`, as does the driver's
+tally. Re-dispatching the node removes that worktree (`git worktree
+remove --force`) before adding it anew, noting so; a worktree whose
+directory was deleted by hand but is still registered is replaced the
+same way. `git worktree prune` in the checkout is the operator's tool
+for registrations no pass will revisit. A killed process leaves its
+worktree like any failure, without the mark.
 
 ### Driving a plan
 
@@ -472,11 +497,15 @@ queued ten minutes (`no runner picked up ai-build for d3mlabs/x within
 repos:`) and keeping on.
 
 `--local` selects the in-process executor instead: each node's pass runs
-as `dev plan build-node <plan> <node>` in the node repo's checkout —
+as `dev plan build-node <plan> <node>` from the node repo's checkout —
 this checkout when the repo is its origin, else
 `$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default `~/src`, the `dev
-clone` layout) — with the dispatch on the environment as the job would
-have it, up to `--jobs` at once (default 1), the rest queued; a sub-plan's
+clone` layout) — in a [worktree of its own](#building-a-node) under that
+checkout's `.git`, with the dispatch on the environment as the job would
+have it, up to `--jobs` at once (default 1), the rest queued; two nodes
+of one repo run side by side, each in its worktree, and a node of the
+repo the driver runs from runs in a worktree like any other — the
+driver's tree is never moved. A sub-plan's
 driver runs as `dev plan build <sub> --local --yes` in this checkout.
 Each child runs as the driver's own `bin/dev` — the checkout's when the
 driver runs from dev's checkout, the installed tree's otherwise — so a
@@ -486,6 +515,8 @@ per node under `$XDG_STATE_HOME/dev/plan-locks` (default
 `~/.local/state`), so two drivers on one machine converge: the second
 reads the node as `running` and waits. `--local` implies `--watch`: a
 node finishes inside the process, so the loop runs until the tally.
+A failed node's run carries the worktree its pass kept, read back from
+the checkout once the child exits, and the tally names it.
 Under either executor `--model` rides on every node of the reach and
 wins over a node's own `Model:` line. There is no `--only` or `--until`:
 a plan is built whole or by its subtree.
@@ -498,7 +529,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
-{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":[],"busy":[],"held":[],"not_planned":[],"manual":[]}
+{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"}}
 ```
 
 `check` is one finding of the validity rules, before anything runs (a
@@ -509,8 +540,10 @@ started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
 page when dispatched, `local:<id>` under `--local`);
 `tally` closes the stream with the refs that ended built, failed, busy,
-held, not planned or manual. `--dry` emits the same events with
-`"dry":true` on each dispatch and `run` null.
+held, not planned or manual, and under `worktrees` the worktree each
+failed pass kept on this machine, by ref (the terminal line reads
+`failed: ai-flow#253 (worktree: <path>)`). `--dry` emits the same
+events with `"dry":true` on each dispatch and `run` null.
 
 The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
 (`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`), with
