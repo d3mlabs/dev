@@ -245,7 +245,7 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  exec-replaces the process asserts `Kernel.exec` as an in-process RSpock
  interaction, never by forking a child that execs: the child replaces
  itself before coverage is written, so the line reads uncovered and only
- codecov/patch catches it.
+ `dev coverage` catches it.
  → .cursor/skills/learnings/exec-seam-is-stubbed-not-forked/
 
 ## org tier
