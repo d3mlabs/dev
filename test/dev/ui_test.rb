@@ -85,6 +85,19 @@ class Dev::NoUiTest < Minitest::Test
     out.string.empty?
   end
 
+  test "#echo is the line as written — a child's braces are its own, not markup — and #width is nil: a pipe has no edge (dev#1152)" do
+    Given
+    out = StringIO.new
+    ui = Dev::NoUi.new(out:)
+
+    When
+    ui.frame("Building") { ui.echo("bundle exec {{foo:bar}} {{v}}") }
+
+    Then
+    out.string == "Building\nbundle exec {{foo:bar}} {{v}}\n"
+    ui.width.nil?
+  end
+
   test "the plain tier keeps the spinner's rule too: a child with inherited stdio under #spin is refused — so a test catches the misuse the terminal would (plans#52)" do
     Given
     ui = Dev::NoUi.new(out: StringIO.new)

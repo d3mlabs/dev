@@ -80,6 +80,12 @@ module Dev
       const :driver_run, T.nilable(String), default: nil
       # The runner label the job demands beside `self-hosted`.
       const :runner, String
+      # The title of the node (or the sub-plan) dispatched — not an input
+      # of the workflow, whose job reads the node's body, but what a
+      # surface rendering the pass as it runs names it by (the `--local`
+      # terminal's nested frame, dev#1152). nil for a dispatch read back
+      # from a run's name.
+      const :title, T.nilable(String), default: nil
 
       # @return [Boolean] whether this dispatch runs a node's pass (else a driver)
       sig { returns(T::Boolean) }

@@ -102,7 +102,9 @@ module Dev
       # Builds the executor a `build` runs its nodes through: the
       # dispatched one, speaking on `err` where the verb's own lines go,
       # or under `--local` the in-process one sized to `--jobs`.
-      ExecutorFactory = T.type_alias { T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO)).returns(Executor) }
+      ExecutorFactory = T.type_alias do
+        T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO), ui: Dev::Ui).returns(Executor)
+      end
 
       # The verb the project's `agent: models:` is read for on a split's pass.
       SPLIT_VERB = "split"
@@ -179,7 +181,7 @@ module Dev
       # @param executor_factory [Proc, nil] builds the `Plan::Executor` a `build`
       #   runs its nodes through: by default the dispatched one over the plan
       #   workflow, or under `--local` the in-process one over this machine's
-      #   checkouts sized to `--jobs`
+      #   checkouts sized to `--jobs`, its passes echoed through the build's Ui
       # @param runs [Dev::Plan::GithubRuns, nil] where `push` and the dispatched
       #   executor read the runs of nodes; GitHub's listing of the plan workflow by default
       # @param workflow_runs [Dev::Lifecycle::WorkflowRuns, nil] the forge's side of
@@ -226,7 +228,7 @@ module Dev
           Dev::Lifecycle::WorkflowRuns,
         )
         @executor_factory = T.let(
-          executor_factory || ->(local, jobs, err) { local ? in_process_executor(jobs) : actions_executor(err) },
+          executor_factory || ->(local, jobs, err, ui) { local ? in_process_executor(jobs, ui) : actions_executor(err) },
           ExecutorFactory,
         )
       end
@@ -709,7 +711,7 @@ module Dev
         else
           @ui.frame(graph_title(issue, subtree:)) do
             snap = @ui.spin(graph_reading(issue)) { graph_snapshot(issue, subtree:, check:, deep:) }
-            @graph_renderer.lines(snap).each { |line| @ui.note(line) }
+            @graph_renderer.lines(snap, width: @ui.width).each { |line| @ui.note(line) }
             snap
           end
         end
@@ -873,7 +875,11 @@ module Dev
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
         listener = T.let(
-          json ? ->(event) { out.write(event.json) } : ->(event) { ui.note(event.line(from: issue.owner_repo)) },
+          if json
+            ->(event) { out.write(event.json) }
+          else
+            ->(event) { event.row(from: issue.owner_repo).lines(ui.width).each { |line| ui.note(line) } }
+          end,
           Orchestrator::Listener,
         )
         driver = DriverJob.from_environment(environment)
@@ -882,7 +888,7 @@ module Dev
         ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
           ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if local && !watch && !dry
           reach = check_before_build(issue, listener, ui)
-          executor = @executor_factory.call(local, jobs, err)
+          executor = @executor_factory.call(local, jobs, err, ui)
           refuse_running_driver(reach, executor, ui) if !local && !dry && !driver.hosted?
           lift_hold(issue, ui, dry:)
           orchestrator = Orchestrator.new(
@@ -1063,14 +1069,16 @@ module Dev
       end
 
       # The `--local` executor: `build-node` in a subprocess per node, in
-      # this machine's checkouts.
+      # this machine's checkouts, each pass's output echoed through the
+      # build's Ui — the verb's own, or the plain one on `err` under `--json`.
       #
       # @param jobs [Integer]
+      # @param ui [Dev::Ui]
       # @return [Executor]
-      sig { params(jobs: Integer).returns(Executor) }
-      def in_process_executor(jobs)
+      sig { params(jobs: Integer, ui: Dev::Ui).returns(Executor) }
+      def in_process_executor(jobs, ui)
         InProcessExecutor.new(
-          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), jobs: jobs,
+          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs,
         )
       end
 

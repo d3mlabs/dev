@@ -346,4 +346,49 @@ class Dev::Cli::UiImplTest < Minitest::Test
     1 * cli_ui.fmt("{{v}} {{bold:v1.2.0 released!}}")
     1 * cli_ui.puts(anything)
   end
+
+  test "#echo prints the line through CLI::UI's router unformatted: a child's `{{` reaches the terminal as written, under the frame's bar (dev#1152)" do
+    Given
+    cli_ui = typed_mock(CLI::UI, class_of: true)
+
+    When
+    Dev::Cli::UiImpl.new(cli_ui:).echo("rendering {{foo:bar}} in the child")
+
+    Then
+    _ * cli_ui.enable_color = true
+    0 * cli_ui.fmt(anything)
+    1 * cli_ui.puts("rendering {{foo:bar}} in the child", format: false)
+  end
+
+  # A CLI::UI::Terminal whose width the test names.
+  class FakeTerminal
+    def initialize(width)
+      @width = width
+    end
+
+    def is_a?(klass)
+      klass == CLI::UI::Terminal.singleton_class || super
+    end
+    alias kind_of? is_a?
+
+    attr_reader :width
+  end
+
+  # A CLI::UI::Frame that draws nothing and reports the bars of a given depth.
+  class FakeFrameWithPrefix < FakeCliUiFrame
+    def initialize(prefix_width)
+      super()
+      @prefix_width = prefix_width
+    end
+
+    attr_reader :prefix_width
+  end
+
+  test "#width is the terminal's width less the open frames' bars, read when asked (dev#1152)" do
+    Given
+    ui = Dev::Cli::UiImpl.new(cli_ui: RecordingCliUi.new, frame: FakeFrameWithPrefix.new(6), terminal: FakeTerminal.new(120))
+
+    Expect
+    ui.width == 114
+  end
 end

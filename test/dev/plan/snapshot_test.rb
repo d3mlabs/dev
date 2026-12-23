@@ -108,11 +108,38 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     refs = ["dev#1", "ai-flow#4", "dev#2", "dev#3"]
 
     When
-    offsets = lines.zip(refs).map { |line, ref| column.display_width(T.must(line[0...line.index(ref)])) }
+    offsets = lines.zip(refs).map { |line, ref| Dev::Plan::DisplayWidth.cells(T.must(line[0...line.index(ref)])) }
 
     Then
     offsets.uniq == [column.width + 1]
     lines.map { |line| line.count("\u{FE0F}") } == [1, 1, 0, 0]
+  end
+
+  test "a row wider than the terminal wraps under its title column — the glyph and the ref once per row, a link whole on its own line — and the check rows under their word (dev#1152)" do
+    Given "a terminal too narrow for the built row's link and the blocked row's reasons"
+    renderer = Dev::Plan::GraphRenderer.new
+    snap = snapshot("plans#1", check: true)
+    width = 60
+
+    When
+    lines = renderer.lines(snap, width: width)
+    unwrapped = renderer.lines(snap)
+
+    Then
+    lines.first(7) == [
+      "🛠️ built       dev#1      Base —",
+      "                          https://github.com/d3mlabs/dev/pull/9",
+      "⏸️ held        ai-flow#4  Elsewhere (plans#9) — held by its",
+      "                          plan",
+      "✋ manual      dev#2      Mid",
+      "⛔ blocked     dev#3      Top — blocked by dev#2 (manual),",
+      "                          ai-flow#4 (held by its plan)",
+    ]
+    lines.count { |line| line.include?("🛠️") } == 1
+    lines.all? { |line| Dev::Plan::DisplayWidth.cells(CLI::UI.fmt(line, enable_color: false)) <= width || line.lstrip.start_with?("https://") }
+    lines.select { |line| line.start_with?("{{i}} ") }.size == unwrapped.count { |line| line.start_with?("{{i}} ") }
+    lines.select { |line| line.start_with?("  ") && !line.start_with?("   ") }.all? { |line| !line.include?("{{") }
+    renderer.rows(snap).map(&:indent).uniq == [26, 7, 2]
   end
 
   test "the renderer calls out the ready set and marks failures with the x glyph" do

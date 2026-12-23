@@ -4,6 +4,7 @@
 require "fileutils"
 require "pathname"
 require_relative "../lifecycle/git"
+require_relative "../ui"
 require_relative "checkouts"
 require_relative "child_dev"
 require_relative "dispatch"
@@ -29,9 +30,20 @@ module Dev
     # as running. A completed run keeps its outcome for this process's
     # life (a failed node is not retried by this driver; a restarted one
     # re-derives) and, for a node's pass that failed, the worktree it
-    # kept — read back from the checkout, for the tally to name. The
-    # child's output lands on the driver's stderr, so a `--json` stream
-    # on stdout stays clean.
+    # kept — read back from the checkout, for the tally to name.
+    #
+    # The child never inherits the terminal (dev#1152): its stdout and
+    # stderr are one pipe the driver drains on `wait`, each line echoed
+    # through the driver's Ui inside a frame opened for the passes running
+    # — titled `<ref>  <title>`, so the pass's `dev up`, its agent stream
+    # and its notes all render nested under the driver's frame, none at
+    # column 0 — and, above one job, prefixed `<ref> │ ` so a reader can
+    # tell two interleaved passes apart. Under one job a frame is one
+    # pass; above one it holds the passes running together and closes
+    # when one of them ends, the next `wait` opening the next. A child
+    # that never closes its pipe (a grandchild holding it) is drained
+    # until its process exits; the outcome path is the exit status as
+    # before.
     class InProcessExecutor < Executor
       extend T::Sig
 
@@ -40,7 +52,8 @@ module Dev
       class NoCheckoutError < RuntimeError; end
 
       DEFAULT_JOBS = 1
-      # How often a driver waiting on another driver's lock looks again.
+      # How often a driver waiting on another driver's lock looks again,
+      # and the longest a pass's line waits in the pipe before it is shown.
       POLL_INTERVAL = 2.0
       # The dev a child runs as: this one, as every plan verb spawns it.
       OWN_DEV = ChildDev::OWN_DEV
@@ -51,6 +64,14 @@ module Dev
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
       # Where the per-node locks live under `$XDG_STATE_HOME` (`~/.local/state`).
       LOCKS_SUBDIRS = T.let(["dev", "plan-locks"].freeze, T::Array[String])
+      # What separates the ref from the line it prefixes, above one job.
+      PREFIX_SEPARATOR = " │ "
+      # What separates a pass's ref from its title in the frame's title.
+      TITLE_SEPARATOR = "  "
+      # What separates two passes' labels in one frame's title.
+      FRAME_SEPARATOR = " · "
+      # How much of a child's pipe is read at once.
+      READ_CHUNK = 65_536
 
       # One dispatch this process owns, from acceptance to its exit.
       class Job
@@ -73,6 +94,22 @@ module Dev
         sig { returns(T.nilable(Pathname)) }
         attr_accessor :worktree
 
+        # @return [Integer, nil] the child's pid, once started
+        sig { returns(T.nilable(Integer)) }
+        attr_accessor :pid
+
+        # @return [IO, nil] the read end of the child's output, until it closes
+        sig { returns(T.nilable(IO)) }
+        attr_accessor :output
+
+        # @return [String] what the child wrote since its last newline
+        sig { returns(String) }
+        attr_reader :pending
+
+        # @return [Process::Status, nil] how the child exited, once it has
+        sig { returns(T.nilable(Process::Status)) }
+        attr_accessor :exit_status
+
         sig { params(dispatch: Dispatch, lock: File).void }
         def initialize(dispatch:, lock:)
           @dispatch = dispatch
@@ -80,6 +117,10 @@ module Dev
           @status = T.let(Run::Status::Queued, Run::Status)
           @outcome = T.let(nil, T.nilable(Run::Outcome))
           @worktree = T.let(nil, T.nilable(Pathname))
+          @pid = T.let(nil, T.nilable(Integer))
+          @output = T.let(nil, T.nilable(IO))
+          @pending = T.let(+"", String)
+          @exit_status = T.let(nil, T.nilable(Process::Status))
         end
 
         sig { returns(T::Boolean) }
@@ -87,35 +128,57 @@ module Dev
           status != Run::Status::Completed
         end
 
+        sig { returns(T::Boolean) }
+        def running?
+          status == Run::Status::InProgress
+        end
+
         sig { returns(Run) }
         def run
           Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree)
         end
+
+        # @return [IssueRef] what the job runs: the node, or the plan for a driver
+        sig { returns(IssueRef) }
+        def ref
+          dispatch.node || dispatch.plan
+        end
+
+        # @return [String] the ref as a plan of the dispatch's owner writes it
+        sig { returns(String) }
+        def short_ref
+          ref.relative_to(dispatch.plan.owner_repo)
+        end
+
+        # @return [String] `<ref>  <title>`, the ref alone when the dispatch carries no title
+        sig { returns(String) }
+        def label
+          [short_ref, dispatch.title].compact.join(TITLE_SEPARATOR)
+        end
       end
 
       # @param checkouts [Checkouts] where each repo's checkout is
+      # @param ui [Dev::Ui] where the children's output is echoed, framed per pass
       # @param jobs [Integer] how many passes run at once
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks_dir [Pathname] where the per-node locks live
-      # @param err [IO] where the children's output lands
-      # @param poll_interval [Float] seconds between looks at another driver's lock
+      # @param poll_interval [Float] seconds between looks at the pipes and at another driver's lock
       sig do
         params(
-          checkouts: Checkouts, jobs: Integer, dev: T::Array[String], locks_dir: Pathname, err: IO, poll_interval: Float,
+          checkouts: Checkouts, ui: Dev::Ui, jobs: Integer, dev: T::Array[String], locks_dir: Pathname, poll_interval: Float,
         ).void
       end
-      def initialize(checkouts:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir, err: $stderr,
+      def initialize(checkouts:, ui:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
         poll_interval: POLL_INTERVAL)
         super()
         @checkouts = checkouts
+        @ui = ui
         @jobs = jobs
         @dev = dev
         @locks_dir = locks_dir
-        @err = err
         @poll_interval = poll_interval
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
-        @completions = T.let(Thread::Queue.new, Thread::Queue)
       end
 
       class << self
@@ -164,22 +227,18 @@ module Dev
         @own.values.any?(&:in_flight?) || !@foreign.empty?
       end
 
+      # Until a pass of this driver ends or another driver's lock lets
+      # go. The passes running are attended inside one frame titled with
+      # each, their lines echoed as they arrive.
       sig { override.void }
       def wait
         return unless in_flight?
 
-        loop do
-          finished = T.cast(@completions.pop(timeout: @poll_interval), T.nilable([Job, Run::Outcome]))
-          if finished
-            job, outcome = finished
-            job.status = Run::Status::Completed
-            job.outcome = outcome
-            job.worktree = kept_worktree(job.dispatch)
-            job.lock.close
-            pump
-            return
-          end
-          return if release_foreign
+        running = @own.values.select(&:running?)
+        if running.empty?
+          idle
+        else
+          @ui.frame(running.map(&:label).join(FRAME_SEPARATOR)) { attend(running) }
         end
       end
 
@@ -191,10 +250,14 @@ module Dev
       sig { void }
       def pump
         queued = @own.values.select { |job| job.status == Run::Status::Queued }
-        running = @own.values.count { |job| job.status == Run::Status::InProgress }
+        running = @own.values.count(&:running?)
         queued.take([@jobs - running, 0].max).each { |job| start(job) }
       end
 
+      # Spawn the job's child with one pipe for both its streams; the
+      # write end is the child's alone once spawned, so the read end sees
+      # EOF when the child (and whatever it left holding it) is gone.
+      #
       # @param job [Job]
       # @return [void]
       # @raise [NoCheckoutError]
@@ -202,12 +265,135 @@ module Dev
       def start(job)
         job.status = Run::Status::InProgress
         argv = argv_of(job.dispatch)
-        options = { chdir: cwd_of(job.dispatch).to_s, out: @err, err: @err }
-        pid = T.unsafe(Process).spawn(environment_of(job.dispatch), *argv, **options)
-        Thread.new do
-          _pid, status = Process.wait2(pid)
-          @completions << [job, outcome_of(T.must(status))]
+        reader, writer = IO.pipe
+        options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => writer }
+        job.pid = T.unsafe(Process).spawn(environment_of(job.dispatch), *argv, **options)
+        writer.close
+        job.output = reader
+      end
+
+      # Nothing of this driver's runs: look at the foreign locks until one lets go.
+      #
+      # @return [void]
+      sig { void }
+      def idle
+        loop do
+          sleep(@poll_interval)
+          return if release_foreign
         end
+      end
+
+      # Echo the passes' lines as they arrive until one of them exits —
+      # then finish every one that did, start what was queued and return
+      # — or a foreign lock lets go.
+      #
+      # @param running [Array<Job>] the passes in the frame
+      # @return [void]
+      sig { params(running: T::Array[Job]).void }
+      def attend(running)
+        loop do
+          relay(running)
+          finished = running.select { |job| exited?(job) }
+          unless finished.empty?
+            finished.each { |job| finish(job) }
+            pump
+            return
+          end
+          return if release_foreign
+        end
+      end
+
+      # One look at the pipes still open, for at most the poll interval:
+      # each that has something is read and its whole lines echoed. With
+      # every pipe closed the look is the interval's sleep, so a child
+      # that closed its output early is still polled for its exit.
+      #
+      # @param running [Array<Job>]
+      # @return [void]
+      sig { params(running: T::Array[Job]).void }
+      def relay(running)
+        # Keyed before any read: a read that meets EOF drops the job's pipe.
+        by_pipe = running.filter_map { |job| [T.must(job.output), job] if job.output }.to_h
+        readable, = IO.select(by_pipe.keys, nil, nil, @poll_interval)
+        (readable || []).each { |io| read_some(by_pipe.fetch(io)) }
+      end
+
+      # Read what the child has written, echo the whole lines of it, and
+      # keep the rest for the next read. EOF closes the pipe's read end.
+      #
+      # @param job [Job]
+      # @return [Boolean] whether anything was read (false at EOF or with nothing ready)
+      sig { params(job: Job).returns(T::Boolean) }
+      def read_some(job)
+        output = job.output
+        return false if output.nil?
+
+        begin
+          job.pending << output.read_nonblock(READ_CHUNK)
+        rescue IO::WaitReadable
+          return false
+        rescue EOFError
+          output.close
+          job.output = nil
+          return false
+        end
+        echo_lines(job)
+        true
+      end
+
+      # @param job [Job]
+      # @return [void]
+      sig { params(job: Job).void }
+      def echo_lines(job)
+        while (line = job.pending.slice!(/\A[^\n]*\n/))
+          echo(job, line.chomp)
+        end
+      end
+
+      # One line of the child's, as the terminal would have left it:
+      # what follows the last carriage return (a progress bar redrawn in
+      # place shows its last state; a `\r\n` ending shows nothing extra),
+      # prefixed with the pass's ref above one job.
+      #
+      # @param job [Job]
+      # @param line [String] without its newline
+      # @return [void]
+      sig { params(job: Job, line: String).void }
+      def echo(job, line)
+        shown = line.split("\r").last || ""
+        @ui.echo(@jobs > 1 ? "#{job.short_ref}#{PREFIX_SEPARATOR}#{shown}" : shown)
+      end
+
+      # Whether the child has exited, reaping it when it has.
+      #
+      # @param job [Job]
+      # @return [Boolean]
+      sig { params(job: Job).returns(T::Boolean) }
+      def exited?(job)
+        return true if job.exit_status
+
+        _pid, status = Process.wait2(T.must(job.pid), Process::WNOHANG)
+        job.exit_status = status
+        !status.nil?
+      end
+
+      # The child exited: echo what it left in the pipe — to its EOF, or
+      # to what is there now when a grandchild still holds the write end
+      # — then the run's outcome, its kept worktree, and the lock let go.
+      #
+      # @param job [Job]
+      # @return [void]
+      sig { params(job: Job).void }
+      def finish(job)
+        nil while read_some(job)
+        echo(job, job.pending) unless job.pending.empty?
+        job.pending.clear
+        job.output&.close
+        job.output = nil
+        job.status = Run::Status::Completed
+        job.outcome = outcome_of(T.must(job.exit_status))
+        job.worktree = kept_worktree(job.dispatch)
+        job.lock.close
       end
 
       # @param dispatch [Dispatch]

@@ -6,10 +6,12 @@ require "pathname"
 require "tmpdir"
 require "test_helper"
 require "dev/plan"
+require "support/recording_ui"
 
 # The in-process executor against real subprocesses and real lock files:
-# a fake `dev` script records how it was run and exits as the test
-# scripted, holding while a `hold` file exists.
+# a fake `dev` script records how it was run, says one line on stdout
+# and one on stderr, and exits as the test scripted, holding while a
+# `hold` file exists.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::InProcessExecutorTest < Minitest::Test
   Run = Dev::Plan::Run
@@ -21,10 +23,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
   end
 
-  def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil)
+  def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil)
     Dev::Plan::Dispatch.new(
       plan: ref(plan), node: node && ref(node), bases: bases, requester: "operator", id: Dev::Plan::Dispatch.mint_id,
-      model: model, runner: "local",
+      model: model, runner: "local", title: title,
     )
   end
 
@@ -33,33 +35,37 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # a fake `dev`, a locks dir — all under `dir`. Returns [executor, fake]
   # where `fake` is where the script records. The script leaves a
   # worktree at the node's path when a `keep-worktree` file exists, as a
-  # failed pass does.
-  def build_env(dir, jobs: 1)
+  # failed pass does, and runs `script:` instead of its own body when given.
+  def build_env(dir, jobs: 1, ui: RecordingUi.new, script: nil)
     project = Pathname(dir) / "repo"
     search_root = Pathname(dir) / "src"
     other = search_root / "github.com" / "d3mlabs" / "other"
     [project, other].each { |checkout| system("git", "init", "-q", checkout.to_s, exception: true) }
     fake = Pathname(dir) / "fake"
     FileUtils.mkdir_p(fake)
-    script = fake / "dev"
-    script.write(<<~SH)
+    dev = fake / "dev"
+    dev.write(script || <<~SH)
       #!/bin/sh
       printf '%s\\n' "$*" > "#{fake}/argv.$DEV_PLAN_DISPATCH_ID"
       pwd -P > "#{fake}/cwd.$DEV_PLAN_DISPATCH_ID"
       env | grep -e '^DEV_PLAN_' -e '^__shadowenv_data' | sort > "#{fake}/env.$DEV_PLAN_DISPATCH_ID"
+      echo "pass of ${DEV_PLAN_NODE:-$DEV_PLAN_PLAN} begins"
       if [ -f "#{fake}/keep-worktree" ]; then mkdir -p ".git/dev/worktrees/${DEV_PLAN_NODE##*#}"; fi
       while [ -f "#{fake}/hold" ]; do sleep 0.02; done
+      echo "pass of ${DEV_PLAN_NODE:-$DEV_PLAN_PLAN} ends" >&2
       if [ -f "#{fake}/exit" ]; then exit "$(cat "#{fake}/exit")"; fi
       exit 0
     SH
-    script.chmod(0o755)
+    dev.chmod(0o755)
     checkouts = Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
-    # The children's output lands on a real file: Process.spawn needs a descriptor.
-    err = File.open(File.join(dir, "children.log"), "w")
     executor = Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, jobs: jobs, dev: [script.to_s], locks_dir: Pathname(dir) / "locks", err: err, poll_interval: POLL,
+      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: POLL,
     )
     [executor, fake]
+  end
+
+  def echoes(ui)
+    ui.rows.select { |kind, _text, _depth| kind == :echo }
   end
 
   def recorded(fake, kind, dispatch)
@@ -91,6 +97,166 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
       DEV_PLAN_PLAN=d3mlabs/demo#1
       DEV_PLAN_REQUESTER=operator
     ENV
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a pass's output — stdout and stderr both — is echoed through the driver's Ui inside a frame titled with the node's ref and title, every line one level under it, no prefix under one job (dev#1152)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, ui: ui)
+    dispatched = dispatch(node: "other#7", title: "Executor port")
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait
+
+    Then "one nested frame at the caller's depth; both lines inside it, as written, the margin on every one"
+    ui.rows == [
+      [:frame, "other#7  Executor port", 0],
+      [:echo, "pass of d3mlabs/other#7 begins", 1],
+      [:echo, "pass of d3mlabs/other#7 ends", 1],
+    ]
+    ui.out_text == "other#7  Executor port\npass of d3mlabs/other#7 begins\npass of d3mlabs/other#7 ends\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a driver's pass is framed by the plan's ref alone when the dispatch carries no title" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, ui: ui)
+
+    When
+    executor.dispatch(dispatch(node: nil, plan: "demo#4"))
+    executor.wait
+
+    Then
+    ui.rows.first == [:frame, "demo#4", 0]
+    echoes(ui).map { |_kind, text, _depth| text } == ["pass of d3mlabs/demo#4 begins", "pass of d3mlabs/demo#4 ends"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # A Ui that notes, at each echo, whether the child had already written
+  # its second line — the marker it touches just before.
+  class ObservingUi < RecordingUi
+    attr_reader :observed
+
+    def initialize(marker)
+      super()
+      @marker = marker
+      @observed = []
+    end
+
+    def echo(text)
+      @observed << [text, @marker.exist?]
+      super
+    end
+  end
+
+  test "a child's output streams as it arrives, not at exit: the first line is echoed before the child writes its second" do
+    Given "a child that says one line, sleeps well past the poll interval, marks, then says another"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    marker = Pathname(dir) / "second-written"
+    ui = ObservingUi.new(marker)
+    executor, _fake = build_env(dir, ui: ui, script: <<~SH)
+      #!/bin/sh
+      echo first
+      sleep #{POLL * 8}
+      touch "#{marker}"
+      echo second
+    SH
+
+    When
+    executor.dispatch(dispatch)
+    executor.wait
+
+    Then
+    ui.observed == [["first", false], ["second", true]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a partial last line, a CR-redrawn line and a child's `{{` are echoed as the terminal would show them, the pipe drained to the child's exit" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, ui: ui, script: <<~'SH')
+      #!/bin/sh
+      printf 'Fetching  10%%\rFetching  60%%\rFetching 100%%\n'
+      printf 'crlf line\r\n'
+      printf 'rendering {{foo:bar}}\n'
+      printf 'no newline at the end'
+    SH
+
+    When
+    executor.dispatch(dispatch)
+    executor.wait
+
+    Then
+    echoes(ui).map { |_kind, text, _depth| text } == ["Fetching 100%", "crlf line", "rendering {{foo:bar}}", "no newline at the end"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a pass whose exited child left a grandchild holding the pipe is finished at the exit, what was written echoed, the pipe let go" do
+    Given "a child that says a line, leaves a sleeper on its pipe, and exits"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, ui: ui, script: <<~SH)
+      #!/bin/sh
+      echo "left a sleeper behind"
+      sleep 3 &
+      exit 0
+    SH
+
+    When
+    executor.dispatch(dispatch)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    executor.wait
+    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    Then
+    waited < 2
+    executor.in_flight? == false
+    echoes(ui).map { |_kind, text, _depth| text } == ["left a sleeper behind"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "above one job every line of a pass is prefixed with its node's ref, and the frame names the passes running together" do
+    Given "two passes at once, each holding so both are running when the first lines arrive"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, fake = build_env(dir, jobs: 2, ui: ui)
+    FileUtils.touch(fake / "hold")
+    first = dispatch(node: "demo#7", title: "Base")
+    second = dispatch(node: "other#8", title: "Dependent")
+
+    When
+    executor.dispatch(first)
+    executor.dispatch(second)
+    FileUtils.rm_f(fake / "hold")
+    executor.wait
+    executor.wait until !executor.in_flight?
+
+    Then "each line names its node; the frame of the two names both"
+    lines = echoes(ui).map { |_kind, text, _depth| text }
+    lines.size == 4
+    lines.select { |line| line.include?("demo#7") }.all? { |line| line.start_with?("demo#7 │ pass of d3mlabs/demo#7") }
+    lines.select { |line| line.include?("other#8") }.all? { |line| line.start_with?("other#8 │ pass of d3mlabs/other#8") }
+    lines.all? { |line| line.match?(/\A(demo#7|other#8) │ /) }
+    ui.rows.first == [:frame, "demo#7  Base · other#8  Dependent", 0]
+    echoes(ui).all? { |_kind, _text, depth| depth == 1 }
 
     Cleanup
     FileUtils.rm_rf(dir)

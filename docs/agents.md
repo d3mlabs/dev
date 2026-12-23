@@ -164,7 +164,12 @@ one mapping, the terminal prints it, and the `--json` rows and the
 `build --json` stream carry it as `glyph` beside `state`, so a panel or a
 dashboard prints what it is handed and keeps no table of its own. A node
 outside the subtree is labelled with its plan —
-`ai-flow#252  Executor port (plans#105)`.
+`ai-flow#252  Executor port (plans#105)`. A row wider than the terminal
+wraps at the terminal's width with a hanging indent at the title column
+— the glyph and the ref once per row — and a link is never cut: one that
+would not fit moves whole to its own continuation line (the `ready:`
+line and a check finding hang under their own prefix). `--json` rows
+never wrap.
 `--subtree` narrows what is shown to the subtree, not what is read: the
 external blocker is still loaded, and the node waiting on it reads
 `blocked by ai-flow#252 (ready)`. A sub-plan (an issue with sub-issues)
@@ -537,7 +542,7 @@ driver runs as `dev plan build <sub> --local --yes` in this checkout.
 Each child runs as the driver's own `bin/dev` — the checkout's when the
 driver runs from dev's checkout, the installed tree's otherwise — so a
 pass runs the code that drove it, whatever `dev` the node repo's PATH
-would find. The children's output lands on stderr. The lock is a `flock`
+would find. The lock is a `flock`
 per node under `$XDG_STATE_HOME/dev/plan-locks` (default
 `~/.local/state`), so two drivers on one machine converge: the second
 reads the node as `running` and waits. `--local` implies `--watch`: a
@@ -547,6 +552,49 @@ the checkout once the child exits, and the tally names it.
 Under either executor `--model` rides on every node of the reach and
 wins over a node's own `Model:` line. There is no `--only` or `--until`:
 a plan is built whole or by its subtree.
+
+**The terminal, under `--local`.** The driver's terminal reads as one
+frame. A child's stdout and stderr go through a pipe the driver drains
+while it waits, and every line lands through the driver's own UI, as
+written, one level under the driver's frame inside a frame titled with
+the node's ref and title — the child's `dev up`, its agent stream, its
+notes, none at column 0 — while the driver's own lines (the state rows,
+`dispatched`, the tally) stay at the driver's depth. The child's lines
+arrive as it writes them, not at its exit. Rows the driver prints wrap
+at the terminal's width with a hanging indent at the title column, and a
+link moves whole to its own line rather than being cut:
+
+```
+┏━━ Building plans#105 (the reach) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ 🟢 ready       ai-flow#252  Executor port
+┃ ⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#252 (ready)
+┃ ready: ai-flow#252
+┃ ✓ dispatched ai-flow#252 of plans#105 — 20261223T101502Z-1f3a
+┃ ┏━━ ai-flow#252  Executor port ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ ┃ Building d3mlabs/ai-flow#252 of d3mlabs/plans#105
+┃ ┃ ✓ Adding worktree /Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/252 on main as ai/252-executor-port
+┃ ┃ ✓ dev up in /Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/252
+┃ ┃ ✓ Agent pass on d3mlabs/ai-flow#252 in /Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/252
+┃ ┃ ✓ Pushing ai/252-executor-port and opening its PR
+┃ ┃ ✓ opened https://github.com/d3mlabs/ai-flow/pull/260 — model claude-fable-5.1, 38 turns
+┃ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (4m12s) ━
+┃ 🛠️ built       ai-flow#252  Executor port — a port the dispatched and the in-process
+┃                             executors implement —
+┃                             https://github.com/d3mlabs/ai-flow/pull/260
+┃ 🟢 ready       ai-flow#253  Drive
+┃ …
+┃ tally — built: ai-flow#252, ai-flow#253
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (9m40s) ━
+```
+
+Under `--jobs` above one, the passes running together share one nested
+frame — titled with each, `ai-flow#252  Executor port · ai-flow#253
+Drive` — and every line of a pass is prefixed with its node,
+`ai-flow#252 │ ✓ dev up in …`, so two interleaved streams stay legible;
+under one job there is no prefix. A line the child redraws in place with
+a carriage return (a progress bar) shows its last state. `--json` is
+unchanged by any of this: the stream on stdout carries no frame, prefix
+or wrap, and the children's lines land plain on stderr.
 
 **The stream.** `--json` prints NDJSON on stdout, nothing else there (the
 frame, spins and notes go to stderr). Every line carries `schema`

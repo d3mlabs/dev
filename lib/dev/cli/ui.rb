@@ -25,6 +25,7 @@ module Dev
       # @param frame [Class] CLI::UI::Frame (injectable for tests)
       # @param spinner [Class] CLI::UI::Spinner (injectable for tests)
       # @param router [Module] CLI::UI::StdoutRouter (injectable for tests)
+      # @param terminal [Module] CLI::UI::Terminal, where the width is read (injectable for tests)
       # @param input [IO, StringIO] what the prompt would read: a terminal, or not
       sig do
         params(
@@ -33,15 +34,18 @@ module Dev
           frame: T.class_of(CLI::UI::Frame),
           spinner: T.class_of(CLI::UI::Spinner),
           router: T.class_of(CLI::UI::StdoutRouter),
+          terminal: T.class_of(CLI::UI::Terminal),
           input: T.any(IO, StringIO),
         ).void
       end
-      def initialize(cli_ui:, prompt: CLI::UI::Prompt, frame: CLI::UI::Frame, spinner: CLI::UI::Spinner, router: CLI::UI::StdoutRouter, input: $stdin)
+      def initialize(cli_ui:, prompt: CLI::UI::Prompt, frame: CLI::UI::Frame, spinner: CLI::UI::Spinner, router: CLI::UI::StdoutRouter,
+        terminal: CLI::UI::Terminal, input: $stdin)
         @cli_ui = cli_ui
         @prompt = prompt
         @frame = frame
         @spinner = spinner
         @router = router
+        @terminal = terminal
         @input = input
         @cli_ui.enable_color = true
       end
@@ -141,6 +145,21 @@ module Dev
       sig { override.params(text: String).void }
       def note(text)
         @cli_ui.puts(@cli_ui.fmt(text))
+      end
+
+      # Through the router like a note, so the open frame's bar prefixes
+      # it, but never through the formatter: the line is another
+      # process's and its braces mean nothing to cli-ui.
+      sig { override.params(text: String).void }
+      def echo(text)
+        @cli_ui.puts(text, format: false)
+      end
+
+      # The frame prefix is read per call: the same line has fewer cells
+      # one frame deeper.
+      sig { override.returns(T.nilable(Integer)) }
+      def width
+        @terminal.width - @frame.prefix_width
       end
     end
   end

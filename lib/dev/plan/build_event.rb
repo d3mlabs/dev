@@ -11,17 +11,20 @@ require_relative "node"
 require_relative "run"
 require_relative "state"
 require_relative "state_column"
+require_relative "terminal_row"
 
 module Dev
   module Plan
     # One event of the driver's stream (plans#104, *the panel is
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
-    # one terminal line otherwise. Four kinds: `check` (a finding of the
-    # validity rules), `dispatch` (a node's run started, with its id and
-    # the driver's run when known), `state` (a node's derived state with
-    # its `glyph`, and its `plan`), `tally` (what the driver ends on). A
-    # surface refuses a schema it does not know rather than guessing.
+    # one terminal row otherwise, wrapped under its title column when the
+    # terminal is narrower (`TerminalRow`, dev#1152). Four kinds: `check`
+    # (a finding of the validity rules), `dispatch` (a node's run started,
+    # with its id and the driver's run when known), `state` (a node's
+    # derived state with its `glyph`, and its `plan`), `tally` (what the
+    # driver ends on). A surface refuses a schema it does not know rather
+    # than guessing.
     class BuildEvent
       extend T::Sig
       extend T::Helpers
@@ -35,6 +38,9 @@ module Dev
       # stateless instance for every event, since an event is a value the
       # orchestrator mints per pass and carries no collaborators.
       STATE_COLUMN = StateColumn.new.freeze
+      # Where a row that opens with a glyph (`{{v}}`, `{{x}}`, `{{i}}`)
+      # hangs its continuations: under the word after the glyph.
+      GLYPH_INDENT = 2
 
       # @return [String] the event's kind: `check`, `dispatch`, `state`, `tally`
       sig { abstract.returns(String) }
@@ -44,12 +50,22 @@ module Dev
       sig { abstract.returns(T::Hash[String, T.untyped]) }
       def fields; end
 
-      # The terminal line, Ui markup included.
+      # The terminal row, Ui markup included, with the column its
+      # continuations hang under.
+      #
+      # @param from [String] "owner/repo" refs are shortened against
+      # @return [TerminalRow]
+      sig { abstract.params(from: String).returns(TerminalRow) }
+      def row(from:); end
+
+      # The terminal row's text, one line whatever the terminal's width.
       #
       # @param from [String] "owner/repo" refs are shortened against
       # @return [String]
-      sig { abstract.params(from: String).returns(String) }
-      def line(from:); end
+      sig { params(from: String).returns(String) }
+      def line(from:)
+        row(from:).text
+      end
 
       # @return [Hash] the NDJSON line's object: schema, kind, fields
       sig { returns(T::Hash[String, T.untyped]) }
@@ -82,11 +98,12 @@ module Dev
           { "plan" => @plan, "level" => @check.level.serialize, "ref" => @check.ref&.to_s, "message" => @check.message }
         end
 
-        sig { override.params(from: String).returns(String) }
-        def line(from:)
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
           glyph = @check.failure? ? "{{x}}" : "{{i}}"
           ref = @check.ref
-          "#{glyph} #{@check.level.serialize}: #{ref ? "#{ref.relative_to(from)} " : ""}#{@check.message}"
+          text = "#{glyph} #{@check.level.serialize}: #{ref ? "#{ref.relative_to(from)} " : ""}#{@check.message}"
+          TerminalRow.new(text: text, indent: GLYPH_INDENT)
         end
       end
 
@@ -119,15 +136,16 @@ module Dev
           }
         end
 
-        sig { override.params(from: String).returns(String) }
-        def line(from:)
+        # A dry row has no glyph and hangs at the margin.
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
           what = @dispatch.node? ? "#{ref.relative_to(from)} of #{@dispatch.plan.relative_to(from)}" : "#{ref.relative_to(from)}'s driver"
           bases = @dispatch.bases.empty? ? "" : " on #{@dispatch.bases.join(", ")}"
-          return "would dispatch #{what}#{bases}" if @dry
+          return TerminalRow.new(text: "would dispatch #{what}#{bases}", indent: 0) if @dry
 
           run = @run
           link = run&.page? ? " — #{run.url}" : ""
-          "{{v}} dispatched #{what}#{bases} — #{@dispatch.id}#{link}"
+          TerminalRow.new(text: "{{v}} dispatched #{what}#{bases} — #{@dispatch.id}#{link}", indent: GLYPH_INDENT)
         end
 
         private
@@ -176,16 +194,19 @@ module Dev
           }
         end
 
-        sig { override.params(from: String).returns(String) }
-        def line(from:)
-          text = +"#{STATE_COLUMN.cell(state)} #{@node.ref.relative_to(from)}  #{@node.title}"
+        # The row hangs under its title column — the state column, a
+        # space, the ref, two spaces — as the graph's rows do.
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          ref = @node.ref.relative_to(from)
+          text = +"#{STATE_COLUMN.cell(state)} #{ref}  #{@node.title}"
           parent = @node.parent
           text << " (#{parent.relative_to(from)})" if @external && parent
           reason = @derived.reason(from: from)
           text << " — #{reason}" if reason
           link = @node.pull_request&.url || @run&.url
           text << " — #{link}" if link
-          text
+          TerminalRow.new(text: text, indent: STATE_COLUMN.width + 1 + ref.size + 2)
         end
       end
 
@@ -206,6 +227,8 @@ module Dev
           }.freeze,
           T::Hash[State, String],
         )
+        # What the row opens with when something is counted.
+        TALLY_PREFIX = "tally — "
 
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
@@ -237,13 +260,16 @@ module Dev
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
         end
 
-        sig { override.params(from: String).returns(String) }
-        def line(from:)
+        # The row hangs under the first state's refs.
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
           parts = COUNTED.filter_map do |state, key|
             named = refs(state)
             "#{key.tr("_", " ")}: #{named.map { |ref| named_ref(ref, from) }.join(", ")}" unless named.empty?
           end
-          parts.empty? ? "tally: nothing built, failed, busy, held, not planned or manual" : "tally — #{parts.join(" · ")}"
+          return TerminalRow.new(text: "tally: nothing built, failed, busy, held, not planned or manual", indent: 0) if parts.empty?
+
+          TerminalRow.new(text: "#{TALLY_PREFIX}#{parts.join(" · ")}", indent: TALLY_PREFIX.size)
         end
 
         private

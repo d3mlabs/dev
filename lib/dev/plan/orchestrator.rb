@@ -331,11 +331,11 @@ module Dev
       def dispatch_of(reach, node)
         if node.sub_plan?
           Dispatch.new(plan: node.ref, node: nil, requester: @requester, id: Dispatch.mint_id, model: @model,
-            driver_run: @driver_run, runner: @driver_runner)
+            driver_run: @driver_run, runner: @driver_runner, title: node.title)
         else
           Dispatch.new(
             plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester,
-            id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner,
+            id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title,
           )
         end
       end
