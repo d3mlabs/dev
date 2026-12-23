@@ -30,11 +30,15 @@ module Dev
     # stand on the node's bases, make the tree runnable, hand the agent
     # the brief, and leave exactly one terminal mark: a PR on the node's
     # branch with the requester as reviewer, a closure as not planned
-    # with the agent's account, or a ❌ comment with the reason. The
-    # worktree goes once the mark is on GitHub; a failed pass keeps it,
-    # and the mark names its path.
+    # with the agent's account, or the failure's reason. The worktree
+    # goes once the mark is on GitHub; a failed pass keeps it, and the
+    # mark names its path.
     #
-    # The start comment is never edited and nothing here is ever read
+    # The pass leaves one comment on the node (dev#1144): posted as ⏳
+    # when it starts and edited in place into its terminal form — ✅ Built
+    # with the PR, ✅ Closed as not planned, ❌ Failed with the reason. A
+    # comment gone by then (deleted meanwhile) gets the mark appended
+    # instead; a mark never fails the pass. Nothing here is ever read
     # back: state derives from the run, the PR and the closure.
     class NodePass
       extend T::Sig
@@ -56,6 +60,9 @@ module Dev
       # The verb the project's `agent: models:` is read for.
       VERB = "build-node"
       COMMIT_SUBJECT = "dev plan build-node: %<title>s"
+      # What the result line says when the ⏳ comment could not be edited
+      # and the terminal mark is a comment of its own.
+      MARK_APPENDED = "the ⏳ comment could not be edited, so the mark is a new comment"
 
       # What the pass left.
       class Result < T::Struct
@@ -113,12 +120,12 @@ module Dev
         node = node_of(reach, job)
         refuse_unless_ready(reach, node)
         marks = NodeMarks.new(job: job, node: node)
-        @ui.spin("Marking #{node.ref} as building") { @issues.comment(node.ref, marks.start_comment) }
+        comment = @ui.spin("Marking #{node.ref} as building") { @issues.comment(node.ref, marks.start_comment) }
         begin
-          build(job, reach, node, marks)
+          build(job, reach, node, marks, comment)
         rescue StandardError => e
           kept = kept_worktree(node)
-          leave_mark(node, marks.failed_comment(e.message, worktree: kept))
+          finish_mark(node, comment, marks.failed_comment(e.message, worktree: kept))
           @ui.note("worktree kept at #{kept} — `dev plan build-node` again replaces it.") if kept
           raise
         end
@@ -161,20 +168,35 @@ module Dev
       # The pass proper, in the node's worktree: stood, made runnable,
       # worked in, marked, removed.
       #
+      # @param comment [GithubIssues::Comment] the ⏳ comment, edited into the outcome
       # @return [Result]
-      sig { params(job: NodeJob, reach: Reach, node: Node, marks: NodeMarks).returns(Result) }
-      def build(job, reach, node, marks)
+      sig { params(job: NodeJob, reach: Reach, node: Node, marks: NodeMarks, comment: GithubIssues::Comment).returns(Result) }
+      def build(job, reach, node, marks, comment)
         worktree = stand_on_bases(job, reach, node)
         worktree.ensure_clean!
         make_runnable(worktree)
         brief = @ui.spin("Assembling #{node.ref}'s brief") { @assembler.assemble(reach, node, bases: worktree.base.stacked) }
         run = run_agent(job, node, brief, worktree)
         stamp = BuildStamp.new(node: node.ref, base: worktree.base.sha, model: run.model, parent_synced_at: parent_synced_at(reach, node))
-        result = leave_result(job, node, marks, worktree, run, stamp)
+        result = mark_outcome(node, marks, comment, leave_result(job, node, marks, worktree, run, stamp))
         remove(worktree)
         write_summary(job, marks, stamp, result)
         @ui.note(result.line)
         result
+      end
+
+      # The ⏳ comment edited into the outcome's mark — ✅ Built with the
+      # PR, or ✅ Closed as not planned; when it could not be, the result
+      # line says the mark is a comment of its own.
+      #
+      # @return [Result] the result, its line amended on the fallback
+      sig { params(node: Node, marks: NodeMarks, comment: GithubIssues::Comment, result: Result).returns(Result) }
+      def mark_outcome(node, marks, comment, result)
+        url = result.pull_request_url
+        text = url ? marks.built_comment(url) : marks.not_planned_comment
+        return result if finish_mark(node, comment, text)
+
+        Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}")
       end
 
       # @return [NodeWorktree] the pass's worktree, stood on the bases
@@ -327,7 +349,26 @@ module Dev
         path.open("a") { |file| file.write(marks.job_summary(stamp, result: result.line.delete_prefix("{{v}} "))) }
       end
 
-      # The terminal comment, whose own failure must not hide the pass's.
+      # Edit the pass's comment into its terminal mark. A comment that
+      # cannot be edited — deleted meanwhile, a 404 — gets the mark
+      # appended as a comment of its own, so the node never goes without
+      # one; neither write's failure is the pass's.
+      #
+      # @param comment [GithubIssues::Comment] the ⏳ comment
+      # @param text [String] the terminal mark
+      # @return [Boolean] whether the ⏳ comment now carries the mark
+      sig { params(node: Node, comment: GithubIssues::Comment, text: String).returns(T::Boolean) }
+      def finish_mark(node, comment, text)
+        @issues.edit_comment(node.ref, comment.id, text)
+        true
+      rescue GithubIssues::Error => e
+        @ui.note("{{x}} could not edit the ⏳ comment on #{node.ref} (#{e.message}) — leaving the mark as a new comment.")
+        leave_mark(node, text)
+        false
+      end
+
+      # A mark as a comment of its own, whose failure must not hide the
+      # pass's.
       #
       # @return [void]
       sig { params(node: Node, text: String).void }

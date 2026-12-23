@@ -119,8 +119,9 @@ finish — each dispatched to its repo's plan workflow and linked,
 machine — and `dev plan build-node <plan> <node>`
 is one node's pass run by the plan workflow (or the local driver) in a
 git worktree of its own under the repo's `.git/dev/worktrees/<n>`,
-leaving a PR on `ai/<n>-…` or the node closed as not planned, and a ⏳
-start / ❌ comment trail (the ❌ names the worktree a failed pass kept).
+leaving a PR on `ai/<n>-…` or the node closed as not planned, and one
+comment on the node, posted ⏳ and edited in place into ✅ with the PR,
+✅ closed as not planned, or ❌ (naming the worktree a failed pass kept).
 A plan is created `held` and stays so until
 `dev plan build <ref>` or `dev plan resume <ref>` lifts it. A
 staged (unapplied) `## Subtasks` spec blocks `/build` until applied or

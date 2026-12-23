@@ -17,6 +17,13 @@ module Dev
       # endpoints key on, distinct from the per-repo `number`.
       Issue = Struct.new(:id, :number, :title, :body, :updated_at, :html_url, keyword_init: true)
 
+      # A comment as GitHub created it: the id an edit addresses and its
+      # page URL.
+      class Comment < T::Struct
+        const :id, Integer
+        const :url, String
+      end
+
       # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
       def initialize(executor: CommandLine.new)
@@ -169,18 +176,38 @@ module Dev
         gh_api("repos/#{issue.owner_repo}/issues/#{issue.number}/dependencies/blocked_by", method: "POST", input: payload)
       end
 
-      # Leave a comment on an issue — a node's start mark, its failure mark,
-      # the reason it was closed as not planned.
+      # Leave a comment on an issue — a node's start mark, the reason it
+      # was closed as not planned.
       #
       # @param ref [Dev::Plan::IssueRef]
       # @param body [String] the comment's markdown
-      # @return [String] the comment's URL, read back from the response
-      # @raise [Error] when the write fails or the response carries no URL
-      sig { params(ref: IssueRef, body: String).returns(String) }
+      # @return [Comment] the comment's id and URL, read back from the response
+      # @raise [Error] when the write fails or the response carries no id or URL
+      sig { params(ref: IssueRef, body: String).returns(Comment) }
       def comment(ref, body)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/comments", method: "POST", input: JSON.generate({ body: body }))
-        JSON.parse(out).fetch("html_url").to_s
-      rescue JSON::ParserError, KeyError => e
+        data = T.cast(JSON.parse(out), T::Hash[String, T.untyped])
+        Comment.new(id: Integer(data.fetch("id")), url: data.fetch("html_url").to_s)
+      rescue JSON::ParserError, KeyError, TypeError, ArgumentError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Replace a comment's body — a node's ⏳ start comment edited into
+      # its terminal mark. The body is read back from the response and is
+      # the verdict: a comment deleted meanwhile is a failed write (GitHub
+      # answers 404), never a silent no-op.
+      #
+      # @param ref [Dev::Plan::IssueRef] the issue the comment is on
+      # @param id [Integer] the comment's id (Comment#id)
+      # @param body [String] the comment's new markdown
+      # @return [void]
+      # @raise [Error] when the write fails or the body read back is not the one written
+      sig { params(ref: IssueRef, id: Integer, body: String).void }
+      def edit_comment(ref, id, body)
+        out = gh_api("repos/#{ref.owner_repo}/issues/comments/#{id}", method: "PATCH", input: JSON.generate({ body: body }))
+        read_back = T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("body").to_s
+        raise Error, "comment #{id} on #{ref} read back with a body other than the one written" unless read_back == body
+      rescue JSON::ParserError, KeyError, TypeError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end
 

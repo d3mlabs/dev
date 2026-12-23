@@ -255,23 +255,26 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     nil
   end
 
-  test "comment POSTs the body on stdin and returns the comment's URL read back" do
+  test "comment POSTs the body on stdin and returns the comment's id and URL read back" do
     Given
-    executor = RecordingPlanExecutor.new([[JSON.generate(html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-1"), "", true]])
+    executor = RecordingPlanExecutor.new([
+      [JSON.generate(id: 3_141_592, html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-3141592"), "", true],
+    ])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
     When
-    url = Dev::Plan::GithubIssues.new(executor: executor).comment(ref, "> ⏳ Building")
+    comment = Dev::Plan::GithubIssues.new(executor: executor).comment(ref, "> ⏳ Building")
 
     Then
-    url == "https://github.com/d3mlabs/demo/issues/5#issuecomment-1"
+    comment.id == 3_141_592
+    comment.url == "https://github.com/d3mlabs/demo/issues/5#issuecomment-3141592"
     executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/5/comments"]
     JSON.parse(executor.calls.fetch(0)[:stdin]) == { "body" => "> ⏳ Building" }
   end
 
-  test "comment on a response without a URL raises the typed error" do
+  test "comment on a response #{label} raises the typed error" do
     Given
-    executor = RecordingPlanExecutor.new([["{}", "", true]])
+    executor = RecordingPlanExecutor.new([[response, "", true]])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
     When
@@ -279,6 +282,44 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
 
     Then
     raises Dev::Plan::GithubIssues::Error
+
+    Where
+    label                 | response
+    "without a URL"       | JSON.generate(id: 1)
+    "without an id"       | JSON.generate(html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-1")
+    "whose id is not one" | JSON.generate(id: "abc", html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-1")
+  end
+
+  test "edit_comment PATCHes the comment by id with the body on stdin, and the body read back is the verdict" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate(id: 7, body: "> ✅ Built"), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).edit_comment(ref, 7, "> ✅ Built")
+
+    Then
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "PATCH", "--input", "-", "repos/d3mlabs/demo/issues/comments/7"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "body" => "> ✅ Built" }
+  end
+
+  test "edit_comment is the typed error when #{label}" do
+    Given
+    executor = RecordingPlanExecutor.new([[out, err, ok]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).edit_comment(ref, 7, "> ✅ Built")
+
+    Then
+    error = raises(Dev::Plan::GithubIssues::Error)
+    error.message.include?(words)
+
+    Where
+    label | out | err | ok | words
+    "the comment is gone (a 404)" | "" | "gh: Not Found (HTTP 404)" | false | "HTTP 404"
+    "the body read back is not the one written" | JSON.generate(id: 7, body: "> ⏳ Building") | "" | true | "read back with a body other than the one written"
+    "the response carries no body" | "{}" | "" | true | "unexpected gh api response"
   end
 
   test "close_not_planned PATCHes the state and its reason" do

@@ -40,6 +40,10 @@ module Dev
       const :run_url, T.nilable(String)
       # Where the job summary is appended; nil outside a job.
       const :summary_path, T.nilable(Pathname)
+      # The ref the driver was given, as the operator typed it (`dev#1078`,
+      # `plans#104`, `1078`) — what the start comment's driver line names;
+      # nil for a dispatched job, whose line is rendered from the plan.
+      const :driver_ref, T.nilable(String), default: nil
 
       class << self
         extend T::Sig
@@ -68,20 +72,26 @@ module Dev
           )
         end
 
-        # A `--local` pass: no driver, so the operator is the requester and
-        # the id is minted here.
+        # A `--local` pass: no driver, so the operator is the requester, the
+        # id is minted here, and the ref they typed is what the start
+        # comment names.
         #
         # @param plan [IssueRef]
         # @param node [IssueRef]
         # @param requester [String] the operator's login
+        # @param driver_ref [String] the ref as typed
         # @param model [String, nil] `--model`
         # @param dispatch_id [String] (injectable for tests)
         # @return [NodeJob]
-        sig { params(plan: IssueRef, node: IssueRef, requester: String, model: T.nilable(String), dispatch_id: String).returns(NodeJob) }
-        def local(plan:, node:, requester:, model: nil, dispatch_id: Dispatch.mint_id)
+        sig do
+          params(
+            plan: IssueRef, node: IssueRef, requester: String, driver_ref: String, model: T.nilable(String), dispatch_id: String,
+          ).returns(NodeJob)
+        end
+        def local(plan:, node:, requester:, driver_ref:, model: nil, dispatch_id: Dispatch.mint_id)
           new(
             plan: plan, node: node, bases: nil, requester: requester, dispatch_id: dispatch_id, model: model,
-            driver_run: nil, run_url: nil, summary_path: nil,
+            driver_run: nil, run_url: nil, summary_path: nil, driver_ref: driver_ref,
           )
         end
 
@@ -113,14 +123,21 @@ module Dev
         run_url.nil?
       end
 
-      # The driver's command as run, reconstructed from the inputs — the
-      # start comment's second line. The model rides as `--model`, since a
-      # driver that took one passed it down.
+      # The driver's command as run — the start comment's second line: the
+      # ref as the operator typed it with `--local` for a local job, the
+      # plan's number reconstructed from the inputs for a dispatched one.
+      # The model rides as `--model`, since a driver that took one passed
+      # it down.
       #
-      # @return [String]
+      # @return [String] `dev plan build <ref> [--local] [--model <id>]`
       sig { returns(String) }
       def driver_command
-        ["dev plan build #{plan.number}", model && "--model #{model}"].compact.join(" ")
+        typed = driver_ref
+        [
+          "dev plan build #{typed || plan.number}",
+          ("--local" if typed),
+          ("--model #{model}" if model),
+        ].compact.join(" ")
       end
     end
   end

@@ -392,23 +392,36 @@ PR is open or the node closed, the worktree is removed (`git worktree
 remove`) and its local branch deleted: a built node leaves no worktree
 and no local branch, only the branch on origin under its PR.
 
-**Marks.** After the job's *already underway* check, the verb's first
-GitHub act is one three-line blockquote comment on the node — ⏳
-Building with the run link and dispatch id (or "on <requester>'s
-machine" under `--local`), 🎮 Driven by `dev plan build <plan>` with the
-driver's run, 🗣️ Requested by `` `@login` `` (backticked: no mention).
-That comment is never edited. Every run then ends in exactly one
-terminal mark: the PR, the not-planned closure, or a ❌ Failed comment
-with the reason's first line (an agent that stopped without completing,
-a refused push, a failed `dev up`). A failed pass keeps its worktree —
-the agent's half-done work, on the node's branch — and the ❌ comment
-names it on a third line, `worktree: <path>`, as does the driver's
-tally. Re-dispatching the node removes that worktree (`git worktree
-remove --force`) before adding it anew, noting so; a worktree whose
-directory was deleted by hand but is still registered is replaced the
-same way. `git worktree prune` in the checkout is the operator's tool
-for registrations no pass will revisit. A killed process leaves its
-worktree like any failure, without the mark.
+**Marks.** A pass leaves one comment on the node. After the job's
+*already underway* check, the verb's first GitHub act posts it as a
+three-line blockquote — ⏳ Building with the run link and dispatch id
+(or "on <requester>'s machine" under `--local`), 🎮 Driven by the
+driver's command, 🗣️ Requested by `` `@login` `` (backticked: no
+mention). The driver line names what was run: `dev plan build <plan
+number> [--model <id>]` reconstructed from the inputs for a dispatched
+job, `dev plan build <ref> --local [--model <id>]` with the ref as the
+operator typed it (`dev#1078`, `plans#104`, `1078`) for a `build-node
+--local` pass. When the pass ends, that same comment is edited in place
+into its terminal form, the first line kept in shape: ✅ Built with the
+PR's URL on the second line; ✅ Closed as not planned, the agent's
+account staying as the separate ➖ comment under it; or ❌ Failed with
+the reason's first line (an agent that stopped without completing, a
+refused push, a failed `dev up`). A node's page therefore shows one
+comment per pass, reading as the pass's outcome; the ⏳ outlives the
+pass only when the process was killed between the two writes, and the
+driver's re-derivation (the run, the PR, the closure) is what tells the
+truth then — nothing reads the comment. A ⏳ comment that cannot be
+edited (deleted meanwhile, a 404) gets the terminal mark appended as a
+comment of its own, and the result line says so; a mark never fails the
+pass. A failed pass keeps its worktree — the agent's half-done work, on
+the node's branch — and the ❌ mark names it on a third line,
+`worktree: <path>`, as does the driver's tally. Re-dispatching the node
+removes that worktree (`git worktree remove --force`) before adding it
+anew, noting so; a worktree whose directory was deleted by hand but is
+still registered is replaced the same way. `git worktree prune` in the
+checkout is the operator's tool for registrations no pass will revisit.
+A killed process leaves its worktree like any failure, without the
+mark.
 
 ### Driving a plan
 

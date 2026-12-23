@@ -789,7 +789,8 @@ module Dev
       # mark. Inside the plan workflow's job the
       # dispatch inputs are read from the environment the stub set
       # (`DEV_PLAN_*`); `local` runs the same pass for the operator, who is
-      # then the requester, with the bases read off the blockers' open PRs.
+      # then the requester, with the bases read off the blockers' open PRs
+      # and the node as typed on the start comment's driver line.
       #
       # @param plan [String] the plan, as typed
       # @param node [String] the node, as typed; the plan itself for a leaf
@@ -810,7 +811,7 @@ module Dev
         plan_ref = parse_ref(plan)
         node_ref = parse_ref(node)
         job = if local
-          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, model: model)
+          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, driver_ref: node, model: model)
         else
           NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, env: environment)
         end

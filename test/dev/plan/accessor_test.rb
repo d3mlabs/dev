@@ -1984,13 +1984,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-node --local mints the job for the token's viewer, --model over the environment's" do
+  test "build-node --local mints the job for the token's viewer, --model over the environment's, the node as typed as the driver's ref" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     accessor, node_pass = build_node_env(dir)
 
     When
-    accessor.build_node("10", "12", model: "acme-large-v2", local: true, environment: dispatch_env)
+    accessor.build_node("10", "demo#12", model: "acme-large-v2", local: true, environment: dispatch_env)
 
     Then
     job = node_pass.jobs.fetch(0)
@@ -1999,6 +1999,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     job.model == "acme-large-v2"
     job.bases.nil?
     job.run_url.nil?
+    job.driver_ref == "demo#12"
+    job.driver_command == "dev plan build demo#12 --local --model acme-large-v2"
 
     Cleanup
     FileUtils.rm_rf(dir)

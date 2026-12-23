@@ -16,10 +16,10 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     Dev::Plan::Node.new(ref: NODE, title: "Build node", body: Dev::Plan::Body.parse("# Build node\n", owner_repo: "d3mlabs/dev"))
   end
 
-  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil)
+  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil, driver_ref: nil)
     Dev::Plan::NodeJob.new(
       plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
-      driver_run: driver_run, run_url: run_url, summary_path: nil,
+      driver_run: driver_run, run_url: run_url, summary_path: nil, driver_ref: driver_ref,
     )
   end
 
@@ -43,9 +43,29 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     TEXT
   end
 
+  test "a local job's driver line names the ref the operator typed, with --local" do
+    Expect
+    Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, driver_ref: "dev#1078"), node: node).start_comment.lines.fetch(1).strip ==
+      "> 🎮 Driven by `dev plan build dev#1078 --local` on JPDuchesne's machine"
+  end
+
   test "the start comment mentions nobody: the requester's login is in backticks, never bare" do
     Expect
     !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@JPDuchesne/)
+  end
+
+  test "the built mark takes the start comment's first line with the PR's URL under it; the not-planned mark is the first line alone" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+
+    Expect
+    marks.built_comment("https://github.com/d3mlabs/dev/pull/1117") == <<~TEXT.strip
+      > ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > https://github.com/d3mlabs/dev/pull/1117
+    TEXT
+    marks.not_planned_comment == "> ✅ Closed as not planned – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
+    Dev::Plan::NodeMarks.new(job: job(run_url: nil), node: node).built_comment("https://github.com/d3mlabs/dev/pull/1117").lines.first.strip ==
+      "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a"
   end
 
   test "the failure comment takes the start comment's shape with the reason's first line and the worktree the pass kept" do
