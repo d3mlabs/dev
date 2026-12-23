@@ -10,26 +10,42 @@ require "support/fake_plan_store"
 require "support/recording_ui"
 require "tmpdir"
 
-# The GitHub writes a node's pass makes, recorded in order; the reads it
-# needs answered from a table.
+# The GitHub writes a node's pass makes, recorded in order, and the
+# node's comments as they read after them; the reads it needs answered
+# from a table.
 class RecordingNodeIssues
   attr_reader :writes
 
   # @param comments_allowed [Integer, nil] how many comments succeed before
   #   GitHub refuses them; nil for all
-  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil)
+  # @param editable [Boolean] whether an edit finds its comment; false
+  #   answers every edit as GitHub answers one for a deleted comment
+  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true)
     @permissions = permissions
     @default_branch = default_branch
     @viewer = viewer
     @comments_allowed = comments_allowed
+    @editable = editable
     @writes = []
+    @bodies = {}
   end
 
   def comment(ref, body)
-    raise Dev::Plan::GithubIssues::Error, "HTTP 403" if @comments_allowed && comments.size >= @comments_allowed
+    raise Dev::Plan::GithubIssues::Error, "HTTP 403" if @comments_allowed && @bodies.size >= @comments_allowed
 
     @writes << [:comment, ref.to_s, body]
-    "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{@writes.size}"
+    id = @bodies.size + 1
+    @bodies[id] = body
+    Dev::Plan::GithubIssues::Comment.new(id: id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{id}")
+  end
+
+  def edit_comment(ref, id, body)
+    unless @editable && @bodies.key?(id)
+      raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/comments/#{id} failed: HTTP 404: Not Found"
+    end
+
+    @writes << [:edit_comment, ref.to_s, id, body]
+    @bodies[id] = body
   end
 
   def close_not_planned(ref)
@@ -48,9 +64,15 @@ class RecordingNodeIssues
     @viewer
   end
 
-  # The comments left, bodies only.
+  # The node's comments as they read now: each one posted, in order, with
+  # the body its last edit left.
   def comments
-    @writes.select { |write| write.first == :comment }.map(&:last)
+    @bodies.values
+  end
+
+  # The body the start comment was posted with, before any edit.
+  def start_comment
+    @writes.fetch(0).fetch(2)
   end
 end
 
@@ -194,7 +216,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     [git(clone, "rev-parse", "HEAD"), git(clone, "rev-parse", "--abbrev-ref", "HEAD"), git(clone, "status", "--porcelain")]
   end
 
-  test "a built outcome: the start comment first, a worktree stood on the base and made runnable, the brief handed to the agent there with the node's model as the caller's, the suite green in it, the commit pushed, the PR opened on the base with the stamp and the requester as reviewer, the worktree and its branch gone, the result line with model and usage, the job summary written; the clone never touched" do
+  test "a built outcome: the ⏳ comment first, a worktree stood on the base and made runnable, the brief handed to the agent there with the node's model as the caller's, the suite green in it, the commit pushed, the PR opened on the base with the stamp and the requester as reviewer, the ⏳ comment edited into ✅ Built with the PR, the worktree and its branch gone, the result line with model and usage, the job summary written; the clone never touched" do
     Given
     dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
@@ -210,10 +232,11 @@ class Dev::Plan::NodePassTest < Minitest::Test
     result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui)
       .call(job(summary_path: summary))
 
-    Then "the start comment is the first GitHub write and the only comment"
-    issues.writes.size == 1
-    issues.comments.fetch(0).start_with?("> ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
-    issues.comments.fetch(0).include?("> 🗣️ Requested by `@JPDuchesne`")
+    Then "the ⏳ comment is the first GitHub write, and its edit into ✅ Built the only other one: one comment on the node, the terminal mark"
+    issues.writes.map(&:first) == [:comment, :edit_comment]
+    issues.start_comment.start_with?("> ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
+    issues.start_comment.include?("> 🗣️ Requested by `@JPDuchesne`")
+    issues.comments == ["> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"]
 
     # the agent ran in the node's worktree under the clone's common dir — where `dev up` had run first, so the suite passed there —
     # forced, under the build-node verb, the node's Model: as the caller's rung, the brief carrying the sections
@@ -265,7 +288,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a no-changes outcome: the node is closed as not planned under a comment carrying the agent's account; no branch is pushed; the worktree is gone" do
+  test "a no-changes outcome: the node is closed as not planned under a comment carrying the agent's account, the ⏳ comment edited into ✅ Closed as not planned above it; no branch is pushed; the worktree is gone" do
     Given
     dir, origin, clone = fixture
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
@@ -276,8 +299,11 @@ class Dev::Plan::NodePassTest < Minitest::Test
     result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(bases: []))
 
     Then
-    issues.writes.map(&:first) == [:comment, :comment, :close_not_planned]
-    issues.comments.fetch(1) == "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nNothing to do: the second thing already exists."
+    issues.writes.map(&:first) == [:comment, :comment, :close_not_planned, :edit_comment]
+    issues.comments == [
+      "> ✅ Closed as not planned – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
+      "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nNothing to do: the second thing already exists.",
+    ]
     pull_requests.writes.empty?
     !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
     result.pull_request_url.nil?
@@ -323,8 +349,8 @@ class Dev::Plan::NodePassTest < Minitest::Test
     error.message.start_with?("`dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n")
     error.message.include?("ruby 3.4.1 is not installed")
     agent.calls.empty?
-    issues.comments.fetch(1) == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
-      "> `dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n> worktree: #{worktree_of(clone)}"
+    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+      "> `dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n> worktree: #{worktree_of(clone)}"]
     worktree_of(clone).directory?
 
     Cleanup
@@ -370,19 +396,23 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, and the marks name the requester's machine" do
+  test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, the marks name the requester's machine and the start line the ref the operator typed" do
     Given
     dir, _origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: { "x" => "x\n" })
-    local = Dev::Plan::NodeJob.local(plan: ref(PLAN), node: ref(NODE), requester: "me", dispatch_id: "20261219T091502Z-0001")
+    local = Dev::Plan::NodeJob.local(plan: ref(PLAN), node: ref(NODE), requester: "me", driver_ref: "demo#12", dispatch_id: "20261219T091502Z-0001")
 
     When
     node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(local)
 
     Then
-    issues.comments.fetch(0).start_with?("> ⏳ Building – on me's machine · dispatch 20261219T091502Z-0001\n")
+    issues.start_comment.lines.map(&:chomp).take(2) == [
+      "> ⏳ Building – on me's machine · dispatch 20261219T091502Z-0001",
+      "> 🎮 Driven by `dev plan build demo#12 --local` on me's machine",
+    ]
+    issues.comments == ["> ✅ Built – on me's machine · dispatch 20261219T091502Z-0001\n> https://github.com/d3mlabs/demo/pull/41"]
     agent.calls.fetch(0)[:prompt].include?("- ai/11-first")
     (clone / "first.txt").exist? == false
     pull_requests.writes.fetch(0)[2] == "ai/11-first"
@@ -391,7 +421,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a failure after the start comment leaves exactly one ❌ mark with the reason's first line and the kept worktree, notes the tree, and re-raises; the clone is untouched" do
+  test "a failure after the start comment edits it into the one ❌ mark with the reason's first line and the kept worktree, notes the tree, and re-raises; the clone is untouched" do
     Given "an agent whose turn ends without completing, after editing"
     dir, _origin, clone = fixture
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
@@ -405,9 +435,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Then
     error = raises(Dev::Plan::NodePass::AgentStoppedError)
     error.message.include?("refusal")
-    issues.writes.map(&:first) == [:comment, :comment]
-    issues.comments.fetch(1) == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
-      "> the agent stopped without completing (refusal)\n> worktree: #{worktree_of(clone)}"
+    issues.writes.map(&:first) == [:comment, :edit_comment]
+    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+      "> the agent stopped without completing (refusal)\n> worktree: #{worktree_of(clone)}"]
     ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
 
     # the worktree stays, the agent's half-done edit in it on the node's branch; the clone is as it was
@@ -452,9 +482,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     raises Dev::Lifecycle::Git::CommandFailedError
-    issues.comments.size == 2
-    issues.comments.fetch(1).start_with?("> ❌ Failed – ")
-    !issues.comments.fetch(1).include?("worktree:")
+    issues.comments.size == 1
+    issues.comments.fetch(0).start_with?("> ❌ Failed – ")
+    !issues.comments.fetch(0).include?("worktree:")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -471,7 +501,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     raises Dev::Plan::GithubIssues::Error
-    issues.comments.fetch(1) == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> HTTP 500"
+    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> HTTP 500"]
     !worktree_of(clone).exist?
 
     Cleanup
@@ -562,10 +592,33 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a terminal mark GitHub refuses is noted and does not hide the pass's own failure" do
-    Given "GitHub accepting the start comment and refusing the next"
+  test "a ⏳ comment gone by the end of a built pass (a 404 on the edit) gets the ✅ mark appended as a comment of its own, and the result line says so" do
+    Given "GitHub answering the edit as it does for a deleted comment"
     dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, comments_allowed: 1)
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, editable: false)
+    ui = RecordingUi.new
+
+    When
+    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, ui: ui)
+      .call(job(bases: []))
+
+    Then
+    issues.writes.map(&:first) == [:comment, :comment]
+    issues.comments.fetch(1) == "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
+    result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported; " \
+      "the ⏳ comment could not be edited, so the mark is a new comment"
+    ui.events.any? { |event| event.kind == :note && event.text.start_with?("{{x}} could not edit the ⏳ comment on d3mlabs/demo#12 (") }
+    ui.events.last.text == result.line
+    !worktree_of(clone).exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a ⏳ comment gone by a failed pass's end gets the ❌ mark appended; a mark GitHub refuses altogether is noted and does not hide the pass's own failure" do
+    Given "GitHub answering the edit as it does for a deleted comment, and refusing every comment after the first"
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, editable: false, comments_allowed: 1)
     ui = RecordingUi.new
 
     When
@@ -574,7 +627,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     raises Dev::Plan::NodePass::AgentStoppedError
+    issues.writes.map(&:first) == [:comment]
     issues.comments.size == 1
+    ui.events.any? { |event| event.kind == :note && event.text.include?("could not edit the ⏳ comment on d3mlabs/demo#12") }
     ui.events.any? { |event| event.kind == :note && event.text.include?("could not leave the mark on d3mlabs/demo#12") }
 
     Cleanup

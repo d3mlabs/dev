@@ -9,16 +9,20 @@ require_relative "node_job"
 module Dev
   module Plan
     # The words a node's pass leaves on GitHub (plans#104, *every node
-    # outcome leaves a durable mark*): the start comment — a blockquote of
-    # up to three lines saying this node is being built, from where and
-    # for whom — the failure comment in its shape (❌ Failed, naming the
-    # worktree it kept), the not-planned closure's reason, and the PR's
-    # title and body with its stamp. Pure text over the job's facts;
-    # nothing here is ever read back by dev.
+    # outcome leaves a durable mark*): the one comment per pass — posted
+    # as the start comment, a blockquote of up to three lines saying this
+    # node is being built, from where and for whom, and edited into its
+    # terminal form in the same shape (✅ Built with the PR, ✅ Closed as
+    # not planned, ❌ Failed naming the worktree it kept) — the
+    # not-planned closure's reason, and the PR's title and body with its
+    # stamp. Pure text over the job's facts; nothing here is ever read
+    # back by dev.
     class NodeMarks
       extend T::Sig
 
       BUILDING = "⏳ Building"
+      BUILT = "✅ Built"
+      NOT_PLANNED = "✅ Closed as not planned"
       FAILED = "❌ Failed"
       NO_CHANGES = "➖ No changes"
       WORKTREE_LINE = "worktree: %<path>s"
@@ -41,10 +45,30 @@ module Dev
       sig { returns(String) }
       def start_comment
         blockquote([
-          "#{BUILDING} – #{run_or_machine} · dispatch #{@job.dispatch_id}",
+          headline(BUILDING),
           "🎮 Driven by `#{@job.driver_command}` #{driven_from}",
           "🗣️ Requested by `@#{@job.requester}`",
         ])
+      end
+
+      # The built mark the start comment is edited into: the run, and the
+      # PR on the second line — a bare URL, which GitHub renders as the
+      # PR's reference.
+      #
+      # @param pull_request_url [String]
+      # @return [String]
+      sig { params(pull_request_url: String).returns(String) }
+      def built_comment(pull_request_url)
+        blockquote([headline(BUILT), pull_request_url])
+      end
+
+      # The not-planned mark the start comment is edited into; the agent's
+      # account is the separate comment under it (#no_changes_comment).
+      #
+      # @return [String]
+      sig { returns(String) }
+      def not_planned_comment
+        blockquote([headline(NOT_PLANNED)])
       end
 
       # The failure mark: the run, the reason's first line, and the
@@ -57,7 +81,7 @@ module Dev
       def failed_comment(reason, worktree: nil)
         first_line = reason.lines.first.to_s.strip
         blockquote([
-          "#{FAILED} – #{run_or_machine} · dispatch #{@job.dispatch_id}",
+          headline(FAILED),
           (first_line unless first_line.empty?),
           (format(WORKTREE_LINE, path: worktree) if worktree),
         ].compact)
@@ -72,7 +96,7 @@ module Dev
       def no_changes_comment(account)
         text = account.strip
         body = text.empty? ? "(the agent left no account of why)" : text
-        "#{blockquote(["#{NO_CHANGES} – #{run_or_machine} · dispatch #{@job.dispatch_id}"])}\n\n#{body}"
+        "#{blockquote([headline(NO_CHANGES)])}\n\n#{body}"
       end
 
       # @return [String] the PR's title: the node's
@@ -119,6 +143,15 @@ module Dev
       end
 
       private
+
+      # Every mark's first line: the mark, this run and the dispatch id.
+      #
+      # @param mark [String] one of the glyph-led marks above
+      # @return [String]
+      sig { params(mark: String).returns(String) }
+      def headline(mark)
+        "#{mark} – #{run_or_machine} · dispatch #{@job.dispatch_id}"
+      end
 
       # @return [String] this run as a link, or the requester's machine
       sig { returns(String) }
