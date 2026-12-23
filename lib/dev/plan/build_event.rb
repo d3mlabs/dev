@@ -191,6 +191,9 @@ module Dev
             "run" => @run&.url,
             "external" => @external,
             "sub_plan" => @node.sub_plan?,
+            # The sub-plan's node count as the store shows it — what the
+            # board counts by until the sub-plan's own driver speaks (dev#1155).
+            "nodes" => @node.sub_issue_count,
           }
         end
 
@@ -212,7 +215,8 @@ module Dev
 
       # What the driver ends on: each node of the reach that ended in a
       # state the operator acts on, by state — and, for a failed node
-      # whose pass kept its worktree on this machine, where (dev#1143).
+      # whose pass kept its worktree on this machine, where (dev#1143),
+      # with the log its pass wrote beside it (dev#1155).
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -233,12 +237,18 @@ module Dev
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
         # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed pass kept, by node
-        sig { params(plan: String, states: T::Hash[IssueRef, State], worktrees: T::Hash[IssueRef, Pathname]).void }
-        def initialize(plan:, states:, worktrees: {})
+        # @param logs [Hash{IssueRef => Pathname}] the log each pass wrote on this machine, by node
+        sig do
+          params(
+            plan: String, states: T::Hash[IssueRef, State], worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname],
+          ).void
+        end
+        def initialize(plan:, states:, worktrees: {}, logs: {})
           super()
           @plan = plan
           @states = states
           @worktrees = worktrees
+          @logs = logs
         end
 
         sig { override.returns(String) }
@@ -258,6 +268,7 @@ module Dev
           { "plan" => @plan }
             .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
+            .merge("logs" => @logs.to_h { |ref, path| [ref.to_s, path.to_s] })
         end
 
         # The row hangs under the first state's refs.
@@ -274,11 +285,15 @@ module Dev
 
         private
 
-        # @return [String] the ref, with the worktree its pass kept when one did
+        # @return [String] the ref — with the worktree its pass kept when
+        #   one did, and the log the pass wrote beside it
         sig { params(ref: IssueRef, from: String).returns(String) }
         def named_ref(ref, from)
           worktree = @worktrees[ref]
-          worktree ? "#{ref.relative_to(from)} (worktree: #{worktree})" : ref.relative_to(from)
+          return ref.relative_to(from) unless worktree
+
+          log = @logs[ref]
+          "#{ref.relative_to(from)} (worktree: #{worktree}#{log ? ", log: #{log}" : ""})"
         end
       end
     end

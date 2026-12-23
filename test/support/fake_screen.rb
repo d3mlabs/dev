@@ -1,0 +1,70 @@
+# typed: false
+# frozen_string_literal: true
+
+require "dev/plan/screen"
+
+# A terminal for a board test: no console, a scripted key per tick and
+# every frame drawn kept. `keys` is read one entry per `read_key` — a
+# `Dev::Plan::Key`, or nil for a tick with no key — and once it runs out
+# `then` answers each tick, handed the screen so it may read what was
+# drawn (nil by default: the board keeps ticking until something else
+# ends it). A tick without a key sleeps the timeout it was given, as a
+# real read would wait. `opened` is how many times the screen was entered
+# and `open?` whether it still is — the restoration check.
+class FakeScreen < Dev::Plan::Screen
+  attr_reader :frames, :urls, :opened
+
+  # @param keys [Array<Dev::Plan::Key, nil>] one per tick
+  # @param size [Array(Integer, Integer)] rows, columns
+  # @param then [Proc] answers a tick once the keys ran out, given the screen
+  def initialize(keys: [], size: [12, 80], then: ->(_screen) { nil })
+    super(input: File.open(File::NULL), output: File.open(File::NULL, "w"), opener: "true")
+    @keys = keys.dup
+    @size = size
+    @then = binding.local_variable_get(:then)
+    @frames = []
+    @urls = []
+    @opened = 0
+    @open = false
+  end
+
+  def open
+    @opened += 1
+    @open = true
+    yield
+  ensure
+    @open = false
+  end
+
+  def open?
+    @open
+  end
+
+  def size
+    @size
+  end
+
+  # @param size [Array(Integer, Integer)] the terminal's new size
+  def resize(size)
+    @size = size
+  end
+
+  def read_key(timeout)
+    key = @keys.empty? ? @then.call(self) : @keys.shift
+    sleep(timeout) if key.nil?
+    key
+  end
+
+  def draw(lines)
+    @frames << lines
+  end
+
+  def open_in_browser(url)
+    @urls << url
+  end
+
+  # @return [Array<String>] the last frame drawn
+  def last_frame
+    @frames.fetch(-1)
+  end
+end

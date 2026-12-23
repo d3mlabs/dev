@@ -33,6 +33,21 @@ class Dev::Plan::DriverJobTest < Minitest::Test
     !job.hosted?
     job.requester.nil?
     job.run_url.nil?
+    job.dispatch_id.nil?
+  end
+
+  test "a driver dispatched by another (#{label}) reads its dispatch id off the environment, blank as unset" do
+    When
+    job = Dev::Plan::DriverJob.from_environment(job_env("DEV_PLAN_DISPATCH_ID" => value))
+
+    Then
+    job.dispatch_id == expected
+
+    Where
+    label           | value                     | expected
+    "a parent's id" | "20261223T100000Z-ab12"   | "20261223T100000Z-ab12"
+    "padded"        | " 20261223T100000Z-ab12 " | "20261223T100000Z-ab12"
+    "blank"         | ""                        | nil
   end
 
   test "a job the stub set up without a requester (#{value.inspect}) is the typed refusal naming the variable" do

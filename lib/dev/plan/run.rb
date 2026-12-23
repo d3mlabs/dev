@@ -95,16 +95,24 @@ module Dev
       sig { returns(T.nilable(Pathname)) }
       attr_reader :worktree
 
+      # @return [Pathname, nil] the pass's log under the driver's build record (dev#1155)
+      sig { returns(T.nilable(Pathname)) }
+      attr_reader :log
+
       # @param status [Status]
       # @param outcome [Outcome, nil] the conclusion of a completed run
       # @param url [String] the run's page
       # @param worktree [Pathname, nil] the worktree a failed pass kept
-      sig { params(status: Status, outcome: T.nilable(Outcome), url: String, worktree: T.nilable(Pathname)).void }
-      def initialize(status:, outcome:, url:, worktree: nil)
+      # @param log [Pathname, nil] the log the pass's output was written to on this machine
+      sig do
+        params(status: Status, outcome: T.nilable(Outcome), url: String, worktree: T.nilable(Pathname), log: T.nilable(Pathname)).void
+      end
+      def initialize(status:, outcome:, url:, worktree: nil, log: nil)
         @status = status
         @outcome = outcome
         @url = url
         @worktree = worktree
+        @log = log
       end
 
       # @return [Boolean] whether the run is still to end — queued or in progress
@@ -122,7 +130,7 @@ module Dev
 
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [status, outcome, url, worktree]
+        [status, outcome, url, worktree, log]
       end
     end
   end

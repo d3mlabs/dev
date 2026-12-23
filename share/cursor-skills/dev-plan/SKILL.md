@@ -32,6 +32,7 @@ conflict guard so local content can never clobber newer remote edits.
 | "is this plan in sync?" | `dev plan status` |
 | "build this plan" / "run the plan" / "build everything it waits on" | `dev plan build <ref>` — every node of the reach (the subtree plus what it waits on, across plans) run as its blockers finish; `--subtree` stops at the subtree, `--dry` shows what would run, `--json` streams events. A new plan is held at creation: `build <ref>` lifts the hold on that ref alone |
 | "pause this plan" / "don't build this yet" / "let it run again" | `dev plan hold <ref>` / `dev plan resume <ref>` — the `held` label; a held plan holds every node under it and a build that reaches into it never lifts it |
+| "what's building on this machine?" / "get back to that build" | `dev plan watch` — the local builds newest first, running / finished / abandoned; `dev plan watch <ref>` (or a dispatch id from the listing) re-attaches the board of a `build --local` that was detached with `q`; the driver's stream and each pass's log sit under `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` |
 | "address the open feedback on this plan" | see below |
 | org-wide / cross-repo plan (not tied to this repo) | add `--org` to `new`/`link`/`pull` — targets the configured org plans repo |
 

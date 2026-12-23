@@ -86,8 +86,8 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
     Expect
     event.line(from: DEV) == line
-    JSON.parse(event.json).values_at("event", "ref", "plan", "state", "glyph", "reason", "pr", "run", "external", "sub_plan") ==
-      ["state", "d3mlabs/dev#7", "d3mlabs/plans#1", state.serialize, state.glyph, reason, pull_request&.url, run_url, external, false]
+    JSON.parse(event.json).values_at("event", "ref", "plan", "state", "glyph", "reason", "pr", "run", "external", "sub_plan", "nodes") ==
+      ["state", "d3mlabs/dev#7", "d3mlabs/plans#1", state.serialize, state.glyph, reason, pull_request&.url, run_url, external, false, 0]
 
     Where
     label                 | state          | hold              | waits_on                                                     | pr_head | run_url      | external | reason                       | line
@@ -118,20 +118,35 @@ class Dev::Plan::BuildEventTest < Minitest::Test
       ref("dev#5") => State::NoChanges, ref("dev#6") => State::Manual, ref("dev#7") => State::Done, ref("dev#8") => State::Blocked,
     }
     worktrees = { ref("dev#2") => Pathname("/src/dev/.git/dev/worktrees/2") }
-    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states, worktrees: worktrees)
+    logs = { ref("dev#1") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/1.log"), ref("dev#2") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/2.log") }
+    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states, worktrees: worktrees, logs: logs)
     empty = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#7") => State::Done })
 
-    Expect
-    full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 (worktree: /src/dev/.git/dev/worktrees/2) · busy: dev#3 · held: dev#4 · " \
-      "not planned: dev#5 · manual: dev#6"
+    Expect "the failed node's line names its log beside the worktree; a built node's log is in the JSON alone"
+    full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 (worktree: /src/dev/.git/dev/worktrees/2, " \
+      "log: /state/dev/plan-builds/20261223T100000Z-ab12/2.log) · busy: dev#3 · held: dev#4 · not planned: dev#5 · manual: dev#6"
     JSON.parse(full.json) == {
       "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
       "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "not_planned" => ["d3mlabs/dev#5"],
-      "manual" => ["d3mlabs/dev#6"], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" }
+      "manual" => ["d3mlabs/dev#6"], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" },
+      "logs" => {
+        "d3mlabs/dev#1" => "/state/dev/plan-builds/20261223T100000Z-ab12/1.log",
+        "d3mlabs/dev#2" => "/state/dev/plan-builds/20261223T100000Z-ab12/2.log",
+      }
     }
     full.refs(State::Failed) == [ref("dev#2")]
     empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
-    JSON.parse(empty.json).fetch("worktrees") == {}
+    JSON.parse(empty.json).values_at("worktrees", "logs") == [{}, {}]
+  end
+
+  test "a failed node whose pass kept no worktree is named bare, its log unnamed on the line: the log sits beside the worktree" do
+    Given
+    logs = { ref("dev#2") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/2.log") }
+    tally = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#2") => State::Failed }, logs: logs)
+
+    Expect
+    tally.line(from: DEV) == "tally — failed: dev#2"
+    JSON.parse(tally.json).fetch("logs") == { "d3mlabs/dev#2" => "/state/dev/plan-builds/20261223T100000Z-ab12/2.log" }
   end
 
   test "every event is a terminal row that hangs under its own column — a state row under its title, a glyph row under its word, the tally under its refs — so a narrow terminal wraps it whole (dev#1152)" do

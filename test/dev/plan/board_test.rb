@@ -1,0 +1,359 @@
+# typed: false
+# frozen_string_literal: true
+
+require "fileutils"
+require "json"
+require "pathname"
+require "set"
+require "tmpdir"
+require "test_helper"
+require "dev/plan"
+require "support/fake_screen"
+require "support/recording_ui"
+
+# The board as a pure function (dev#1155): a recorded stream — the
+# `dev-plan-build/1` objects a driver writes — into a BoardState, a
+# scripted key sequence through Board, and the lines BoardRenderer makes
+# of them at a width and height; no terminal. The session test drives
+# the same parts over real record files with a FakeScreen.
+transform!(RSpock::AST::Transformation)
+class Dev::Plan::BoardTest < Minitest::Test
+  Key = Dev::Plan::Key
+  Status = Dev::Plan::BuildRecord::Status
+  REPO = "d3mlabs/demo"
+  PLANS = "d3mlabs/plans"
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: REPO, default_org: "d3mlabs")
+  end
+
+  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: 0, external: false, reason: nil, pr: nil, run: nil)
+    {
+      "schema" => "dev-plan-build/1", "event" => "state", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "title" => title,
+      "state" => state, "glyph" => Dev::Plan::State.deserialize(state).glyph, "reason" => reason, "pr" => pr, "run" => run,
+      "external" => external, "sub_plan" => sub_plan, "nodes" => nodes,
+    }
+  end
+
+  def dispatch(ref_text, plan:, id:, sub_plan: false)
+    {
+      "schema" => "dev-plan-build/1", "event" => "dispatch", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "id" => id,
+      "driver_run" => nil, "run" => "local:#{id}", "sub_plan" => sub_plan, "bases" => [], "dry" => false,
+    }
+  end
+
+  def tally(built: [], failed: [])
+    {
+      "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "#{PLANS}#1", "built" => built.map { |text| ref(text).to_s },
+      "failed" => failed.map { |text| ref(text).to_s }, "busy" => [], "held" => [], "not_planned" => [], "manual" => [],
+      "worktrees" => {}, "logs" => {},
+    }
+  end
+
+  # The parent driver's stream: a plan with a leaf, a sub-plan and an
+  # upstream blocker, as the orchestrator speaks it over two passes.
+  def parent_stream
+    [
+      state("demo#10", "running", plan: "plans#1", title: "Base", run: "local:20261223T100000Z-0010"),
+      state("plans#2", "running", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 3, run: "local:20261223T100000Z-0002"),
+      state("demo#30", "built", plan: "plans#3", title: "Prereq elsewhere", external: true, pr: "https://github.com/d3mlabs/demo/pull/30"),
+      dispatch("demo#10", plan: "plans#1", id: "20261223T100000Z-0010"),
+      dispatch("plans#2", plan: "plans#1", id: "20261223T100000Z-0002", sub_plan: true),
+      state("demo#10", "built", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/10"),
+    ]
+  end
+
+  # The sub-plan driver's own stream: its two nodes, one built, one running.
+  def child_stream
+    [
+      state("demo#21", "built", plan: "plans#2", title: "First of sub", pr: "https://github.com/d3mlabs/demo/pull/21"),
+      state("demo#22", "running", plan: "plans#2", title: "Second of sub", run: "local:20261223T100100Z-0022"),
+    ]
+  end
+
+  def board_state(parent: parent_stream, child: child_stream)
+    Dev::Plan::BoardState.new.tap do |board_state|
+      parent.each { |event| board_state.apply(event, own: true) }
+      child.each { |event| board_state.apply(event, own: false) }
+    end
+  end
+
+  def renderer
+    Dev::Plan::BoardRenderer.new
+  end
+
+  def lines(board_state, board, width: 100, height: 10, status: Status::Running)
+    renderer.lines(board_state, board, from: PLANS, title: "plans#1 · running · 20261223T100000Z-0001", status: status, width: width, height: height)
+  end
+
+  test "a BoardState keeps each node's last state event, the tree by `plan`, a sub-plan's driver by its dispatch, and the own driver's tally alone" do
+    Given
+    tree = board_state
+
+    When
+    tree.apply(tally(built: ["demo#99"]), own: false)
+    before = tree.tally
+    tree.apply(tally(built: ["demo#10"]), own: true)
+
+    Then "rows in first-seen order, demo#10's row its last event; roots are the rows whose plan is no row"
+    tree.rows.map { |row| [row.ref.to_s, row.state.serialize] } ==
+      [["#{REPO}#10", "built"], ["#{PLANS}#2", "running"], ["#{REPO}#30", "built"], ["#{REPO}#21", "built"], ["#{REPO}#22", "running"]]
+    tree.roots.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#30"]
+    tree.children(ref("plans#2")).map { |row| row.ref.to_s } == ["#{REPO}#21", "#{REPO}#22"]
+    tree.progress(ref("plans#2")) == [1, 2]
+    tree.sub_plan_dispatches == { ref("plans#2") => "20261223T100000Z-0002" }
+    tree.row(ref("demo#10")).page == "https://github.com/d3mlabs/demo/pull/10"
+    tree.row(ref("demo#22")).page.nil?
+    before.nil?
+    tree.tally.fetch("built") == ["#{REPO}#10"]
+  end
+
+  test "the board renders the rows in graph's columns, a sub-plan collapsed with `N of M`, the footer where the build is, every line within the width" do
+    Given
+    tree = board_state
+
+    When
+    drawn = lines(tree, Dev::Plan::Board.new)
+
+    Then
+    drawn == [
+      "plans#1 · running · 20261223T100000Z-0001",
+      "❯   🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "    🛠️ built       demo#30  Prereq elsewhere (plans#3) — https://github.com/d3mlabs/demo/pull/30",
+      "",
+      "",
+      "",
+      "",
+      "building…",
+      "↑↓ move · ⏎ open · ← → fold · o open link · q detach",
+    ]
+    drawn.size == 10
+    lines(tree, Dev::Plan::Board.new, width: 30).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 30 }
+    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       demo#10  B…"
+  end
+
+  test "keys: ↓ moves, → expands the sub-plan under the cursor (its nodes indented, in stream order), ← collapses, Space and Enter toggle, ← on a child goes to its plan; state keyed by ref" do
+    Given
+    tree = board_state
+    fresh = Dev::Plan::Board.new
+
+    When
+    board = [Key::Down, Key::Right].reduce(fresh) { |current, key| current.press(key, tree) }
+    expanded = lines(tree, board)
+    down_into = board.press(Key::Down, tree)
+    back_up = down_into.press(Key::Left, tree)
+    collapsed = back_up.press(Key::Left, tree)
+    toggled = collapsed.press(Key::Space, tree).press(Key::Enter, tree)
+
+    Then
+    expanded[1..4] == [
+      "    🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "❯ ▾ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21",
+      "      ⏳ running     demo#22  Second of sub — local:20261223T100100Z-0022",
+    ]
+    board.expanded == Set[ref("plans#2")]
+    board.focus == ref("plans#2")
+    down_into.focus == ref("demo#21")
+    back_up.focus == ref("plans#2")
+    back_up.expanded == Set[ref("plans#2")]
+    collapsed.expanded == Set.new
+    collapsed.entries(tree).size == 3
+    toggled.expanded == Set.new
+    board.press(Key::Up, tree).press(Key::Up, tree).focus == ref("demo#10")
+    board.press(Key::Down, tree).press(Key::Down, tree).press(Key::Down, tree).focus == ref("demo#30")
+    fresh.press(Key::Right, tree).equal?(fresh)
+    fresh.press(Key::Open, tree).equal?(fresh)
+  end
+
+  test "a board taller than the screen scrolls to keep the cursor shown: down past the bottom, up past the top" do
+    Given "six leaves, a screen with three rows for them"
+    stream = (1..6).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
+    tree = board_state(parent: stream, child: [])
+    rows_height = renderer.rows_height(6)
+
+    When
+    at_bottom = (1..5).reduce(Dev::Plan::Board.new) { |board, _| board.press(Key::Down, tree) }.scrolled_to_focus(tree, height: rows_height)
+    back_to_top = (1..5).reduce(at_bottom) { |board, _| board.press(Key::Up, tree) }.scrolled_to_focus(tree, height: rows_height)
+
+    Then
+    rows_height == 3
+    at_bottom.scroll == 3
+    lines(tree, at_bottom, height: 6)[1..3].map { |line| line[/demo#\d/] } == ["demo#4", "demo#5", "demo#6"]
+    lines(tree, at_bottom, height: 6).fetch(3).start_with?("❯")
+    back_to_top.scroll == 0
+    lines(tree, back_to_top, height: 6).fetch(1).start_with?("❯")
+  end
+
+  test "the footer is the tally once written, `abandoned` for a driver that died without one; a sub-plan whose driver has not spoken counts by the store's count" do
+    Given
+    tree = board_state(child: [])
+    tree.apply(tally(built: ["demo#10"], failed: ["demo#22"]), own: true)
+    abandoned = board_state(child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 · failed: demo#22"
+    lines(tree, Dev::Plan::Board.new).fetch(2).include?("Sub-plan — 0 of 3 —")
+    lines(abandoned, Dev::Plan::Board.new, status: Status::Abandoned).fetch(-2) == "abandoned — the driver died without a tally"
+    renderer.log_lines(title: "demo#10  Base — /tmp/10.log", text: "", width: 40, height: 5) ==
+      ["demo#10  Base — /tmp/10.log", "(no output yet)", "", "", "esc back to the board · q detach"]
+    renderer.log_lines(title: "t", text: "one\ntwo\nthree\rthree!\nfour\n", width: 40, height: 5) == ["t", "three!", "four", "", "esc back to the board · q detach"]
+  end
+
+  test "Key.parse: #{bytes.inspect} is #{key.inspect}" do
+    Expect
+    Dev::Plan::Key.parse(bytes) == key
+
+    Where
+    bytes   | key
+    "\e[A"  | Key::Up
+    "\eOA"  | Key::Up
+    "\e[B"  | Key::Down
+    "\e[C"  | Key::Right
+    "\eOD"  | Key::Left
+    "\r"    | Key::Enter
+    "\n"    | Key::Enter
+    " "     | Key::Space
+    "\e"    | Key::Escape
+    "q"     | Key::Quit
+    "o"     | Key::Open
+    "x"     | nil
+    "\e[Z"  | nil
+  end
+
+  # A session over real record files under `dir`: the parent's record
+  # holding `parent_stream` and, as `child`, the sub-plan driver's under
+  # the dispatch id the parent's stream names.
+  def records_of(dir, parent: parent_stream, child: child_stream, pid: Process.pid)
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
+    facts = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir),
+    )
+    record = records.create(id: "20261223T100000Z-0001", driver: facts)
+    parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
+    if child
+      sub = records.create(id: "20261223T100000Z-0002", driver: Dev::Plan::BuildRecord::Driver.new(
+        ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir),
+      ))
+      child.each { |event| sub.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
+      sub.log_path(22).write("second pass begins\nstill going\n")
+    end
+    [records, record]
+  end
+
+  test "a session tails the parent's stream and the sub-plan driver's by dispatch id, Enter on a leaf opens its log from the right record, Esc returns, o opens the page, q detaches naming `dev plan watch`" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir)
+    ui = RecordingUi.new
+    keys = [Key::Down, Key::Right, Key::Down, Key::Down, Key::Enter, nil, Key::Escape, Key::Up, Key::Up, Key::Up, Key::Open, Key::Quit]
+    screen = FakeScreen.new(keys: keys, size: [12, 120])
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01)
+
+    When
+    outcome = session.run
+
+    Then "the frames: the collapsed board, the expanded one with the child's rows, the log view following demo#22's log, the board again; the screen restored"
+    outcome == Dev::Plan::BoardSession::Outcome::Detached
+    screen.opened == 1
+    !screen.open?
+    !session.sitting?
+    screen.frames.size == keys.size
+    screen.frames.fetch(0).fetch(2) == "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
+    screen.frames.fetch(2).fetch(3) == "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21"
+    screen.frames.fetch(5).size == 12
+    screen.frames.fetch(5).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
+    screen.frames.fetch(5)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]
+    screen.frames.fetch(5).fetch(-1) == "esc back to the board · q detach"
+    screen.frames.fetch(6) == screen.frames.fetch(5)
+    screen.frames.fetch(7).fetch(4).start_with?("❯     ⏳ running     demo#22")
+    screen.frames.fetch(10).fetch(1).start_with?("❯")
+    screen.frames.fetch(11).fetch(1).start_with?("❯")
+    screen.urls == ["https://github.com/d3mlabs/demo/pull/10"]
+    ui.rows == [[:note, "{{i}} detached — the driver keeps building; `dev plan watch #{PLANS}#1` re-attaches, `dev plan watch` lists this machine's builds.", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a session over a finished build shows the tally as footer and says nothing on q; one whose driver is gone reads abandoned; a sub-plan whose driver has not started stays collapsed" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: parent_stream + [tally(built: ["demo#10"])], child: nil)
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Down, Key::Right, Key::Quit])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run
+
+    Then
+    screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
+    screen.last_frame.fetch(-2) == "tally — built: demo#10"
+    screen.last_frame.fetch(2) == "❯ ▸ ⏳ running     plans#2  Sub-plan — 0 of 3 — local:20261223T100000Z-0002"
+    screen.last_frame.none? { |line| line.include?("demo#21") || line.include?("demo#22") }
+    ui.rows == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a session over a build whose driver died without a tally reads abandoned, and says so where the tally would be" do
+    Given "a record whose driver's pid is one that has exited"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    records, record = records_of(dir, child: nil, pid: dead_pid)
+    screen = FakeScreen.new(keys: [Key::Quit])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.last_frame.fetch(0) == "plans#1 · abandoned · 20261223T100000Z-0001"
+    screen.last_frame.fetch(-2) == "abandoned — the driver died without a tally"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "q in the log view detaches as it does on the board" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir)
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Down, Key::Right, Key::Down, Key::Down, Key::Enter, Key::Quit], size: [12, 120])
+
+    When
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run
+
+    Then
+    outcome == Dev::Plan::BoardSession::Outcome::Detached
+    screen.last_frame.fetch(-1) == "esc back to the board · q detach"
+    ui.rows.size == 1
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "stop from another thread ends the sitting on its next tick: how the driver closes the board when its loop is done" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, child: nil)
+    screen = FakeScreen.new
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01)
+
+    When
+    sitting = Thread.new { session.run }
+    sleep(0.05)
+    session.stop
+    outcome = sitting.value
+
+    Then
+    outcome == Dev::Plan::BoardSession::Outcome::Stopped
+    !screen.open?
+    screen.frames.size >= 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+end

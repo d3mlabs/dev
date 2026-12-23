@@ -125,7 +125,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
     tally.fields == {
       "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
-      "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}
+      "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}, "logs" => {}
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
@@ -222,7 +222,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "manual"           | ["manual"] | nil                            | nil             | nil                   | "manual"
   end
 
-  test "a failed node whose run kept its worktree is tallied with it; a failed run that kept none is not" do
+  test "a failed node whose run kept its worktree is tallied with it and the log its pass wrote; a failed run that kept none is not" do
     Given
     store = FakePlanStore.new
       .add("plans#1", title: "Plan")
@@ -230,7 +230,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       .add("dev#11", title: "Other", parent: "plans#1")
     executor = FakePlanExecutor.new
     kept = Pathname("/src/dev/.git/dev/worktrees/10")
-    executor.seed(ref("dev#10"), Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:a", worktree: kept))
+    log = Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/10.log")
+    executor.seed(ref("dev#10"), Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:a", worktree: kept, log: log))
     executor.seed(ref("dev#11"), run_of(Run::Status::Completed, Run::Outcome::Failure))
     orchestrator, _events = build(store, executor)
 
@@ -240,7 +241,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Then
     tally.fields.fetch("failed") == ["d3mlabs/dev#10", "d3mlabs/dev#11"]
     tally.fields.fetch("worktrees") == { "d3mlabs/dev#10" => kept.to_s }
-    tally.line(from: "d3mlabs/dev") == "tally — failed: dev#10 (worktree: #{kept}), dev#11"
+    tally.fields.fetch("logs") == { "d3mlabs/dev#10" => log.to_s }
+    tally.line(from: "d3mlabs/dev") == "tally — failed: dev#10 (worktree: #{kept}, log: #{log}), dev#11"
   end
 
   test "a plan whose nodes are all done tallies nothing" do
@@ -481,7 +483,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed = lines.map { |line| JSON.parse(line) }
     parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "tally"]
-    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "run", "external", "sub_plan"]
+    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "run", "external", "sub_plan", "nodes"]
     parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
   end
 end

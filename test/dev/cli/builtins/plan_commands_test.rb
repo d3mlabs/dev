@@ -15,6 +15,7 @@ require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
+require "dev/cli/builtins/plan_watch_command"
 require "fileutils"
 require "stringio"
 require "support/recording_ui"
@@ -40,6 +41,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
+    watch: Dev::Cli::Builtins::PlanWatchCommand,
     hook: Dev::Cli::Builtins::PlanHookAfterEditCommand,
   }.freeze
 
@@ -68,6 +70,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:hold] | false
     LEAVES[:resume] | false
     LEAVES[:init]  | false
+    LEAVES[:watch] | false
     LEAVES[:hook]  | true
   end
 
@@ -117,6 +120,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:init] | :init | [] | [] | {}
+    LEAVES[:watch] | :watch | [] | [nil] | {}
+    LEAVES[:watch] | :watch | ["104"] | ["104"] | {}
+    LEAVES[:watch] | :watch | ["20261223T100000Z-ab12"] | ["20261223T100000Z-ab12"] | {}
   end
 
   test "#{klass} rejects #{args.inspect} with the accessor's usage error: #{reason}" do
@@ -156,6 +162,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:resume] | []                   | "a ref is required"
     LEAVES[:resume] | ["1", "2"]           | "one ref only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"
+    LEAVES[:watch] | ["1", "2"] | "one ref or id at most"
   end
 
   test "hook-after-edit refreshes the host, then hands the injected stdin payload to the accessor" do
