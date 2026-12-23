@@ -780,11 +780,13 @@ module Dev
       end
 
       # `dev plan build-node <plan> <node> [--model <id>] [--local]` — one
-      # node's agent pass in this checkout (NodePass): the brief from the
-      # node's body, its blockers' Provides and PR diffs, the parent's
-      # TL;DR and Key decisions, its siblings' titles and the base refs;
-      # the result a PR on `ai/<n>-…` with the requester as reviewer, or
-      # the node closed as not planned. Inside the plan workflow's job the
+      # node's agent pass in a worktree of this checkout's repo (NodePass,
+      # dev#1143): the brief from the node's body, its blockers' Provides
+      # and PR diffs, the parent's TL;DR and Key decisions, its siblings'
+      # titles and the base refs; the result a PR on `ai/<n>-…` with the
+      # requester as reviewer, or the node closed as not planned, the
+      # worktree removed; a failed pass keeps it and names it in its
+      # mark. Inside the plan workflow's job the
       # dispatch inputs are read from the environment the stub set
       # (`DEV_PLAN_*`); `local` runs the same pass for the operator, who is
       # then the requester, with the bases read off the blockers' open PRs.
@@ -798,7 +800,6 @@ module Dev
       # @raise [UsageError] a malformed ref
       # @raise [NodeJob::IncompleteDispatchError] outside a job without `local`
       # @raise [NodePass::ManualNodeError, NodePass::NotReadyError, NodePass::NotANodeError] a preflight refusal
-      # @raise [NodeCheckout::BusyError] another pass holds the checkout
       sig do
         params(
           plan: String, node: String, model: T.nilable(String), local: T::Boolean,
@@ -1082,6 +1083,7 @@ module Dev
           ui: @ui, graph_reader: @graph_reader, store: @store, issues: @issues, pull_requests: @pull_requests,
           provenance: Provenance.new(issues: @issues),
           checkout: NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: @project_root)),
+          toolchain: WorktreeToolchain.new,
           agent: @agent || Dev::Agent::Accessor.new(settings: @settings),
         )
       end

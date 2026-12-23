@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "pathname"
 require "test_helper"
 require "dev/plan"
 
@@ -47,7 +48,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@JPDuchesne/)
   end
 
-  test "the terminal comments take the start comment's shape with the reason's first line" do
+  test "the failure comment takes the start comment's shape with the reason's first line and the worktree the pass kept" do
     Given
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)
 
@@ -56,9 +57,14 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       > ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
       > the agent stopped without completing (refusal)
     TEXT
-    marks.busy_comment("another pass holds /work (lock)") == <<~TEXT.strip
-      > 🔒 Busy – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
-      > another pass holds /work (lock)
+    marks.failed_comment("the push was refused\n", worktree: Pathname("/work/.git/dev/worktrees/1073")) == <<~TEXT.strip
+      > ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > the push was refused
+      > worktree: /work/.git/dev/worktrees/1073
+    TEXT
+    marks.failed_comment("", worktree: Pathname("/work/.git/dev/worktrees/1073")) == <<~TEXT.strip
+      > ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > worktree: /work/.git/dev/worktrees/1073
     TEXT
     marks.failed_comment("") == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
   end

@@ -29,13 +29,16 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   # A checkout for REPO (the driver's own) and one for OTHER under the
-  # `dev clone` layout, a fake `dev`, a locks dir — all under `dir`.
-  # Returns [executor, fake] where `fake` is where the script records.
+  # `dev clone` layout — real repositories, read for their common dir —
+  # a fake `dev`, a locks dir — all under `dir`. Returns [executor, fake]
+  # where `fake` is where the script records. The script leaves a
+  # worktree at the node's path when a `keep-worktree` file exists, as a
+  # failed pass does.
   def build_env(dir, jobs: 1)
     project = Pathname(dir) / "repo"
-    FileUtils.mkdir_p(project / ".git")
     search_root = Pathname(dir) / "src"
-    FileUtils.mkdir_p(search_root / "github.com" / "d3mlabs" / "other" / ".git")
+    other = search_root / "github.com" / "d3mlabs" / "other"
+    [project, other].each { |checkout| system("git", "init", "-q", checkout.to_s, exception: true) }
     fake = Pathname(dir) / "fake"
     FileUtils.mkdir_p(fake)
     script = fake / "dev"
@@ -44,6 +47,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
       printf '%s\\n' "$*" > "#{fake}/argv.$DEV_PLAN_DISPATCH_ID"
       pwd -P > "#{fake}/cwd.$DEV_PLAN_DISPATCH_ID"
       env | grep -e '^DEV_PLAN_' -e '^__shadowenv_data' | sort > "#{fake}/env.$DEV_PLAN_DISPATCH_ID"
+      if [ -f "#{fake}/keep-worktree" ]; then mkdir -p ".git/dev/worktrees/${DEV_PLAN_NODE##*#}"; fi
       while [ -f "#{fake}/hold" ]; do sleep 0.02; done
       if [ -f "#{fake}/exit" ]; then exit "$(cat "#{fake}/exit")"; fi
       exit 0
@@ -92,7 +96,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a child exiting #{code} is a run that #{label}" do
+  test "a child exiting #{code} is a run that #{label}, carrying no worktree when the pass left none" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir)
@@ -104,7 +108,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait
 
     Then
-    executor.status([dispatched.node]).fetch(dispatched.node).outcome == outcome
+    executor.status([dispatched.node]).fetch(dispatched.node) ==
+      Run.new(status: Run::Status::Completed, outcome: outcome, url: "local:#{dispatched.id}", worktree: nil)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -112,8 +117,29 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Where
     code | label                        | outcome
     0    | "succeeded"                  | Run::Outcome::Success
-    75   | "found the checkout busy"    | Run::Outcome::Busy
+    75   | "could not take its turn"    | Run::Outcome::Busy
     1    | "failed"                     | Run::Outcome::Failure
+  end
+
+  test "a failed child that kept its worktree under the node repo's common dir has it on the run, read back once the child ended" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, fake = build_env(dir)
+    (fake / "exit").write("1")
+    FileUtils.touch(fake / "keep-worktree")
+    dispatched = dispatch(node: "other#7")
+
+    When
+    in_flight = executor.dispatch(dispatched)
+    executor.wait
+
+    Then
+    in_flight.worktree.nil?
+    executor.status([dispatched.node]).fetch(dispatched.node).worktree ==
+      Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local --yes, the jobs and model carried" do
@@ -253,10 +279,12 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a child runs as this dev's own bin/dev — the code that drives it, not whatever `dev` PATH finds" do
+  test "a child runs as this dev's own bin/dev — the code that drives it, not whatever `dev` PATH finds — and the pass's `dev up` spawns the same way" do
     Expect
-    Dev::Plan::InProcessExecutor::OWN_DEV == [File.expand_path("../../../bin/dev", __dir__)]
-    File.executable?(Dev::Plan::InProcessExecutor::OWN_DEV.fetch(0))
+    Dev::Plan::ChildDev::OWN_DEV == [File.expand_path("../../../bin/dev", __dir__)]
+    File.executable?(Dev::Plan::ChildDev::OWN_DEV.fetch(0))
+    Dev::Plan::InProcessExecutor::OWN_DEV.equal?(Dev::Plan::ChildDev::OWN_DEV)
+    Dev::Plan::ChildDev::SCRUBBED_ENV == { "__shadowenv_data" => nil }
   end
 
   test "the locks live under $XDG_STATE_HOME when set, else ~/.local/state" do

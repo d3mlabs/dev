@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require_relative "build_stamp"
 require_relative "node"
 require_relative "node_job"
@@ -10,17 +11,17 @@ module Dev
     # The words a node's pass leaves on GitHub (plans#104, *every node
     # outcome leaves a durable mark*): the start comment — a blockquote of
     # up to three lines saying this node is being built, from where and
-    # for whom — the terminal comments in its shape (❌ Failed, 🔒 Busy),
-    # the not-planned closure's reason, and the PR's title and body with
-    # its stamp. Pure text over the job's facts; nothing here is ever read
-    # back by dev.
+    # for whom — the failure comment in its shape (❌ Failed, naming the
+    # worktree it kept), the not-planned closure's reason, and the PR's
+    # title and body with its stamp. Pure text over the job's facts;
+    # nothing here is ever read back by dev.
     class NodeMarks
       extend T::Sig
 
       BUILDING = "⏳ Building"
       FAILED = "❌ Failed"
-      BUSY = "🔒 Busy"
       NO_CHANGES = "➖ No changes"
+      WORKTREE_LINE = "worktree: %<path>s"
       RUN_LINK = "⚙️ [workflow run](%<url>s)"
 
       # @param job [NodeJob]
@@ -46,22 +47,20 @@ module Dev
         ])
       end
 
-      # The failure mark: the run and the reason's first line.
+      # The failure mark: the run, the reason's first line, and the
+      # worktree the pass kept for the operator to read, when it left one.
       #
       # @param reason [String] the error's message
+      # @param worktree [Pathname, nil] the kept worktree
       # @return [String]
-      sig { params(reason: String).returns(String) }
-      def failed_comment(reason)
-        terminal_comment(FAILED, reason)
-      end
-
-      # The busy mark: another pass holds the checkout.
-      #
-      # @param reason [String]
-      # @return [String]
-      sig { params(reason: String).returns(String) }
-      def busy_comment(reason)
-        terminal_comment(BUSY, reason)
+      sig { params(reason: String, worktree: T.nilable(Pathname)).returns(String) }
+      def failed_comment(reason, worktree: nil)
+        first_line = reason.lines.first.to_s.strip
+        blockquote([
+          "#{FAILED} – #{run_or_machine} · dispatch #{@job.dispatch_id}",
+          (first_line unless first_line.empty?),
+          (format(WORKTREE_LINE, path: worktree) if worktree),
+        ].compact)
       end
 
       # The reason the node was closed as not planned: the agent's own
@@ -120,15 +119,6 @@ module Dev
       end
 
       private
-
-      # @param mark [String]
-      # @param reason [String]
-      # @return [String]
-      sig { params(mark: String, reason: String).returns(String) }
-      def terminal_comment(mark, reason)
-        first_line = reason.lines.first.to_s.strip
-        blockquote(["#{mark} – #{run_or_machine} · dispatch #{@job.dispatch_id}", first_line.empty? ? nil : first_line].compact)
-      end
 
       # @return [String] this run as a link, or the requester's machine
       sig { returns(String) }

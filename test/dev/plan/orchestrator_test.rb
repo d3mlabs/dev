@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "pathname"
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
@@ -124,7 +125,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
     tally.fields == {
       "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
-      "held" => [], "not_planned" => [], "manual" => []
+      "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
@@ -219,6 +220,27 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "held"             | ["held"]   | nil                            | nil             | nil                   | "held"
     "not planned"      | []         | Dev::Plan::Closure::NotPlanned | nil             | nil                   | "not_planned"
     "manual"           | ["manual"] | nil                            | nil             | nil                   | "manual"
+  end
+
+  test "a failed node whose run kept its worktree is tallied with it; a failed run that kept none is not" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Node", parent: "plans#1")
+      .add("dev#11", title: "Other", parent: "plans#1")
+    executor = FakePlanExecutor.new
+    kept = Pathname("/src/dev/.git/dev/worktrees/10")
+    executor.seed(ref("dev#10"), Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:a", worktree: kept))
+    executor.seed(ref("dev#11"), run_of(Run::Status::Completed, Run::Outcome::Failure))
+    orchestrator, _events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then
+    tally.fields.fetch("failed") == ["d3mlabs/dev#10", "d3mlabs/dev#11"]
+    tally.fields.fetch("worktrees") == { "d3mlabs/dev#10" => kept.to_s }
+    tally.line(from: "d3mlabs/dev") == "tally — failed: dev#10 (worktree: #{kept}), dev#11"
   end
 
   test "a plan whose nodes are all done tallies nothing" do

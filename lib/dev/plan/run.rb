@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require "dev/value_equality"
 
 module Dev
@@ -9,10 +10,17 @@ module Dev
     # reads back (plans#104, *the driver holds nothing GitHub does not*):
     # what derives `queued`, `running`, `failed` and `busy`. An executor
     # fact, not a store one: the graph reader takes runs from whoever
-    # dispatched them, and a node nothing ever dispatched has none.
+    # dispatched them, and a node nothing ever dispatched has none. A run
+    # on this machine may also carry the worktree a failed pass kept
+    # (dev#1143), for the tally to name.
     class Run
       extend T::Sig
       include Dev::ValueEquality::Derived
+
+      # What a node job's process exits with when it could not take its
+      # turn (sysexits' EX_TEMPFAIL): the one spelling an executor reads
+      # the `busy` outcome from.
+      BUSY_EXIT = 75
 
       # Where the run is in its life.
       class Status < T::Enum
@@ -82,14 +90,21 @@ module Dev
       sig { returns(String) }
       attr_reader :url
 
+      # @return [Pathname, nil] the worktree a failed pass kept on this
+      #   machine; nil for a run elsewhere or one that left none
+      sig { returns(T.nilable(Pathname)) }
+      attr_reader :worktree
+
       # @param status [Status]
       # @param outcome [Outcome, nil] the conclusion of a completed run
       # @param url [String] the run's page
-      sig { params(status: Status, outcome: T.nilable(Outcome), url: String).void }
-      def initialize(status:, outcome:, url:)
+      # @param worktree [Pathname, nil] the worktree a failed pass kept
+      sig { params(status: Status, outcome: T.nilable(Outcome), url: String, worktree: T.nilable(Pathname)).void }
+      def initialize(status:, outcome:, url:, worktree: nil)
         @status = status
         @outcome = outcome
         @url = url
+        @worktree = worktree
       end
 
       # @return [Boolean] whether the run is still to end — queued or in progress
@@ -107,7 +122,7 @@ module Dev
 
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [status, outcome, url]
+        [status, outcome, url, worktree]
       end
     end
   end

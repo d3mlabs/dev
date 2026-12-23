@@ -108,12 +108,6 @@ module Dev
         # Exit 2: the getopt/cobra convention for a malformed command line.
         Cli::UsagePrinter.new.print_usage_error(e, out: $stderr)
         Kernel.exit(2)
-      rescue Dev::Plan::NodeCheckout::BusyError => e
-        # The `busy` outcome of a node's pass (plans#104's states table):
-        # another pass holds the checkout. EX_TEMPFAIL, so the driver
-        # reads it apart from a failure.
-        $stderr.puts "dev: #{e}"
-        Kernel.exit(Dev::Plan::NodeCheckout::BUSY_EXIT)
       rescue Dev::Cd::Matcher::RepoNotFoundError, Dev::CredentialAccessor::UsageError, RuntimeError => e
         $stderr.puts "dev: #{e}"
         Kernel.exit(1)
