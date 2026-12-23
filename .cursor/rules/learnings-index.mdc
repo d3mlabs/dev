@@ -149,6 +149,16 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  bytes (Info-ZIP writes atime into the UT extra field), and dev never
  replaces an asset in place — a wrong release is the next version.
  → .cursor/skills/learnings/release-identity-is-the-build-id/
+- [architecture/remedy-argument-is-on-screen] A status line naming a
+ remedy carries every argument the remedy takes, on the green line too,
+ spelled to name one thing on this host (`~<user>/…` for another
+ user's home); a value shown only under a ✗ is a missing fact.
+ → .cursor/skills/learnings/remedy-argument-is-on-screen/
+- [architecture/tree-owner-is-per-file] An act over a runner dir or
+ `_work` tree (`rm -rf`, `du`) is chosen from the tree, not the root's
+ owner: a container build leaves dirs under another uid, so `find -not
+ -user` decides and root acts, never `sudo -u <owner>`.
+ → .cursor/skills/learnings/tree-owner-is-per-file/
 - [architecture/plumbing-verb-speaks-on-stderr] A verb whose stdout a
  shell captures (`$(dev deps path …)`, `dev cd`'s eval, `dev clone
  --path`) prints the value alone there and takes an `out:`/`err:` pair:
