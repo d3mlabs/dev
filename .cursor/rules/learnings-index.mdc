@@ -190,6 +190,13 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  verb until a release ships it, and a checkout without an install has no
  `dev` on PATH at all. → .cursor/skills/learnings/child-dev-is-this-dev/
 
+## ruby
+
+- [ruby/dsl-verbs-are-defined-methods] A DSL verb that shares a name with
+ a Kernel private method (`gem`, `format`, `test`, `open`…) never reaches
+ method_missing; define every verb as a real method.
+ → .cursor/skills/learnings/dsl-verbs-are-defined-methods/
+
 ## toolchain
 
 - [toolchain/nested-shadowenv-exec-in-tests] A test that spawns bin/dev
