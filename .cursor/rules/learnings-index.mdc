@@ -36,12 +36,32 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  a fixture identity passed explicitly, and an object whose default reads
  the machine built in `When` (a `Then` stub arms before When, not Given).
  → .cursor/skills/learnings/machine-facts-enter-a-test-by-name/
+- [testing/unknown-grammar-stand-in] A fixture standing for a key "this
+ dev cannot read" must be one no issue will ever add (`level: 9`), never
+ the next roadmap option — it parses the day that option ships.
+ → .cursor/skills/learnings/unknown-grammar-stand-in/
+- [testing/composition-root-tests-pin-env-posture] A test building the
+ real `Dev::Cli::Runner` over a locked checkout inherits the suite
+ process's `CI` posture: pin `Dev::Deps.detect_env` (and every other
+ host answer the root reads) or the staleness guard, not the code under
+ test, decides the verb — green locally, red in the job.
+ → .cursor/skills/learnings/composition-root-tests-pin-env-posture/
+- [testing/canned-answer-is-a-captured-sample] A canned boundary answer
+ (an `ls -le` or `getfacl` listing, a stat line) is a sample the real
+ system printed, never the string dev wrote into it echoed back: the
+ system may answer in another vocabulary, and a fixture derived from the
+ write passes against a reader that shares its assumption.
+ → .cursor/skills/learnings/canned-answer-is-a-captured-sample/
 
 ## process
 
 - [process/ai-flow-gitlink-exclusion] Commit sweeps (`git add -A`) must
-  exclude nested-checkout gitlinks such as `.ai-flow`.
-  → .cursor/skills/learnings/ai-flow-gitlink-exclusion/
+ exclude nested-checkout gitlinks such as `.ai-flow`.
+ → .cursor/skills/learnings/ai-flow-gitlink-exclusion/
+- [process/learning-files-land-separately] ai-flow splits learning files
+ (index line, detail skill) into their own PR, so a build PR's code and
+ tests must never require an index line or skill to be present.
+ → .cursor/skills/learnings/learning-files-land-separately/
 
 ## architecture
 
@@ -98,6 +118,12 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  that user): dev converges no edge out of the agent identity — a missing
  resource is a `WANTED:`, never an escalation.
  → .cursor/skills/learnings/edge-is-as-wide-as-its-target/
+- [architecture/identity-name-is-the-rules-not-the-hosts] An OS identity
+ dev converges (the runner user, the confined identity) is a constant read
+ back from host state; a flag, a dev.yml key or a record fallback that
+ names it is a second value with a tie-break of its own — a record naming
+ another is drift status reports, never an input register honours.
+ → .cursor/skills/learnings/identity-name-is-the-rules-not-the-hosts/
 - [architecture/state-kind-before-identity-rule] Before a rule keyed on
  who owns a prefix (skip, escalate, refuse), name the kind of state: host
  state is the owner's (the jobs converge it; a non-owner's `dev up`
@@ -189,6 +215,31 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  `__dir__`), never `dev` off PATH: the checkout is the one dev with the
  verb until a release ships it, and a checkout without an install has no
  `dev` on PATH at all. → .cursor/skills/learnings/child-dev-is-this-dev/
+- [architecture/shared-prefix-reads-never-write] dev runs as uids that do
+ not own the brew prefix: the escalated `brew_write` install is the only
+ prefix write; every other spawn (brew queries, gem/bundler checks) runs in
+ a mode that writes nothing there — a tool's default run is not a read.
+ → .cursor/skills/learnings/shared-prefix-reads-never-write/
+- [architecture/sudo-crosses-home] Every sudo dev emits as another host
+ identity carries `-H`: brew's trust store, cache and brew.env are per
+ user under HOME, and macOS sudo keeps the caller's HOME.
+ → .cursor/skills/learnings/sudo-crosses-home/
+- [architecture/load-time-binding-keeps-repair-reachable] A binding Runner
+ does against the lock at load (placements, targets) refuses bad
+ declarations but degrades on an unreadable lock, so `dev deps update`
+ stays reachable; consumers of the bound value stay total.
+ → .cursor/skills/learnings/load-time-binding-keeps-repair-reachable/
+- [architecture/probe-at-the-owning-identity] A register/status probe
+ runs as the operator, but on a Linux dev host the fact belongs to the
+ runner user or the agent: probe it at the path the contract names or as
+ that user (`sudo -n -u`), never via `which`, PATH, cwd or `~`.
+ → .cursor/skills/learnings/probe-at-the-owning-identity/
+- [architecture/fact-at-the-contracts-grain] A fact that drifts from the
+ contract it stands for (a lock pin's 2.3.9 against pins at `v2`, a
+ digest against a release) is at the wrong grain, not from the wrong
+ party: cut it to the contract's grain (the major, the build id) before
+ reading it from another party, whose view answers for them, not the
+ adopter. → .cursor/skills/learnings/fact-at-the-contracts-grain/
 
 ## ruby
 
@@ -204,6 +255,16 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  `__shadowenv_data` for the child, or the inner dev loses the checkout's
  gem paths and dies at `require "sorbet-runtime"`.
  → .cursor/skills/learnings/nested-shadowenv-exec-in-tests/
+- [toolchain/psych-workflow-on-key] Psych reads a GitHub workflow's bare
+ `on:` key as YAML 1.1's `true`; a reader keyed on the string `"on"`
+ silently finds no trigger in any workflow.
+ → .cursor/skills/learnings/psych-workflow-on-key/
+- [toolchain/exec-seam-is-stubbed-not-forked] A test of a method that
+ exec-replaces the process asserts `Kernel.exec` as an in-process RSpock
+ interaction, never by forking a child that execs: the child replaces
+ itself before coverage is written, so the line reads uncovered and only
+ `dev coverage` catches it.
+ → .cursor/skills/learnings/exec-seam-is-stubbed-not-forked/
 
 ## org tier
 
