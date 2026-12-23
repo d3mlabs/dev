@@ -58,8 +58,11 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     mid = rows.find { |row| row["ref"] == "d3mlabs/dev#2" }
 
     Expect
-    top.keys == %w[ref title repo plan state reason depth manual templated sub_plan external blocked_by pr run assignees]
+    top.keys == %w[ref title repo plan state glyph reason depth manual templated sub_plan external blocked_by pr run assignees]
     top["title"] == "Top"
+    top["glyph"] == "⛔"
+    elsewhere["glyph"] == "⏸️"
+    rows.map { |row| row["glyph"] } == rows.map { |row| Dev::Plan::State.deserialize(row["state"]).glyph }
     top["repo"] == "d3mlabs/dev"
     top["plan"] == "d3mlabs/plans#1"
     top["reason"] == "blocked by d3mlabs/dev#2 (manual), d3mlabs/ai-flow#4 (held by its plan)"
@@ -90,12 +93,26 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1", check: true))
 
     Expect
-    lines[0] == "built      dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
-    lines[1] == "held       ai-flow#4  Elsewhere (plans#9) — held by its plan"
-    lines[2] == "manual     dev#2      Mid"
-    lines[3] == "blocked    dev#3      Top — blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
+    lines[0] == "🛠️ built       dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
+    lines[1] == "⏸️ held        ai-flow#4  Elsewhere (plans#9) — held by its plan"
+    lines[2] == "✋ manual      dev#2      Mid"
+    lines[3] == "⛔ blocked     dev#3      Top — blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
     lines[4] == "ready: nothing"
     lines[5..].all? { |line| line.start_with?("{{i}} notice: ") }
+  end
+
+  test "the ref column starts at one offset on every line, the glyphs' widths and selectors notwithstanding" do
+    Given
+    column = Dev::Plan::StateColumn.new
+    lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1")).first(4)
+    refs = ["dev#1", "ai-flow#4", "dev#2", "dev#3"]
+
+    When
+    offsets = lines.zip(refs).map { |line, ref| column.display_width(T.must(line[0...line.index(ref)])) }
+
+    Then
+    offsets.uniq == [column.width + 1]
+    lines.map { |line| line.count("\u{FE0F}") } == [1, 1, 0, 0]
   end
 
   test "the renderer calls out the ready set and marks failures with the x glyph" do
@@ -110,7 +127,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snap)
 
     Then
-    lines.first == "blocked    dev#1  Leaf — blocked by other/private#3 (cannot be read)"
+    lines.first == "⛔ blocked     dev#1  Leaf — blocked by other/private#3 (cannot be read)"
     lines.include?("ready: nothing")
     lines.include?("{{x}} failure: other/private#3 cannot be read: other/private#3 cannot be read")
     snap.failed?
@@ -123,7 +140,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     snap = Dev::Plan::Snapshot.new(reach: reach, derived: Dev::Plan::Derivation.new(reach: reach).call, checks: [])
 
     Expect
-    Dev::Plan::GraphRenderer.new.lines(snap) == ["ready      dev#1  Leaf", "ready: dev#1"]
+    Dev::Plan::GraphRenderer.new.lines(snap) == ["🟢 ready       dev#1  Leaf", "ready: dev#1"]
     snap.to_h["ready"] == ["d3mlabs/dev#1"]
     snap.to_h["critical_path"] == ["d3mlabs/dev#1"]
   end
@@ -139,6 +156,6 @@ class Dev::Plan::SnapshotTest < Minitest::Test
       ["d3mlabs/plans#9", "held", nil, true],
       ["d3mlabs/plans#1", "ready", nil, true],
     ]
-    Dev::Plan::GraphRenderer.new.lines(snap).first == "held       plans#9  Other — sub-plan of 1 — held"
+    Dev::Plan::GraphRenderer.new.lines(snap).first == "⏸️ held        plans#9  Other — sub-plan of 1 — held"
   end
 end

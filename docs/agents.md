@@ -150,8 +150,21 @@ dev plan graph --org                  # every open plan of the org plans repo as
 ```
 
 What `<ref>` shows is its **reach**: the ref's subtree plus, transitively,
-every node its nodes are blocked by, in whatever plan. A node outside the
-subtree is labelled with its plan — `ai-flow#252  Executor port (plans#105)`.
+every node its nodes are blocked by, in whatever plan. One line per node,
+in topological order — the state's glyph and word, the ref, the title,
+then what explains the state and the PR or run link:
+
+```
+🟢 ready       ai-flow#252  Executor port (plans#105)
+⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)
+```
+
+The glyph is the state's, not the surface's: `Plan::State#glyph` is the
+one mapping, the terminal prints it, and the `--json` rows and the
+`build --json` stream carry it as `glyph` beside `state`, so a panel or a
+dashboard prints what it is handed and keeps no table of its own. A node
+outside the subtree is labelled with its plan —
+`ai-flow#252  Executor port (plans#105)`.
 `--subtree` narrows what is shown to the subtree, not what is read: the
 external blocker is still loaded, and the node waiting on it reads
 `blocked by ai-flow#252 (ready)`. A sub-plan (an issue with sub-issues)
@@ -159,18 +172,18 @@ is one node of its parent, its state derived from its own nodes;
 `--deep` lists its nodes under it instead. `--org` roots the graph at
 every open plan of the org plans repo and takes no ref.
 
-| State | Derived from |
-|---|---|
-| `done` | closed as completed, or its PR merged; a sub-plan: every node done or no_changes |
-| `no_changes` | closed as not planned |
-| `built` | an open PR on its `ai/<n>-…` branch |
-| `running` / `queued` | its run is in progress / accepted and waiting — the executor's fact |
-| `held` | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
-| `failed` / `busy` | its latest run failed / exited 75 (`EX_TEMPFAIL`) — the executor's fact |
-| `blocked` | a blocker that is none of done, no_changes, built; each named with why |
-| `manual` | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
-| `placeholder` | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
-| `ready` | open, unblocked, nothing dispatched |
+| State | Glyph | Derived from |
+|---|---|---|
+| `done` | 🛠️ | closed as completed, or its PR merged; a sub-plan: every node done or no_changes |
+| `no_changes` | ➖ | closed as not planned |
+| `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
+| `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
+| `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
+| `failed` / `busy` | ❌ / 🔒 | its latest run failed / exited 75 (`EX_TEMPFAIL`) — the executor's fact |
+| `blocked` | ⛔ | a blocker that is none of done, no_changes, built; each named with why |
+| `manual` | ✋ | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
+| `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
+| `ready` | 🟢 | open, unblocked, nothing dispatched |
 
 A blocker that is `built` is a base, not a wait: its dependent stacks on
 the open PR. `held` and `busy` are distinct — a label a human set, and a
@@ -213,7 +226,7 @@ to read. Schema `dev-plan-graph/1`:
   "plan": "d3mlabs/plans#95",
   "nodes": [
     { "ref": "d3mlabs/ai-flow#252", "title": "Executor port", "repo": "d3mlabs/ai-flow",
-      "plan": "d3mlabs/plans#105", "state": "ready", "reason": null, "depth": 0,
+      "plan": "d3mlabs/plans#105", "state": "ready", "glyph": "🟢", "reason": null, "depth": 0,
       "manual": false, "templated": true, "sub_plan": false, "external": true,
       "blocked_by": [], "pr": null, "run": null, "assignees": [] }
   ],
@@ -223,9 +236,10 @@ to read. Schema `dev-plan-graph/1`:
 }
 ```
 
-`depth` is the longest blocker chain under the node, for ordering;
-`critical_path` the longest chain among the shown nodes; `external` marks
-a node outside the ref's subtree. The code is `Dev::Plan`: `Plan`,
+`glyph` is the state's, from the table above; `depth` is the longest
+blocker chain under the node, for ordering; `critical_path` the longest
+chain among the shown nodes; `external` marks a node outside the ref's
+subtree. The code is `Dev::Plan`: `Plan`,
 `Node`, `Edge`, `State`, `Reach`, the derivation and the `Plan::Store`
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
@@ -540,7 +554,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"}}
 ```
@@ -548,7 +562,9 @@ frame, spins and notes go to stderr). Every line carries `schema`
 `check` is one finding of the validity rules, before anything runs (a
 failure ends the verb: `ChecksFailedError`); `state` is one node's
 derived state on one pass, every node of the reach including a
-sub-plan's descendants, each with its `plan`; `dispatch` is one run
+sub-plan's descendants, each with its `plan` and the state's `glyph`
+(the one [the graph](#the-graph) prints — a surface prints it, never
+translates the word); `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
 page when dispatched, `local:<id>` under `--local`);
