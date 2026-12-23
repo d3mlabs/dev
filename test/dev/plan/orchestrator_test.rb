@@ -272,7 +272,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     external = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }
     external.fields.fetch("plan") == "d3mlabs/plans#105"
     external.fields.fetch("external") == true
-    external.line(from: "d3mlabs/ai-flow") == "ready      ai-flow#252  Executor port (plans#105)"
+    external.line(from: "d3mlabs/ai-flow") == "🟢 ready       ai-flow#252  Executor port (plans#105)"
   end
 
   test "--subtree on a plan leaves the external blocker in place: the dependent waits, naming it, and nothing departs" do
@@ -481,6 +481,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed = lines.map { |line| JSON.parse(line) }
     parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "tally"]
-    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "reason", "pr", "run", "external", "sub_plan"]
+    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "run", "external", "sub_plan"]
+    parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
   end
 end

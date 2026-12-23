@@ -1737,9 +1737,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans#106 (the reach)", 0],
       [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
-      [:note, "ready      plans#95   Carve ai-flow — sub-plan of 2", 1],
-      [:note, "ready      plans#104  The model", 1],
-      [:note, "blocked    plans#105  The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
+      [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2", 1],
+      [:note, "🟢 ready       plans#104  The model", 1],
+      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
       [:note, "ready: plans#95, plans#104", 1],
     ]
 
@@ -1759,15 +1759,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
-      [:note, "ready      ai-flow#231  Build node (plans#95)", 1],
-      [:note, "ready      ai-flow#252  Executor port (plans#105)", 1],
-      [:note, "blocked    ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "🟢 ready       ai-flow#231  Build node (plans#95)", 1],
+      [:note, "🟢 ready       ai-flow#252  Executor port (plans#105)", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231, ai-flow#252", 1],
     ]
     subtree_ui.rows == [
       [:frame, "Graph of d3mlabs/ai-flow#253 (the subtree)", 0],
       [:spin, "Reading d3mlabs/ai-flow#253's reach off GitHub", 1],
-      [:note, "blocked    ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: nothing", 1],
     ]
 
@@ -1904,7 +1904,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans's open plans", 0],
       [:spin, "Reading d3mlabs/plans's open plans off GitHub", 1],
-      [:note, "ready      plans#106  Plan the driver — sub-plan of 3", 1],
+      [:note, "🟢 ready       plans#106  Plan the driver — sub-plan of 3", 1],
       [:note, "ready: plans#106", 1],
     ]
     JSON.parse(out.string)["nodes"].map { |node| node["ref"] }.sort ==
@@ -2099,8 +2099,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [[demo_ref(10), [], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "ai-build", nil]]
     ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
     notes(ui).none? { |text| text.include?("implies --watch") }
-    notes(ui).include?("ready      demo#10  Base")
-    notes(ui).include?("blocked    demo#11  Dependent — blocked by demo#10 (ready)")
+    notes(ui).include?("🟢 ready       demo#10  Base")
+    notes(ui).include?("⛔ blocked     demo#11  Dependent — blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
     ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
@@ -2251,7 +2251,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     executor.dispatches.empty?
-    notes(ui).include?("running    demo#10  Base — https://github.com/#{REPO}/actions/runs/701")
+    notes(ui).include?("⏳ running     demo#10  Base — https://github.com/#{REPO}/actions/runs/701")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2275,8 +2275,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows.include?([:spin, "Lifting the hold on #{REPO}#1", 1])
     notes(ui).include?("{{v}} lifted the hold on #{REPO}#1 — its nodes may run; a held plan it reaches stays held.")
     executor.dispatches.empty?
-    notes(ui).include?("blocked    demo#10  Base — blocked by demo#20 (held by its plan)")
-    notes(ui).include?("held       demo#20  Prereq (demo#2) — held by its plan")
+    notes(ui).include?("⛔ blocked     demo#10  Base — blocked by demo#20 (held by its plan)")
+    notes(ui).include?("⏸️ held        demo#20  Prereq (demo#2) — held by its plan")
     notes(ui).last == "tally — held: demo#20"
 
     Cleanup
@@ -2324,7 +2324,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "this repo's node would run; the node in a repo with no checkout here is a placeholder"
     notes(ui).include?("would dispatch demo#10 of demo#1")
-    notes(ui).include?("placeholder elsewhere#5  Far")
+    notes(ui).include?("⚠️ placeholder elsewhere#5  Far")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2352,7 +2352,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "the stub's presence was asked of GitHub per repo; nothing was dispatched"
     notes(ui).include?("would dispatch demo#10 of demo#1")
-    notes(ui).include?("placeholder elsewhere#5  Far")
+    notes(ui).include?("⚠️ placeholder elsewhere#5  Far")
     actions.calls.include?(["api", "repos/#{REPO}/actions/workflows/dev-plan.yml"])
     actions.calls.include?(["api", "repos/d3mlabs/elsewhere/actions/workflows/dev-plan.yml"])
     actions.dispatched.empty?
@@ -2438,8 +2438,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "one run of node 10, which the second driver reports as queued with the first's link"
     actions.dispatched.map { |run| run.inputs.fetch("node") } == ["#{REPO}#10"]
-    notes(second_ui).include?("queued     demo#10  Base (demo#1) — #{actions.dispatched.fetch(0).url}")
-    notes(second_ui).include?("blocked    demo#20  Dependent elsewhere — blocked by demo#10 (queued)")
+    notes(second_ui).include?("🕒 queued      demo#10  Base (demo#1) — #{actions.dispatched.fetch(0).url}")
+    notes(second_ui).include?("⛔ blocked     demo#20  Dependent elsewhere — blocked by demo#10 (queued)")
 
     Cleanup
     FileUtils.rm_rf(dir)

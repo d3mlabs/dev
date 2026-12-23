@@ -18,11 +18,13 @@ module Dev
     # depth, edges and links, the ready set, the critical path and the
     # check findings. `--json` prints `to_h`; the terminal renders the
     # same rows. Versioned by `schema`: a surface refuses a schema it does
-    # not know rather than guessing.
+    # not know rather than guessing. Each row carries its state's `glyph`
+    # beside `state`, so a surface prints it and keeps no table of its own.
     class Snapshot
       extend T::Sig
 
-      # The snapshot's JSON shape; bumped when a field changes meaning.
+      # The snapshot's JSON shape; bumped when a field changes meaning — an
+      # added key (`glyph`, dev#1146) is compatible with every reader.
       SCHEMA = "dev-plan-graph/1"
 
       # One shown node with what the snapshot says about it.
@@ -69,6 +71,7 @@ module Dev
             "repo" => node.repo,
             "plan" => node.parent&.to_s,
             "state" => state.serialize,
+            "glyph" => state.glyph,
             "reason" => derived.reason,
             "depth" => depth,
             "manual" => node.manual?,

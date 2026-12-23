@@ -77,7 +77,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     started.line(from: DEV) == "{{v}} dispatched dev#7 of plans#1 — 20261221T120000Z-abcd — https://github.com/d3mlabs/dev/actions/runs/42"
   end
 
-  test "a state event is the node's row — its plan, the reason, the PR or run — #{label}" do
+  test "a state event is the node's row — its plan, the state with its glyph, the reason, the PR or run — #{label}" do
     Given
     pull_request = pr_head && Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: pr_head, merged: false)
     derived = Dev::Plan::Derivation::Derived.new(state: state, hold: hold, waits_on: waits_on)
@@ -86,16 +86,29 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
     Expect
     event.line(from: DEV) == line
-    JSON.parse(event.json).values_at("event", "ref", "plan", "state", "reason", "pr", "run", "external", "sub_plan") ==
-      ["state", "d3mlabs/dev#7", "d3mlabs/plans#1", state.serialize, reason, pull_request&.url, run_url, external, false]
+    JSON.parse(event.json).values_at("event", "ref", "plan", "state", "glyph", "reason", "pr", "run", "external", "sub_plan") ==
+      ["state", "d3mlabs/dev#7", "d3mlabs/plans#1", state.serialize, state.glyph, reason, pull_request&.url, run_url, external, false]
 
     Where
     label                 | state          | hold              | waits_on                                                     | pr_head | run_url      | external | reason                       | line
-    "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "ready      dev#7  Node"
-    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "held       dev#7  Node (plans#1) — held by its plan"
-    "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "blocked    dev#7  Node — blocked by dev#6 (ready)"
-    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "built      dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
-    "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "running    dev#7  Node — local:abcd"
+    "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "🟢 ready       dev#7  Node"
+    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️ held        dev#7  Node (plans#1) — held by its plan"
+    "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "⛔ blocked     dev#7  Node — blocked by dev#6 (ready)"
+    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️ built       dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
+    "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "⏳ running     dev#7  Node — local:abcd"
+  end
+
+  test "a state line opens with the graph renderer's column, so a node reads the same in `graph` and in `build`" do
+    Given
+    column = Dev::Plan::StateColumn.new
+    lines = [State::Held, State::Ready, State::Placeholder].map do |state|
+      Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7"), derived: Dev::Plan::Derivation::Derived.new(state: state), run: nil, external: false)
+        .line(from: DEV)
+    end
+
+    Expect
+    lines.all? { |line| column.display_width(line[0...line.index("dev#7")]) == column.width + 1 }
+    lines.map { |line| line.split("dev#7").first } == [State::Held, State::Ready, State::Placeholder].map { |state| "#{column.cell(state)} " }
   end
 
   test "a tally names each node under the state it ended in — a failed node with the worktree its pass kept — nothing when none did" do

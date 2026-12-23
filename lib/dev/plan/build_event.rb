@@ -10,6 +10,7 @@ require_relative "issue_ref"
 require_relative "node"
 require_relative "run"
 require_relative "state"
+require_relative "state_column"
 
 module Dev
   module Plan
@@ -18,9 +19,9 @@ module Dev
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal line otherwise. Four kinds: `check` (a finding of the
     # validity rules), `dispatch` (a node's run started, with its id and
-    # the driver's run when known), `state` (a node's derived state, with
-    # its `plan`), `tally` (what the driver ends on). A surface refuses a
-    # schema it does not know rather than guessing.
+    # the driver's run when known), `state` (a node's derived state with
+    # its `glyph`, and its `plan`), `tally` (what the driver ends on). A
+    # surface refuses a schema it does not know rather than guessing.
     class BuildEvent
       extend T::Sig
       extend T::Helpers
@@ -29,7 +30,11 @@ module Dev
       sealed!
 
       SCHEMA = "dev-plan-build/1"
-      STATE_WIDTH = 10
+      # The state column a `state` line opens with — the graph renderer's,
+      # so a node's line reads the same in `graph` and in `build`. One
+      # stateless instance for every event, since an event is a value the
+      # orchestrator mints per pass and carries no collaborators.
+      STATE_COLUMN = StateColumn.new.freeze
 
       # @return [String] the event's kind: `check`, `dispatch`, `state`, `tally`
       sig { abstract.returns(String) }
@@ -162,6 +167,7 @@ module Dev
             "plan" => (@node.parent || @node.ref).to_s,
             "title" => @node.title,
             "state" => state.serialize,
+            "glyph" => state.glyph,
             "reason" => @derived.reason,
             "pr" => @node.pull_request&.url,
             "run" => @run&.url,
@@ -172,7 +178,7 @@ module Dev
 
         sig { override.params(from: String).returns(String) }
         def line(from:)
-          text = +"#{state.serialize.ljust(STATE_WIDTH)} #{@node.ref.relative_to(from)}  #{@node.title}"
+          text = +"#{STATE_COLUMN.cell(state)} #{@node.ref.relative_to(from)}  #{@node.title}"
           parent = @node.parent
           text << " (#{parent.relative_to(from)})" if @external && parent
           reason = @derived.reason(from: from)
