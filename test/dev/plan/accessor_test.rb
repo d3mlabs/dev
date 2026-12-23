@@ -2039,7 +2039,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
-      host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err) { executor },
+      host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui) { executor },
     )
     [accessor, issues, executor]
   end
@@ -2370,7 +2370,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
-    executor_factory = lambda do |_local, _jobs, err|
+    executor_factory = lambda do |_local, _jobs, err, _ui|
       Dev::Plan::ActionsExecutor.new(
         workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
         runs: Dev::Plan::GithubRuns.new(executor: actions.command_line), err: err,
@@ -2466,6 +2466,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       printf '%s\\n' "$*" > "#{marks}/argv.$number"
       pwd -P > "#{marks}/cwd.$number"
       env | grep '^DEV_PLAN_' | sort > "#{marks}/env.$number"
+      echo "Building node $number"
+      echo "bundle install in the worktree" >&2
       touch "#{marks}/$number"
     SH
     fake_dev.chmod(0o755)
@@ -2475,11 +2477,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
-    children_log = File.open(File.join(dir, "children.log"), "w")
-    executor_factory = lambda do |_local, jobs, _err|
+    executor_factory = lambda do |_local, jobs, _err, child_ui|
       Dev::Plan::InProcessExecutor.new(
         checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO),
-        jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", err: children_log, poll_interval: 0.05,
+        ui: child_ui, jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: 0.05,
       )
     end
     accessor = Dev::Plan::Accessor.new(
@@ -2490,7 +2491,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.build("1", local: true, environment: {})
 
-    Then "each node ran once as build-node in this checkout; the dependent stood on the base's PR head; both ended built"
+    Then "each node ran once as build-node in this checkout; the dependent stood on the base's PR head; both ended built; " \
+         "the terminal is one frame: each pass nested under the driver's as a frame of its own, its lines one level deeper, " \
+         "the driver's own lines at the driver's depth (dev#1152)"
     (marks / "argv.10").read == "plan build-node #{REPO}#1 #{REPO}#10\n"
     (marks / "argv.11").read == "plan build-node #{REPO}#1 #{REPO}#11\n"
     (marks / "cwd.11").read.chomp == File.realpath(project)
@@ -2502,9 +2505,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
     env.fetch("DEV_PLAN_DISPATCH_ID").match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-built — #{env.fetch("DEV_PLAN_DISPATCH_ID")}")
     notes(ui).last == "tally — built: demo#10, demo#11"
+    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
+    ui.rows.select { |kind, _text, depth| kind == :frame && depth == 1 } == [[:frame, "demo#10  Base", 1], [:frame, "demo#11  Dependent", 1]]
+    ui.rows.select { |kind, _text, _depth| kind == :echo } == [
+      [:echo, "Building node 10", 2], [:echo, "bundle install in the worktree", 2],
+      [:echo, "Building node 11", 2], [:echo, "bundle install in the worktree", 2],
+    ]
+    ui.rows.select { |kind, _text, _depth| kind == :note }.all? { |_kind, _text, depth| depth == 1 }
+    ui.rows.index { |_kind, text, _depth| text == "demo#10  Base" } < ui.rows.index { |_kind, text, _depth| text == "Building node 10" }
+    ui.rows.index { |_kind, text, _depth| text == "Building node 10" } < ui.rows.index { |_kind, text, _depth| text.start_with?("{{v}} dispatched demo#11") }
 
     Cleanup
-    children_log.close
     FileUtils.rm_rf(dir)
   end
 

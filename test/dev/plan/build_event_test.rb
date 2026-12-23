@@ -107,7 +107,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     end
 
     Expect
-    lines.all? { |line| column.display_width(line[0...line.index("dev#7")]) == column.width + 1 }
+    lines.all? { |line| Dev::Plan::DisplayWidth.cells(line[0...line.index("dev#7")]) == column.width + 1 }
     lines.map { |line| line.split("dev#7").first } == [State::Held, State::Ready, State::Placeholder].map { |state| "#{column.cell(state)} " }
   end
 
@@ -132,5 +132,34 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     full.refs(State::Failed) == [ref("dev#2")]
     empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
     JSON.parse(empty.json).fetch("worktrees") == {}
+  end
+
+  test "every event is a terminal row that hangs under its own column — a state row under its title, a glyph row under its word, the tally under its refs — so a narrow terminal wraps it whole (dev#1152)" do
+    Given
+    long_title = "The terminal view reads as one frame: a node pass's output nested under the driver's frame"
+    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/1160", head: "ai/7", merged: false)
+    state = Dev::Plan::BuildEvent::NodeState.new(
+      node: node("dev#7", title: long_title, pull_request: pull_request),
+      derived: Dev::Plan::Derivation::Derived.new(state: State::Built), run: nil, external: false,
+    )
+    dispatched = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(bases: ["ai/5-base"]), run: nil, dry: false)
+    would = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch, run: nil, dry: true)
+    check = Dev::Plan::BuildEvent::CheckFinding.new(check: Dev::Plan::Check.new(level: Dev::Plan::Check::Level::Notice, message: "m", ref: nil), plan: "p")
+    tally = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#1") => State::Built, ref("dev#2") => State::Failed })
+
+    When
+    wrapped = state.row(from: DEV).lines(70)
+
+    Then
+    state.row(from: DEV).indent == Dev::Plan::StateColumn.new.width + 1 + "dev#7".size + 2
+    [dispatched, check].map { |event| event.row(from: DEV).indent } == [2, 2]
+    would.row(from: DEV).indent == 0
+    tally.row(from: DEV).indent == "tally — ".size
+    wrapped == [
+      "🛠️ built       dev#7  The terminal view reads as one frame: a node",
+      "                      pass's output nested under the driver's frame —",
+      "                      https://github.com/d3mlabs/dev/pull/1160",
+    ]
+    state.row(from: DEV).lines(nil) == [state.line(from: DEV)]
   end
 end

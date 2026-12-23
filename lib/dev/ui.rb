@@ -13,7 +13,10 @@ module Dev
   # **frame** around a stage; a **spin** for an action under a spinner;
   # a **step** for an action that owns the terminal; a **confirm**
   # before anything irreversible; a **choose** when the verb needs one
-  # of several named things picked; **note** for a formatted line.
+  # of several named things picked; **note** for a formatted line;
+  # **echo** for a line another process wrote, relayed as written; and
+  # **width**, how many cells a line has inside the open frames, for a
+  # caller that wraps its own rows.
   #
   # The split between spin and step is the stdio contract, learned the
   # hard way: a spinner captures every Ruby-level write and
@@ -138,6 +141,25 @@ module Dev
     # @param text [String]
     sig { abstract.params(text: String).void }
     def note(text); end
+
+    # One line another process wrote, relayed as written: no markup is
+    # read in it (a child's `{{` is its own, and cli-ui would refuse a
+    # `{{word:` it does not know), and it lands under the open frame's
+    # bar like a note — what a driver says for a child whose output it
+    # drains through a pipe instead of handing it the terminal (dev#1152).
+    #
+    # @param text [String] one line, without its newline
+    sig { abstract.params(text: String).void }
+    def echo(text); end
+
+    # How many cells a line may use inside the open frames: the terminal's
+    # width less the frames' bars, read when asked so it follows the
+    # frame depth. nil where there is no edge to wrap at — a pipe, a
+    # file, a test — and a caller then wraps nothing.
+    #
+    # @return [Integer, nil]
+    sig { abstract.returns(T.nilable(Integer)) }
+    def width; end
   end
 
   class NoUi
@@ -216,6 +238,17 @@ module Dev
     sig { override.params(text: String).void }
     def note(text)
       out.puts(CLI::UI.fmt(text, enable_color: false))
+    end
+
+    sig { override.params(text: String).void }
+    def echo(text)
+      out.puts(text)
+    end
+
+    # A pipe or a file has no edge: nothing wraps on this tier.
+    sig { override.returns(T.nilable(Integer)) }
+    def width
+      nil
     end
 
     private
