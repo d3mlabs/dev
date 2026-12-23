@@ -60,8 +60,17 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     checkouts = Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
     executor = Dev::Plan::InProcessExecutor.new(
       checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: POLL,
+      record: build_record(dir),
     )
     [executor, fake]
+  end
+
+  # The driver's record under `dir`, where the executor writes each pass's log.
+  def build_record(dir)
+    facts = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.now, checkout: Pathname(dir) / "repo",
+    )
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261223T100000Z-ab12", driver: facts)
   end
 
   def echoes(ui)
@@ -72,24 +81,27 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     (fake / "#{kind}.#{dispatch.id}").read
   end
 
-  test "dispatch runs the node's pass in its repo's checkout, the dispatch on the environment, the harness's shadowenv record removed" do
+  test "dispatch runs the node's pass in its repo's checkout, the dispatch and the records' root on the environment, the harness's shadowenv record removed" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir)
     dispatched = dispatch(node: "other#7", bases: ["ai/5-base"])
+    log = Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log"
 
     When
     run = executor.dispatch(dispatched)
     executor.wait
 
-    Then "the run is local, named by the dispatch id, and ends in success"
-    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}")
-    executor.status([dispatched.node]) == { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}") }
+    Then "the run is local, named by the dispatch id, its log under the driver's record, and ends in success"
+    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", log: log)
+    executor.status([dispatched.node]) ==
+      { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}", log: log) }
     !executor.in_flight?
     recorded(fake, "argv", dispatched) == "plan build-node d3mlabs/demo#1 d3mlabs/other#7\n"
     recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "src", "github.com", "d3mlabs", "other"))
     recorded(fake, "env", dispatched) == <<~ENV
       DEV_PLAN_BASES=ai/5-base
+      DEV_PLAN_BUILDS_DIR=#{Pathname(dir) / "builds"}
       DEV_PLAN_DISPATCH_ID=#{dispatched.id}
       DEV_PLAN_DRIVER_RUN=
       DEV_PLAN_MODEL=
@@ -102,7 +114,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a pass's output — stdout and stderr both — is echoed through the driver's Ui inside a frame titled with the node's ref and title, every line one level under it, no prefix under one job (dev#1152)" do
+  test "a pass's output — stdout and stderr both — is echoed through the driver's Ui inside a frame titled with the node's ref and title, every line one level under it, no prefix under one job (dev#1152), and written as delivered to the pass's log under the record (dev#1155)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
@@ -113,13 +125,32 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.dispatch(dispatched)
     executor.wait
 
-    Then "one nested frame at the caller's depth; both lines inside it, as written, the margin on every one"
+    Then "one nested frame at the caller's depth; both lines inside it, as written, the margin on every one; the log holds the same bytes"
     ui.rows == [
       [:frame, "other#7  Executor port", 0],
       [:echo, "pass of d3mlabs/other#7 begins", 1],
       [:echo, "pass of d3mlabs/other#7 ends", 1],
     ]
     ui.out_text == "other#7  Executor port\npass of d3mlabs/other#7 begins\npass of d3mlabs/other#7 ends\n"
+    (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").read == "pass of d3mlabs/other#7 begins\npass of d3mlabs/other#7 ends\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a sub-plan's driver has no log of its own under the parent's record: its passes' logs are under its own" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, _fake = build_env(dir)
+    dispatched = dispatch(node: nil, plan: "demo#4")
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait
+
+    Then
+    executor.status([dispatched.plan]).fetch(dispatched.plan).log.nil?
+    (Pathname(dir) / "builds" / "20261223T100000Z-ab12").children.map { |path| path.basename.to_s }.sort == ["driver.json", "stream.ndjson"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -275,7 +306,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Then
     executor.status([dispatched.node]).fetch(dispatched.node) ==
-      Run.new(status: Run::Status::Completed, outcome: outcome, url: "local:#{dispatched.id}", worktree: nil)
+      Run.new(
+        status: Run::Status::Completed, outcome: outcome, url: "local:#{dispatched.id}", worktree: nil,
+        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log",
+      )
 
     Cleanup
     FileUtils.rm_rf(dir)

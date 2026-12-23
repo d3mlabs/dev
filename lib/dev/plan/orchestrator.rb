@@ -100,6 +100,13 @@ module Dev
           members.to_h { |ref| [ref, runs[ref]&.worktree] }.compact
         end
 
+        # @return [Hash{IssueRef => Pathname}] the log each member's run
+        #   wrote on this machine, for those that did
+        sig { returns(T::Hash[IssueRef, Pathname]) }
+        def logs
+          members.to_h { |ref| [ref, runs[ref]&.log] }.compact
+        end
+
         # @param ref [IssueRef]
         # @return [State]
         sig { params(ref: IssueRef).returns(State) }
@@ -199,7 +206,7 @@ module Dev
             pass = reconcile(plan)
           end
         end
-        tally = BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, worktrees: pass.worktrees)
+        tally = BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, worktrees: pass.worktrees, logs: pass.logs)
         emit(tally)
         tally
       end

@@ -13,6 +13,7 @@ require "support/fake_plan_store"
 require "support/fake_plan_runs"
 require "support/recording_ui"
 require "support/fake_plan_executor"
+require "support/fake_screen"
 require "support/answering_ui"
 
 # An in-memory stand-in for the GitHub Issues API, so accessor flows exercise
@@ -2031,7 +2032,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # The accessor over an in-memory store and a fake executor: `build`
   # reads the graph off the store, runs nodes through the executor and
   # speaks through the given Ui. Returns [accessor, issues, executor].
-  def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new)
+  # The records every local driver writes live under `dir`, never the
+  # machine's state home; `screen` is the terminal a board would draw on
+  # — none by default, as off a terminal.
+  def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
@@ -2039,9 +2043,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
-      host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui) { executor },
+      host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
+      build_records: build_records(dir), screen_factory: -> { screen },
     )
     [accessor, issues, executor]
+  end
+
+  def build_records(dir)
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "plan-builds")
   end
 
   # The environment of a driver the plan workflow dispatched: GitHub's
@@ -2316,15 +2325,16 @@ class Dev::Plan::AccessorTest < Minitest::Test
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store,
+      host_service: NoopHostService.new, store: store, build_records: build_records(dir), screen_factory: -> { nil },
     )
 
     When
     accessor.build("1", dry: true, local: true, environment: {})
 
-    Then "this repo's node would run; the node in a repo with no checkout here is a placeholder"
+    Then "this repo's node would run; the node in a repo with no checkout here is a placeholder; a dry local driver leaves a record too, its command saying so"
     notes(ui).include?("would dispatch demo#10 of demo#1")
     notes(ui).include?("⚠️ placeholder elsewhere#5  Far")
+    build_records(dir).all.map { |record| record.driver.command } == ["dev plan build #{REPO}#1 --local --dry"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2370,7 +2380,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
-    executor_factory = lambda do |_local, _jobs, err, _ui|
+    executor_factory = lambda do |_local, _jobs, err, _ui, _record|
       Dev::Plan::ActionsExecutor.new(
         workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
         runs: Dev::Plan::GithubRuns.new(executor: actions.command_line), err: err,
@@ -2477,15 +2487,16 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
-    executor_factory = lambda do |_local, jobs, _err, child_ui|
+    executor_factory = lambda do |_local, jobs, _err, child_ui, record|
       Dev::Plan::InProcessExecutor.new(
-        checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO),
+        checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO), record: record,
         ui: child_ui, jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: 0.05,
       )
     end
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
+      build_records: build_records(dir), screen_factory: -> { nil },
     )
 
     When
@@ -2503,8 +2514,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     env.fetch("DEV_PLAN_BASES") == "ai/10-built"
     env.fetch("DEV_PLAN_REQUESTER") == "operator"
     env.fetch("DEV_PLAN_DISPATCH_ID").match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
+    env.fetch("DEV_PLAN_BUILDS_DIR") == (Pathname(dir) / "plan-builds").to_s
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-built — #{env.fetch("DEV_PLAN_DISPATCH_ID")}")
     notes(ui).last == "tally — built: demo#10, demo#11"
+    # The driver left its record: its facts, its whole stream, one log per pass as the pipe delivered it (dev#1155).
+    record = build_records(dir).all.fetch(0)
+    build_records(dir).all.size == 1
+    record.driver.ref == demo_ref(1)
+    record.driver.pid == Process.pid
+    record.driver.command == "dev plan build #{REPO}#1 --local"
+    record.driver.checkout == Pathname(project)
+    record.events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "dispatch", "state", "state", "tally"]
+    record.tally.fetch("built") == ["#{REPO}#10", "#{REPO}#11"]
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+    record.log_path(10).read == "Building node 10\nbundle install in the worktree\n"
+    record.log_path(11).read == "Building node 11\nbundle install in the worktree\n"
     ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
     ui.rows.select { |kind, _text, depth| kind == :frame && depth == 1 } == [[:frame, "demo#10  Base", 1], [:frame, "demo#11  Dependent", 1]]
     ui.rows.select { |kind, _text, _depth| kind == :echo } == [
@@ -2541,6 +2565,315 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # The tripwire of dev#1155: off a terminal the driver's output is the
+  # log — every event its row through the Ui's plain tier, one line per
+  # event the record streamed, and not a byte of the board's. The Ui is
+  # a NoUi over a sink (what a pipe gets); the expected bytes are its
+  # rows replayed through a fresh one.
+  test "build --local off a terminal prints the log byte for byte as the event rows render: #{label}" do
+    Given "a driver over a plain Ui on a pipe, no terminal to be had"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    out = StringIO.new
+    ui = RecordingUi.new(out: out)
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", local: local, watch: true, environment: {})
+
+    Then "the bytes are the rows through the plain tier; the rows are one per streamed event plus the frame; nothing the board would add"
+    expected = plain_bytes(ui.rows)
+    out.string == expected
+    streamed = local ? build_records(dir).all.fetch(0).events.size : nil
+    !local || notes(ui).size == streamed
+    notes(ui).last == "tally — failed: demo#10"
+    out.string.end_with?("tally — failed: demo#10\n")
+    !out.string.include?("detached")
+    !out.string.include?("❯")
+    !out.string.include?("\e[")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label          | local
+    "--local"      | true
+    "dispatched"   | false
+  end
+
+  test "build --local on a terminal draws the board instead of the log, the passes silent behind it, and after q says how to re-attach and goes on as the log" do
+    Given "a store whose second node finishes once the board has been quit, and a screen that presses q on its third tick"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    executor = FakePlanExecutor.new
+    screen = FakeScreen.new(keys: [nil, nil, Dev::Plan::Key::Quit], size: [10, 120])
+    accessor, _issues, _executor = build_plan_env(dir, store, ui: ui, executor: executor, screen: screen)
+    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: false)
+    executor
+      .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request) }
+      .finish(demo_ref(11), Dev::Plan::Run::Outcome::Failure) { sleep(0.8) }
+
+    When
+    accessor.build("1", local: true, watch: true, environment: {})
+
+    Then "the board was drawn and given back before the driver's last lines; the detach line names `dev plan watch <ref>`; the log resumes to the tally"
+    screen.opened == 1
+    !screen.open?
+    screen.frames.fetch(0).fetch(0).start_with?("demo#1 · running · ")
+    screen.last_frame.fetch(1).start_with?("❯   ")
+    screen.last_frame.fetch(1).include?("demo#10  Base")
+    screen.frames.fetch(0).fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
+    notes(ui).first.start_with?("{{i}} notice: demo#1 is opaque")
+    notes(ui).include?("{{i}} detached — the driver keeps building; `dev plan watch #{REPO}#1` re-attaches, `dev plan watch` lists this machine's builds.")
+    notes(ui).last == "tally — built: demo#10 · failed: demo#11"
+    notes(ui).none? { |text| text.start_with?("{{v}} dispatched demo#10") }
+    record = build_records(dir).all.fetch(0)
+    record.events.map { |event| event.fetch("event") }.first(6) == ["check", "check", "check", "state", "state", "dispatch"]
+    record.events.last.fetch("event") == "tally"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --local on a terminal whose board is left open to the tally shows it as the footer, then prints the tally once the board is gone" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    executor = FakePlanExecutor.new
+    quit_once_finished = ->(drawn) { drawn.frames.any? { |frame| frame.fetch(0).include?("· finished ·") } ? Dev::Plan::Key::Quit : nil }
+    screen = FakeScreen.new(keys: [], size: [10, 100], then: quit_once_finished)
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: executor, screen: screen)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", local: true, watch: true, environment: {})
+
+    Then
+    screen.last_frame.fetch(0).start_with?("demo#1 · finished · ")
+    screen.last_frame.fetch(-2) == "tally — failed: demo#10"
+    notes(ui).reject { |text| text.start_with?("{{i}} notice:") } == ["tally — failed: demo#10"]
+    !screen.open?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --json or --dry on a terminal never opens the board" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    screen = FakeScreen.new(keys: [Dev::Plan::Key::Quit])
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store, screen: screen)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", local: true, json: true, out: StringIO.new, err: StringIO.new, environment: {})
+    accessor.build("1", local: true, dry: true, environment: {})
+
+    Then
+    screen.opened == 0
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a sub-plan's driver writes its record under the id it was dispatched by, where the parent's board finds it" do
+    Given "a driver started the way the in-process executor starts a sub-plan's: DEV_PLAN_DISPATCH_ID on its environment"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _issues, executor = build_plan_env(dir, linear_plan_store)
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build("1", local: true, yes: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T100000Z-ab12", "DEV_PLAN_REQUESTER" => "operator" })
+
+    Then
+    build_records(dir).record("20261223T100000Z-ab12").driver.ref == demo_ref(1)
+    build_records(dir).record("20261223T100000Z-ab12").driver.command == "dev plan build #{REPO}#1 --local --yes"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "watch with no argument lists this machine's builds newest first — running, finished with its counts, abandoned with its last event — and says where they are when there are none" do
+    Given "three records: one of this process without a tally, one finished, one of a pid nothing has"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    records = build_records(dir)
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    running = records.create(id: "20261223T110000Z-0003", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 16)))
+    finished = records.create(id: "20261223T100000Z-0002", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 15)))
+    finished.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built, demo_ref(11) => Dev::Plan::State::Failed }))
+    abandoned = records.create(id: "20261223T090000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14), pid: dead_pid))
+    empty_ui = RecordingUi.new
+    empty, _issues, _executor = build_plan_env(Dir.mktmpdir("empty-", dir), linear_plan_store, ui: empty_ui)
+
+    When
+    accessor.watch
+    empty.watch
+
+    Then
+    ui.rows.fetch(0) == [:frame, "Builds on this machine", 0]
+    notes(ui) == [
+      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T110000Z-0003",
+      "#{REPO}#1  #{finished.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1 · failed 1)  — 20261223T100000Z-0002",
+      "#{REPO}#1  #{abandoned.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  abandoned (last event " \
+        "#{abandoned.last_event_at.localtime.strftime("%Y-%m-%d %H:%M")})  — 20261223T090000Z-0001",
+    ]
+    notes(empty_ui).fetch(0).start_with?("no local builds under ")
+    notes(empty_ui).fetch(0).end_with?("/plan-builds — `dev plan build <ref> --local` leaves one")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "watch <ref> opens the board of the ref's newest build, watch <id> that build's; no such build, or no terminal, is the typed refusal" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 100])
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, screen: screen)
+    blind, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: RecordingUi.new)
+    records = build_records(dir)
+    older = records.create(id: "20261223T090000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14)))
+    older.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built }))
+    newest = records.create(id: "20261223T110000Z-0002", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 16)))
+    newest.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Failed }))
+
+    When
+    accessor.watch("1")
+    by_ref = screen.last_frame
+    screen.instance_variable_get(:@keys) << Dev::Plan::Key::Quit
+    accessor.watch("20261223T090000Z-0001")
+    by_id = screen.last_frame
+    missing = begin
+      accessor.watch("2")
+    rescue Dev::Plan::Accessor::NoBuildError => e
+      e
+    end
+    missing_id = begin
+      accessor.watch("20261223T000000Z-ffff")
+    rescue Dev::Plan::Accessor::NoBuildError => e
+      e
+    end
+    no_terminal = begin
+      blind.watch("1")
+    rescue Dev::Plan::Accessor::NoTerminalError => e
+      e
+    end
+
+    Then
+    by_ref.fetch(0) == "demo#1 · finished · 20261223T110000Z-0002"
+    by_ref.fetch(-2) == "tally — failed: demo#10"
+    by_id.fetch(0) == "demo#1 · finished · 20261223T090000Z-0001"
+    by_id.fetch(-2) == "tally — built: demo#10"
+    screen.opened == 2
+    !screen.open?
+    ui.rows == []
+    missing.message == "no local build of 2 on this machine — `dev plan watch` lists them"
+    missing_id.message.start_with?("no local build of 20261223T000000Z-ffff")
+    no_terminal.message == "`dev plan watch 1` draws a board: it needs a terminal"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The record root and the screen are this machine's: their defaults go
+  # through the host-probe guard, named for injection, and lifted they
+  # read the machine — the builds dir off its environment, the screen off
+  # the process's own streams (a pipe here: stdin is reopened on the null
+  # device for the test's duration, so the default answers no terminal
+  # wherever the suite runs).
+  test "the accessor's record root and screen defaults are probed by name; lifted, the root follows DEV_PLAN_BUILDS_DIR and a pipe is no terminal" do
+    Given "an accessor with neither injected, and one with the records injected but not the screen"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    defaults = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new, host_service: NoopHostService.new,
+      store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
+    )
+    blind = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new, host_service: NoopHostService.new,
+      store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
+      build_records: build_records(dir),
+    )
+    build_records(dir).create(id: "20261223T100000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14)))
+    machine_builds = Pathname(dir) / "machine-builds"
+    previous_builds_dir = ENV.fetch("DEV_PLAN_BUILDS_DIR", nil)
+    stdin_before = STDIN.dup
+
+    When "guarded, then lifted with the builds dir on the environment and stdin off the terminal"
+    root_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { defaults.watch }
+    screen_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.watch("20261223T100000Z-0001") }
+    guard = allow_host_probes
+    ENV["DEV_PLAN_BUILDS_DIR"] = machine_builds.to_s
+    STDIN.reopen(File::NULL)
+    defaults.watch
+    no_terminal = assert_raises(Dev::Plan::Accessor::NoTerminalError) { blind.watch("20261223T100000Z-0001") }
+
+    Then
+    root_probed.message.include?("build_records:")
+    screen_probed.message.include?("screen_factory:")
+    notes(ui) == ["no local builds under #{machine_builds} — `dev plan build <ref> --local` leaves one"]
+    no_terminal.message == "`dev plan watch 20261223T100000Z-0001` draws a board: it needs a terminal"
+
+    Cleanup
+    STDIN.reopen(stdin_before)
+    stdin_before.close
+    if previous_builds_dir.nil?
+      ENV.delete("DEV_PLAN_BUILDS_DIR")
+    else
+      ENV["DEV_PLAN_BUILDS_DIR"] = previous_builds_dir
+    end
+    restore_host_probe_guard(guard)
+    FileUtils.rm_rf(dir)
+  end
+
+  test "watch with a malformed ref is the usage error" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store)
+
+    When
+    accessor.watch("not a ref")
+
+    Then
+    raises(Dev::Plan::Accessor::UsageError)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The bytes a Ui's recorded rows make through the plain tier — what a
+  # pipe receives when the same rows are spoken to a NoUi.
+  #
+  # @param rows [Array<Array>] `[kind, text, depth]` rows of a RecordingUi
+  # @return [String]
+  def plain_bytes(rows)
+    out = StringIO.new
+    plain = Dev::NoUi.new(out: out)
+    rows.each do |kind, text, _depth|
+      case kind
+      when :frame then plain.frame(text) { nil }
+      when :spin then plain.spin(text) { nil }
+      when :note then plain.note(text)
+      else raise ArgumentError, "unexpected row kind #{kind}"
+      end
+    end
+    out.string
+  end
+
+  def driver_facts(started_at:, pid: Process.pid)
+    Dev::Plan::BuildRecord::Driver.new(
+      ref: demo_ref(1), pid: pid, command: "dev plan build #{REPO}#1 --local", started_at: started_at, checkout: Pathname("/src/demo"),
+    )
   end
 
   test "build names the plans it would enter and asks before leaving the subtree: #{label}" do
@@ -2590,6 +2923,32 @@ class Dev::Plan::AccessorTest < Minitest::Test
     error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
     notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
     executor.dispatches.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --local on a terminal: a check failure is the log's, before any board; an error under the board closes it before surfacing, the screen given back" do
+    Given "a failing plan, and a sound one whose executor will raise once a run is in flight; a screen nobody presses a key on"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    screen = FakeScreen.new
+    checked, _issues, _executor = build_plan_env(dir, failing, ui: ui, screen: screen)
+    crashing_screen = FakeScreen.new
+    crashing, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: RecordingUi.new, screen: crashing_screen)
+
+    When
+    check_error = assert_raises(Dev::Plan::Accessor::ChecksFailedError) { checked.build("1", local: true, watch: true, environment: {}) }
+    crash = assert_raises(FakePlanExecutor::NothingScriptedError) { crashing.build("1", local: true, watch: true, environment: {}) }
+
+    Then
+    check_error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
+    screen.opened == 0
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    crash.message == "a run is in flight and nothing is scripted to finish it"
+    crashing_screen.opened == 1
+    !crashing_screen.open?
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -30,6 +30,7 @@ require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
+require "dev/cli/builtins/plan_watch_command"
 require "dev/cli/builtins/skills_status_command"
 require "dev/cli/builtins/skills_sync_command"
 require "dev/cli/builtins/version_command"
@@ -184,6 +185,7 @@ module Dev
               "split" => Builtins::PlanSplitCommand.new,
               "build" => Builtins::PlanBuildCommand.new,
               "build-node" => Builtins::PlanBuildNodeCommand.new,
+              "watch" => Builtins::PlanWatchCommand.new,
               "hold" => Builtins::PlanHoldCommand.new,
               "resume" => Builtins::PlanResumeCommand.new,
               "init" => Builtins::PlanInitCommand.new,

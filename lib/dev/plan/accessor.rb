@@ -7,12 +7,18 @@ require "pathname"
 require "stringio"
 require_relative "../agent/accessor"
 require_relative "../footprint"
+require_relative "../host_probe_guard"
 require_relative "../lifecycle/gh"
 require_relative "../lifecycle/git"
 require_relative "../lifecycle/workflow_runs"
+require_relative "../platform"
 require_relative "../ui"
 require_relative "actions_executor"
+require_relative "behind_board_ui"
+require_relative "board_session"
 require_relative "build_event"
+require_relative "build_record"
+require_relative "build_records"
 require_relative "checkouts"
 require_relative "drift"
 require_relative "driver_job"
@@ -27,6 +33,7 @@ require_relative "node_draft"
 require_relative "orchestrator"
 require_relative "proposed_plan_store"
 require_relative "provenance"
+require_relative "screen"
 require_relative "split_prompt"
 require_relative "split_proposal"
 require_relative "split_stage"
@@ -99,18 +106,35 @@ module Dev
       # the split's conflict guard, as `push`'s merge base is.
       class StaleStageError < RuntimeError; end
 
+      # `watch` named a ref no local driver on this machine has built, or
+      # a dispatch id with no record.
+      class NoBuildError < RuntimeError; end
+
+      # `watch <ref>` draws a board, and there is no terminal to draw on.
+      class NoTerminalError < RuntimeError; end
+
       # Builds the executor a `build` runs its nodes through: the
       # dispatched one, speaking on `err` where the verb's own lines go,
-      # or under `--local` the in-process one sized to `--jobs`.
+      # or under `--local` the in-process one sized to `--jobs`, its
+      # passes' logs under the driver's build record (nil off `--local`).
       ExecutorFactory = T.type_alias do
-        T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO), ui: Dev::Ui).returns(Executor)
+        T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO), ui: Dev::Ui, record: T.nilable(BuildRecord)).returns(Executor)
       end
+
+      # Answers the terminal a board may draw on, or nil where there is
+      # none (a pipe, a file, a job). Asked once per verb that may draw.
+      ScreenFactory = T.type_alias { T.proc.returns(T.nilable(Screen)) }
 
       # The verb the project's `agent: models:` is read for on a split's pass.
       SPLIT_VERB = "split"
 
       # The runner label a `--local` build's dispatches carry: no runner, this machine.
       LOCAL_RUNNER = "local"
+
+      # How `watch`'s listing prints a time: local, to the minute.
+      LISTING_TIME_FORMAT = "%Y-%m-%d %H:%M"
+      # How long the driver's loop waits per look for the board's thread to take the terminal, in seconds.
+      SITTING_START_POLL = 0.01
 
       # The states under which a node's pass has read the parent's body
       # and not yet opened its PR: what a drifting push refuses over.
@@ -186,6 +210,12 @@ module Dev
       #   executor read the runs of nodes; GitHub's listing of the plan workflow by default
       # @param workflow_runs [Dev::Lifecycle::WorkflowRuns, nil] the forge's side of
       #   a dispatch, what the dispatched executor dispatches and locates with
+      # @param build_records [Dev::Plan::BuildRecords, nil] this machine's local
+      #   drivers' records, under the state home by default — resolved on first
+      #   use, through the host-probe guard, since the state home is this machine's
+      # @param screen_factory [Proc, nil] answers the terminal a board draws
+      #   on, nil without one; by default the process's own stdin and stdout
+      #   when both are terminals — asked on first use, through the guard
       sig do
         params(
           project_root: Pathname,
@@ -203,13 +233,26 @@ module Dev
           executor_factory: T.nilable(ExecutorFactory),
           runs: T.untyped,
           workflow_runs: T.nilable(Dev::Lifecycle::WorkflowRuns),
+          build_records: T.nilable(BuildRecords),
+          screen_factory: T.nilable(ScreenFactory),
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
-                     node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil)
+                     node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, screen_factory: nil)
         @project_root = project_root
         @ui = ui
+        @build_records = build_records
+        @screen_factory = T.let(
+          screen_factory || lambda do
+            HostProbeGuard.probe("the terminal (Screen.attached)", inject: "screen_factory:") do
+              # The process's own streams, not the Ui's: cli-ui wraps `$stdout`
+              # to draw frame bars, and a board must not be drawn through them.
+              Screen.attached(input: STDIN, output: STDOUT, host_os: Platform.os)
+            end
+          end,
+          ScreenFactory,
+        )
         @command_line = command_line
         @workspace = T.let(workspace || Workspace.new(project_root: project_root, executor: command_line), Workspace)
         @issues = T.let(issues || GithubIssues.new(executor: command_line), T.untyped)
@@ -228,7 +271,7 @@ module Dev
           Dev::Lifecycle::WorkflowRuns,
         )
         @executor_factory = T.let(
-          executor_factory || ->(local, jobs, err, ui) { local ? in_process_executor(jobs, ui) : actions_executor(err) },
+          executor_factory || ->(local, jobs, err, ui, record) { local && record ? in_process_executor(jobs, ui, record) : actions_executor(err) },
           ExecutorFactory,
         )
       end
@@ -842,6 +885,14 @@ module Dev
       # `json` is the plumbing form: the NDJSON stream alone on `out`, the
       # verb's own lines on `err`.
       #
+      # Every `local` driver leaves a build record under the state home
+      # (dev#1155) — its facts, its stream, a log per pass — under the id
+      # it was dispatched by or one it mints; and on a terminal, not
+      # `json`, not `dry`, the stream is shown as the board instead of
+      # the log: a tree of the reach redrawn in place, `q` detaching
+      # (the driver builds on, `dev plan watch` re-attaches). Off a
+      # terminal the output is the log, byte for byte as before.
+      #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param subtree [Boolean] stop at the subtree
       # @param dry [Boolean] derive and report, run nothing, lift nothing
@@ -874,7 +925,11 @@ module Dev
         model: nil, json: false, yes: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
-        listener = T.let(
+        driver = DriverJob.from_environment(environment)
+        record = local ? open_record(issue, driver, build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)) : nil
+        screen = record && !json && !dry ? @screen_factory.call : nil
+        session = screen && record ? BoardSession.new(screen: screen, records: build_records, record: record, ui: ui) : nil
+        log = T.let(
           if json
             ->(event) { out.write(event.json) }
           else
@@ -882,13 +937,27 @@ module Dev
           end,
           Orchestrator::Listener,
         )
-        driver = DriverJob.from_environment(environment)
+        # Every event onto the record; onto the terminal as the log unless
+        # the board has the terminal (the check findings come before it,
+        # the rows after `q`) — and the tally, when the board kept it, said
+        # once the board is gone, so the scrollback ends on it either way.
+        tallied = T.let(false, T::Boolean)
+        listener = T.let(
+          lambda do |event|
+            record&.append(event)
+            next if session&.sitting?
+
+            log.call(event)
+            tallied = true if event.is_a?(BuildEvent::Tally)
+          end,
+          Orchestrator::Listener,
+        )
         runner = local ? LOCAL_RUNNER : @settings.plan_runner
         driver_runner = local ? LOCAL_RUNNER : @settings.plan_driver_runner
         ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
           ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if local && !watch && !dry
           reach = check_before_build(issue, listener, ui)
-          executor = @executor_factory.call(local, jobs, err, ui)
+          executor = @executor_factory.call(local, jobs, err, session ? BehindBoardUi.new(session: session, terminal: ui) : ui, record)
           refuse_running_driver(reach, executor, ui) if !local && !dry && !driver.hosted?
           lift_hold(issue, ui, dry:)
           orchestrator = Orchestrator.new(
@@ -897,8 +966,37 @@ module Dev
             runner: runner, driver_runner: driver_runner, subtree: subtree, model: model, dry: dry, driver_run: driver.run_url,
           )
           confirm_departures(orchestrator, issue, ui, yes:)
-          orchestrator.run(issue, watch: !dry && (watch || local))
+          tally = at_the_board(session) { orchestrator.run(issue, watch: !dry && (watch || local)) }
+          log.call(tally) unless tallied
         end
+      end
+
+      # `dev plan watch [<ref> | <dispatch id>]` — this machine's local
+      # builds, from the records every local driver leaves (dev#1155).
+      # Without an argument, the listing: one row per record, newest
+      # first — the ref, when it started, whether it is running, finished
+      # (with the tally's counts) or abandoned (the driver died without a
+      # tally; its last event's time), and its id. With a ref, the board
+      # of the newest build of that ref; with an id, that build's —
+      # following while the driver runs, frozen at its tally after, `q`
+      # to leave. The board needs a terminal.
+      #
+      # @param ref [String, nil] a ref as typed, or a dispatch id
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [NoBuildError] nothing on this machine built the ref, or has the id
+      # @raise [NoTerminalError] a board asked for off a terminal
+      sig { params(ref: T.nilable(String)).void }
+      def watch(ref = nil)
+        return list_builds if ref.nil?
+
+        record = BuildRecords.id?(ref) ? build_records.record(ref) : build_records.newest(parse_ref(ref))
+        raise NoBuildError, "no local build of #{ref} on this machine — `dev plan watch` lists them" if record.nil?
+
+        screen = @screen_factory.call
+        raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
+
+        BoardSession.new(screen: screen, records: build_records, record: record, ui: @ui).run
       end
 
       # `dev plan hold <ref>` — put the `held` label on an issue: a held
@@ -1070,16 +1168,129 @@ module Dev
 
       # The `--local` executor: `build-node` in a subprocess per node, in
       # this machine's checkouts, each pass's output echoed through the
-      # build's Ui — the verb's own, or the plain one on `err` under `--json`.
+      # build's Ui — the verb's own, or the plain one on `err` under
+      # `--json` — and written to its log under the driver's record.
       #
       # @param jobs [Integer]
       # @param ui [Dev::Ui]
+      # @param record [BuildRecord]
       # @return [Executor]
-      sig { params(jobs: Integer, ui: Dev::Ui).returns(Executor) }
-      def in_process_executor(jobs, ui)
+      sig { params(jobs: Integer, ui: Dev::Ui, record: BuildRecord).returns(Executor) }
+      def in_process_executor(jobs, ui, record)
         InProcessExecutor.new(
-          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs,
+          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs, record: record,
         )
+      end
+
+      # This machine's build records, resolved on first use: the state
+      # home is this machine's, so the default goes through the guard.
+      #
+      # @return [BuildRecords]
+      sig { returns(BuildRecords) }
+      def build_records
+        @build_records ||= HostProbeGuard.probe("the state home (BuildRecords.default_root)", inject: "build_records:") do
+          BuildRecords.new(root: BuildRecords.default_root(env: ENV.to_h))
+        end
+      end
+
+      # The record this driver writes: under the id it was dispatched by
+      # — a sub-plan's driver, which its parent's board finds by it — or
+      # one minted now.
+      #
+      # @param issue [IssueRef]
+      # @param driver [DriverJob]
+      # @param command [String] what the driver runs as
+      # @return [BuildRecord]
+      sig { params(issue: IssueRef, driver: DriverJob, command: String).returns(BuildRecord) }
+      def open_record(issue, driver, command)
+        facts = BuildRecord::Driver.new(ref: issue, pid: Process.pid, command: command, started_at: Time.now, checkout: @project_root)
+        build_records.create(id: driver.dispatch_id || Dispatch.mint_id, driver: facts)
+      end
+
+      # @return [String] `dev plan build <ref> --local …`, the flags given spelled back
+      sig do
+        params(issue: IssueRef, subtree: T::Boolean, dry: T::Boolean, jobs: Integer, model: T.nilable(String), json: T::Boolean, yes: T::Boolean)
+          .returns(String)
+      end
+      def build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)
+        [
+          "dev plan build #{issue} --local",
+          ("--subtree" if subtree),
+          ("--dry" if dry),
+          ("--jobs #{jobs}" if jobs != InProcessExecutor::DEFAULT_JOBS),
+          ("--model #{model}" if model),
+          ("--json" if json),
+          ("--yes" if yes),
+        ].compact.join(" ")
+      end
+
+      # The driver's loop with the board beside it: the sitting in a
+      # thread of its own, tailing the record the loop writes, while the
+      # loop — which owns the children and their pipes — stays on this
+      # one. The block's value once both are done: the board waits for
+      # `q` after the tally, so the operator sees it as the footer. A
+      # raise out of the loop (Ctrl-C, a refusal) closes the board first,
+      # the screen given back before the error prints.
+      #
+      # @param session [BoardSession, nil] nothing off a terminal: the block alone
+      # @yieldreturn the block's value, answered
+      sig { type_parameters(:T).params(session: T.nilable(BoardSession), block: T.proc.returns(T.type_parameter(:T))).returns(T.type_parameter(:T)) }
+      def at_the_board(session, &block)
+        return block.call if session.nil?
+
+        sitting = Thread.new { session.run }
+        sitting.report_on_exception = false
+        # the loop's first rows are the board's, not the scrollback's: it starts once the board has the terminal
+        sitting.join(SITTING_START_POLL) until session.sitting? || !sitting.alive?
+        result = block.call
+        sitting.value
+        result
+      ensure
+        if sitting&.alive?
+          session&.stop
+          sitting.join
+        end
+      end
+
+      # The listing: every record on this machine, newest first.
+      #
+      # @return [void]
+      sig { void }
+      def list_builds
+        @ui.frame("Builds on this machine") do
+          records = build_records.all
+          @ui.note("no local builds under #{build_records.root} — `dev plan build <ref> --local` leaves one") if records.empty?
+          records.each { |record| @ui.note(build_row(record)) }
+        end
+      end
+
+      # One row of the listing: the ref, when it started, where it is —
+      # a finished build's tally counts, an abandoned one's last event —
+      # and its id.
+      #
+      # @param record [BuildRecord]
+      # @return [String]
+      sig { params(record: BuildRecord).returns(String) }
+      def build_row(record)
+        status = record.status
+        detail = case status
+        when BuildRecord::Status::Finished then tally_counts(T.must(record.tally))
+        when BuildRecord::Status::Abandoned then "last event #{record.last_event_at.localtime.strftime(LISTING_TIME_FORMAT)}"
+        else nil
+        end
+        started = record.driver.started_at.localtime.strftime(LISTING_TIME_FORMAT)
+        "#{record.driver.ref}  #{started}  #{status.serialize}#{detail ? " (#{detail})" : ""}  — #{record.id}"
+      end
+
+      # @param tally [Hash] the tally event
+      # @return [String] `built 2 · failed 1`, the states counted, in the tally's order; `nothing` when none
+      sig { params(tally: T::Hash[String, T.untyped]).returns(String) }
+      def tally_counts(tally)
+        counts = BuildEvent::Tally::COUNTED.values.filter_map do |key|
+          refs = T.cast(tally.fetch(key, []), T::Array[String])
+          "#{key.tr("_", " ")} #{refs.size}" unless refs.empty?
+        end
+        counts.empty? ? "nothing" : counts.join(" · ")
       end
 
       # The pass, built on first use: its agent launcher reads the layered

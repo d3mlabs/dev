@@ -5,6 +5,8 @@ require "fileutils"
 require "pathname"
 require_relative "../lifecycle/git"
 require_relative "../ui"
+require_relative "build_record"
+require_relative "build_records"
 require_relative "checkouts"
 require_relative "child_dev"
 require_relative "dispatch"
@@ -13,6 +15,7 @@ require_relative "executor"
 require_relative "issue_ref"
 require_relative "node_checkout"
 require_relative "run"
+require_relative "state_home"
 
 module Dev
   module Plan
@@ -44,6 +47,12 @@ module Dev
     # that never closes its pipe (a grandchild holding it) is drained
     # until its process exits; the outcome path is the exit status as
     # before.
+    #
+    # Everything the pipe delivers is also written, as delivered, to the
+    # pass's log under the driver's build record (dev#1155) — what the
+    # board's log view follows and the tally names beside a kept
+    # worktree — and a sub-plan's driver is started with the records'
+    # root on its environment, so its own record lands beside this one.
     class InProcessExecutor < Executor
       extend T::Sig
 
@@ -62,8 +71,8 @@ module Dev
       # The run a foreign lock stands for: another driver on this machine
       # holds the node.
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
-      # Where the per-node locks live under `$XDG_STATE_HOME` (`~/.local/state`).
-      LOCKS_SUBDIRS = T.let(["dev", "plan-locks"].freeze, T::Array[String])
+      # Where the per-node locks live under the state home (`StateHome`).
+      LOCKS_DIR_NAME = "plan-locks"
       # What separates the ref from the line it prefixes, above one job.
       PREFIX_SEPARATOR = " │ "
       # What separates a pass's ref from its title in the frame's title.
@@ -110,6 +119,11 @@ module Dev
         sig { returns(T.nilable(Process::Status)) }
         attr_accessor :exit_status
 
+        # @return [File, nil] the pass's log, written while the child runs
+        #   and closed with it; a driver's job has none
+        sig { returns(T.nilable(File)) }
+        attr_accessor :log
+
         sig { params(dispatch: Dispatch, lock: File).void }
         def initialize(dispatch:, lock:)
           @dispatch = dispatch
@@ -121,6 +135,7 @@ module Dev
           @output = T.let(nil, T.nilable(IO))
           @pending = T.let(+"", String)
           @exit_status = T.let(nil, T.nilable(Process::Status))
+          @log = T.let(nil, T.nilable(File))
         end
 
         sig { returns(T::Boolean) }
@@ -135,7 +150,8 @@ module Dev
 
         sig { returns(Run) }
         def run
-          Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree)
+          log_path = log && Pathname(T.must(log).path)
+          Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree, log: log_path)
         end
 
         # @return [IssueRef] what the job runs: the node, or the plan for a driver
@@ -159,20 +175,23 @@ module Dev
 
       # @param checkouts [Checkouts] where each repo's checkout is
       # @param ui [Dev::Ui] where the children's output is echoed, framed per pass
+      # @param record [BuildRecord] the driver's build record, where each pass's log goes
       # @param jobs [Integer] how many passes run at once
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks_dir [Pathname] where the per-node locks live
       # @param poll_interval [Float] seconds between looks at the pipes and at another driver's lock
       sig do
         params(
-          checkouts: Checkouts, ui: Dev::Ui, jobs: Integer, dev: T::Array[String], locks_dir: Pathname, poll_interval: Float,
+          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: Integer, dev: T::Array[String], locks_dir: Pathname,
+          poll_interval: Float,
         ).void
       end
-      def initialize(checkouts:, ui:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
+      def initialize(checkouts:, ui:, record:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
         poll_interval: POLL_INTERVAL)
         super()
         @checkouts = checkouts
         @ui = ui
+        @record = record
         @jobs = jobs
         @dev = dev
         @locks_dir = locks_dir
@@ -188,9 +207,7 @@ module Dev
         # @return [Pathname] `$XDG_STATE_HOME/dev/plan-locks`
         sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
         def default_locks_dir(env: ENV.to_h)
-          state_home = env["XDG_STATE_HOME"]
-          base = state_home && !state_home.empty? ? Pathname(state_home) : Pathname(Dir.home) / ".local" / "state"
-          LOCKS_SUBDIRS.reduce(base) { |path, segment| path / segment }
+          StateHome.dir(env:) / LOCKS_DIR_NAME
         end
       end
 
@@ -256,7 +273,9 @@ module Dev
 
       # Spawn the job's child with one pipe for both its streams; the
       # write end is the child's alone once spawned, so the read end sees
-      # EOF when the child (and whatever it left holding it) is gone.
+      # EOF when the child (and whatever it left holding it) is gone. A
+      # node's pass gets its log opened first, unbuffered, so a reader
+      # following it sees each chunk as the pipe delivered it.
       #
       # @param job [Job]
       # @return [void]
@@ -264,6 +283,8 @@ module Dev
       sig { params(job: Job).void }
       def start(job)
         job.status = Run::Status::InProgress
+        node = job.dispatch.node
+        job.log = File.open(@record.log_path(node.number), File::WRONLY | File::CREAT | File::TRUNC, 0o644).tap { |log| log.sync = true } if node
         argv = argv_of(job.dispatch)
         reader, writer = IO.pipe
         options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => writer }
@@ -318,8 +339,9 @@ module Dev
         (readable || []).each { |io| read_some(by_pipe.fetch(io)) }
       end
 
-      # Read what the child has written, echo the whole lines of it, and
-      # keep the rest for the next read. EOF closes the pipe's read end.
+      # Read what the child has written, write it to the pass's log as it
+      # came, echo the whole lines of it, and keep the rest for the next
+      # read. EOF closes the pipe's read end.
       #
       # @param job [Job]
       # @return [Boolean] whether anything was read (false at EOF or with nothing ready)
@@ -329,7 +351,7 @@ module Dev
         return false if output.nil?
 
         begin
-          job.pending << output.read_nonblock(READ_CHUNK)
+          chunk = output.read_nonblock(READ_CHUNK)
         rescue IO::WaitReadable
           return false
         rescue EOFError
@@ -337,6 +359,8 @@ module Dev
           job.output = nil
           return false
         end
+        job.log&.write(chunk)
+        job.pending << chunk
         echo_lines(job)
         true
       end
@@ -379,7 +403,8 @@ module Dev
 
       # The child exited: echo what it left in the pipe — to its EOF, or
       # to what is there now when a grandchild still holds the write end
-      # — then the run's outcome, its kept worktree, and the lock let go.
+      # — then the log closed, the run's outcome, its kept worktree, and
+      # the lock let go.
       #
       # @param job [Job]
       # @return [void]
@@ -390,6 +415,7 @@ module Dev
         job.pending.clear
         job.output&.close
         job.output = nil
+        job.log&.close
         job.status = Run::Status::Completed
         job.outcome = outcome_of(T.must(job.exit_status))
         job.worktree = kept_worktree(job.dispatch)
@@ -408,7 +434,9 @@ module Dev
       end
 
       # The dispatch inputs under the stub's `DEV_PLAN_*` names, the
-      # harness's shadowenv record removed.
+      # harness's shadowenv record removed, and the build records' root
+      # — this record's parent — so a sub-plan's driver writes its record
+      # beside this one, where the board looks it up by the dispatch id.
       #
       # @param dispatch [Dispatch]
       # @return [Hash{String => String, nil}]
@@ -419,6 +447,7 @@ module Dev
           name = DispatchWorkflow::INPUT_ENV[input]
           env[name] = value if name
         end
+        env[BuildRecords::DIR_ENV] = @record.dir.dirname.to_s
         env
       end
 
