@@ -367,6 +367,102 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     JSON.parse(executor.calls.fetch(0)[:stdin]) == { "labels" => ["held"] }
   end
 
+  class << self
+    # The sub-issues list as gh slurps it: one page of issue objects with
+    # ids. A class method, so a Where table (class scope) reads it too.
+    def sub_issue_page(*numbers)
+      JSON.generate([numbers.map { |n| { "id" => 100 + n, "number" => n, "repository_url" => "https://api.github.com/repos/d3mlabs/demo" } }])
+    end
+  end
+
+  test "reorder_sub_issues PATCHes the priority endpoint once per consecutive pair, then reads the list back" do
+    Given "a list in the wrong order, then the same list read back in the order written"
+    page = self.class.method(:sub_issue_page)
+    executor = RecordingPlanExecutor.new([
+      [page.call(3, 2, 4), "", true], ["{}", "", true], ["{}", "", true], [page.call(2, 3, 4), "", true],
+    ])
+    parent = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 1)
+    refs = [2, 3, 4].map { |n| Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: n) }
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).reorder_sub_issues(parent, refs)
+
+    Then "each sub-issue is placed after the one before it, by numeric id"
+    writes = executor.calls.select { |call| call[:argv].include?("PATCH") }
+    writes.map { |call| call[:argv] } == [["gh", "api", "-X", "PATCH", "--input", "-", "repos/d3mlabs/demo/issues/1/sub_issues/priority"]] * 2
+    writes.map { |call| JSON.parse(call[:stdin]) } == [
+      { "sub_issue_id" => 103, "after_id" => 102 }, { "sub_issue_id" => 104, "after_id" => 103 },
+    ]
+    executor.calls.size == 4
+  end
+
+  test "reorder_sub_issues writes nothing when the list already reads in that order" do
+    Given
+    executor = RecordingPlanExecutor.new([[self.class.sub_issue_page(2, 3), "", true]])
+    parent = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 1)
+    refs = [2, 3].map { |n| Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: n) }
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).reorder_sub_issues(parent, refs)
+
+    Then
+    executor.calls.size == 1
+  end
+
+  test "reorder_sub_issues raises the typed error when #{label}" do
+    Given
+    executor = RecordingPlanExecutor.new(responses)
+    parent = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 1)
+    refs = [2, 3].map { |n| Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: n) }
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).reorder_sub_issues(parent, refs)
+
+    Then
+    e = raises Dev::Plan::GithubIssues::Error
+    e.message.include?(fragment)
+
+    Where
+    label                                | responses | fragment
+    "a ref is not a sub-issue"           | [[sub_issue_page(2), "", true]] | "d3mlabs/demo#3 are not sub-issues"
+    "the write fails"                    | [[sub_issue_page(3, 2), "", true], ["", "gh: Forbidden (HTTP 403)", false]]                    | "priority failed"
+    "the read-back disagrees"            | [[sub_issue_page(3, 2), "", true], ["{}", "", true], [sub_issue_page(3, 2), "", true]]         | "read back as d3mlabs/demo#3, d3mlabs/demo#2"
+    "an element has no id"               | [[JSON.generate([[{ "number" => 2, "repository_url" => "x/repos/d3mlabs/demo" }]]), "", true]] | "unexpected gh api response"
+  end
+
+  test "assign POSTs the logins and answers the assignees read back" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate({ "assignees" => [{ "login" => "jp" }, { "login" => "al" }] }), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    logins = Dev::Plan::GithubIssues.new(executor: executor).assign(ref, ["al"])
+
+    Then
+    logins == ["jp", "al"]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/5/assignees"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "assignees" => ["al"] }
+  end
+
+  test "assign raises the typed error when #{label}" do
+    Given
+    executor = RecordingPlanExecutor.new([[response, err, ok]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).assign(ref, ["al"])
+
+    Then
+    e = raises Dev::Plan::GithubIssues::Error
+    e.message.include?(fragment)
+
+    Where
+    label                          | response                                                  | err                        | ok    | fragment
+    "the write fails"              | ""                                                        | "gh: Not Found (HTTP 404)" | false | "assignees failed"
+    "the login was not assignable" | JSON.generate({ "assignees" => [{ "login" => "jp" }] })   | ""                         | true  | "al could not be assigned"
+    "the response is not an issue" | "[]"                                                      | ""                         | true  | "unexpected gh api response"
+  end
+
   test "remove_label DELETEs the one label and answers what is left" do
     Given
     executor = RecordingPlanExecutor.new([[JSON.generate([{ "name" => "bug" }]), "", true]])

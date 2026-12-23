@@ -114,7 +114,7 @@ The builtins:
 | `dev engine up\|down\|status` | The per-user container engine | [Containers](docs/containers.md) |
 | `dev container up\|down\|reset\|status\|exec` | This checkout's build containers; `exec` runs a command inside one | [Containers](docs/containers.md) |
 | `dev runner up\|register\|grant\|status\|unregister` | Converge this machine as a runner host, enroll its slots in a role, let a repository use the pool | [Runners](docs/runners.md) |
-| `dev plan new\|link\|pull\|push\|status\|graph\|init` | Sync Cursor plans with GitHub issues; read a plan's DAG | [Agents](docs/agents.md) |
+| `dev plan new\|link\|pull\|push\|status\|graph\|split\|build\|init` | Sync Cursor plans with GitHub issues; read, split and drive a plan's DAG | [Agents](docs/agents.md) |
 | `dev learnings sync\|status\|invariants\|init` | Sync org learnings into the machine | [Agents](docs/agents.md) |
 | `dev skills status\|sync` | Inspect agent skill links | [Agents](docs/agents.md) |
 | `dev agent run <prompt-file> --cwd <dir>` | Run one prompt through the configured ACP agent provider | [Agents](docs/agents.md#dev-agent-run) |

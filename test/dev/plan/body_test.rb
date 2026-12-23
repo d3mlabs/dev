@@ -172,6 +172,24 @@ class Dev::Plan::BodyTest < Minitest::Test
     "no Model: line"                | "# T\n\nBody.\n"                                           | nil
   end
 
+  test "champion is #{expected.inspect} for #{label}" do
+    Expect
+    parse(text).champion == expected
+
+    Where
+    label                         | text | expected
+    "the template's Team line"    | "# T\n\n## Team\n\nChampion: @JPDuchesne\nContributors:\n" | "JPDuchesne"
+    "a bulleted, bold line"       | "# T\n\n- **Champion**: jp-d\n" | "jp-d"
+    "a blank line"                | "# T\n\n## Team\n\nChampion:\n" | nil
+    "no line"                     | "# T\n\nBody.\n" | nil
+  end
+
+  test "heading_anchors are GitHub's slugs of every heading, in order" do
+    Expect
+    parse("# T\n\n## Tech design\n\n### TL;DR\n\nx\n\n### Key decisions\n\n#### Decision: a Provides entry is a contract\n").heading_anchors ==
+      ["t", "tech-design", "tldr", "key-decisions", "decision-a-provides-entry-is-a-contract"]
+  end
+
   test "tldr is the TL;DR section's prose, and key_decisions the section with every decision under it, headings kept" do
     Given
     body = parse(<<~MARKDOWN)

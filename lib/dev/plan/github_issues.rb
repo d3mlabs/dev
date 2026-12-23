@@ -109,6 +109,49 @@ module Dev
         gh_api("repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues", method: "POST", input: payload)
       end
 
+      # Put `parent`'s native sub-issue list in this order, so it reads as
+      # `graph` does: the priority endpoint moves one sub-issue at a time,
+      # to after the one before it. A list already in order is left alone;
+      # the list is read back and the order is the verdict.
+      #
+      # @param parent [Dev::Plan::IssueRef] the plan
+      # @param refs [Array<Dev::Plan::IssueRef>] its sub-issues, in the order wanted
+      # @return [void]
+      # @raise [Error] when a ref is not a sub-issue, a write fails, or the read-back disagrees
+      sig { params(parent: IssueRef, refs: T::Array[IssueRef]).void }
+      def reorder_sub_issues(parent, refs)
+        path = "repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues"
+        ids = sub_issue_ids(path)
+        missing = refs.reject { |ref| ids.key?(ref.to_s) }
+        raise Error, "#{missing.join(", ")} are not sub-issues of #{parent}" unless missing.empty?
+        return if ids.keys.select { |key| refs.map(&:to_s).include?(key) } == refs.map(&:to_s)
+
+        refs.each_cons(2) do |before, ref|
+          payload = JSON.generate({ sub_issue_id: ids.fetch(ref.to_s), after_id: ids.fetch(before.to_s) })
+          gh_api("#{path}/priority", method: "PATCH", input: payload)
+        end
+        read_back = sub_issue_ids(path).keys.select { |key| refs.map(&:to_s).include?(key) }
+        raise Error, "#{parent}'s sub-issues read back as #{read_back.join(", ")}, not the order written" unless read_back == refs.map(&:to_s)
+      end
+
+      # Assign logins to an issue — a manual node to its plan's champion.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param logins [Array<String>]
+      # @return [Array<String>] the issue's assignees, read back
+      # @raise [Error] when the write fails or a login is not assignable
+      sig { params(ref: IssueRef, logins: T::Array[String]).returns(T::Array[String]) }
+      def assign(ref, logins)
+        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees", method: "POST", input: JSON.generate({ assignees: logins }))
+        assignees = T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("assignees").map { |user| user.fetch("login").to_s }
+        unassigned = logins - assignees
+        raise Error, "#{unassigned.join(", ")} could not be assigned to #{ref}" unless unassigned.empty?
+
+        assignees
+      rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
       # Record that `issue` is blocked by `blocker` — the edge `/build --split`
       # walks and `dev plan pull` renders. The endpoint wants the blocker's
       # numeric id, so the blocker is fetched first.
@@ -285,6 +328,19 @@ module Dev
 
         T.cast(JSON.parse(out), T::Array[T::Array[T::Hash[String, T.untyped]]]).flatten(1)
       rescue JSON::ParserError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param path [String] a parent's sub-issues endpoint
+      # @return [Hash{String => Integer}] each sub-issue's numeric id by "owner/repo#n", in list order
+      # @raise [Error] when an element lacks a field
+      sig { params(path: String).returns(T::Hash[String, Integer]) }
+      def sub_issue_ids(path)
+        gh_api_list(path).to_h do |data|
+          repo, number = repo_and_number(data)
+          ["#{repo}##{number}", Integer(data.fetch("id"))]
+        end
+      rescue KeyError, TypeError, ArgumentError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end
 

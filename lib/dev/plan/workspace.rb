@@ -59,6 +59,19 @@ module Dev
         @plans_dir / "gh-#{prefix}#{number}-#{self.class.slugify(title)}.plan.md"
       end
 
+      # Where `dev plan split --dry` stages a plan's node drafts: a directory
+      # per plan beside the plan files, so the drafts read as plan files in
+      # the editor without being the sole unlinked plan `link` resolves.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @param number [Integer]
+      # @return [Pathname]
+      sig { params(owner_repo: String, number: Integer).returns(Pathname) }
+      def split_stage_dir(owner_repo, number)
+        prefix = (owner_repo == origin_repo_or_nil) ? "" : "#{owner_repo.split("/").fetch(1)}-"
+        @plans_dir / "split" / "gh-#{prefix}#{number}"
+      end
+
       # All plan files in the workspace carrying an ai-flow header.
       #
       # @return [Array<Pathname>]

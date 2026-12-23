@@ -76,6 +76,12 @@ module Dev
         "#{owner_repo}##{number}"
       end
 
+      # @return [String] the issue's page
+      sig { returns(String) }
+      def url
+        "https://github.com/#{owner_repo}/issues/#{number}"
+      end
+
       # The ref as a plan of `from` would write it: `repo#n` under the same
       # owner (`plans#105` beside a d3mlabs plan), the full form otherwise.
       #

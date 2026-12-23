@@ -13,6 +13,7 @@ require "dev/cli/builtins/plan_new_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
+require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
 require "fileutils"
 require "stringio"
@@ -33,6 +34,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     push: Dev::Cli::Builtins::PlanPushCommand,
     status: Dev::Cli::Builtins::PlanStatusCommand,
     graph: Dev::Cli::Builtins::PlanGraphCommand,
+    split: Dev::Cli::Builtins::PlanSplitCommand,
     build: Dev::Cli::Builtins::PlanBuildCommand,
     build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
@@ -60,6 +62,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:push]  | false
     LEAVES[:status] | false
     LEAVES[:graph] | false
+    LEAVES[:split] | false
     LEAVES[:build] | false
     LEAVES[:build_node] | false
     LEAVES[:hold] | false
@@ -105,6 +108,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["ai-flow#253", "--subtree", "--json"] | ["ai-flow#253"] | { subtree: true, json: true, check: false, deep: false, org: false }
     LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { subtree: false, json: false, check: true, deep: true, org: false }
     LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { subtree: false, json: false, check: false, deep: false, org: true }
+    LEAVES[:split]  | :split    | ["104"] | ["104"] | { dry: false, model: nil }
+    LEAVES[:split]  | :split    | ["plans#104", "--dry", "--model", "acme-mini"] | ["plans#104"] | { dry: true, model: "acme-mini" }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { subtree: false, dry: false, local: false, jobs: 1, watch: false, model: nil, json: false, yes: false }
@@ -138,7 +143,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:pull] | ["1", "2"]           | "one number only"
     LEAVES[:push] | ["a", "b"]           | "at most one target"
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
-    LEAVES[:build_node] | ["104"]        | "a plan and a node"
+    LEAVES[:split] | []                   | "a ref is required"
+    LEAVES[:split] | ["1", "2"]           | "one ref only"
+    LEAVES[:build_node] | ["104"] | "a plan and a node"
     LEAVES[:build_node] | ["1", "2", "3"] | "exactly two refs"
     LEAVES[:build] | []                    | "a ref is required"
     LEAVES[:build] | ["1", "2"]            | "one ref only"
