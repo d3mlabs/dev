@@ -112,11 +112,11 @@ propose a retirement, a consolidation, or a glob-scoped sub-index split.
  that user): dev converges no edge out of the agent identity — a missing
  resource is a `WANTED:`, never an escalation.
  → .cursor/skills/learnings/edge-is-as-wide-as-its-target/
-- [architecture/identity-name-is-the-rules-not-the-hosts] An OS user dev
- converges is named by the rule's constant or the role's declaration and
- read back from host state (the prefix's owner), never by a per-host flag
- (`--as`, `--agent-user`): recorded nowhere, inert after the first
- converge, and a name the jobs' other side never sees.
+- [architecture/identity-name-is-the-rules-not-the-hosts] An OS identity
+ dev converges (the runner user, the confined identity) is a constant read
+ back from host state; a flag, a dev.yml key or a record fallback that
+ names it is a second value with a tie-break of its own — a record naming
+ another is drift status reports, never an input register honours.
  → .cursor/skills/learnings/identity-name-is-the-rules-not-the-hosts/
 - [architecture/state-kind-before-identity-rule] Before a rule keyed on
  who owns a prefix (skip, escalate, refuse), name the kind of state: host
