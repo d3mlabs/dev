@@ -1,40 +1,40 @@
 ---
 name: module-map
 description: >-
-  MUST be used when deciding where new dev code lives or which module owns
-  a concern — the ownership map of lib/ and the one layering rule.
+  MUST be used when deciding where new dev code lives or which module owns a
+  concern — the ownership map of lib/ and the one layering rule.
 ---
 
 # dev module map
 
-One `lib/`; layers are namespaces pointing one way (ADR-0014): the shell
-depends on features and vocabulary, never the reverse — no `Dev::Cli::*`
-reference outside `lib/dev/cli/` (the `Dev/ShellReference` cop).
+One `lib/`; layers are namespaces pointing one way (ADR-0014): the shell depends
+on features and vocabulary, never the reverse — no `Dev::Cli::*` reference outside
+`lib/dev/cli/` (the `Dev/ShellReference` cop). A feature is a directory whose
+`Accessor` is its only CLI surface. Parenthesised names are `docs/` references.
 
-- **`lib/dev/cli/`** (`Dev::Cli`) — the shell: Runner, parsing, dev.yml
-  loading and binding against the lock, dispatch, executors,
-  `ExecutionContext`, `CommandRunner`, builtins, flags/usage, `UiImpl`.
-  Owns parsing, dispatch and execution; no feature logic.
-- **`lib/dev/ui.rb`** — `Dev::Ui`, the UI vocabulary features take as
-  `ui:` (frame, spin, step, note, confirm), and `Dev::NoUi`, the plain tier.
-- **`lib/dev/cd/`** — checkout jumping: RepoDiscovery walks the workspace
-  root, Matcher ranks, ShellHook owns the RC function.
-- **`lib/dev/plan/`** — Cursor plans ⇄ GitHub issues sync (the issue is
-  canonical; a stored merge base guards against clobbering remote edits).
-- **`lib/dev/deps/`** — dependency management; layering is canonical in
-  `.cursor/rules/separation-of-concerns.mdc` (Repository resolves,
-  Integration installs, Lockfile serializes, the orchestrator coordinates).
-- **`lib/dev/learnings/`** — the learnings read path plus its scaffold:
-  Cache (bounded clone/pull), Synchronizer, InvariantsRenderer (render +
-  per-project symlink + the `dev learnings invariants` seam), Layout (both
-  tiers' paths and templates; ai-flow mirrors them), Scaffolder (`init`).
-- **`lib/dev/skill_installer.rb`** — the one symlink mechanism behind all
-  three skill channels (shipped, org, gem; `deps/gem_skill_linker.rb`).
-- **`lib/dev/credentials.rb`** (+ accessor) — XDG-scoped storage, `dev cred`.
-- **`lib/shadowenv_*.rb`** — per-toolchain env provisioning written into
-  `.shadowenv.d/` by project setup.
-- **`share/cursor-skills/`** — skills dev ships user-globally (ai-flow,
-  capture-learning).
+- **`cli/`** — the shell: `Runner` (composition root), dev.yml parsing and lock
+  binding, the command tree and executors, builtins, `FlagVocabulary`,
+  `UsagePrinter`. No feature logic. `ui.rb` is the `Dev::Ui`/`NoUi` vocabulary.
+- **`deps/`** — Repository resolves, Integration installs, Lockfile serializes,
+  the orchestrator coordinates (`deps-architecture.md`). **`lifecycle/`** — build/
+  package/deploy/release over `targets:`: builders, packagers, publishers, channels,
+  deployments, snapshots, `ShippedWorkflow` (`lifecycle-architecture.md`).
+- **`plan/`** — plans ⇄ issues and the plan build driver: `Plan`/`Node`/`State`,
+  `GraphReader`, `Orchestrator`, `Store`/`Executor` ports (`GitHubStore`;
+  `InProcessExecutor`, `ActionsExecutor`), `NodePass` in a worktree, `Brief`, split.
+  **`agent/`** — the ACP client and its policy: `Client`, `Session`,
+  `PermissionPolicy`, `ModelSelection`, provider catalogue (`agents.md`).
+- **`runner_*`, `runner_family/`, `reach*`, `job_identity/`, `enrolled_runner*`**
+  — self-hosted runners: role, user, setup/teardown, status, groups and their
+  contracts (`runners.md`); `wsl_*`, `debian_host`, `linux_*` are host facts.
+- **`*container*`, `*engine*`, `colima_provisioner`, `prefix_volumes`, `registry_*`**
+  — containers and the engine (`containers.md`); **`data_root*`, `cold_root`,
+  `cache_ttl`, `disk_usage`** — the data root (`data-root.md`).
+- **`settings`, `host_service`, `host_*`, `shell_rc_hook`, `tap_trust`, `brew_env`**
+  — per-machine settings (ENV > user > system) and what `dev up` converges
+  (`configuration.md`). **`shadowenv_*`, `footprint/`** — activation lisps (`shell.md`).
+- **`learnings/`, `skills/`, `coverage/`, `cd/`, `clone/`, `credentials`** — the
+  learnings read path; skill materialization (shipped `share/cursor-skills/`, org,
+  gem channels); the `dev coverage` gate; `dev cd`, `dev clone`, `dev cred`.
 
-origin: seeded by the dev#58 architecture pass
-date: 2026-07-25
+origin: dev#58 architecture pass; rescanned 2026-12-23 (learnings audit)
