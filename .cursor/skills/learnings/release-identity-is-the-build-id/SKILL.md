@@ -14,16 +14,15 @@ into its UT extra field, so two packagings of the same clean tree at
 the same commit differ in bytes (the flake: a retry's probe compared
 `sha256` to the fact's and re-uploaded every time). The identity is
 the source — the build id, version plus the commit of the clean tree
-the artifact was stamped from, already the rule that skips the compile.
-A probe asks "is this build on at this id, asset present", not "are these the bytes".
+the artifact was stamped from, already the rule that skips the compile. A
+probe asks "is this build on at this id, asset present", never "are these the bytes".
 
 This holds because dev never replaces an asset in place: publishing
 commits a release (the forge enforces it under immutable releases, dev
-everywhere), and a wrong release is followed by the next version — so
-no `--force`, and nothing compares bytes to decide an overwrite. The
-root cause (a non-deterministic packager) is left unfixed on purpose: a
-deterministic archive, or skipping the re-archive of a current
-artifact, is a backlog optimization, not the identity.
+everywhere), and a wrong release is followed by the next version — so no
+`--force`, and nothing compares bytes to decide an overwrite. The root
+cause (a non-deterministic packager) is left unfixed on purpose: a
+deterministic archive is a backlog optimization, not the identity.
 
 Wrong — the fact's digest as the probe:
 
@@ -34,8 +33,7 @@ Right — the build id, and the asset's presence:
     fact.archive.build_id == artifact.manifest.build_id && asset_names.include?(fact.archive.name)
 
 In a test, never assert two packagings have equal bytes or digests (`binread ==` passes only while both land in the
-same second); assert the content (the unzipped tree) and the build id, or that the destination's bytes equal the
-gathered link's.
+same second); assert the unzipped tree and the build id, or that the destination's bytes equal the gathered link's.
 
 learned-from: dev#748 (a retry test flaked on a re-archived zip's digest → probe by build id), dev#763 (a release
 is never revised in place), dev#1046 (the "current artifact re-archived" seam test compared bytes and flaked in CI)
