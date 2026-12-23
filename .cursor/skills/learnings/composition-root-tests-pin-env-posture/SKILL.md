@@ -16,8 +16,8 @@ those answers from the process running the suite, so a verb the guard
 covers (`package`, `build`, `deploy`, any `run:` command) exits 1 in the
 CI job over a checkout whose `deps.lock` was never installed there —
 the same test passes on a workstation, where the guard only warns. The
-test pins each posture it does not test, as
-`test/dev/cli/host_rule_integration_test.rb#setup` pins the full set.
+test pins each posture it does not test (`host_rule_integration_test.rb#setup`
+pins the full set).
 
 Wrong — a scenario that needs a lock in the checkout, left to inherit
 the job's posture:
@@ -33,10 +33,8 @@ Right — the posture pinned to what the scenario assumes, with the why:
     Dev::Deps.stubs(:detect_env).returns("dev")
     runner.run(["package", "ai-flow"])
 
-Only `help`, `complete`, `version` and the other `staleness_exempt?`
-builtins are safe to run over a locked checkout without the pin.
+Only `help`, `complete`, `version` and the other `staleness_exempt?` builtins run over a locked checkout unpinned.
 
-learned-from: dev#707 (the dev#676 runner test refused by the guard in
-CI, not by the channel); the same pin already in
-host_rule_integration_test and environment_integration_test
+learned-from: dev#707 (the dev#676 runner test refused by the guard in CI,
+not by the channel); the pin already in host_rule_ and environment_integration_test
 date: 2026-11-24
