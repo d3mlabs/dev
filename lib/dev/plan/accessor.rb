@@ -26,6 +26,7 @@ require_relative "executor"
 require_relative "github_pull_requests"
 require_relative "github_runs"
 require_relative "in_process_executor"
+require_relative "jobs_cap"
 require_relative "node_checkout"
 require_relative "node_job"
 require_relative "node_pass"
@@ -115,10 +116,12 @@ module Dev
 
       # Builds the executor a `build` runs its nodes through: the
       # dispatched one, speaking on `err` where the verb's own lines go,
-      # or under `--local` the in-process one sized to `--jobs`, its
-      # passes' logs under the driver's build record (nil off `--local`).
+      # or under `--local` the in-process one capped at `jobs` (nil: no
+      # cap, every ready node), its passes' logs under the driver's build
+      # record (nil off `--local`).
       ExecutorFactory = T.type_alias do
-        T.proc.params(local: T::Boolean, jobs: Integer, err: T.any(IO, StringIO), ui: Dev::Ui, record: T.nilable(BuildRecord)).returns(Executor)
+        T.proc.params(local: T::Boolean, jobs: T.nilable(Integer), err: T.any(IO, StringIO), ui: Dev::Ui, record: T.nilable(BuildRecord))
+          .returns(Executor)
       end
 
       # Answers the terminal a board may draw on, or nil where there is
@@ -205,7 +208,7 @@ module Dev
       # @param executor_factory [Proc, nil] builds the `Plan::Executor` a `build`
       #   runs its nodes through: by default the dispatched one over the plan
       #   workflow, or under `--local` the in-process one over this machine's
-      #   checkouts sized to `--jobs`, its passes echoed through the build's Ui
+      #   checkouts under the jobs cap in effect, its passes echoed through the build's Ui
       # @param runs [Dev::Plan::GithubRuns, nil] where `push` and the dispatched
       #   executor read the runs of nodes; GitHub's listing of the plan workflow by default
       # @param workflow_runs [Dev::Lifecycle::WorkflowRuns, nil] the forge's side of
@@ -899,7 +902,10 @@ module Dev
       # runs left to GitHub, unless `watch`; a driver of the ref already
       # running on GitHub is a refusal naming its run. `local` runs the
       # nodes in this process instead and implies `watch`, since a node
-      # finishes inside it and nothing else would wake the driver. In a
+      # finishes inside it and nothing else would wake the driver; every
+      # ready node runs at once, as under the dispatching executor, unless
+      # `jobs` caps it — `--jobs N` first, else the machine's `plan.jobs`
+      # (dev#1153) — and `dry` says which cap is in effect. In a
       # job, the requester is the dispatch's and the run is this one's.
       # `json` is the plumbing form: the NDJSON stream alone on `out`, the
       # verb's own lines on `err`.
@@ -916,7 +922,8 @@ module Dev
       # @param subtree [Boolean] stop at the subtree
       # @param dry [Boolean] derive and report, run nothing, lift nothing
       # @param local [Boolean] run the nodes on this machine
-      # @param jobs [Integer] how many passes run at once under `local`
+      # @param jobs [Integer, nil] `--jobs N`, the cap on how many passes run at
+      #   once under `local`; nil defers to `plan.jobs`, else no cap
       # @param watch [Boolean] stay alive while something is left to run
       # @param model [String, nil] the agent model for every node of the reach
       # @param json [Boolean] stream NDJSON on `out`
@@ -927,6 +934,7 @@ module Dev
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
@@ -935,16 +943,17 @@ module Dev
       # @raise [Orchestrator::BlockedLeafError] `subtree` on a leaf whose blocker has no PR
       sig do
         params(
-          ref: String, subtree: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: Integer, watch: T::Boolean,
+          ref: String, subtree: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
           model: T.nilable(String), json: T::Boolean, yes: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
           environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build(ref, subtree: false, dry: false, local: false, jobs: InProcessExecutor::DEFAULT_JOBS, watch: false,
+      def build(ref, subtree: false, dry: false, local: false, jobs: nil, watch: false,
         model: nil, json: false, yes: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
+        cap = local ? jobs_cap(jobs) : nil
         record = local ? open_record(issue, driver, build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)) : nil
         screen = record && !json && !dry ? @screen_factory.call : nil
         session = screen && record ? BoardSession.new(screen: screen, records: build_records, record: record, ui: ui) : nil
@@ -975,8 +984,9 @@ module Dev
         driver_runner = local ? LOCAL_RUNNER : @settings.plan_driver_runner
         ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
           ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if local && !watch && !dry
+          ui.note("jobs: #{cap}") if cap && dry
           reach = check_before_build(issue, listener, ui)
-          executor = @executor_factory.call(local, jobs, err, session ? BehindBoardUi.new(session: session, terminal: ui) : ui, record)
+          executor = @executor_factory.call(local, cap&.limit, err, session ? BehindBoardUi.new(session: session, terminal: ui) : ui, record)
           refuse_running_driver(reach, executor, ui) if !local && !dry && !driver.hosted?
           lift_hold(issue, ui, dry:)
           orchestrator = Orchestrator.new(
@@ -1185,16 +1195,28 @@ module Dev
         ActionsExecutor.new(workflow_runs: @workflow_runs, runs: @runs, err: err)
       end
 
+      # The cap on a `--local` build's concurrent passes: `--jobs` when
+      # given, else the machine's `plan.jobs` — read only then, so a
+      # setting the flag overrides is never what refuses — else none.
+      #
+      # @param jobs [Integer, nil] `--jobs N`
+      # @return [JobsCap]
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
+      sig { params(jobs: T.nilable(Integer)).returns(JobsCap) }
+      def jobs_cap(jobs)
+        JobsCap.resolve(flag: jobs, setting: jobs ? nil : @settings.plan_jobs)
+      end
+
       # The `--local` executor: `build-node` in a subprocess per node, in
       # this machine's checkouts, each pass's output echoed through the
       # build's Ui — the verb's own, or the plain one on `err` under
       # `--json` — and written to its log under the driver's record.
       #
-      # @param jobs [Integer]
+      # @param jobs [Integer, nil] the cap; nil for none
       # @param ui [Dev::Ui]
       # @param record [BuildRecord]
       # @return [Executor]
-      sig { params(jobs: Integer, ui: Dev::Ui, record: BuildRecord).returns(Executor) }
+      sig { params(jobs: T.nilable(Integer), ui: Dev::Ui, record: BuildRecord).returns(Executor) }
       def in_process_executor(jobs, ui, record)
         InProcessExecutor.new(
           checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs, record: record,
@@ -1228,15 +1250,16 @@ module Dev
 
       # @return [String] `dev plan build <ref> --local …`, the flags given spelled back
       sig do
-        params(issue: IssueRef, subtree: T::Boolean, dry: T::Boolean, jobs: Integer, model: T.nilable(String), json: T::Boolean, yes: T::Boolean)
-          .returns(String)
+        params(
+          issue: IssueRef, subtree: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String), json: T::Boolean, yes: T::Boolean,
+        ).returns(String)
       end
       def build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)
         [
           "dev plan build #{issue} --local",
           ("--subtree" if subtree),
           ("--dry" if dry),
-          ("--jobs #{jobs}" if jobs != InProcessExecutor::DEFAULT_JOBS),
+          ("--jobs #{jobs}" if jobs),
           ("--model #{model}" if model),
           ("--json" if json),
           ("--yes" if yes),

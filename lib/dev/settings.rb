@@ -30,6 +30,7 @@ module Dev
   #   lifecycle.runner: ue-engine-hosted
   #   plan.runner: ai-build
   #   plan.driver_runner: ai-orchestrator
+  #   plan.jobs: 2
   #   agent.provider: <catalogue name>
   #   agent.models.default: <model id>
   #   agent.providers:
@@ -46,7 +47,9 @@ module Dev
   # goes hosted" as user state, never a `dev.yml` key). `plan.runner` and
   # `plan.driver_runner` are the labels `dev plan build` dispatches a
   # node's pass and a sub-plan's driver to — the org's agent pool and its
-  # orchestrator pool, shipped by the deployment. `agent.provider`
+  # orchestrator pool, shipped by the deployment. `plan.jobs` is this
+  # machine's cap on how many node passes `dev plan build --local` runs
+  # at once; unset, every ready node runs. `agent.provider`
   # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
   # entry), `agent.models.default` the model it is set to when neither the
   # caller nor the project names one, and `agent.providers` declares
@@ -75,6 +78,11 @@ module Dev
     PLAN_RUNNER_KEY = "plan.runner"
     PLAN_DRIVER_RUNNER_KEY = "plan.driver_runner"
 
+    # The machine's cap on concurrent local node passes: a fact of the
+    # machine (what it can carry), so the user file's, never the
+    # deployment's or a dev.yml's.
+    PLAN_JOBS_KEY = "plan.jobs"
+
     # The ACP agent `dev agent run` drives, by its catalogue name.
     AGENT_PROVIDER_KEY = "agent.provider"
 
@@ -102,6 +110,7 @@ module Dev
         LIFECYCLE_RUNNER_KEY => "DEV_LIFECYCLE_RUNNER",
         PLAN_RUNNER_KEY => "DEV_PLAN_RUNNER",
         PLAN_DRIVER_RUNNER_KEY => "DEV_PLAN_DRIVER_RUNNER",
+        PLAN_JOBS_KEY => "DEV_PLAN_JOBS",
         AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
         AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
       }.freeze,
@@ -211,6 +220,25 @@ module Dev
     sig { returns(String) }
     def plan_driver_runner
       required_runner(PLAN_DRIVER_RUNNER_KEY)
+    end
+
+    # How many node passes `dev plan build --local` runs at once on this
+    # machine. Unset is the normal state: no cap, every ready node runs
+    # (plans#104, *the driver is readiness-driven; waves are not a
+    # concept*). A value that is not a positive count is refused here,
+    # at load, naming the key and the value.
+    #
+    # @return [Integer, nil] the cap, or nil for none
+    # @raise [InvalidSettingError] when set to anything but a positive count
+    sig { returns(T.nilable(Integer)) }
+    def plan_jobs
+      value, source = lookup(PLAN_JOBS_KEY)
+      return nil if value.nil?
+
+      jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
+      return jobs if jobs&.positive?
+
+      raise InvalidSettingError, "#{PLAN_JOBS_KEY} is `#{value}` (from #{source}); it must be a positive count."
     end
 
     # The ACP agent `dev agent run` drives, by catalogue name. Unset is a

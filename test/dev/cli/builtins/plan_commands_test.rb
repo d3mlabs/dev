@@ -115,7 +115,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:split]  | :split    | ["plans#104", "--dry", "--model", "acme-mini"] | ["plans#104"] | { dry: true, model: "acme-mini" }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
-    LEAVES[:build] | :build | ["104"] | ["104"] | { subtree: false, dry: false, local: false, jobs: 1, watch: false, model: nil, json: false, yes: false }
+    LEAVES[:build] | :build | ["104"] | ["104"] | { subtree: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false, yes: false }
     LEAVES[:build] | :build | ["plans#104", "--subtree", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json", "--yes"] | ["plans#104"] | { subtree: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true, yes: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}

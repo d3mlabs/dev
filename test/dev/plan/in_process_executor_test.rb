@@ -36,7 +36,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # where `fake` is where the script records. The script leaves a
   # worktree at the node's path when a `keep-worktree` file exists, as a
   # failed pass does, and runs `script:` instead of its own body when given.
-  def build_env(dir, jobs: 1, ui: RecordingUi.new, script: nil)
+  # `jobs:` is the cap; none by default, as the verb's default is (dev#1153).
+  def build_env(dir, jobs: nil, ui: RecordingUi.new, script: nil)
     project = Pathname(dir) / "repo"
     search_root = Pathname(dir) / "src"
     other = search_root / "github.com" / "d3mlabs" / "other"
@@ -77,8 +78,31 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     ui.rows.select { |kind, _text, _depth| kind == :echo }
   end
 
+  # The frames the executor opened, in order, each as [title, the lines echoed inside it].
+  def frames(ui)
+    ui.rows.each_with_object([]) do |(kind, text, _depth), opened|
+      case kind
+      when :frame then opened << [text, []]
+      when :echo then opened.last.fetch(1) << text
+      end
+    end
+  end
+
   def recorded(fake, kind, dispatch)
     (fake / "#{kind}.#{dispatch.id}").read
+  end
+
+  # Whether the dispatch's child started — its argv recorded — within
+  # the bound: a started child writes it at once, a queued one never, so
+  # the bound is met only by the latter.
+  def started?(fake, dispatch, within: 5.0)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + within
+    loop do
+      return true if (fake / "argv.#{dispatch.id}").exist?
+      return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      sleep(POLL)
+    end
   end
 
   test "dispatch runs the node's pass in its repo's checkout, the dispatch and the records' root on the environment, the harness's shadowenv record removed" do
@@ -114,7 +138,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a pass's output — stdout and stderr both — is echoed through the driver's Ui inside a frame titled with the node's ref and title, every line one level under it, no prefix under one job (dev#1152), and written as delivered to the pass's log under the record (dev#1155)" do
+  test "a pass's output — stdout and stderr both — is echoed through the driver's Ui inside a frame titled with the node's ref and title, every line one level under it, no prefix in a frame of one pass (dev#1152), and written as delivered to the pass's log under the record (dev#1155)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
@@ -239,10 +263,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   test "a child's non-ASCII line is echoed as UTF-8 under the node prefix, and a chunk split mid-codepoint is joined, not scrubbed" do
-    Given "two jobs (so the `│` prefix applies) and a child writing a glyph, an em dash, and a codepoint split across two writes"
+    Given "two passes (so the `│` prefix applies to the frame of both), each writing a glyph, an em dash, and a codepoint split across two writes"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, jobs: 2, ui: ui, script: <<~'SH')
+    executor, _fake = build_env(dir, ui: ui, script: <<~'SH')
       #!/bin/sh
       printf '\342\234\223 done \342\200\224 ok\n'
       printf '\342\234'
@@ -251,13 +275,17 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     SH
 
     When
-    executor.dispatch(dispatch)
+    executor.dispatch(dispatch(node: "demo#7"))
+    executor.dispatch(dispatch(node: "demo#8"))
     executor.wait
     executor.wait until !executor.in_flight?
 
-    Then "both lines arrive whole, UTF-8, prefixed"
+    Then "the first frame holds both and its lines carry the prefix joined to UTF-8; every line of either pass arrives whole"
+    first_title, first_lines = frames(ui).fetch(0)
+    first_title == "demo#7 · demo#8"
+    first_lines.include?("demo#7 │ ✓ done — ok")
     lines = echoes(ui).map { |_kind, text, _depth| text }
-    lines == ["demo#7 │ ✓ done — ok", "demo#7 │ ✓ split"]
+    lines.map { |line| line.delete_prefix("demo#7 │ ").delete_prefix("demo#8 │ ") }.sort == ["✓ done — ok", "✓ done — ok", "✓ split", "✓ split"]
     lines.all? { |line| line.encoding == Encoding::UTF_8 && line.valid_encoding? }
 
     Cleanup
@@ -290,11 +318,11 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "above one job every line of a pass is prefixed with its node's ref, and the frame names the passes running together" do
+  test "a frame holding several passes names each in its title and prefixes every line with its pass; a frame of one pass has no prefix" do
     Given "two passes at once, each holding so both are running when the first lines arrive"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, fake = build_env(dir, jobs: 2, ui: ui)
+    executor, fake = build_env(dir, ui: ui)
     FileUtils.touch(fake / "hold")
     first = dispatch(node: "demo#7", title: "Base")
     second = dispatch(node: "other#8", title: "Dependent")
@@ -306,13 +334,16 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait
     executor.wait until !executor.in_flight?
 
-    Then "each line names its node; the frame of the two names both"
-    lines = echoes(ui).map { |_kind, text, _depth| text }
-    lines.size == 4
-    lines.select { |line| line.include?("demo#7") }.all? { |line| line.start_with?("demo#7 │ pass of d3mlabs/demo#7") }
-    lines.select { |line| line.include?("other#8") }.all? { |line| line.start_with?("other#8 │ pass of d3mlabs/other#8") }
-    lines.all? { |line| line.match?(/\A(demo#7|other#8) │ /) }
-    ui.rows.first == [:frame, "demo#7  Base · other#8  Dependent", 0]
+    Then "the first frame names both and every line in it names its pass; a later frame of the one left, if any, has neither"
+    frames(ui).fetch(0).fetch(0) == "demo#7  Base · other#8  Dependent"
+    frames(ui).all? do |title, lines|
+      if title.include?(" · ")
+        lines.all? { |line| line.match?(/\A(demo#7|other#8) │ pass of d3mlabs\/(demo#7|other#8) (begins|ends)\z/) }
+      else
+        lines.all? { |line| line.match?(/\Apass of d3mlabs\/(demo#7|other#8) (begins|ends)\z/) }
+      end
+    end
+    echoes(ui).size == 4
     echoes(ui).all? { |_kind, _text, depth| depth == 1 }
 
     Cleanup
@@ -368,7 +399,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local --yes, the jobs and model carried" do
+  test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local --yes, the cap and model carried" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir, jobs: 3)
@@ -388,7 +419,78 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "--jobs caps what runs at once: the rest queue, each starting as one finishes" do
+  test "a sub-plan's driver started with no cap in effect receives no --jobs: it runs its own frontier whole (dev#1153)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, fake = build_env(dir)
+    dispatched = dispatch(node: nil, plan: "demo#4")
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait
+
+    Then
+    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --yes\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "with no cap every dispatched node starts at once: three ready nodes are three passes running together (dev#1153)" do
+    Given "children that hold until told"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, fake = build_env(dir, ui: ui)
+    FileUtils.touch(fake / "hold")
+    dispatches = [dispatch(node: "demo#7"), dispatch(node: "demo#8"), dispatch(node: "other#9")]
+
+    When "all three are dispatched while the hold is on"
+    runs = dispatches.map { |dispatched| executor.dispatch(dispatched) }
+    started_while_held = dispatches.map { |dispatched| started?(fake, dispatched) }
+    FileUtils.rm_f(fake / "hold")
+    executor.wait
+    executor.wait until !executor.in_flight?
+
+    Then "each was in progress, its child started, before any finished; the first frame held all three"
+    runs.map(&:status) == [Run::Status::InProgress, Run::Status::InProgress, Run::Status::InProgress]
+    started_while_held == [true, true, true]
+    frames(ui).fetch(0).fetch(0) == "demo#7 · demo#8 · other#9"
+    executor.status(dispatches.map(&:node)).values.map(&:outcome) == [Run::Outcome::Success] * 3
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a cap of two holds the third of three ready nodes until one finishes (dev#1153)" do
+    Given "children that hold until told"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, fake = build_env(dir, jobs: 2)
+    FileUtils.touch(fake / "hold")
+    first = dispatch(node: "demo#7")
+    second = dispatch(node: "demo#8")
+    third = dispatch(node: "other#9")
+
+    When "all three are dispatched; then the hold lifts and the running two end"
+    statuses_at_dispatch = [first, second, third].map { |dispatched| executor.dispatch(dispatched).status }
+    started_while_held = [started?(fake, first), started?(fake, second), (fake / "argv.#{third.id}").exist?]
+    FileUtils.rm_f(fake / "hold")
+    executor.wait
+    third_started_after_one_ended = started?(fake, third)
+    third_status_after_one_ended = executor.status([third.node]).fetch(third.node).status
+    executor.wait until !executor.in_flight?
+
+    Then "two ran while the third queued; the third started as a slot freed, and every one ended"
+    statuses_at_dispatch == [Run::Status::InProgress, Run::Status::InProgress, Run::Status::Queued]
+    started_while_held == [true, true, false]
+    third_started_after_one_ended
+    third_status_after_one_ended == Run::Status::InProgress
+    executor.status([first.node, second.node, third.node]).values.map(&:outcome) == [Run::Outcome::Success] * 3
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a cap of one runs the passes in sequence: the rest queue, each starting as one finishes" do
     Given "children that hold until told"
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir, jobs: 1)
