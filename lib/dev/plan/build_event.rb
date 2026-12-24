@@ -58,13 +58,14 @@ module Dev
       sig { abstract.params(from: String).returns(TerminalRow) }
       def row(from:); end
 
-      # The terminal row's text, one line whatever the terminal's width.
+      # The terminal row's text, unwrapped whatever the terminal's width:
+      # one line, or the row and its sublines joined by newlines.
       #
       # @param from [String] "owner/repo" refs are shortened against
       # @return [String]
       sig { params(from: String).returns(String) }
       def line(from:)
-        row(from:).text
+        row(from:).lines(nil).join("\n")
       end
 
       # @return [Hash] the NDJSON line's object: schema, kind, fields
@@ -198,18 +199,17 @@ module Dev
         end
 
         # The row hangs under its title column — the state column, a
-        # space, the ref, two spaces — as the graph's rows do.
+        # space, the ref, two spaces — as the graph's rows do; the reason
+        # is a subline there.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
           ref = @node.ref.relative_to(from)
           text = +"#{STATE_COLUMN.cell(state)} #{ref}  #{@node.title}"
           parent = @node.parent
           text << " (#{parent.relative_to(from)})" if @external && parent
-          reason = @derived.reason(from: from)
-          text << " — #{reason}" if reason
           link = @node.pull_request&.url || @run&.url
           text << " — #{link}" if link
-          TerminalRow.new(text: text, indent: STATE_COLUMN.width + 1 + ref.size + 2)
+          TerminalRow.new(text: text, indent: STATE_COLUMN.width + 1 + ref.size + 2, sublines: [@derived.reason(from: from)].compact)
         end
       end
 

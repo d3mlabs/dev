@@ -92,8 +92,8 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     Where
     label                 | state          | hold              | waits_on                                                     | pr_head | run_url      | external | reason                       | line
     "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "🟢 ready       dev#7  Node"
-    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️  held        dev#7  Node (plans#1) — held by its plan"
-    "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "⛔ blocked     dev#7  Node — blocked by dev#6 (ready)"
+    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️  held        dev#7  Node (plans#1)\n                      ↳ held by its plan"
+    "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "⛔ blocked     dev#7  Node\n                      ↳ blocked by dev#6 (ready)"
     "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️  built       dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
     "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "⏳ running     dev#7  Node — local:abcd"
   end
@@ -187,6 +187,9 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     would = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch, run: nil, dry: true)
     check = Dev::Plan::BuildEvent::CheckFinding.new(check: Dev::Plan::Check.new(level: Dev::Plan::Check::Level::Notice, message: "m", ref: nil), plan: "p")
     tally = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#1") => State::Built, ref("dev#2") => State::Failed })
+    blocked = Dev::Plan::BuildEvent::NodeState.new(
+      node: node("dev#7"), derived: Dev::Plan::Derivation::Derived.new(state: State::Blocked, waits_on: [WAIT_ON_SIX]), run: nil, external: false,
+    )
 
     When
     wrapped = state.row(from: DEV).lines(70)
@@ -202,5 +205,6 @@ class Dev::Plan::BuildEventTest < Minitest::Test
       "                      https://github.com/d3mlabs/dev/pull/1160",
     ]
     state.row(from: DEV).lines(nil) == [state.line(from: DEV)]
+    blocked.row(from: DEV).lines(nil) == blocked.line(from: DEV).lines(chomp: true)
   end
 end

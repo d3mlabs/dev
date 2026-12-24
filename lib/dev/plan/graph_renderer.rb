@@ -62,12 +62,11 @@ module Dev
         line = +"#{@state_column.cell(row.state)} #{ref_column}  #{node.title}"
         line << " (#{T.must(node.parent).relative_to(from)})" if row.external && node.parent
         line << " — sub-plan of #{node.sub_issue_count}" if node.sub_plan?
-        reason = row.derived.reason(from: from)
-        line << " — #{reason}" if reason
         link = node.pull_request&.url || row.run&.url
         line << " — #{link}" if link
-        # The title column: the state column, a space, the ref column, two spaces.
-        TerminalRow.new(text: line, indent: @state_column.width + 1 + ref_width + 2)
+        # The title column: the state column, a space, the ref column, two
+        # spaces. The reason is a subline there.
+        TerminalRow.new(text: line, indent: @state_column.width + 1 + ref_width + 2, sublines: [row.derived.reason(from: from)].compact)
       end
 
       sig { params(snapshot: Snapshot, from: String).returns(TerminalRow) }

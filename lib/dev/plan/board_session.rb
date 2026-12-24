@@ -162,7 +162,7 @@ module Dev
         lines = if viewing
           log_lines(viewing, rows, columns)
         else
-          @board = @board.scrolled_to_focus(@state, height: @renderer.rows_height(rows))
+          @board = @board.scrolled_to_focus(@state, height: @renderer.rows_height(rows), height_of: ->(entry) { @renderer.entry_height(entry) })
           @renderer.lines(@state, @board, from: from, title: title, status: status, width: columns, height: rows)
         end
         @screen.draw(lines)

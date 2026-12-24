@@ -170,13 +170,16 @@ dev plan graph --org                  # every open plan of the org plans repo as
 What `<ref>` shows is its **subtree** — what a bare `build <ref>` drives
 — with a blocker outside it waiting in place; `--reach` shows the
 **reach**: the subtree plus, transitively, every node its nodes are
-blocked by, in whatever plan — what `build --reach` drives. One line per
+blocked by, in whatever plan — what `build --reach` drives. One row per
 node, in topological order — the state's glyph and word, the ref, the
-title, then what explains the state and the PR or run link:
+title, the PR or run link; what explains the state (what blocks the
+node, what holds it) is a line of its own under the row, at the title
+column behind `↳`, so a long title never pushes it off the edge:
 
 ```
 🟢 ready       ai-flow#252  Executor port (plans#105)
-⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)
+⛔ blocked     ai-flow#253  Drive
+                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)
 ```
 
 The glyph is the state's, not the surface's: `Plan::State#glyph` is the
@@ -188,8 +191,8 @@ outside the subtree is labelled with its plan —
 wraps at the terminal's width with a hanging indent at the title column
 — the glyph and the ref once per row — and a link is never cut: one that
 would not fit moves whole to its own continuation line (the `ready:`
-line and a check finding hang under their own prefix). `--json` rows
-never wrap.
+line and a check finding hang under their own prefix); a reason line
+wraps under its own words, the `↳` once. `--json` rows never wrap.
 The selection narrows what is shown, not what is read: bare, the
 external blocker is still loaded, and the node waiting on it reads
 `blocked by ai-flow#252 (ready)`. A sub-plan (an issue with sub-issues)
@@ -659,7 +662,8 @@ link moves whole to its own line rather than being cut:
 ```
 ┏━━ Building plans#105 (the reach) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ┃ 🟢 ready       ai-flow#252  Executor port
-┃ ⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#252 (ready)
+┃ ⛔ blocked     ai-flow#253  Drive
+┃                             ↳ blocked by ai-flow#252 (ready)
 ┃ ready: ai-flow#252
 ┃ ✓ dispatched ai-flow#252 of plans#105 — 20261223T101502Z-1f3a
 ┃ ┏━━ ai-flow#252  Executor port ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -712,8 +716,8 @@ back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>` ends
 it. Ctrl-C at the board is the driver's: forwarded to it, the passes
 end, the tally lands as the footer and then on the terminal, and the
 command exits. A board taller than the screen scrolls to keep the
-cursor in view; the fold state and the cursor are keyed by ref, so a
-redraw never moves them.
+cursor in view, a row's reason line with it; the fold state and the
+cursor are keyed by ref, so a redraw never moves them.
 
 ```
 plans#105 · running · 20261223T101502Z-1f3a
@@ -721,8 +725,10 @@ plans#105 · running · 20261223T101502Z-1f3a
 ❯ ▾ ⏳ running     plans#106  Drive a plan — 1 of 3 — local:20261223T101502Z-7c21
       🛠️ built       ai-flow#253  Drive — https://github.com/d3mlabs/ai-flow/pull/261
       ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
-      ⛔ blocked     ai-flow#255  Resume — blocked by ai-flow#254 (running)
-  ⛔ blocked     ai-flow#256  Docs — blocked by plans#106 (running)
+      ⛔ blocked     ai-flow#255  Resume
+                                  ↳ blocked by ai-flow#254 (running)
+  ⛔ blocked     ai-flow#256  Docs
+                              ↳ blocked by plans#106 (running)
 
 building…
 ↑↓ move · ⏎ open · ← → fold · o open link · q detach

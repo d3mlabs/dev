@@ -1832,7 +1832,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "⏳ running     ai-flow#252  Executor port — local:20261223T090100Z-ab00", 1],
       [:note, "🟢 ready       plans#104    The model", 1],
       [:note, "❌ failed      ai-flow#253  Drive — local:20261223T090100Z-ab00", 1],
-      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
+      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1", 1],
+      [:note, "                            ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: ai-flow#231, plans#104", 1],
     ]
     JSON.parse(out.string)["nodes"].to_h { |node| [node["ref"], [node["state"], node["run"]]] }.slice("d3mlabs/ai-flow#253", "d3mlabs/ai-flow#252") == {
@@ -1870,7 +1871,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
         1,
       ],
       [:note, "🟢 ready       ai-flow#231  Build node", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231", 1],
     ]
     JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.values_at("state", "run") == ["ready", nil]
@@ -1894,7 +1896,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
       [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2", 1],
       [:note, "🟢 ready       plans#104  The model", 1],
-      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
+      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1", 1],
+      [:note, "                          ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: plans#95, plans#104", 1],
     ]
 
@@ -1917,13 +1920,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
       [:note, "🟢 ready       ai-flow#231  Build node (plans#95)", 1],
       [:note, "🟢 ready       ai-flow#252  Executor port (plans#105)", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231, ai-flow#252", 1],
     ]
     subtree_ui.rows == [
       [:frame, "Graph of d3mlabs/ai-flow#253 (the subtree)", 0],
       [:spin, "Reading d3mlabs/ai-flow#253's reach off GitHub", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: nothing", 1],
     ]
 
@@ -2273,7 +2278,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows.none? { |_kind, text, _depth| text.include?("beyond its subtree") }
     notes(ui).none? { |text| text.include?("implies --watch") }
     notes(ui).include?("🟢 ready       demo#10  Base")
-    notes(ui).include?("⛔ blocked     demo#11  Dependent — blocked by demo#10 (ready)")
+    notes(ui).include?("⛔ blocked     demo#11  Dependent")
+    notes(ui).include?("                        ↳ blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
     ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
@@ -2499,8 +2505,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows.include?([:spin, "Lifting the hold on #{REPO}#1", 1])
     notes(ui).include?("{{v}} lifted the hold on #{REPO}#1 — its nodes may run; a held plan it reaches stays held.")
     executor.dispatches.empty?
-    notes(ui).include?("⛔ blocked     demo#10  Base — blocked by demo#20 (held by its plan)")
-    notes(ui).include?("⏸️  held        demo#20  Prereq (demo#2) — held by its plan")
+    notes(ui).include?("⛔ blocked     demo#10  Base")
+    notes(ui).include?("                        ↳ blocked by demo#20 (held by its plan)")
+    notes(ui).include?("⏸️  held        demo#20  Prereq (demo#2)")
+    notes(ui).include?("                        ↳ held by its plan")
     notes(ui).last == "tally — held: demo#20"
 
     Cleanup
@@ -2750,7 +2758,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "one run of node 10, which the second driver reports as queued with the first's link"
     actions.dispatched.map { |run| run.inputs.fetch("node") } == ["#{REPO}#10"]
     notes(second_ui).include?("🕒 queued      demo#10  Base (demo#1) — #{actions.dispatched.fetch(0).url}")
-    notes(second_ui).include?("⛔ blocked     demo#20  Dependent elsewhere — blocked by demo#10 (queued)")
+    notes(second_ui).include?("⛔ blocked     demo#20  Dependent elsewhere")
+    notes(second_ui).include?("                        ↳ blocked by demo#10 (queued)")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2898,7 +2907,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     expected = plain_bytes(ui.rows)
     out.string == expected
     streamed = local ? build_records(dir).all.fetch(0).events.size : nil
-    !local || notes(ui).size == streamed
+    !local || notes(ui).reject { |note| note.start_with?(" ") }.size == streamed
     notes(ui).last == "tally — failed: demo#10"
     out.string.end_with?("tally — failed: demo#10\n")
     !out.string.include?("detached")
@@ -3478,7 +3487,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("{{i}} enters demo#2 — runs demo#20") == reach
     ui.rows.include?([:spin, "Reading what #{REPO}#1 waits on beyond its subtree", 1]) == reach
     executor.dispatches.map(&:node) == (reach ? [demo_ref(20)] : [])
-    notes(ui).include?("⛔ blocked     demo#10  Base — blocked by demo#20 (ready)")
+    notes(ui).include?("⛔ blocked     demo#10  Base")
+    notes(ui).include?("                        ↳ blocked by demo#20 (ready)")
     notes(ui).include?("🟢 ready       demo#20  Prereq (demo#2)") == reach
 
     Cleanup

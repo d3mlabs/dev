@@ -94,17 +94,19 @@ class Dev::Plan::SnapshotTest < Minitest::Test
 
     Expect
     lines[0] == "🛠️  built       dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
-    lines[1] == "⏸️  held        ai-flow#4  Elsewhere (plans#9) — held by its plan"
-    lines[2] == "✋ manual      dev#2      Mid"
-    lines[3] == "⛔ blocked     dev#3      Top — blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
-    lines[4] == "ready: nothing"
-    lines[5..].all? { |line| line.start_with?("{{i}} notice: ") }
+    lines[1] == "⏸️  held        ai-flow#4  Elsewhere (plans#9)"
+    lines[2] == "                          ↳ held by its plan"
+    lines[3] == "✋ manual      dev#2      Mid"
+    lines[4] == "⛔ blocked     dev#3      Top"
+    lines[5] == "                          ↳ blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
+    lines[6] == "ready: nothing"
+    lines[7..].all? { |line| line.start_with?("{{i}} notice: ") }
   end
 
   test "the ref column starts at one offset on every line, the glyphs' widths and selectors notwithstanding" do
     Given
     column = Dev::Plan::StateColumn.new
-    lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1")).first(4)
+    lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1")).reject { |line| line.start_with?(" ") }.first(4)
     refs = ["dev#1", "ai-flow#4", "dev#2", "dev#3"]
 
     When
@@ -126,14 +128,15 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     unwrapped = renderer.lines(snap)
 
     Then
-    lines.first(7) == [
+    lines.first(8) == [
       "🛠️  built       dev#1      Base —",
       "                          https://github.com/d3mlabs/dev/pull/9",
-      "⏸️  held        ai-flow#4  Elsewhere (plans#9) — held by its",
-      "                          plan",
+      "⏸️  held        ai-flow#4  Elsewhere (plans#9)",
+      "                          ↳ held by its plan",
       "✋ manual      dev#2      Mid",
-      "⛔ blocked     dev#3      Top — blocked by dev#2 (manual),",
-      "                          ai-flow#4 (held by its plan)",
+      "⛔ blocked     dev#3      Top",
+      "                          ↳ blocked by dev#2 (manual),",
+      "                            ai-flow#4 (held by its plan)",
     ]
     lines.count { |line| line.include?("🛠️") } == 1
     lines.all? { |line| Dev::Plan::DisplayWidth.cells(CLI::UI.fmt(line, enable_color: false)) <= width || line.lstrip.start_with?("https://") }
@@ -154,7 +157,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snap)
 
     Then
-    lines.first == "⛔ blocked     dev#1  Leaf — blocked by other/private#3 (cannot be read)"
+    lines.first(2) == ["⛔ blocked     dev#1  Leaf", "                      ↳ blocked by other/private#3 (cannot be read)"]
     lines.include?("ready: nothing")
     lines.include?("{{x}} failure: other/private#3 cannot be read: other/private#3 cannot be read")
     snap.failed?
@@ -183,6 +186,6 @@ class Dev::Plan::SnapshotTest < Minitest::Test
       ["d3mlabs/plans#9", "held", nil, true],
       ["d3mlabs/plans#1", "ready", nil, true],
     ]
-    Dev::Plan::GraphRenderer.new.lines(snap).first == "⏸️  held        plans#9  Other — sub-plan of 1 — held"
+    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️  held        plans#9  Other — sub-plan of 1", "                        ↳ held"]
   end
 end

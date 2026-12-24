@@ -24,6 +24,9 @@ module Dev
         const :depth, Integer
       end
 
+      # The rows an entry takes when the renderer is not asked: one.
+      ONE_ROW_EACH = T.let(->(_entry) { 1 }, T.proc.params(entry: Entry).returns(Integer))
+
       # @return [Set<IssueRef>] the sub-plans shown expanded
       sig { returns(T::Set[IssueRef]) }
       attr_reader :expanded
@@ -86,22 +89,25 @@ module Dev
         end
       end
 
-      # The board scrolled so the focused row is among the `height` rows
-      # shown: up to it when it went above, down to it when below.
+      # The board scrolled so the focused entry is among the `height` rows
+      # shown, whole: up to it when it went above, down until its last
+      # row fits when it went below. An entry takes the rows the renderer
+      # gives it (`height_of`): one, or two with its reason under it.
       #
       # @param state [BoardState]
       # @param height [Integer] the rows the screen has for entries
+      # @param height_of [Proc] the rows an entry takes; one each unless told
       # @return [Board]
-      sig { params(state: BoardState, height: Integer).returns(Board) }
-      def scrolled_to_focus(state, height:)
+      sig { params(state: BoardState, height: Integer, height_of: T.proc.params(entry: Entry).returns(Integer)).returns(Board) }
+      def scrolled_to_focus(state, height:, height_of: ONE_ROW_EACH)
         shown = entries(state)
         entry = current(state)
         return self if entry.nil? || height < 1
 
         index = index_of(shown, entry)
-        top = @scroll.clamp(0, [shown.size - height, 0].max)
+        top = @scroll.clamp(0, [shown.size - 1, 0].max)
         top = index if index < top
-        top = index - height + 1 if index >= top + height
+        top += 1 while top < index && T.must(shown[top..index]).sum { |shown_entry| height_of.call(shown_entry) } > height
         top == @scroll ? self : Board.new(expanded: @expanded, focus: @focus, scroll: top)
       end
 
