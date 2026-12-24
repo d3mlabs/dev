@@ -27,6 +27,32 @@ module Dev
       # mid-request, a permission request with no usable option.
       class ProtocolError < StandardError; end
 
+      # The agent answered a request with a JSON-RPC error. The code is
+      # the protocol's; `internal?` is the one the caller may resume from —
+      # the agent's own failure inside a turn, with the session still open.
+      class RpcError < ProtocolError
+        extend T::Sig
+
+        INTERNAL_ERROR = -32_603
+
+        sig { returns(Integer) }
+        attr_reader :code
+
+        # @param method [String] the request the error answered
+        # @param message [String] the error's message
+        # @param code [Integer] the JSON-RPC error code
+        sig { params(method: String, message: String, code: Integer).void }
+        def initialize(method, message, code)
+          super("#{method}: #{message} (code #{code})")
+          @code = code
+        end
+
+        sig { returns(T::Boolean) }
+        def internal?
+          code == INTERNAL_ERROR
+        end
+      end
+
       # A model id the session's catalogue does not hold — loud, since a
       # silently wrong model is worse than a failed launch.
       class UnknownModelError < ProtocolError; end
@@ -242,7 +268,7 @@ module Dev
             @on_update.call(message["params"] || {}) if message["method"] == "session/update"
           elsif message["id"] == id
             error = message["error"]
-            raise ProtocolError, "#{method}: #{error["message"]} (code #{error["code"]})" if error
+            raise RpcError.new(method, error["message"].to_s, Integer(error["code"])) if error
 
             result = message["result"]
             return result.is_a?(Hash) ? result : {}

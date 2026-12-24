@@ -94,7 +94,11 @@ while (line = $stdin.gets)
     turn.fetch("usage", []).each do |usage|
       notify.call(session_id, { "sessionUpdate" => "usage_update" }.merge(usage))
     end
-    reply.call(message["id"], { "stopReason" => turn.fetch("stop", "end_turn") })
+    if (error = turn["error"])
+      send.call("id" => message["id"], "error" => error) # the turn's answer is the error, after what it streamed
+    else
+      reply.call(message["id"], { "stopReason" => turn.fetch("stop", "end_turn") })
+    end
   else
     send.call("id" => message["id"], "error" => { "code" => -32_601, "message" => "method not found: #{message["method"]}" })
   end
