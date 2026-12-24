@@ -12,10 +12,11 @@ module Dev
     # a sub-plan's driver, `status` reads back the runs it knows — the
     # facts the derivation turns into `queued`, `running`, `failed` and
     # `busy` — `runnable?` says whether a repo's nodes can run here at all
-    # (else they are placeholders in the reach), and `in_flight?` / `wait`
+    # (else they are placeholders in the reach), `in_flight?` / `wait`
     # are what a watching driver blocks on — `wait` for at most the tick
     # the driver re-derives on, since a mark made by hand on GitHub ends
-    # no run here (dev#1178). The lock is the port's rule,
+    # no run here (dev#1178) — and `stop` is what a stopped driver ends
+    # its runs with (dev#1161). The lock is the port's rule,
     # not each adapter's caller's: a node whose run is in flight — under
     # this driver or another — is never started twice; `dispatch` answers
     # the run in flight and starts nothing.
@@ -74,6 +75,15 @@ module Dev
       # @return [void]
       sig { abstract.params(timeout: Integer).void }
       def wait(timeout:); end
+
+      # End every run this executor started and still has in flight — the
+      # driver was stopped — and answer the nodes whose pass was running
+      # when it was. Afterwards nothing is in flight; a run another
+      # driver holds is left to that driver.
+      #
+      # @return [Array<IssueRef>] the nodes whose running pass was ended
+      sig { abstract.returns(T::Array[IssueRef]) }
+      def stop; end
     end
   end
 end

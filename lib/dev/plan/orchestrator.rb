@@ -120,6 +120,17 @@ module Dev
         def state(ref)
           derived.fetch(ref).state
         end
+
+        # The same pass over the runs as they now stand — what a stop
+        # reads back once the executor ended them, so the tally names
+        # the worktree and log a stopped pass kept.
+        #
+        # @param runs [Hash{IssueRef => Run}]
+        # @return [Pass]
+        sig { params(runs: T::Hash[IssueRef, Run]).returns(Pass) }
+        def with_runs(runs)
+          Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched)
+        end
       end
 
       # @param graph_reader [GraphReader] where the reach is read
@@ -213,24 +224,54 @@ module Dev
       # not ready — a node still running is `running`. Without `watch`
       # (or under `dry`) one pass and the tally.
       #
+      # A stop (Ctrl-C at the driver, `dev plan stop`; dev#1161) lands as
+      # an Interrupt wherever the loop is: the executor ends the runs in
+      # flight, and the tally is written as the last pass left it — the
+      # nodes whose pass was ended under `stopped`, each with the
+      # worktree and log its pass kept — so a watcher has the build's
+      # last word, and the driver ends as on any other tally.
+      #
       # @param plan [IssueRef]
       # @param watch [Boolean]
       # @return [BuildEvent::Tally] what the build ended on, already emitted
       sig { params(plan: IssueRef, watch: T::Boolean).returns(BuildEvent::Tally) }
       def run(plan, watch:)
-        pass = reconcile(plan)
-        if watch && !@dry
-          while !pass.dispatched.empty? || @executor.in_flight?
-            @executor.wait(timeout: @watch_tick)
-            pass = reconcile(plan)
+        pass = T.let(nil, T.nilable(Pass))
+        stopped = T.let([], T::Array[IssueRef])
+        begin
+          pass = reconcile(plan)
+          if watch && !@dry
+            while !pass.dispatched.empty? || @executor.in_flight?
+              @executor.wait(timeout: @watch_tick)
+              pass = reconcile(plan)
+            end
           end
+        rescue Interrupt
+          stopped = @executor.stop
+          pass = pass.with_runs(@executor.status(pass.members)) if pass
         end
-        tally = BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, worktrees: pass.worktrees, logs: pass.logs)
+        tally = tally_of(plan, pass, stopped)
         emit(tally)
         tally
       end
 
       private
+
+      # The tally: each node under the state the last derivation left it
+      # in — a node whose pass the stop ended was running, which no
+      # count names, so it appears under `stopped` alone, with the
+      # worktree and log its ended pass left.
+      #
+      # @param plan [IssueRef] the ref the build stands on
+      # @param pass [Pass, nil] the last pass; none when the stop came before the first ended
+      # @param stopped [Array<IssueRef>] the nodes whose pass the stop ended
+      # @return [BuildEvent::Tally]
+      sig { params(plan: IssueRef, pass: T.nilable(Pass), stopped: T::Array[IssueRef]).returns(BuildEvent::Tally) }
+      def tally_of(plan, pass, stopped)
+        return BuildEvent::Tally.new(plan: plan.to_s, states: {}, stopped: stopped) if pass.nil?
+
+        BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, stopped: stopped, worktrees: pass.worktrees, logs: pass.logs)
+      end
 
       sig { params(event: BuildEvent).void }
       def emit(event)

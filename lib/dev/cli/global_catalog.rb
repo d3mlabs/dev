@@ -18,6 +18,7 @@ require "dev/cli/builtins/learnings_invariants_command"
 require "dev/cli/builtins/learnings_status_command"
 require "dev/cli/builtins/learnings_sync_command"
 require "dev/cli/builtins/plan_build_command"
+require "dev/cli/builtins/plan_build_driver_command"
 require "dev/cli/builtins/plan_build_node_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hold_command"
@@ -30,6 +31,7 @@ require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
+require "dev/cli/builtins/plan_stop_command"
 require "dev/cli/builtins/plan_watch_command"
 require "dev/cli/builtins/skills_status_command"
 require "dev/cli/builtins/skills_sync_command"
@@ -185,7 +187,9 @@ module Dev
               "split" => Builtins::PlanSplitCommand.new,
               "build" => Builtins::PlanBuildCommand.new,
               "build-node" => Builtins::PlanBuildNodeCommand.new,
+              "build-driver" => Builtins::PlanBuildDriverCommand.new,
               "watch" => Builtins::PlanWatchCommand.new,
+              "stop" => Builtins::PlanStopCommand.new,
               "hold" => Builtins::PlanHoldCommand.new,
               "resume" => Builtins::PlanResumeCommand.new,
               "init" => Builtins::PlanInitCommand.new,

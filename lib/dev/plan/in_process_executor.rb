@@ -24,7 +24,7 @@ module Dev
     # subprocess per node — this dev's own `bin/dev`, in the node repo's
     # checkout, the dispatch inputs on its environment under the stub's
     # `DEV_PLAN_*` names, so the pass reads them as it would in a job — or
-    # `dev plan build` for a sub-plan's driver — every queued job started
+    # `dev plan build-driver` for a sub-plan's driver — every queued job started
     # as it is dispatched, so the frontier runs at once as it does under
     # the dispatching executor, unless a `jobs` cap queues the rest
     # (dev#1153) — each node's pass in a worktree of its own, so two
@@ -270,7 +270,54 @@ module Dev
         end
       end
 
+      # Each running child is interrupted and reaped — what it left in
+      # the pipe drained into its log and echoed, its outcome the exit's
+      # (a pass the signal ended is a failure), its lock let go — the
+      # queued ones never start, and a foreign lock is forgotten: the
+      # driver that holds it goes on.
+      sig { override.returns(T::Array[IssueRef]) }
+      def stop
+        running = @own.values.select(&:running?)
+        running.each { |job| interrupt(job) }
+        running.each do |job|
+          reap(job)
+          finish(job)
+        end
+        @own.values.select { |job| job.status == Run::Status::Queued }.each do |job|
+          job.lock.close
+          @own.delete(job.ref)
+        end
+        @foreign.clear
+        running.map(&:ref)
+      end
+
       private
+
+      # Ctrl-C to the child, as its terminal would send it. One already
+      # dead (the operator's Ctrl-C reached the whole group before the
+      # driver's stop did) still takes it: the child is this process's
+      # until the reap, and a signal to an unreaped child is delivered.
+      #
+      # @param job [Job]
+      # @return [void]
+      sig { params(job: Job).void }
+      def interrupt(job)
+        return if job.exit_status
+
+        Process.kill("INT", T.must(job.pid))
+      end
+
+      # Block until the child exits, keeping how.
+      #
+      # @param job [Job]
+      # @return [void]
+      sig { params(job: Job).void }
+      def reap(job)
+        return if job.exit_status
+
+        _pid, status = Process.wait2(T.must(job.pid))
+        job.exit_status = status
+      end
 
       # Start every queued job — or, under a cap, as many as the cap leaves room for.
       #
@@ -472,17 +519,23 @@ module Dev
 
       # @param dispatch [Dispatch]
       # @return [Array<String>] `dev plan build-node <plan> <node>`, or
-      #   `dev plan build <plan> --local [--jobs N]` for a driver — the
-      #   cap carried only when one is in effect, so a sub-plan's driver
-      #   inherits it as it inherits the model, and no selection flag: a
-      #   sub-plan's driver builds its subtree; the selection was the
-      #   operator's, once, at the root (dev#1163)
+      #   `dev plan build-driver <plan> --record <id> [--jobs N]` for a
+      #   driver — the one way a local driver starts (dev#1161), its
+      #   record under the id it is dispatched by, the cap carried only
+      #   when one is in effect, so a sub-plan's driver inherits it as it
+      #   inherits the model, and no selection flag: a sub-plan's driver
+      #   builds its subtree; the selection was the operator's, once, at
+      #   the root (dev#1163)
       sig { params(dispatch: Dispatch).returns(T::Array[String]) }
       def argv_of(dispatch)
         node = dispatch.node
         model = dispatch.model
         cap = @jobs
-        verb = node ? ["build-node", dispatch.plan.to_s, node.to_s] : ["build", dispatch.plan.to_s, "--local", *(cap ? ["--jobs", cap.to_s] : [])]
+        verb = if node
+          ["build-node", dispatch.plan.to_s, node.to_s]
+        else
+          ["build-driver", dispatch.plan.to_s, "--record", dispatch.id, *(cap ? ["--jobs", cap.to_s] : [])]
+        end
         [*@dev, "plan", *verb, *(model ? ["--model", model] : [])]
       end
 

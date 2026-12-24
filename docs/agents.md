@@ -20,9 +20,10 @@ The GitHub issue is the canonical plan; the local
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
-| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
+| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine, the driver a process of its own that `q` leaves building and Ctrl-C stops), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
-| `dev plan watch [<ref> \| <dispatch id>]` | This machine's local builds: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes. See [The board](#the-board). |
+| `dev plan watch [<ref> \| <dispatch id>]` | This machine's local builds: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
+| `dev plan stop <ref> \| <dispatch id>` | Stop a detached local build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
 | `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
 
@@ -588,26 +589,60 @@ runs. The cap is the machine's, never derived from it: a pass waits on
 a provider and the network, not a CPU, so no core count predicts the
 right number. Two nodes of one repo run side by side, each in its
 worktree, and a node of the repo the driver runs from runs in a
-worktree like any other — the driver's tree is never moved. A sub-plan's
-driver runs as `dev plan build <sub> --local` in this checkout,
-with `--jobs N` when a cap is in effect and without it when none is.
-Each child runs as the driver's own `bin/dev` — the checkout's when the
-driver runs from dev's checkout, the installed tree's otherwise — so a
-pass runs the code that drove it, whatever `dev` the node repo's PATH
-would find. The lock is a `flock`
-per node under `$XDG_STATE_HOME/dev/plan-locks` (default
-`~/.local/state`), so two drivers on one machine converge: the second
-reads the node as `running` and waits. `--local` implies `--watch`: a
-node finishes inside the process, so the loop runs until the tally —
-and ticks as any watching driver does, the passes' output streaming on
-between ticks.
-A failed node's run carries the worktree its pass kept, read back from
-the checkout once the child exits, and the log of the pass the driver
-wrote (below), and the tally names both (`failed: ai-flow#253 (worktree:
+worktree like any other — the driver's tree is never moved. Each child
+runs as the driver's own `bin/dev` — the checkout's when the driver
+runs from dev's checkout, the installed tree's otherwise — so a pass
+runs the code that drove it, whatever `dev` the node repo's PATH would
+find. The lock is a `flock` per node under
+`$XDG_STATE_HOME/dev/plan-locks` (default `~/.local/state`), so two
+drivers on one machine converge: the second reads the node as `running`
+and waits. `--local` implies `--watch`: a node finishes inside the
+driver, so the loop runs until the tally — and ticks as any watching
+driver does, the passes' output streaming on between ticks. A failed
+node's run carries the worktree its pass kept, read back from the
+checkout once the child exits, and the log of the pass the driver wrote
+(below), and the tally names both (`failed: ai-flow#253 (worktree:
 <path>, log: <path>)`).
 Under either executor `--model` rides on every node of the selection and
 wins over a node's own `Model:` line. There is no `--only` or `--until`:
 a ref is built as its subtree, or with `--reach` as what it needs.
+
+**The driver is its own process, under `--local`.** `dev plan build
+<ref> --local` does not run the loop itself: it starts the driver as
+`dev plan build-driver <ref> --record <dispatch id> [flags]` — a hidden
+verb carrying `build`'s flags, the one way a local driver starts — in a
+process group the driver leads, its stdin the null device, its stdout
+and stderr the record's `driver.log` (below), and then watches the
+record the driver writes. A sub-plan's driver is started the same way by
+the in-process executor, under the id its parent dispatched it by, with
+`--jobs N` when a cap is in effect and without it when none is; it runs
+in its parent's group, so the parent's stop reaches it. What the command
+you typed does from there depends on where it runs. On a terminal, not
+`--json`, not `--dry`, it sits at [the board](#the-board) over the
+record once the driver's first derivation lands (a check failure ends
+the driver before one, and the command prints the log and exits with
+the driver's status); `q` ends the watcher, exit 0, the driver building
+on — the one line printed names `dev plan watch <ref>`; Ctrl-C is
+forwarded to the driver's group, the driver ends its passes and writes
+its tally, and the command prints the tally and exits after it; a
+driver that finishes under the board has its tally printed on the
+terminal the board gave back. Off a terminal, or under `--json`, the
+command tails `driver.log` (under `--json`, the stream to stdout and the
+log to stderr) to its own output until the driver exits, so a pipe or a
+job reads byte for byte what the driver printed, and exits with the
+driver's status; Ctrl-C is forwarded there too. A hangup of the
+terminal ends the watcher alone: the driver has no terminal to lose.
+`dev plan stop <ref> | <dispatch id>` sends the same stop to a detached
+driver — the newest build of the ref, or the build by id — waits for its
+tally and prints it; on a build whose driver is not running (finished,
+or gone without a tally) it says so and exits 1. A stopped driver's
+tally names the nodes whose pass the stop ended under `stopped`,
+beside the counts (`tally — built: ai-flow#252 · stopped: ai-flow#253
+(worktree: <path>, log: <path>)`), and its record reads as finished —
+empty when nothing had been dispatched yet. A stop that lands while
+the driver is still checking the plan, before its loop began, is the
+refusal `stopped before its first pass — nothing ran`, and the record
+has no tally.
 
 **The terminal, under `--local`.** The driver's terminal reads as one
 frame. A child's stdout and stderr go through a pipe the driver drains
@@ -651,14 +686,17 @@ no prefix, its title names the pass. A line the child redraws in place with
 a carriage return (a progress bar) shows its last state. `--json` is
 unchanged by any of this: the stream on stdout carries no frame, prefix
 or wrap, and the children's lines land plain on stderr. That is the
-log; on a terminal the driver draws [the board](#the-board) instead,
-and off one (a pipe, a job) the log is what it prints, byte for byte.
+log, and the driver writes it to its record's `driver.log` whatever the
+terminal; the command you typed shows [the board](#the-board) over the
+record on a terminal, and off one (a pipe, a job) tails the log, byte
+for byte.
 
-**The board.** On a TTY, `build --local` (and `build --watch`, when it
-runs local) takes the alternate screen and redraws the reach in place on
-every `state`, `dispatch` and `tally` event — one row per node in
-[the graph](#the-graph)'s columns, the tally as the footer once it
-lands — and gives the screen back when it ends. The rows are the
+**The board.** On a TTY, `build --local` takes the alternate screen
+once its driver's first derivation is on the record and redraws the
+reach in place on every `state`, `dispatch` and `tally` event — one row
+per node in [the graph](#the-graph)'s columns, the tally as the footer
+once it lands — and gives the screen back when the driver ends, the
+tally then printed on the terminal. The rows are the
 containment tree: a sub-plan's row reads `N of M` (its nodes done over
 its nodes) and is collapsed by default; `→`, `←` and Space fold it, and
 its children indent under it in topological order. A sub-plan's rows
@@ -667,11 +705,14 @@ parent gave it, so a sub-plan whose driver has not started yet stays
 collapsed with the count its snapshot carries. `↑`/`↓` move the cursor,
 Enter on a leaf opens its pass log following the file (Esc back), Enter
 on a sub-plan folds it, `o` opens the row's PR or run page in the
-browser, and `q` detaches: the driver keeps building, the terminal is
-the log again from that line on, and one line says how to come back.
-A board taller than the screen scrolls to keep the cursor in view; the
-fold state and the cursor are keyed by ref, so a redraw never moves
-them.
+browser, and `q` detaches: the command exits (0), the driver keeps
+building in its own process, and the one line printed says how to come
+back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>` ends
+it. Ctrl-C at the board is the driver's: forwarded to it, the passes
+end, the tally lands as the footer and then on the terminal, and the
+command exits. A board taller than the screen scrolls to keep the
+cursor in view; the fold state and the cursor are keyed by ref, so a
+redraw never moves them.
 
 ```
 plans#105 · running · 20261223T101502Z-1f3a
@@ -687,9 +728,10 @@ building…
 ```
 
 `--json` never draws the board (its stdout is the stream), nor does
-`--dry`; a driver in a job has no TTY and prints the log. The board
+`--dry`; a build in a job has no TTY and prints the log. The board
 renders what it reads from `stream.ndjson` and nothing else — a fact the
-terminal shows is a fact the stream carries.
+terminal shows is a fact the stream carries, and nothing the driver
+prints is a fact a watcher cannot reproduce from the record.
 
 **The record.** Every local driver — the one you start and each
 sub-plan driver the in-process executor starts — writes
@@ -697,20 +739,24 @@ sub-plan driver the in-process executor starts — writes
 `~/.local/state/dev/plan-builds/…`, `DEV_PLAN_BUILDS_DIR` to move it):
 `driver.json` (the ref, the driver's pid, its command line, when it
 started, the checkout it ran from), `stream.ndjson` (its own `--json`
-stream, every event, appended as emitted) and `<node number>.log` per
-pass — the child's stdout and stderr as the driver drained them, the
-file the failed-pass tally line names. A sub-plan's driver writes its
-record under the id its parent dispatched it by (`DEV_PLAN_DISPATCH_ID`
-on its environment); a dispatched driver on GitHub writes nothing. The
-record is not the build: delete any record freely once its tally is in
-(the last line of its stream) — nothing reads it back but `dev plan
-watch` and the board; a record deleted while its driver runs costs that
+stream, every event, appended as emitted), `driver.log` (the driver's
+own stdout and stderr — the log above, as the watcher that started it
+placed them) and `<node number>.log` per pass — the child's stdout and
+stderr as the driver drained them, the file the failed-pass tally line
+names. A sub-plan's driver writes its record under the id its parent
+dispatched it by (`DEV_PLAN_DISPATCH_ID` on its environment); a
+dispatched driver on GitHub writes nothing. The record is not the
+build: delete any record freely once its tally is in (the last line of
+its stream) — nothing reads it back but `dev plan watch`, `dev plan
+stop` and the board; a record deleted while its driver runs costs that
 board, nothing else.
 
 ```
 dev plan watch                       # this machine's builds, newest first
 dev plan watch 105                   # the board of plans#105's newest build
 dev plan watch 20261223T101502Z-1f3a # the board of one build, by its dispatch id
+dev plan stop 105                    # stop plans#105's newest build, print its tally
+dev plan stop 20261223T101502Z-1f3a  # stop one build, by its dispatch id
 ```
 
 ```
@@ -723,12 +769,16 @@ dev plan watch 20261223T101502Z-1f3a # the board of one build, by its dispatch i
 ```
 
 A build is `running` while its driver's pid is alive and no tally has
-landed, `finished` once one has, with its counts, and `abandoned` when
-the driver is gone without one, with the time of its last event.
-`watch <ref>` opens the board of the ref's newest record (a detached
-driver's board re-attached, or a finished one's, tally as footer);
-`watch <id>` a build by id; both need a terminal, and `q` on a finished
-build says nothing. `dev plan watch <ref>` is the line a detach prints.
+landed — a detached driver is one — `finished` once one has, with its
+counts, and `abandoned` when the driver is gone without one, with the
+time of its last event. `watch <ref>` opens the board of the ref's
+newest record (a detached driver's board re-attached, or a finished
+one's, tally as footer); `watch <id>` a build by id; both need a
+terminal, `q` leaves either — the driver, if running, builds on — and
+`q` on a finished build says nothing. `dev plan watch <ref>` is the
+line a detach prints. `stop <ref>` and `stop <id>` name a build the
+same way and end its driver; on a `finished` or `abandoned` build they
+say `no driver of <ref> is running — build <id> is finished` and exit 1.
 
 **The stream.** `--json` prints NDJSON on stdout, nothing else there (the
 frame, spins and notes go to stderr). Every line carries `schema`
@@ -739,7 +789,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
-{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
+{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
 `check` is one finding of the validity rules, before anything runs (a
@@ -758,22 +808,32 @@ more `state` for that node as its run now is — `running` under
 `state` never reads `ready` while its pass is in flight (a surface
 renders the last `state`, and infers nothing from a `dispatch`);
 `tally` closes the stream with the refs that ended built, failed, busy,
-held, not planned or manual, and under `worktrees` and `logs` the
-worktree each failed pass kept on this machine and the log the driver
-wrote of it, by ref (the terminal line reads `failed: ai-flow#253
-(worktree: <path>, log: <path>)`). `--dry` emits the same
+held, not planned or manual, under `stopped` the refs whose pass a stop
+ended (empty on a build that ran to its end; a reader of an older
+stream treats the key as absent), and under `worktrees` and `logs` the
+worktree each failed or stopped pass kept on this machine and the log
+the driver wrote of it, by ref (the terminal line reads `failed:
+ai-flow#253 (worktree: <path>, log: <path>)`). `--dry` emits the same
 events with `"dry":true` on each dispatch and `run` null, and no second
 `state` after it: nothing started, so there is no run to say.
 
 The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
-(`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`), with
+(`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`, `stop`), with
 `ActionsExecutor` (over `Lifecycle::WorkflowRuns` and `Plan::GithubRuns`)
 and `InProcessExecutor` as its adapters and `BuildEvent` as the stream;
 the orchestrator's tests run against a fake executor, so an adapter that
 keeps the port's rule — a node in flight is never started twice — passes
-them unchanged, and `ActionsExecutor`'s run against a fake GitHub.
-`Plan::CommandLine` is the `gh`/`git` capture wrapper the stores use; it
-is not the executor.
+them unchanged, and `ActionsExecutor`'s run against a fake GitHub. An
+interrupt reaching the orchestrator's loop is the stop path: it asks
+the executor to `stop` — the in-process one interrupts each pass and
+drains it, drops the queued, and answers the nodes it ended; the
+dispatched one answers none, a run on GitHub being GitHub's — and ends
+on the tally. `Plan::DriverProcess` is the driver as the watcher holds
+it (spawn into its own group, interrupt, exit status) and
+`Plan::DriverWatcher` the watcher: board, log tail or stream tail over
+`Plan::BoardSession`, with Ctrl-C trapped and forwarded for its
+duration. `Plan::CommandLine` is the `gh`/`git` capture wrapper the
+stores use; it is not the executor.
 
 ## dev agent run
 

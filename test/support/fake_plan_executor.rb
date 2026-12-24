@@ -14,7 +14,9 @@ require "dev/plan"
 # node); or a tick: nothing ends, the block alone is what GitHub shows by
 # hand — and raises when nothing is scripted, so a loop that would never
 # end fails instead. The timeout of every `wait` is kept (`waits`), so a
-# test reads the tick the driver waits by.
+# test reads the tick the driver waits by; `stop` ends every run in
+# flight as a failure — a pass a signal ended — and answers their refs,
+# as the in-process one does.
 class FakePlanExecutor < Dev::Plan::Executor
   class NothingScriptedError < RuntimeError; end
 
@@ -27,6 +29,9 @@ class FakePlanExecutor < Dev::Plan::Executor
   # @return [Array<Integer>] the timeout of each `wait`, in order
   attr_reader :waits
 
+  # @return [Array<Dev::Plan::IssueRef>] what each `stop` ended, flattened
+  attr_reader :stopped
+
   # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
   # @param dispatched_as [Dev::Plan::Run::Status] the status a fresh dispatch's run answers with
   def initialize(unrunnable: [], dispatched_as: Dev::Plan::Run::Status::InProgress)
@@ -36,6 +41,7 @@ class FakePlanExecutor < Dev::Plan::Executor
     @dispatches = []
     @asked = []
     @waits = []
+    @stopped = []
     @runs = {}
     @script = []
   end
@@ -104,5 +110,14 @@ class FakePlanExecutor < Dev::Plan::Executor
       @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: outcome, url: run.url)
     end
     then_block&.call
+  end
+
+  def stop
+    ended = @runs.select { |_ref, run| run.in_flight? }
+    ended.each do |ref, run|
+      @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Failure, url: run.url)
+    end
+    @stopped.concat(ended.keys)
+    ended.keys
   end
 end

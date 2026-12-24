@@ -66,7 +66,17 @@ module Dev
       # @return [BuildRecord]
       sig { params(id: String, driver: BuildRecord::Driver).returns(BuildRecord) }
       def create(id:, driver:)
-        BuildRecord.create(dir: @root / id, driver: driver)
+        BuildRecord.create(dir: dir(id), driver: driver)
+      end
+
+      # Where a driver's record is or will be — what a watcher opens the
+      # driver's log under before the driver writes its facts there.
+      #
+      # @param id [String] a dispatch id
+      # @return [Pathname] `<root>/<id>`
+      sig { params(id: String).returns(Pathname) }
+      def dir(id)
+        @root / id
       end
 
       # Every record, newest first.
@@ -88,7 +98,7 @@ module Dev
       # @return [BuildRecord, nil] the record of that driver, when it exists
       sig { params(id: String).returns(T.nilable(BuildRecord)) }
       def record(id)
-        dir = @root / id
+        dir = dir(id)
         return nil unless (dir / BuildRecord::DRIVER_FILE).file?
 
         BuildRecord.open(dir)

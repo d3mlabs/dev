@@ -48,7 +48,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     Dev::Plan::InProcessExecutor.default_locks_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
   end
 
-  test "create writes driver.json and an empty stream; open reads the facts back; the id is the directory's name" do
+  test "create writes driver.json whole — nothing staged left beside it — and an empty stream; open reads the facts back; the id is the directory's name" do
     Given
     dir = Dir.mktmpdir("dev-plan-record-")
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
@@ -59,6 +59,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
 
     Then
     created.id == ID
+    created.dir.children.map { |child| child.basename.to_s }.sort == ["driver.json", "stream.ndjson"]
     created.stream_path.read == ""
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",

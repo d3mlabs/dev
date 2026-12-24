@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/cli/builtins/plan_build_command"
+require "dev/cli/builtins/plan_build_driver_command"
 require "dev/cli/builtins/plan_build_node_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hold_command"
@@ -15,6 +16,7 @@ require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
+require "dev/cli/builtins/plan_stop_command"
 require "dev/cli/builtins/plan_watch_command"
 require "fileutils"
 require "stringio"
@@ -38,10 +40,12 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     split: Dev::Cli::Builtins::PlanSplitCommand,
     build: Dev::Cli::Builtins::PlanBuildCommand,
     build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
+    build_driver: Dev::Cli::Builtins::PlanBuildDriverCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     watch: Dev::Cli::Builtins::PlanWatchCommand,
+    stop: Dev::Cli::Builtins::PlanStopCommand,
     hook: Dev::Cli::Builtins::PlanHookAfterEditCommand,
   }.freeze
 
@@ -67,11 +71,26 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:split] | false
     LEAVES[:build] | false
     LEAVES[:build_node] | false
+    LEAVES[:build_driver] | true
     LEAVES[:hold] | false
     LEAVES[:resume] | false
     LEAVES[:init]  | false
     LEAVES[:watch] | false
+    LEAVES[:stop]  | false
     LEAVES[:hook]  | true
+  end
+
+  test "build-driver is hidden from the listing but answers --help with the argv shape the watcher spawns it with (dev#1161)" do
+    Given "the hidden builtin and the usage printer"
+    command = LEAVES[:build_driver].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+    out = StringIO.new
+
+    When
+    Dev::Cli::UsagePrinter.new.print_node(path: ["plan", "build-driver"], command: command, out: out)
+
+    Then
+    out.string.lines.first == "Usage: dev plan build-driver <ref> --record <dispatch id> [--reach] [--dry] [--jobs N] [--watch] [--model <id>]\n"
+    out.string.include?("\nArguments:\n  <ref>  the plan, sub-plan or leaf the driver builds, as `build` took it\n")
   end
 
   test "#{klass} refreshes the host, then forwards #{args.inspect} to #{verb} as #{positional.inspect} #{options.inspect}" do
@@ -117,12 +136,16 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
+    LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", reach: false, dry: false, jobs: nil, watch: false, model: nil }
+    LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini"] | ["plans#104"] | { record: "20261223T100000Z-ab12", reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini" }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:init] | :init | [] | [] | {}
     LEAVES[:watch] | :watch | [] | [nil] | {}
     LEAVES[:watch] | :watch | ["104"] | ["104"] | {}
     LEAVES[:watch] | :watch | ["20261223T100000Z-ab12"] | ["20261223T100000Z-ab12"] | {}
+    LEAVES[:stop] | :stop | ["104"] | ["104"] | {}
+    LEAVES[:stop] | :stop | ["20261223T100000Z-ab12"] | ["20261223T100000Z-ab12"] | {}
   end
 
   test "#{klass} rejects #{args.inspect} with the accessor's usage error: #{reason}" do
@@ -157,12 +180,18 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build] | ["1", "2"]            | "one ref only"
     LEAVES[:build] | ["1", "--jobs", "0"]  | "--jobs takes a positive count"
     LEAVES[:build] | ["1", "--jobs", "two"] | "--jobs takes a count"
+    LEAVES[:build_driver] | ["--record", "20261223T100000Z-ab12"] | "a ref is required"
+    LEAVES[:build_driver] | ["1"] | "--record is required"
+    LEAVES[:build_driver] | ["1", "2", "--record", "20261223T100000Z-ab12"] | "one ref only"
+    LEAVES[:build_driver] | ["1", "--record", "20261223T100000Z-ab12", "--jobs", "0"] | "--jobs takes a positive count"
     LEAVES[:hold] | []                     | "a ref is required"
     LEAVES[:hold] | ["1", "2"]             | "one ref only"
     LEAVES[:resume] | []                   | "a ref is required"
     LEAVES[:resume] | ["1", "2"]           | "one ref only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"
     LEAVES[:watch] | ["1", "2"] | "one ref or id at most"
+    LEAVES[:stop] | []          | "a ref or id is required"
+    LEAVES[:stop] | ["1", "2"]  | "one ref or id only"
   end
 
   test "#{klass} refuses the retired #{flag} before the accessor is touched, the message naming --reach (dev#1163)" do

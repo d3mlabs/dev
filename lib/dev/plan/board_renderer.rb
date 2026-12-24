@@ -174,11 +174,11 @@ module Dev
       # @return [String]
       sig { params(tally: T::Hash[String, T.untyped], from: String).returns(String) }
       def tally_line(tally, from)
-        parts = BuildEvent::Tally::COUNTED.values.filter_map do |key|
+        parts = BuildEvent::Tally::REF_KEYS.filter_map do |key|
           refs = T.cast(tally.fetch(key, []), T::Array[String])
           "#{key.tr("_", " ")}: #{refs.map { |ref| IssueRef.parse(ref, default_repo: "").relative_to(from) }.join(", ")}" unless refs.empty?
         end
-        parts.empty? ? "tally: nothing built, failed, busy, held, not planned or manual" : "#{BuildEvent::Tally::TALLY_PREFIX}#{parts.join(" · ")}"
+        parts.empty? ? BuildEvent::Tally::NOTHING : "#{BuildEvent::Tally::TALLY_PREFIX}#{parts.join(" · ")}"
       end
     end
   end

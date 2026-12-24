@@ -40,6 +40,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # worktree at the node's path when a `keep-worktree` file exists, as a
   # failed pass does, and runs `script:` instead of its own body when given.
   # `jobs:` is the cap; none by default, as the verb's default is (dev#1153).
+  # An interrupt ends the script as it ends a pass (`dev plan build-node`
+  # is a Ruby, which dies on one): the trap, because a shell waiting on a
+  # foreground child defers the signal to the child's end and then
+  # carries on unless told.
   def build_env(dir, jobs: nil, ui: RecordingUi.new, script: nil)
     project = Pathname(dir) / "repo"
     search_root = Pathname(dir) / "src"
@@ -50,6 +54,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     dev = fake / "dev"
     dev.write(script || <<~SH)
       #!/bin/sh
+      trap 'exit 130' INT
       printf '%s\\n' "$*" > "#{fake}/argv.$DEV_PLAN_DISPATCH_ID"
       pwd -P > "#{fake}/cwd.$DEV_PLAN_DISPATCH_ID"
       env | grep -e '^DEV_PLAN_' -e '^__shadowenv_data' | sort > "#{fake}/env.$DEV_PLAN_DISPATCH_ID"
@@ -462,7 +467,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local, the cap and model carried and no selection flag (dev#1163)" do
+  test "a sub-plan's driver runs `dev plan build-driver` in the driver's own checkout under the id it was dispatched by, the cap and model carried and no selection flag (dev#1163, dev#1161)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir, jobs: 3)
@@ -473,7 +478,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait(timeout: TICK)
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --jobs 3 --model opus\n"
+    recorded(fake, "argv", dispatched) == "plan build-driver d3mlabs/demo#4 --record #{dispatched.id} --jobs 3 --model opus\n"
     recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "repo"))
     recorded(fake, "env", dispatched).include?("DEV_PLAN_MODEL=opus\n")
     executor.status([dispatched.plan]).fetch(dispatched.plan).outcome == Run::Outcome::Success
@@ -493,7 +498,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait(timeout: TICK)
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local\n"
+    recorded(fake, "argv", dispatched) == "plan build-driver d3mlabs/demo#4 --record #{dispatched.id}\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -581,6 +586,50 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     !executor.in_flight?
 
     Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "stop interrupts every pass running, drains and ends each, drops the queued ones with their locks, and answers the nodes whose pass it ended (dev#1161)" do
+    Given "a cap of one: a pass that says it began before it marks that it started, then holds; a pass queued behind it"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    # The mark after the echo: `started?` returns on the mark, and the
+    # stop that follows must find the one line already on the pipe.
+    fake = Pathname(dir) / "fake"
+    executor, _fake = build_env(dir, jobs: 1, ui: ui, script: <<~SH)
+      #!/bin/sh
+      trap 'exit 130' INT
+      echo "pass of $DEV_PLAN_NODE begins"
+      touch "#{fake}/argv.$DEV_PLAN_DISPATCH_ID"
+      while [ -f "#{fake}/hold" ]; do sleep 0.02; done
+      exit 0
+    SH
+    FileUtils.touch(fake / "hold")
+    first = dispatch(node: "demo#7")
+    second = dispatch(node: "demo#8")
+    executor.dispatch(first)
+    executor.dispatch(second)
+    started?(fake, first)
+
+    When
+    stopped = executor.stop
+    after = executor.status([first.node, second.node])
+    lock_after = File.open(Pathname(dir) / "locks" / "d3mlabs--demo--8.lock", File::RDWR | File::CREAT, 0o644)
+    second_lock_free = lock_after.flock(File::LOCK_EX | File::LOCK_NB)
+
+    Then "the running pass ended on the interrupt, its output in its log; the queued one never ran and is nobody's; nothing is in flight"
+    stopped == [first.node]
+    after.fetch(first.node).status == Run::Status::Completed
+    after.fetch(first.node).outcome == Run::Outcome::Failure
+    after[second.node].nil?
+    !(fake / "argv.#{second.id}").exist?
+    second_lock_free == 0
+    !executor.in_flight?
+    echoes(ui) == [[:echo, "pass of d3mlabs/demo#7 begins", 0]]
+    (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").read == "pass of d3mlabs/demo#7 begins\n"
+
+    Cleanup
+    lock_after.close
     FileUtils.rm_rf(dir)
   end
 

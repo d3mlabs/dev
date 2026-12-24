@@ -216,7 +216,10 @@ module Dev
       # What the driver ends on: each node of the reach that ended in a
       # state the operator acts on, by state — and, for a failed node
       # whose pass kept its worktree on this machine, where (dev#1143),
-      # with the log its pass wrote beside it (dev#1155).
+      # with the log its pass wrote beside it (dev#1155) — and, when the
+      # driver was stopped (dev#1161), the nodes whose pass it ended
+      # mid-flight, under `stopped`, the kept worktree and log beside
+      # each as for a failed one.
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -231,24 +234,71 @@ module Dev
           }.freeze,
           T::Hash[State, String],
         )
+        # The key of the nodes a stopped driver ended mid-flight — not a
+        # state: the node's state is what the last pass derived.
+        STOPPED_KEY = "stopped"
+        # Every key naming refs, in the row's order.
+        REF_KEYS = T.let([*COUNTED.values, STOPPED_KEY].freeze, T::Array[String])
         # What the row opens with when something is counted.
         TALLY_PREFIX = "tally — "
+        # What the row says when nothing is.
+        NOTHING = "tally: nothing built, failed, busy, held, not planned or manual"
 
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
-        # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed pass kept, by node
+        # @param stopped [Array<IssueRef>] the nodes whose pass the driver ended on a stop
+        # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed or stopped pass kept, by node
         # @param logs [Hash{IssueRef => Pathname}] the log each pass wrote on this machine, by node
         sig do
           params(
-            plan: String, states: T::Hash[IssueRef, State], worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname],
+            plan: String, states: T::Hash[IssueRef, State], stopped: T::Array[IssueRef], worktrees: T::Hash[IssueRef, Pathname],
+            logs: T::Hash[IssueRef, Pathname],
           ).void
         end
-        def initialize(plan:, states:, worktrees: {}, logs: {})
+        def initialize(plan:, states:, stopped: [], worktrees: {}, logs: {})
           super()
           @plan = plan
           @states = states
+          @stopped = stopped
           @worktrees = worktrees
           @logs = logs
+        end
+
+        class << self
+          extend T::Sig
+
+          # The tally back from its stream line — what a watcher prints
+          # once the driver it follows has written it (dev#1161).
+          #
+          # @param hash [Hash] the parsed `tally` event
+          # @return [Tally]
+          # @raise [KeyError, IssueRef::MalformedError] on an event of another shape
+          sig { params(hash: T::Hash[String, T.untyped]).returns(Tally) }
+          def from_h(hash)
+            states = COUNTED.flat_map { |state, key| refs_in(hash, key).map { |ref| [ref, state] } }.to_h
+            new(
+              plan: hash.fetch("plan").to_s, states: states, stopped: refs_in(hash, STOPPED_KEY),
+              worktrees: paths_in(hash, "worktrees"), logs: paths_in(hash, "logs"),
+            )
+          end
+
+          private
+
+          # @param hash [Hash] the event
+          # @param key [String] a key holding refs
+          # @return [Array<IssueRef>] the refs under it; none when the key is absent
+          sig { params(hash: T::Hash[String, T.untyped], key: String).returns(T::Array[IssueRef]) }
+          def refs_in(hash, key)
+            T.cast(hash.fetch(key, []), T::Array[String]).map { |text| IssueRef.parse(text, default_repo: "") }
+          end
+
+          # @param hash [Hash] the event
+          # @param key [String] a key holding paths by ref
+          # @return [Hash{IssueRef => Pathname}] empty when the key is absent
+          sig { params(hash: T::Hash[String, T.untyped], key: String).returns(T::Hash[IssueRef, Pathname]) }
+          def paths_in(hash, key)
+            T.cast(hash.fetch(key, {}), T::Hash[String, String]).to_h { |text, path| [IssueRef.parse(text, default_repo: ""), Pathname(path)] }
+          end
         end
 
         sig { override.returns(String) }
@@ -263,10 +313,15 @@ module Dev
           @states.select { |_ref, derived| derived == state }.keys
         end
 
+        # @return [Array<IssueRef>] the nodes whose pass a stop ended
+        sig { returns(T::Array[IssueRef]) }
+        attr_reader :stopped
+
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
           { "plan" => @plan }
             .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
+            .merge(STOPPED_KEY => @stopped.map(&:to_s))
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
             .merge("logs" => @logs.to_h { |ref, path| [ref.to_s, path.to_s] })
         end
@@ -274,11 +329,11 @@ module Dev
         # The row hangs under the first state's refs.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
-          parts = COUNTED.filter_map do |state, key|
-            named = refs(state)
-            "#{key.tr("_", " ")}: #{named.map { |ref| named_ref(ref, from) }.join(", ")}" unless named.empty?
+          named = COUNTED.map { |state, key| [key, refs(state)] } << [STOPPED_KEY, @stopped]
+          parts = named.filter_map do |key, refs|
+            "#{key.tr("_", " ")}: #{refs.map { |ref| named_ref(ref, from) }.join(", ")}" unless refs.empty?
           end
-          return TerminalRow.new(text: "tally: nothing built, failed, busy, held, not planned or manual", indent: 0) if parts.empty?
+          return TerminalRow.new(text: NOTHING, indent: 0) if parts.empty?
 
           TerminalRow.new(text: "#{TALLY_PREFIX}#{parts.join(" · ")}", indent: TALLY_PREFIX.size)
         end
