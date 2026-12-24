@@ -5,3 +5,6 @@
 --ignore=bin/
 # ai-flow worktrees carry a nested .ai-flow checkout whose RBIs collide with ours.
 --ignore=/.ai-flow
+# dev plan build keeps a failed pass's worktree under .git/dev/worktrees/<n> (dev#1143);
+# its copy of the tree would duplicate every RBI.
+--ignore=/.git/
