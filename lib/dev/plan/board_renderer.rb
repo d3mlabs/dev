@@ -53,6 +53,13 @@ module Dev
         [height - CHROME, 1].max
       end
 
+      # @param entry [Board::Entry]
+      # @return [Integer] the screen rows the entry takes: its line, and its reason's under it
+      sig { params(entry: Board::Entry).returns(Integer) }
+      def entry_height(entry)
+        entry.row.reason ? 2 : 1
+      end
+
       # The board.
       #
       # @param state [BoardState]
@@ -73,9 +80,9 @@ module Dev
         ref_width = shown.map { |entry| entry.row.ref.relative_to(from).size }.max || 0
         focus = board.current(state)&.row&.ref
         page = shown.drop(board.scroll).take(rows_height(height))
-        rows = page.map do |entry|
+        rows = page.flat_map do |entry|
           expanded = board.expanded.include?(entry.row.ref) && !state.children(entry.row.ref).empty?
-          entry_line(state, entry, from, ref_width, focused: entry.row.ref == focus, expanded: expanded)
+          entry_lines(state, entry, from, ref_width, focused: entry.row.ref == focus, expanded: expanded)
         end
         frame(title, rows, footer(state, status, from), BOARD_KEYS, width: width, height: height)
       end
@@ -111,7 +118,9 @@ module Dev
         [title, *body, footer, keys].take([height, 1].max).map { |line| DisplayWidth.fit(line, width) }
       end
 
-      # One row: the focus mark, the tree indent, the fold mark, then `graph`'s columns.
+      # One entry's lines: the focus mark, the tree indent, the fold mark,
+      # then `graph`'s columns; the reason, when there is one, a subline
+      # at the title column behind ↳, as `graph` sets it.
       #
       # @param state [BoardState]
       # @param entry [Board::Entry]
@@ -119,21 +128,24 @@ module Dev
       # @param ref_width [Integer] the ref column's width, over the rows shown
       # @param focused [Boolean] whether it is the focused row
       # @param expanded [Boolean] whether its children are shown under it
-      # @return [String]
+      # @return [Array<String>] as many as `entry_height`
       sig do
         params(state: BoardState, entry: Board::Entry, from: String, ref_width: Integer, focused: T::Boolean, expanded: T::Boolean)
-          .returns(String)
+          .returns(T::Array[String])
       end
-      def entry_line(state, entry, from, ref_width, focused:, expanded:)
+      def entry_lines(state, entry, from, ref_width, focused:, expanded:)
         row = entry.row
-        text = +"#{focused ? FOCUSED : UNFOCUSED}#{INDENT * entry.depth}#{fold_mark(row, expanded:)}"
-        text << "#{@state_column.cell(row.state)} #{row.ref.relative_to(from).ljust(ref_width)}  #{row.title}"
+        lead = "#{focused ? FOCUSED : UNFOCUSED}#{INDENT * entry.depth}#{fold_mark(row, expanded:)}"
+        text = +"#{lead}#{@state_column.cell(row.state)} #{row.ref.relative_to(from).ljust(ref_width)}  #{row.title}"
         text << " (#{row.plan.relative_to(from)})" if row.external && state.row(row.plan).nil?
         text << " — #{progress(state, row)}" if row.sub_plan
-        text << " — #{row.reason}" if row.reason
         link = row.pr || row.run
         text << " — #{link}" if link
-        text
+        reason = row.reason
+        return [text] unless reason
+
+        title_column = lead.size + @state_column.width + 1 + ref_width + 2
+        [text, "#{" " * title_column}#{TerminalRow::SUBLINE_MARK}#{reason}"]
       end
 
       # @param row [BoardState::Row]

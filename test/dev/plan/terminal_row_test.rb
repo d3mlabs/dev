@@ -21,6 +21,30 @@ class Dev::Plan::TerminalRowTest < Minitest::Test
     row.lines(nil) == [ROW]
   end
 
+  # A node's reason — what blocks it, what holds it — is a line of its
+  # own under the row, at the title column and opening with ↳, so a long
+  # title never pushes it off the screen's edge. It wraps under its own
+  # words, the ↳ once.
+  test "a subline stands under the row at the title column, opening with ↳, and wraps under its own words" do
+    Given
+    blocked = Dev::Plan::TerminalRow.new(
+      text: "⛔ blocked     dev#1152  Top", indent: TITLE_COLUMN,
+      sublines: ["blocked by dev#2 (manual), ai-flow#4 (held by its plan)"],
+    )
+
+    Expect
+    blocked.lines(nil) == [
+      "⛔ blocked     dev#1152  Top",
+      "                         ↳ blocked by dev#2 (manual), ai-flow#4 (held by its plan)",
+    ]
+    blocked.lines(60) == [
+      "⛔ blocked     dev#1152  Top",
+      "                         ↳ blocked by dev#2 (manual),",
+      "                           ai-flow#4 (held by its plan)",
+    ]
+    blocked.lines(60).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 60 }
+  end
+
   test "a row that fits is one line; a wider one continues under the title column, the glyph and the ref once, and no line is wider than the terminal" do
     Given
     width = 72

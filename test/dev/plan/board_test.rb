@@ -189,6 +189,55 @@ class Dev::Plan::BoardTest < Minitest::Test
     fresh.press(Key::Open, tree).equal?(fresh)
   end
 
+  # A node's reason — what blocks it, what holds it — is a line of its
+  # own under the row, at the title column and opening with ↳: a long
+  # title cut at the screen's edge no longer takes the reason with it.
+  test "a row's reason is a subline at the title column; the screen's edge cuts each line on its own" do
+    Given "a blocked leaf with a long title"
+    title = "A title long enough to reach the edge of a narrow screen and then some"
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/10"),
+      state("demo#11", "blocked", plan: "plans#1", title: title, reason: "blocked by demo#10 (built), plans#3 (held by its plan)"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    When
+    drawn = lines(tree, Dev::Plan::Board.new)
+    narrow = lines(tree, Dev::Plan::Board.new, width: 60)
+
+    Then
+    drawn[1..3] == [
+      "❯   🛠️  built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "    ⛔ blocked     demo#11  #{title}",
+      "                            ↳ blocked by demo#10 (built), plans#3 (held by its plan)",
+    ]
+    narrow[2..3] == [
+      "    ⛔ blocked     demo#11  A title long enough to reach th…",
+      "                            ↳ blocked by demo#10 (built), p…",
+    ]
+    narrow.all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 60 }
+  end
+
+  test "scrolling to a focused row keeps its subline on the screen too" do
+    Given "six leaves, the last one blocked, a screen with three rows for them"
+    stream = (1..5).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
+    stream << state("demo#6", "blocked", plan: "plans#1", title: "N6", reason: "blocked by demo#5 (ready)")
+    tree = board_state(parent: stream, child: [])
+    heights = ->(entry) { renderer.entry_height(entry) }
+
+    When
+    at_bottom = (1..5).reduce(Dev::Plan::Board.new) { |board, _| board.press(Key::Down, tree) }
+      .scrolled_to_focus(tree, height: renderer.rows_height(6), height_of: heights)
+
+    Then "the two rows above it would have left no room for its subline"
+    at_bottom.scroll == 4
+    lines(tree, at_bottom, height: 6)[1..3] == [
+      "    🟢 ready       demo#5  N5",
+      "❯   ⛔ blocked     demo#6  N6",
+      "                           ↳ blocked by demo#5 (ready)",
+    ]
+  end
+
   test "a board taller than the screen scrolls to keep the cursor shown: down past the bottom, up past the top" do
     Given "six leaves, a screen with three rows for them"
     stream = (1..6).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
