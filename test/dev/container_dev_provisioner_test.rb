@@ -103,6 +103,15 @@ class Dev::ContainerDevProvisionerTest < Minitest::Test
     script.index("brew trust d3mlabs/d3mlabs") < script.index("brew tap --quiet d3mlabs/d3mlabs")
   end
 
+  test "the install script trusts the tap on every provision, not only when it first taps it — a volume tapped before brew's trust policy is refused a formula from it otherwise" do
+    Given "the script shipped beside dev's bin"
+    script = SCRIPT.read
+
+    Expect "the trust call stands before the tap-dir guard, so an already-tapped volume runs it too; the tap itself stays guarded"
+    script.index("brew trust d3mlabs/d3mlabs") < script.index('if [ ! -d "$tap_dir/.git" ]')
+    script.index('if [ ! -d "$tap_dir/.git" ]') < script.index("brew tap --quiet d3mlabs/d3mlabs")
+  end
+
   test "the install script hardens a #{initial_mode} ~/.homebrew to #{hardened_mode} before its first brew call (Homebrew >= 7.0.11 refuses group-writable)" do
     Given "a home whose trust-store dir and brew.env carry mode #{initial_mode}/#{initial_file_mode}, and a tap dir"
     home = Dir.mktmpdir("dev-provision-home-")

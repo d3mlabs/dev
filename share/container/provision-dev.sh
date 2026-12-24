@@ -61,11 +61,13 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 
 tap_dir="$(brew --repo d3mlabs/d3mlabs)"
+# Trust on every provision, before the tap: current brew evaluates a tap's
+# formulae at tap time and at install time, and refuses an untrusted one
+# outright — a volume tapped before brew had a trust policy is refused
+# `ruby@4.0.6` from it when dev-core installs. Idempotent; `|| true` keeps
+# older brews (no trust subcommand, no policy) working.
+brew trust d3mlabs/d3mlabs || true
 if [ ! -d "$tap_dir/.git" ]; then
-  # Trust before tap: current brew evaluates a new tap's formulae at tap
-  # time and refuses an untrusted one outright. `|| true` keeps older brews
-  # (no trust subcommand, no policy) working.
-  brew trust d3mlabs/d3mlabs || true
   brew tap --quiet d3mlabs/d3mlabs
 fi
 
