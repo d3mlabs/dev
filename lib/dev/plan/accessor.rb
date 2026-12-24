@@ -510,7 +510,7 @@ module Dev
           new_header = Header.new(owner_repo: owner_repo, number: issue.number, synced_at: issue.updated_at)
           target = move_into_convention(path, owner_repo, issue)
           target.write(plan.with_header(new_header).render)
-          @merge_base.write(owner_repo, issue.number, Dev::Plan.from_issue_body(issue.body))
+          @merge_base.write(owner_repo, issue.number, Dev::Plan.from_issue_body(issue.body), synced_at: issue.updated_at)
           placed = place(owner_repo, issue, placement)
           @ui.note("{{v}} linked #{target} to #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("local content kept — run `dev plan push` to publish it.")
@@ -595,7 +595,8 @@ module Dev
       end
       def pull_into(path, issue, owner_repo, number, remote_body, sub_issues, merge:)
         plan = Content.parse(path.read)
-        base = @merge_base.read(owner_repo, number)
+        header = plan.header
+        base = header.nil? ? nil : @merge_base.read(owner_repo, number, synced_at: header.synced_at)
         local_dirty = base.nil? ? false : plan.body != base
         remote_dirty = base.nil? ? true : remote_body != base
 
@@ -636,7 +637,7 @@ module Dev
         # render the caller set is the fresh one.
         header = Header.new(owner_repo: owner_repo, number: number, synced_at: issue.updated_at)
         path.write(plan.with_header(header).with_body(result.content).render)
-        @merge_base.write(owner_repo, number, remote_body)
+        @merge_base.write(owner_repo, number, remote_body, synced_at: issue.updated_at)
         if result.conflicts?
           @ui.note("{{x}} merged with conflicts — resolve the markers in #{path}, then run `dev plan push`.")
         else
@@ -677,7 +678,7 @@ module Dev
         @ui.frame("Pushing #{path} to #{header.issue_ref}") do
           issue = @ui.spin("Fetching #{header.issue_ref}") { @issues.get(header.owner_repo, header.number) }
           remote_body = Dev::Plan.from_issue_body(issue.body)
-          base = @merge_base.read(header.owner_repo, header.number)
+          base = @merge_base.read(header.owner_repo, header.number, synced_at: header.synced_at)
 
           # Guard: refuse when the remote body diverged from the base recorded at
           # last sync. Comparing bodies (not updated_at) keeps comments/labels —
@@ -1976,7 +1977,7 @@ module Dev
 
       sig { params(header: Header, local_body: String, remote_body: String).returns(String) }
       def sync_state(header, local_body, remote_body)
-        base = @merge_base.read(header.owner_repo, header.number)
+        base = @merge_base.read(header.owner_repo, header.number, synced_at: header.synced_at)
         return "unknown" if base.nil?
 
         local_dirty = local_body != base
@@ -2070,7 +2071,7 @@ module Dev
           header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
         )
         path.write(content.render)
-        @merge_base.write(owner_repo, issue.number, body)
+        @merge_base.write(owner_repo, issue.number, body, synced_at: issue.updated_at)
         path
       end
 
@@ -2081,7 +2082,7 @@ module Dev
       def record_sync(path, plan, issue)
         header = T.must(plan.header)
         path.write(plan.with_synced_at(issue.updated_at).render)
-        @merge_base.write(header.owner_repo, header.number, plan.body)
+        @merge_base.write(header.owner_repo, header.number, plan.body, synced_at: issue.updated_at)
       end
 
       # Move a freshly linked file to the `gh-<n>-<slug>.plan.md` convention

@@ -9,7 +9,13 @@ a `dev.yml`.
 
 The GitHub issue is the canonical plan; the local
 `.cursor/plans/gh-<n>-<slug>.plan.md` is a working copy with an
-`<!-- ai-flow … -->` header linking the two.
+`<!-- ai-flow … -->` header linking the two. The header's `synced_at`
+names the sync point, and `pull`, `push` and `status` judge the copy
+against the issue body as it was at that point, kept under
+`$XDG_STATE_HOME/ai-flow/`. Two checkouts on one machine holding the
+same plan each judge from their own sync point: a push from one leaves
+the other reading *behind*, and a push from the other is refused until
+it pulls.
 
 | Verb | What it does |
 |---|---|
