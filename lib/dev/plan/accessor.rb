@@ -32,6 +32,7 @@ require_relative "node_job"
 require_relative "node_pass"
 require_relative "node_draft"
 require_relative "orchestrator"
+require_relative "project_policy"
 require_relative "proposed_plan_store"
 require_relative "provenance"
 require_relative "screen"
@@ -900,8 +901,12 @@ module Dev
       # executor — each a `workflow_dispatch` of the plan workflow stub in
       # its repo, to the `plan.runner` pool (a sub-plan's driver to
       # `plan.driver_runner`) — and the driver exits after the pass, the
-      # runs left to GitHub, unless `watch`; a driver of the ref already
-      # running on GitHub is a refusal naming its run. `local` runs the
+      # runs left to GitHub, unless `watch`, which passes again as each
+      # run moves and at least every tick besides — this checkout's
+      # `plan: watch_tick:`, thirty seconds unset — so a mark made by
+      # hand on GitHub reaches the stream within it (dev#1178); a driver
+      # of the ref already running on GitHub is a refusal naming its run.
+      # `local` runs the
       # nodes in this process instead and implies `watch`, since a node
       # finishes inside it and nothing else would wake the driver; every
       # ready node runs at once, as under the dispatching executor, unless
@@ -935,6 +940,7 @@ module Dev
       # @raise [UsageError] a malformed ref
       # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
       # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
+      # @raise [ProjectPolicy::MalformedPolicyError] this checkout's `plan:` block cannot be read
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
@@ -952,6 +958,7 @@ module Dev
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
+        policy = ProjectPolicy.load(@project_root)
         cap = local ? jobs_cap(jobs) : nil
         record = local ? open_record(issue, driver, build_command(issue, reach:, dry:, jobs:, model:, json:)) : nil
         screen = record && !json && !dry ? @screen_factory.call : nil
@@ -991,7 +998,8 @@ module Dev
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, reach: reach, model: model, dry: dry, driver_run: driver.run_url,
+            runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model, dry: dry,
+            driver_run: driver.run_url,
           )
           note_departures(orchestrator, issue, ui) if reach
           tally = at_the_board(session) { orchestrator.run(issue, watch: !dry && (watch || local)) }

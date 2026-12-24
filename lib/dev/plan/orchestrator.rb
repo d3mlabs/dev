@@ -25,8 +25,12 @@ module Dev
     # leaf and as its own driver for a sub-plan. Nothing is stored between
     # passes: a restarted driver derives the same answer, and two drivers
     # on one node converge through the executor's lock. `run` is the loop
-    # plans#121 runs once per event: reconcile, wait for a run to finish,
-    # reconcile again while something is left to run, then the tally.
+    # plans#121 runs once per event: reconcile, wait for a run to finish
+    # or the tick to pass, reconcile again while something is left to
+    # run, then the tally. The tick (dev#1178) is what a mark made by
+    # hand — a PR merged, an issue closed — reaches the stream by: no run
+    # ends for it, so a derivation repeated only at a pass's end would
+    # hold the last pass's answer until an unrelated node finished.
     #
     # What a pass schedules is the ref's subtree — a leaf itself, a plan's
     # direct nodes — an external blocker waiting in place; under `reach`
@@ -123,6 +127,8 @@ module Dev
       # @param listener [Proc] told every event
       # @param requester [String] the login the dispatches carry
       # @param runner [String] the runner label a node's dispatch carries
+      # @param watch_tick [Integer] the most seconds a watching loop waits
+      #   on the executor before it derives again — the project's `plan: watch_tick:`
       # @param reach [Boolean] `--reach`: follow the subtree's blockers into other plans
       # @param model [String, nil] `--model`, passed to every node built
       # @param dry [Boolean] derive and report, start nothing
@@ -136,6 +142,7 @@ module Dev
           listener: Listener,
           requester: String,
           runner: String,
+          watch_tick: Integer,
           reach: T::Boolean,
           model: T.nilable(String),
           dry: T::Boolean,
@@ -143,13 +150,14 @@ module Dev
           driver_runner: T.nilable(String),
         ).void
       end
-      def initialize(graph_reader:, executor:, listener:, requester:, runner:, reach: false, model: nil, dry: false,
+      def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, driver_runner: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
         @requester = requester
         @runner = runner
+        @watch_tick = watch_tick
         @reach = reach
         @model = model
         @dry = dry
@@ -198,9 +206,12 @@ module Dev
       end
 
       # The loop: reconcile, and while something is left to run — a pass
-      # started something, or a run is in flight — wait for the executor
-      # and reconcile again; then the tally. Without `watch` (or under
-      # `dry`) one pass and the tally.
+      # started something, or a run is in flight — wait for the executor,
+      # at most one tick, and reconcile again; then the tally. A tick
+      # that ended no run is a pass like any other: every member's state
+      # said again, as GitHub now shows it, and nothing started that is
+      # not ready — a node still running is `running`. Without `watch`
+      # (or under `dry`) one pass and the tally.
       #
       # @param plan [IssueRef]
       # @param watch [Boolean]
@@ -210,7 +221,7 @@ module Dev
         pass = reconcile(plan)
         if watch && !@dry
           while !pass.dispatched.empty? || @executor.in_flight?
-            @executor.wait
+            @executor.wait(timeout: @watch_tick)
             pass = reconcile(plan)
           end
         end

@@ -18,6 +18,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   REPO = "d3mlabs/demo"
   OTHER = "d3mlabs/other"
   POLL = 0.05
+  # A tick no pass here outlasts: what the wait is bounded by when the
+  # test is about the pass, not the tick.
+  TICK = 60
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
@@ -114,7 +117,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     run = executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then "the run is local, named by the dispatch id, its log under the driver's record, and ends in success"
     run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", log: log)
@@ -147,7 +150,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then "one nested frame at the caller's depth; both lines inside it, as written, the margin on every one; the log holds the same bytes"
     ui.rows == [
@@ -170,7 +173,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     executor.status([dispatched.plan]).fetch(dispatched.plan).log.nil?
@@ -188,7 +191,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatch(node: nil, plan: "demo#4"))
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     ui.rows.first == [:frame, "demo#4", 0]
@@ -230,7 +233,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatch)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     ui.observed == [["first", false], ["second", true]]
@@ -253,7 +256,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatch)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     echoes(ui).map { |_kind, text, _depth| text } == ["Fetching 100%", "crlf line", "rendering {{foo:bar}}", "no newline at the end"]
@@ -277,8 +280,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     When
     executor.dispatch(dispatch(node: "demo#7"))
     executor.dispatch(dispatch(node: "demo#8"))
-    executor.wait
-    executor.wait until !executor.in_flight?
+    executor.wait(timeout: TICK)
+    executor.wait(timeout: TICK) until !executor.in_flight?
 
     Then "the first frame holds both and its lines carry the prefix joined to UTF-8; every line of either pass arrives whole"
     first_title, first_lines = frames(ui).fetch(0)
@@ -306,7 +309,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     When
     executor.dispatch(dispatch)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    executor.wait
+    executor.wait(timeout: TICK)
     waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
     Then
@@ -315,6 +318,66 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     echoes(ui).map { |_kind, text, _depth| text } == ["left a sleeper behind"]
 
     Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "wait returns at the tick with the pass still running, what it said so far relayed; the next wait frames it again and ends it (dev#1178)" do
+    Given "a child that holds until told"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, fake = build_env(dir, ui: ui)
+    FileUtils.touch(fake / "hold")
+    dispatched = dispatch(node: "demo#7", title: "Base")
+
+    When "one tick passes with the child holding; then the hold lifts and the next wait runs"
+    executor.dispatch(dispatched)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    executor.wait(timeout: 1)
+    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    status_at_tick = executor.status([dispatched.node]).fetch(dispatched.node).status
+    in_flight_at_tick = executor.in_flight?
+    FileUtils.rm_f(fake / "hold")
+    executor.wait(timeout: TICK)
+
+    Then "the first wait took the tick and left the pass running, its first line already echoed; the second ended it in a frame of its own"
+    waited >= 1
+    status_at_tick == Run::Status::InProgress
+    in_flight_at_tick
+    frames(ui) == [
+      ["demo#7  Base", ["pass of d3mlabs/demo#7 begins"]],
+      ["demo#7  Base", ["pass of d3mlabs/demo#7 ends"]],
+    ]
+    executor.status([dispatched.node]).fetch(dispatched.node).outcome == Run::Outcome::Success
+    !executor.in_flight?
+
+    Cleanup
+    FileUtils.rm_f(File.join(dir, "fake", "hold"))
+    FileUtils.rm_rf(dir)
+  end
+
+  test "wait on another driver's lock alone returns at the tick with the lock still held (dev#1178)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, _fake = build_env(dir)
+    locks = Pathname(dir) / "locks"
+    FileUtils.mkdir_p(locks)
+    foreign = File.open(locks / "d3mlabs--demo--7.lock", File::RDWR | File::CREAT, 0o644)
+    foreign.flock(File::LOCK_EX)
+    dispatched = dispatch(node: "demo#7")
+
+    When
+    executor.dispatch(dispatched)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    executor.wait(timeout: 1)
+    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    Then
+    waited >= 1
+    executor.in_flight?
+    executor.status([dispatched.node]).fetch(dispatched.node).url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
+
+    Cleanup
+    foreign&.close
     FileUtils.rm_rf(dir)
   end
 
@@ -331,8 +394,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.dispatch(first)
     executor.dispatch(second)
     FileUtils.rm_f(fake / "hold")
-    executor.wait
-    executor.wait until !executor.in_flight?
+    executor.wait(timeout: TICK)
+    executor.wait(timeout: TICK) until !executor.in_flight?
 
     Then "the first frame names both and every line in it names its pass; a later frame of the one left, if any, has neither"
     frames(ui).fetch(0).fetch(0) == "demo#7  Base · other#8  Dependent"
@@ -359,7 +422,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     executor.status([dispatched.node]).fetch(dispatched.node) ==
@@ -388,7 +451,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     in_flight = executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     in_flight.worktree.nil?
@@ -407,7 +470,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --jobs 3 --model opus\n"
@@ -427,7 +490,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local\n"
@@ -448,8 +511,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     runs = dispatches.map { |dispatched| executor.dispatch(dispatched) }
     started_while_held = dispatches.map { |dispatched| started?(fake, dispatched) }
     FileUtils.rm_f(fake / "hold")
-    executor.wait
-    executor.wait until !executor.in_flight?
+    executor.wait(timeout: TICK)
+    executor.wait(timeout: TICK) until !executor.in_flight?
 
     Then "each was in progress, its child started, before any finished; the first frame held all three"
     runs.map(&:status) == [Run::Status::InProgress, Run::Status::InProgress, Run::Status::InProgress]
@@ -474,10 +537,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     statuses_at_dispatch = [first, second, third].map { |dispatched| executor.dispatch(dispatched).status }
     started_while_held = [started?(fake, first), started?(fake, second), (fake / "argv.#{third.id}").exist?]
     FileUtils.rm_f(fake / "hold")
-    executor.wait
+    executor.wait(timeout: TICK)
     third_started_after_one_ended = started?(fake, third)
     third_status_after_one_ended = executor.status([third.node]).fetch(third.node).status
-    executor.wait until !executor.in_flight?
+    executor.wait(timeout: TICK) until !executor.in_flight?
 
     Then "two ran while the third queued; the third started as a slot freed, and every one ended"
     statuses_at_dispatch == [Run::Status::InProgress, Run::Status::InProgress, Run::Status::Queued]
@@ -504,9 +567,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     in_flight_while_held = executor.in_flight?
     second_started_while_held = (fake / "argv.#{second.id}").exist?
     FileUtils.rm_f(fake / "hold")
-    executor.wait
+    executor.wait(timeout: TICK)
     after_first = executor.status([first.node, second.node]).transform_values(&:status)
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then "the first ran while the second queued; the second started as the first ended, and one more wait ended it"
     first_run.status == Run::Status::InProgress
@@ -537,7 +600,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     in_flight_while_held = executor.in_flight?
     foreign.flock(File::LOCK_UN)
     foreign.close
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then "no child ran and the node read as another driver's run; after the release nothing is in flight and " \
          "the executor knows no run for the node — the store says what it became"
@@ -587,7 +650,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_f(File.join(dir, "fake", "hold"))
-    executor&.wait
+    executor&.wait(timeout: TICK)
     FileUtils.rm_rf(dir)
   end
 

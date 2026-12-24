@@ -2103,11 +2103,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # speaks through the given Ui. Returns [accessor, issues, executor].
   # The records every local driver writes live under `dir`, never the
   # machine's state home; `screen` is the terminal a board would draw on
-  # — none by default, as off a terminal.
-  def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil)
+  # — none by default, as off a terminal; `dev_yml` is the checkout's
+  # dev.yml, none by default, as a checkout without one.
+  def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
+    dev_yml: nil)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    File.write(File.join(project, "dev.yml"), dev_yml) if dev_yml
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
@@ -2185,6 +2188,56 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
     ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
     ui.rows.include?([:spin, "Reading whether a driver of #{REPO}#1 is running", 1])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --watch waits on the executor by this checkout's `plan: watch_tick:` — #{what} — and derives again at every tick (dev#1178)" do
+    Given "a pass that ends at the second wait, the first being a tick"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, dev_yml: dev_yml)
+    executor
+      .tick
+      .finish(demo_ref(10)) do
+        store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: true))
+      end
+      .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
+
+    When
+    accessor.build("1", watch: true, environment: {})
+
+    Then "every wait took the tick; the tick's pass said the running node again, and nothing was dispatched twice"
+    executor.waits == [tick] * 3
+    notes(ui).count("⏳ running     demo#10  Base — fake:#{executor.dispatches.fetch(0).id}") == 2
+    executor.dispatches.map(&:node) == [demo_ref(10), demo_ref(11)]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                              | dev_yml                                | tick
+    "thirty seconds without one"      | nil                                    | 30
+    "the seconds the checkout names"  | "name: demo\nplan:\n  watch_tick: 7\n" | 7
+  end
+
+  test "build refuses a `plan:` block it cannot read before anything is read or lifted" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, dev_yml: "name: demo\nplan:\n  watch_tick: soon\n")
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    error = assert_raises(Dev::Plan::ProjectPolicy::MalformedPolicyError) { accessor.build("1", watch: true, environment: {}) }
+
+    Then
+    error.message == "dev.yml `plan: watch_tick:` is `soon`; it must be a positive count of seconds"
+    ui.rows.empty?
+    issues.labels(demo_ref(1)) == ["held"]
+    executor.dispatches.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)

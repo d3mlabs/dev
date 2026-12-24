@@ -46,10 +46,12 @@ module Dev
     # `<ref> │ ` so a reader can tell two interleaved passes apart; a
     # frame of one pass has no prefix, its title names the pass. A frame
     # holds the passes running when `wait` opened it and closes when one
-    # of them ends, the next `wait` opening the next. A child
-    # that never closes its pipe (a grandchild holding it) is drained
-    # until its process exits; the outcome path is the exit status as
-    # before.
+    # of them ends — or when the driver's tick runs out (dev#1178), the
+    # passes still running, so the driver re-derives what GitHub shows by
+    # hand; the next `wait` opens the next frame and the relay goes on. A
+    # child that never closes its pipe (a grandchild holding it) is
+    # drained until its process exits; the outcome path is the exit
+    # status as before.
     #
     # Everything the pipe delivers is also written, as delivered, to the
     # pass's log under the driver's build record (dev#1155) — what the
@@ -252,18 +254,19 @@ module Dev
         @own.values.any?(&:in_flight?) || !@foreign.empty?
       end
 
-      # Until a pass of this driver ends or another driver's lock lets
-      # go. The passes running are attended inside one frame titled with
-      # each, their lines echoed as they arrive.
-      sig { override.void }
-      def wait
+      # Until a pass of this driver ends, another driver's lock lets go,
+      # or the timeout runs out. The passes running are attended inside
+      # one frame titled with each, their lines echoed as they arrive.
+      sig { override.params(timeout: Integer).void }
+      def wait(timeout:)
         return unless in_flight?
 
+        deadline = monotonic_now + timeout
         running = @own.values.select(&:running?)
         if running.empty?
-          idle
+          idle(deadline)
         else
-          @ui.frame(running.map(&:label).join(FRAME_SEPARATOR)) { attend(running) }
+          @ui.frame(running.map(&:label).join(FRAME_SEPARATOR)) { attend(running, deadline) }
         end
       end
 
@@ -302,51 +305,67 @@ module Dev
         job.output = reader
       end
 
-      # Nothing of this driver's runs: look at the foreign locks until one lets go.
+      # Nothing of this driver's runs: look at the foreign locks until one
+      # lets go or the deadline passes.
       #
+      # @param deadline [Float] the monotonic instant the wait gives up at
       # @return [void]
-      sig { void }
-      def idle
+      sig { params(deadline: Float).void }
+      def idle(deadline)
         loop do
-          sleep(@poll_interval)
+          remaining = deadline - monotonic_now
+          return if remaining <= 0
+
+          sleep([@poll_interval, remaining].min)
           return if release_foreign
         end
       end
 
       # Echo the passes' lines as they arrive until one of them exits —
       # then finish every one that did, start what was queued and return
-      # — or a foreign lock lets go.
+      # — or a foreign lock lets go, or the deadline passes with every
+      # pass still running.
       #
       # @param running [Array<Job>] the passes in the frame
+      # @param deadline [Float] the monotonic instant the wait gives up at
       # @return [void]
-      sig { params(running: T::Array[Job]).void }
-      def attend(running)
+      sig { params(running: T::Array[Job], deadline: Float).void }
+      def attend(running, deadline)
         @interleaved = running.size > 1
         loop do
-          relay(running)
+          relay(running, deadline)
           finished = running.select { |job| exited?(job) }
           unless finished.empty?
             finished.each { |job| finish(job) }
             pump
             return
           end
-          return if release_foreign
+          return if release_foreign || monotonic_now >= deadline
         end
       end
 
-      # One look at the pipes still open, for at most the poll interval:
-      # each that has something is read and its whole lines echoed. With
-      # every pipe closed the look is the interval's sleep, so a child
-      # that closed its output early is still polled for its exit.
+      # One look at the pipes still open, for at most the poll interval
+      # and never past the deadline: each that has something is read and
+      # its whole lines echoed. With every pipe closed the look is the
+      # interval's sleep, so a child that closed its output early is
+      # still polled for its exit.
       #
       # @param running [Array<Job>]
+      # @param deadline [Float] the monotonic instant the wait gives up at
       # @return [void]
-      sig { params(running: T::Array[Job]).void }
-      def relay(running)
+      sig { params(running: T::Array[Job], deadline: Float).void }
+      def relay(running, deadline)
         # Keyed before any read: a read that meets EOF drops the job's pipe.
         by_pipe = running.filter_map { |job| [T.must(job.output), job] if job.output }.to_h
-        readable, = IO.select(by_pipe.keys, nil, nil, @poll_interval)
+        look = [[@poll_interval, deadline - monotonic_now].min, 0.0].max
+        readable, = IO.select(by_pipe.keys, nil, nil, look)
         (readable || []).each { |io| read_some(by_pipe.fetch(io)) }
+      end
+
+      # @return [Float] monotonic seconds, immune to the wall clock moving under a long wait
+      sig { returns(Float) }
+      def monotonic_now
+        Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f
       end
 
       # Read what the child has written, write it to the pass's log as it
