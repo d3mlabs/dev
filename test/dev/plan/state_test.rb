@@ -16,7 +16,7 @@ class Dev::Plan::StateTest < Minitest::Test
 
     Where
     state              | glyph
-    State::Done        | "🛠️"
+    State::Done        | "✅"
     State::NoChanges   | "➖"
     State::Built       | "🛠️"
     State::Running     | "⏳"
@@ -34,6 +34,6 @@ class Dev::Plan::StateTest < Minitest::Test
     Expect
     State.values.size == 12
     State.values.all? { |state| state.glyph.match?(/\A\p{Emoji}\u{FE0F}?\z/) }
-    State.values.select { |state| state.glyph.end_with?("\u{FE0F}") } == [State::Done, State::Built, State::Held, State::Placeholder]
+    State.values.select { |state| state.glyph.end_with?("\u{FE0F}") } == [State::Built, State::Held, State::Placeholder]
   end
 end
