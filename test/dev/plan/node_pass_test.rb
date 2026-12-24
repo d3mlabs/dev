@@ -2,10 +2,12 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/build_container"
 require "dev/footprint"
 require "dev/plan"
 require "fileutils"
 require "pathname"
+require "support/fake_container_engine"
 require "support/fake_plan_store"
 require "support/recording_ui"
 require "tmpdir"
@@ -196,13 +198,15 @@ class Dev::Plan::NodePassTest < Minitest::Test
     )
   end
 
-  # The pass over the clone, its `dev up` the fake dev under `dir`.
-  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new, dev: fake_dev(clone.dirname))
+  # The pass over the clone, its `dev up` the fake dev under `dir`, its
+  # containers on `engine`.
+  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new, dev: fake_dev(clone.dirname), engine: FakeContainerEngine.new)
     Dev::Plan::NodePass.new(
       ui: ui, graph_reader: Dev::Plan::GraphReader.new(store: store), store: store, issues: issues, pull_requests: pull_requests,
       provenance: Dev::Plan::Provenance.new(issues: issues),
       checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
-      toolchain: Dev::Plan::WorktreeToolchain.new(dev: [dev.to_s], err: StringIO.new), agent: agent, err: StringIO.new,
+      toolchain: Dev::Plan::WorktreeToolchain.new(dev: [dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: engine, ui: ui)),
+      agent: agent, err: StringIO.new,
     )
   end
 
@@ -283,6 +287,32 @@ class Dev::Plan::NodePassTest < Minitest::Test
     git(clone, "branch", "--list", "ai/12-second-thing") == ""
     snapshot(clone) == before
     !(clone / "second.txt").exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # `dev up` in the worktree stands a build container on it, keyed by the
+  # worktree's path. It goes with the worktree — before it, while the path
+  # still resolves to the tree the container was keyed on.
+  test "the worktree's build container goes with the worktree" do
+    Given "an engine with a container on the worktree"
+    dir, _origin, clone = fixture
+    worktree = worktree_of(clone.realpath)
+    engine = FakeContainerEngine.new(capture_result: lambda { |args|
+      next "" unless args.first == "ps" && args.include?("label=dev.workspace=#{Dev::BuildContainer.workspace_id(worktree)}")
+
+      "dev-demo-linux-#{Dev::BuildContainer.workspace_id(worktree)}-abc\trunning\n"
+    })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, engine: engine)
+      .call(job(bases: []))
+
+    Then "the container is removed, the worktree too"
+    engine.runs.include?(["rm", "-f", "dev-demo-linux-#{Dev::BuildContainer.workspace_id(worktree)}-abc"])
+    !worktree_of(clone).exist?
 
     Cleanup
     FileUtils.rm_rf(dir)
