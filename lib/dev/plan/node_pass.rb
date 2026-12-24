@@ -224,14 +224,18 @@ module Dev
         @ui.note("#{worktree.path} has no #{WorktreeToolchain::PROJECT_FILE} — nothing to set up.") unless ran
       end
 
-      # The worktree and its local branch go once the mark is on GitHub;
-      # a removal git refuses is noted, never a failure of a pass that
-      # already left its PR or closure.
+      # The worktree, the build containers `up` stood on it and its local
+      # branch go once the mark is on GitHub; a removal git refuses is
+      # noted, never a failure of a pass that already left its PR or
+      # closure.
       #
       # @return [void]
       sig { params(worktree: NodeWorktree).void }
       def remove(worktree)
-        @ui.spin("Removing worktree #{worktree.path}") { @checkout.remove(worktree) }
+        @ui.spin("Removing worktree #{worktree.path}") do
+          @toolchain.uninstall(worktree.path)
+          @checkout.remove(worktree)
+        end
       rescue Dev::Lifecycle::Git::CommandFailedError => e
         @ui.note("{{x}} could not remove the worktree at #{worktree.path}: #{e.message}")
       end

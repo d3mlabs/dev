@@ -3,6 +3,8 @@
 
 require "open3"
 require "pathname"
+require_relative "../build_container"
+require_relative "../container_engine"
 require_relative "child_dev"
 
 module Dev
@@ -14,7 +16,9 @@ module Dev
     # project's own `up` to have converged there. A tree without a
     # `dev.yml` declares no toolchain and is left as it is; an `up` that
     # fails makes the pass refuse before the agent starts, naming the
-    # tree and what `up` said was missing.
+    # tree and what `up` said was missing. A containerized project's `up`
+    # stands a build container on the worktree, keyed by its path; that
+    # container goes with the worktree (`uninstall`).
     class WorktreeToolchain
       extend T::Sig
 
@@ -28,10 +32,13 @@ module Dev
 
       # @param dev [Array<String>] the dev command to run `up` as; this dev's own by default
       # @param err [IO, StringIO] where `up`'s output lands
-      sig { params(dev: T::Array[String], err: T.any(IO, StringIO)).void }
-      def initialize(dev: ChildDev::OWN_DEV, err: $stderr)
+      # @param containers [Dev::BuildContainer, nil] the containers `up` stands on a worktree;
+      #   resolved over the invoking user's engine on first use when nil
+      sig { params(dev: T::Array[String], err: T.any(IO, StringIO), containers: T.nilable(Dev::BuildContainer)).void }
+      def initialize(dev: ChildDev::OWN_DEV, err: $stderr, containers: nil)
         @dev = dev
         @err = err
+        @containers = containers
       end
 
       # Run `dev up` in the worktree, when it is a dev project.
@@ -50,6 +57,27 @@ module Dev
         tail = output.lines.last(REPORTED_LINES).join.strip
         raise SetupFailedError,
           "`dev up` failed in #{worktree} (exit #{status.exitstatus}) — the worktree cannot run the suite:\n#{tail}"
+      end
+
+      # Remove the build containers `up` stood on the worktree: every
+      # container labelled with the worktree's workspace, running or not.
+      # Called while the worktree is still there, so its path resolves to
+      # the tree the containers were keyed on. An engine that is not
+      # reachable lists nothing, and nothing is removed.
+      #
+      # @param worktree [Pathname]
+      # @return [Array<String>] the names of the containers removed
+      sig { params(worktree: Pathname).returns(T::Array[String]) }
+      def uninstall(worktree)
+        containers.reset_service!(worktree)
+      end
+
+      private
+
+      # @return [Dev::BuildContainer]
+      sig { returns(Dev::BuildContainer) }
+      def containers
+        @containers ||= Dev::BuildContainer.new(engine: Dev::ContainerEngine.resolve, ui: Dev::NoUi.new)
       end
     end
   end

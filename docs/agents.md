@@ -426,9 +426,10 @@ parent's `synced_at` — `<!-- dev:build-node owner/repo#n base:<sha>
 model:<id> parent-synced-at:<ts> -->` — and the job summary repeats the
 same facts. When the agent changes nothing the node is closed as not
 planned under a ➖ comment carrying the agent's account of why. Once the
-PR is open or the node closed, the worktree is removed (`git worktree
-remove`) and its local branch deleted: a built node leaves no worktree
-and no local branch, only the branch on origin under its PR.
+PR is open or the node closed, the build containers `dev up` stood on
+the worktree are removed, then the worktree (`git worktree remove`) and
+its local branch: a built node leaves no container, no worktree and no
+local branch, only the branch on origin under its PR.
 
 **Marks.** A pass leaves one comment on the node. After the job's
 *already underway* check, the verb's first GitHub act posts it as a
