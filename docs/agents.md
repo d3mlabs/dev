@@ -711,6 +711,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
@@ -724,13 +725,18 @@ leaf), which the board counts against before the sub-plan's own stream
 exists; `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
-page when dispatched, `local:<id>` under `--local`);
+page when dispatched, `local:<id>` under `--local`), followed by one
+more `state` for that node as its run now is — `running` under
+`--local`, `queued` or `running` when dispatched — so a node's last
+`state` never reads `ready` while its pass is in flight (a surface
+renders the last `state`, and infers nothing from a `dispatch`);
 `tally` closes the stream with the refs that ended built, failed, busy,
 held, not planned or manual, and under `worktrees` and `logs` the
 worktree each failed pass kept on this machine and the log the driver
 wrote of it, by ref (the terminal line reads `failed: ai-flow#253
 (worktree: <path>, log: <path>)`). `--dry` emits the same
-events with `"dry":true` on each dispatch and `run` null.
+events with `"dry":true` on each dispatch and `run` null, and no second
+`state` after it: nothing started, so there is no run to say.
 
 The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
 (`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`), with

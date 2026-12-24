@@ -2671,7 +2671,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.driver.pid == Process.pid
     record.driver.command == "dev plan build #{REPO}#1 --local"
     record.driver.checkout == Pathname(project)
-    record.events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "dispatch", "state", "state", "tally"]
+    record.events.map { |event| event.fetch("event") } ==
+      ["check", "check", "check", "state", "state", "dispatch", "state", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    # The dispatched node is said again right after its dispatch, as its run is (dev#1162).
+    record.events.fetch(6).values_at("event", "ref", "state") == ["state", "#{REPO}#10", "running"]
     record.tally.fetch("built") == ["#{REPO}#10", "#{REPO}#11"]
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.log_path(10).read == "Building node 10\nbundle install in the worktree\n"
@@ -2701,10 +2704,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.build("1", json: true, watch: true, out: out, err: err, environment: {})
 
-    Then "every out line is an event of the schema — the check notices first, then states, dispatch, tally"
+    Then "every out line is an event of the schema — the check notices first, then states, dispatch, the dispatched node's state, tally"
     events = out.string.lines.map { |line| JSON.parse(line) }
     events.all? { |event| event.fetch("schema") == "dev-plan-build/1" }
-    events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "tally"]
+    events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "state", "tally"]
     events.fetch(0).values_at("level", "ref") == ["notice", "#{REPO}#1"]
     events.last.fetch("failed") == ["#{REPO}#10"]
     err.string.include?("Building #{REPO}#1 (the reach)")

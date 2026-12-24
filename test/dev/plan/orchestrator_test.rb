@@ -87,6 +87,11 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     executor.dispatches.map { |dispatch| dispatch.node || dispatch.plan }
   end
 
+  # The stream's order: each event's kind, ref and (for a state) state.
+  def sequence_of(events)
+    events.map { |event| [event.kind, event.fields["ref"], event.fields["state"]] }
+  end
+
   test "one pass reports every node of the plan and starts the ready ones, as nodes of their plan" do
     Given
     executor = FakePlanExecutor.new
@@ -97,7 +102,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Then "both nodes are members and reported; the unblocked one was dispatched for its plan, on no base"
     pass.members == refs("dev#10", "dev#11")
-    states_of(events) == { "d3mlabs/dev#10" => "ready", "d3mlabs/dev#11" => "blocked" }
+    states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
     pass.dispatched.size == 1
     executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [[ref("plans#1"), ref("dev#10"), []]]
     dispatch_event = events.find { |event| event.kind == "dispatch" }
@@ -163,6 +168,52 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     label           | status                  | expected
     "in progress"   | Run::Status::InProgress | "running"
     "still queued"  | Run::Status::Queued     | "queued"
+  end
+
+  test "a dispatched node is reported again after its dispatch, as the run the executor answered — #{label} — never left at `ready` until the next pass (dev#1162)" do
+    Given "an executor whose dispatch answers a run #{label}"
+    executor = FakePlanExecutor.new(dispatched_as: status)
+    orchestrator, events = build(linear_store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#1"))
+
+    Then "the pre-dispatch derivation, the dispatch, then the node's state as its run is; the dependent is said once"
+    sequence_of(events) == [
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["dispatch", "d3mlabs/dev#10", nil],
+      ["state", "d3mlabs/dev#10", expected],
+    ]
+    after = events.last
+    after.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
+    after.fields.fetch("glyph") == glyph
+    after.line(from: "d3mlabs/dev") == "#{glyph} #{expected.ljust(11)} dev#10  Base — fake:#{executor.dispatches.fetch(0).id}"
+
+    Where
+    label                                 | status                  | expected  | glyph
+    "in progress (the local executor)"    | Run::Status::InProgress | "running" | "⏳"
+    "queued (the dispatching executor)"   | Run::Status::Queued     | "queued"  | "🕒"
+  end
+
+  test "a sub-plan whose driver was just dispatched is reported running after the dispatch; its nodes, not started here, are said once" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(sub_plan_blocker_store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#105"))
+
+    Then
+    sequence_of(events) == [
+      ["state", "d3mlabs/ai-flow#252", "blocked"],
+      ["state", "d3mlabs/plans#104", "ready"],
+      ["state", "d3mlabs/dev#40", "ready"],
+      ["dispatch", "d3mlabs/plans#104", nil],
+      ["state", "d3mlabs/plans#104", "running"],
+    ]
+    events.last.fields.fetch("sub_plan") == true
+    events.last.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
   end
 
   test "a node whose run succeeded is not started again while GitHub has yet to show its mark" do
@@ -355,7 +406,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     inner = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#40" }
     inner.fields.fetch("plan") == "d3mlabs/plans#104"
     inner.fields.fetch("state") == "ready"
-    states_of(events).fetch("d3mlabs/plans#104") == "ready"
+    states_of(events).fetch("d3mlabs/plans#104") == "running"
   end
 
   test "a sub-plan's driver is dispatched to the driver pool, a node to the node pool; one label serves both when no driver pool is named (dev#1106)" do
@@ -447,8 +498,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     tally = orchestrator.run(ref("plans#1"), watch: true)
 
-    Then
+    Then "nothing started, so nothing is said a second time: one state per node, the would-be dispatch, the tally"
     executor.dispatches.empty?
+    events.map(&:kind) == ["state", "state", "dispatch", "tally"]
     would = events.find { |event| event.kind == "dispatch" }
     would.fields.fetch("dry") == true
     would.fields.fetch("run").nil?
@@ -482,8 +534,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     lines.all? { |line| line.end_with?("\n") && line.count("\n") == 1 }
     parsed = lines.map { |line| JSON.parse(line) }
     parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
-    parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "tally"]
+    parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
     parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "run", "external", "sub_plan", "nodes"]
     parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
+    parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
   end
 end

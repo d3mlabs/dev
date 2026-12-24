@@ -8,6 +8,8 @@ require "set"
 require "tmpdir"
 require "test_helper"
 require "dev/plan"
+require "support/fake_plan_executor"
+require "support/fake_plan_store"
 require "support/fake_screen"
 require "support/recording_ui"
 
@@ -106,6 +108,26 @@ class Dev::Plan::BoardTest < Minitest::Test
     tree.row(ref("demo#22")).page.nil?
     before.nil?
     tree.tally.fetch("built") == ["#{REPO}#10"]
+  end
+
+  test "a node the driver just dispatched renders ⏳ off the driver's own first pass, before any pass finishes (dev#1162)" do
+    Given "a driver over a plan of one node, its first pass's stream as the record holds it"
+    store = FakePlanStore.new.add("plans#1", title: "Plan").add("demo#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new
+    events = []
+    driver = Dev::Plan::Orchestrator.new(
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      requester: "operator", runner: "local",
+    )
+    driver.reconcile(ref("plans#1"))
+    tree = Dev::Plan::BoardState.new
+
+    When
+    events.each { |event| tree.apply(JSON.parse(event.json), own: true) }
+
+    Then "the row is the node's last state, running with its run; nothing the board inferred from the dispatch"
+    tree.row(ref("demo#10")).state == Dev::Plan::State::Running
+    lines(tree, Dev::Plan::Board.new).fetch(1) == "❯   ⏳ running     demo#10  Base — fake:#{executor.dispatches.fetch(0).id}"
   end
 
   test "the board renders the rows in graph's columns, a sub-plan collapsed with `N of M`, the footer where the build is, every line within the width" do
