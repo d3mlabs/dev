@@ -611,6 +611,17 @@ class BuildContainerTest < Minitest::Test
     0 * bc.create_service_container(name, tag, project_root: root, volumes: [])
   end
 
+  test "restart_container restarts the container by name, quietly" do
+    Given
+    engine = FakeContainerEngine.new
+
+    When
+    build_container(engine: engine).restart_container("dev-x")
+
+    Then
+    engine.runs.last == ["restart", "dev-x"]
+  end
+
   test "checkout_mounted? asks the running container whether the checkout's dev.yml is there: #{what}" do
     Given
     engine = FakeContainerEngine.new { |_args| answer }
