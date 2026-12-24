@@ -20,11 +20,12 @@
 #
 # The job runs on the self-hosted runners carrying the `runner` label —
 # the agent role's pool serving the repo — and runs one verb: `dev plan
-# build-node <plan> <node>` for a node, `dev plan build <plan> --watch
-# --yes` when `node` is empty (a sub-plan's driver: the one long
-# orchestrator job of its plan, alive while its nodes have successors to
-# dispatch, its departures agreed by whoever started the driver above
-# it). Every other input rides the environment as `DEV_PLAN_*`
+# build-node <plan> <node>` for a node, `dev plan build <plan> --watch`
+# when `node` is empty (a sub-plan's driver: the one long orchestrator
+# job of its plan, alive while its nodes have successors to dispatch,
+# building its subtree and nothing beyond — the selection was the
+# operator's, once, at the root). Every other input rides the
+# environment as `DEV_PLAN_*`
 # (Dev::Plan::DispatchWorkflow::INPUT_ENV); `runner` is the job's
 # placement, not the verb's, and is not exported.
 #
@@ -173,7 +174,7 @@ jobs:
           if [ -n "$DEV_PLAN_NODE" ]; then
             dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE"
           else
-            dev plan build "$DEV_PLAN_PLAN" --watch --yes
+            dev plan build "$DEV_PLAN_PLAN" --watch
           fi
 
       # The run is a moment the host's store may have grown, and on a box
