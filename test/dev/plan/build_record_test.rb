@@ -147,6 +147,133 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # A run record as the executor writes one: in flight when `outcome` is nil, else ended.
+  def run_record(text, dispatch_id:, outcome:, at:, pid: 4242)
+    node = ref(text)
+    Dev::Plan::BuildRecord::RunRecord.new(
+      ref: node, dispatch_id: dispatch_id, status: outcome ? Dev::Plan::Run::Status::Completed : Dev::Plan::Run::Status::InProgress,
+      outcome: outcome, exit_status: outcome && 1, pid: pid, dispatched_at: at, ended_at: outcome && at + 60,
+      worktree: outcome && Pathname("/src/demo/.git/dev/worktrees/#{node.number}"), log: Pathname("/builds/#{ID}/#{node.number}.log"),
+    )
+  end
+
+  test "write_run lands <n>.json whole — nothing staged beside it — as the dev-plan-run/1 schema; runs reads each back, and its Run is the executor's (dev#1179)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+    in_flight = Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref("demo#10"), dispatch_id: "20261223T100100Z-1111", status: Dev::Plan::Run::Status::Queued, outcome: nil, exit_status: nil,
+      pid: nil, dispatched_at: Time.utc(2026, 12, 23, 15, 1), ended_at: nil, worktree: nil, log: nil,
+    )
+    ended = run_record("demo#11", dispatch_id: "20261223T100200Z-2222", outcome: Dev::Plan::Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 15, 2))
+
+    When
+    record.write_run(in_flight)
+    record.write_run(ended)
+    reread = Dev::Plan::BuildRecord.open(record.dir).runs.sort_by(&:dispatched_at)
+
+    Then
+    record.dir.children.map { |child| child.basename.to_s }.sort == ["10.json", "11.json", "driver.json", "stream.ndjson"]
+    record.run_path(11) == record.dir / "11.json"
+    JSON.parse((record.dir / "11.json").read) == {
+      "schema" => "dev-plan-run/1", "ref" => "#{REPO}#11", "dispatch_id" => "20261223T100200Z-2222", "status" => "completed",
+      "outcome" => "failure", "exit_status" => 1, "pid" => 4242, "dispatched_at" => "2026-12-23T15:02:00Z", "ended_at" => "2026-12-23T15:03:00Z",
+      "worktree" => "/src/demo/.git/dev/worktrees/11", "log" => "/builds/#{ID}/11.log",
+    }
+    JSON.parse((record.dir / "10.json").read).values_at("status", "outcome", "exit_status", "pid", "ended_at", "worktree", "log") == ["queued", nil, nil, nil, nil, nil, nil]
+    reread.map(&:to_h) == [in_flight.to_h, ended.to_h]
+    reread.map(&:completed?) == [false, true]
+    reread.fetch(1).run == Dev::Plan::Run.new(
+      status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Failure, url: "local:20261223T100200Z-2222",
+      worktree: Pathname("/src/demo/.git/dev/worktrees/11"), log: Pathname("/builds/#{ID}/11.log"),
+    )
+    reread.fetch(0).run == Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Queued, outcome: nil, url: "local:20261223T100100Z-1111")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "remove_run takes a pass's record back; a record with no run records, or none at all, has none" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+    record.write_run(run_record("demo#10", dispatch_id: "20261223T100100Z-1111", outcome: nil, at: Time.utc(2026, 12, 23, 15, 1)))
+    FileUtils.rm_rf(Pathname(dir) / "gone")
+
+    When
+    record.remove_run(ref("demo#10"))
+    record.remove_run(ref("demo#12"))
+
+    Then
+    record.runs == []
+    Dev::Plan::BuildRecord.new(dir: Pathname(dir) / "gone", driver: driver).runs == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "runs refuses a <n>.json of another shape (#{label}) with the typed error" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+    (record.dir / "10.json").write(text)
+
+    When
+    record.runs
+
+    Then
+    raises(Dev::Plan::BuildRecord::MalformedRunError)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label               | text
+    "not JSON"          | "{"
+    "another schema"    | '{"schema":"dev-plan-run/9","ref":"d3mlabs/demo#10","dispatch_id":"x","status":"queued","outcome":null,"exit_status":null,"pid":null,"dispatched_at":"2026-12-23T15:00:00Z","ended_at":null,"worktree":null,"log":null}'
+    "a field missing"   | '{"schema":"dev-plan-run/1","ref":"d3mlabs/demo#10"}'
+    "an unknown status" | '{"schema":"dev-plan-run/1","ref":"d3mlabs/demo#10","dispatch_id":"x","status":"paused","outcome":null,"exit_status":null,"pid":null,"dispatched_at":"2026-12-23T15:00:00Z","ended_at":null,"worktree":null,"log":null}'
+    "not an object"     | "[]"
+  end
+
+  test "latest_runs answers each ref from the newest dispatched run record of any build on the machine; an in-flight record of a dead driver is abandoned — told to the block, the next newest standing in; a ref with none has no entry" do
+    Given "three builds: an old finished one, a live one, and one whose driver is gone mid-pass"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    old = records.create(id: "20261223T080000Z-0001", driver: driver(started_at: Time.utc(2026, 12, 23, 8)))
+    live = records.create(id: "20261223T090000Z-0002", driver: driver(started_at: Time.utc(2026, 12, 23, 9), ref: ref("demo#2")))
+    dead = records.create(id: "20261223T100000Z-0003", driver: driver(started_at: Time.utc(2026, 12, 23, 10), pid: dead_pid))
+    old.write_run(run_record("demo#10", dispatch_id: "20261223T080100Z-aaaa", outcome: Dev::Plan::Run::Outcome::Success, at: Time.utc(2026, 12, 23, 8, 1)))
+    old.write_run(run_record("demo#11", dispatch_id: "20261223T080200Z-bbbb", outcome: Dev::Plan::Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 8, 2)))
+    live.write_run(run_record("demo#10", dispatch_id: "20261223T090100Z-cccc", outcome: Dev::Plan::Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 9, 1)))
+    live.write_run(run_record("demo#12", dispatch_id: "20261223T090200Z-dddd", outcome: nil, at: Time.utc(2026, 12, 23, 9, 2)))
+    dead.write_run(run_record("demo#11", dispatch_id: "20261223T100100Z-eeee", outcome: nil, at: Time.utc(2026, 12, 23, 10, 1)))
+    dead.write_run(run_record("demo#13", dispatch_id: "20261223T100200Z-ffff", outcome: Dev::Plan::Run::Outcome::Busy, at: Time.utc(2026, 12, 23, 10, 2)))
+    abandoned = []
+
+    When
+    latest = records.latest_runs(%w[demo#10 demo#11 demo#12 demo#13 demo#14].map { |text| ref(text) }) { |node, record| abandoned << [node, record.id] }
+
+    Then "10: the live build's failure over the old success; 11: the dead build's in-flight record abandoned, the old failure stands; 12: running under the live driver; 13: the dead driver did end it; 14: nothing"
+    latest.transform_values(&:url) == {
+      ref("demo#10") => "local:20261223T090100Z-cccc", ref("demo#11") => "local:20261223T080200Z-bbbb",
+      ref("demo#12") => "local:20261223T090200Z-dddd", ref("demo#13") => "local:20261223T100200Z-ffff",
+    }
+    latest.fetch(ref("demo#10")).outcome == Dev::Plan::Run::Outcome::Failure
+    latest.fetch(ref("demo#12")).status == Dev::Plan::Run::Status::InProgress
+    latest.fetch(ref("demo#13")).outcome == Dev::Plan::Run::Outcome::Busy
+    abandoned == [[ref("demo#11"), dead.id]]
+    dead.abandoned_notice(ref("demo#11"), from: REPO) ==
+      "{{!}} demo#11: its pass under #{dead.dir} was abandoned — the driver of build 20261223T100000Z-0003 (pid #{dead_pid}) is gone before it ended; no run read from it"
+    dead.abandoned_notice(ref("demo#11")).start_with?("{{!}} #{REPO}#11: ")
+    records.latest_runs([ref("demo#11")]) == { ref("demo#11") => latest.fetch(ref("demo#11")) }
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "absent").latest_runs([ref("demo#10")]) == {}
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "open refuses a directory that is no record (#{label}) with the typed error" do
     Given
     dir = Dir.mktmpdir("dev-plan-record-")

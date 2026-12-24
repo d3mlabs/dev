@@ -3,6 +3,7 @@
 
 require "fileutils"
 require "pathname"
+require "set"
 require_relative "../lifecycle/git"
 require_relative "../ui"
 require_relative "build_record"
@@ -58,6 +59,18 @@ module Dev
     # board's log view follows and the tally names beside a kept
     # worktree — and a sub-plan's driver is started with the records'
     # root on its environment, so its own record lands beside this one.
+    #
+    # Each pass also leaves a run record beside its log (dev#1179): a
+    # `<node number>.json` written at dispatch, when the child starts
+    # and when it ends, so the pass's status and outcome are a fact of
+    # the build dir and not of this process's memory. `status` answers
+    # from memory for the passes this driver dispatched and, for every
+    # other ref, from the newest run record of any build dir on the
+    # machine — a sub-plan driver's failed pass reads `failed` in its
+    # parent's derivation, in a fresh board's, and in a restarted
+    # driver's; a record left in flight by a driver that died reads as
+    # abandoned — no run, said once naming the build dir — so the node
+    # derives `ready` again.
     class InProcessExecutor < Executor
       extend T::Sig
 
@@ -71,7 +84,7 @@ module Dev
       # The dev a child runs as: this one, as every plan verb spawns it.
       OWN_DEV = ChildDev::OWN_DEV
       # The run URL's scheme for a run on this machine: `local:<dispatch id>`.
-      LOCAL_SCHEME = "local:"
+      LOCAL_SCHEME = Run::LOCAL_SCHEME
       # The run a foreign lock stands for: another driver on this machine
       # holds the node.
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
@@ -131,10 +144,22 @@ module Dev
         sig { returns(T.nilable(File)) }
         attr_accessor :log
 
-        sig { params(dispatch: Dispatch, lock: File).void }
-        def initialize(dispatch:, lock:)
+        # @return [Time] when the dispatch was accepted
+        sig { returns(Time) }
+        attr_reader :dispatched_at
+
+        # @return [Time, nil] when the child ended, once it has
+        sig { returns(T.nilable(Time)) }
+        attr_accessor :ended_at
+
+        # @param dispatch [Dispatch]
+        # @param lock [File] the node's lock, held
+        # @param dispatched_at [Time] now, by default
+        sig { params(dispatch: Dispatch, lock: File, dispatched_at: Time).void }
+        def initialize(dispatch:, lock:, dispatched_at: Time.now)
           @dispatch = dispatch
           @lock = lock
+          @dispatched_at = dispatched_at
           @status = T.let(Run::Status::Queued, Run::Status)
           @outcome = T.let(nil, T.nilable(Run::Outcome))
           @worktree = T.let(nil, T.nilable(Pathname))
@@ -143,6 +168,7 @@ module Dev
           @pending = T.let((+"").b, String)
           @exit_status = T.let(nil, T.nilable(Process::Status))
           @log = T.let(nil, T.nilable(File))
+          @ended_at = T.let(nil, T.nilable(Time))
         end
 
         sig { returns(T::Boolean) }
@@ -157,8 +183,25 @@ module Dev
 
         sig { returns(Run) }
         def run
-          log_path = log && Pathname(T.must(log).path)
           Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree, log: log_path)
+        end
+
+        # The job as its run record says it (dev#1179): the same facts
+        # {#run} answers from memory, for the build dir.
+        #
+        # @return [BuildRecord::RunRecord]
+        sig { returns(BuildRecord::RunRecord) }
+        def run_record
+          BuildRecord::RunRecord.new(
+            ref: ref, dispatch_id: dispatch.id, status: status, outcome: outcome, exit_status: exit_status&.exitstatus, pid: pid,
+            dispatched_at: dispatched_at, ended_at: ended_at, worktree: worktree, log: log_path,
+          )
+        end
+
+        # @return [Pathname, nil] the pass's log; a driver's job has none
+        sig { returns(T.nilable(Pathname)) }
+        def log_path
+          log && Pathname(T.must(log).path)
         end
 
         # @return [IssueRef] what the job runs: the node, or the plan for a driver
@@ -206,6 +249,11 @@ module Dev
         @poll_interval = poll_interval
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
+        # Every build dir on the machine, this record's siblings: where
+        # another driver's run records are read from (dev#1179).
+        @records = T.let(BuildRecords.new(root: record.dir.dirname), BuildRecords)
+        # The abandoned records said already, by build id and ref: each is said once.
+        @abandoned_said = T.let(Set.new, T::Set[[String, IssueRef]])
         # Whether the open frame holds several passes, so their lines need telling apart.
         @interleaved = T.let(false, T::Boolean)
       end
@@ -236,12 +284,18 @@ module Dev
         job = Job.new(dispatch: dispatch, lock: lock)
         @own[ref] = job
         pump
+        # A started job was recorded as it started; a queued one is recorded as such.
+        @record.write_run(job.run_record) unless job.running?
         job.run
       end
 
+      # This driver's own passes from memory; every other ref from the
+      # newest run record any build dir on the machine holds for it,
+      # else from a lock another driver holds.
       sig { override.params(refs: T::Array[IssueRef]).returns(T::Hash[IssueRef, Run]) }
       def status(refs)
-        refs.to_h { |ref| [ref, run_of(ref)] }.compact
+        recorded = @records.latest_runs(refs.reject { |ref| @own.key?(ref) }) { |ref, record| say_abandoned(ref, record) }
+        refs.to_h { |ref| [ref, run_of(ref, recorded)] }.compact
       end
 
       sig { override.params(owner_repo: String).returns(T::Boolean) }
@@ -273,8 +327,8 @@ module Dev
       # Each running child is interrupted and reaped — what it left in
       # the pipe drained into its log and echoed, its outcome the exit's
       # (a pass the signal ended is a failure), its lock let go — the
-      # queued ones never start, and a foreign lock is forgotten: the
-      # driver that holds it goes on.
+      # queued ones never start, their run records taken back, and a
+      # foreign lock is forgotten: the driver that holds it goes on.
       sig { override.returns(T::Array[IssueRef]) }
       def stop
         running = @own.values.select(&:running?)
@@ -285,6 +339,7 @@ module Dev
         end
         @own.values.select { |job| job.status == Run::Status::Queued }.each do |job|
           job.lock.close
+          @record.remove_run(job.ref)
           @own.delete(job.ref)
         end
         @foreign.clear
@@ -334,7 +389,8 @@ module Dev
       # write end is the child's alone once spawned, so the read end sees
       # EOF when the child (and whatever it left holding it) is gone. A
       # node's pass gets its log opened first, unbuffered, so a reader
-      # following it sees each chunk as the pipe delivered it.
+      # following it sees each chunk as the pipe delivered it; the run
+      # record says in progress, with the child's pid, once it is.
       #
       # @param job [Job]
       # @return [void]
@@ -350,6 +406,7 @@ module Dev
         job.pid = T.unsafe(Process).spawn(environment_of(job.dispatch), *argv, **options)
         writer.close
         job.output = reader
+        @record.write_run(job.run_record)
       end
 
       # Nothing of this driver's runs: look at the foreign locks until one
@@ -498,8 +555,8 @@ module Dev
 
       # The child exited: echo what it left in the pipe — to its EOF, or
       # to what is there now when a grandchild still holds the write end
-      # — then the log closed, the run's outcome, its kept worktree, and
-      # the lock let go.
+      # — then the log closed, the run's outcome, its kept worktree, the
+      # run record written as ended, and the lock let go.
       #
       # @param job [Job]
       # @return [void]
@@ -514,6 +571,9 @@ module Dev
         job.status = Run::Status::Completed
         job.outcome = outcome_of(T.must(job.exit_status))
         job.worktree = kept_worktree(job.dispatch)
+        job.ended_at = Time.now
+        # Written before the lock lets go: a driver waiting on the lock reads the end, never a record still in flight.
+        @record.write_run(job.run_record)
         job.lock.close
       end
 
@@ -596,14 +656,27 @@ module Dev
       end
 
       # @param ref [IssueRef]
-      # @return [Run, nil] the own job's run, a foreign lock's, or nothing
-      sig { params(ref: IssueRef).returns(T.nilable(Run)) }
-      def run_of(ref)
+      # @param recorded [Hash{IssueRef => Run}] the machine's run records, read for this look
+      # @return [Run, nil] the own job's run, the newest record's, a foreign lock's, or nothing
+      sig { params(ref: IssueRef, recorded: T::Hash[IssueRef, Run]).returns(T.nilable(Run)) }
+      def run_of(ref, recorded)
         own = @own[ref]
         return own.run if own
-        return foreign_run if @foreign.key?(ref) || foreign_held?(ref)
 
-        nil
+        recorded[ref] || (foreign_run if @foreign.key?(ref) || foreign_held?(ref))
+      end
+
+      # An abandoned record, said once: the node reads as if never run,
+      # and the operator knows which build dir left the record.
+      #
+      # @param ref [IssueRef]
+      # @param record [BuildRecord] the build whose driver left it
+      # @return [void]
+      sig { params(ref: IssueRef, record: BuildRecord).void }
+      def say_abandoned(ref, record)
+        return unless @abandoned_said.add?([record.id, ref])
+
+        @ui.note(record.abandoned_notice(ref, from: @record.driver.ref.owner_repo))
       end
 
       sig { returns(Run) }

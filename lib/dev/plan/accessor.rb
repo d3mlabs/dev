@@ -149,6 +149,18 @@ module Dev
       LISTING_TIME_FORMAT = "%Y-%m-%d %H:%M"
       # How often `stop` looks for the stopped driver's tally, in seconds.
       STOP_POLL_INTERVAL = 0.2
+      # How `watch`'s listing counts a build's passes (dev#1179): an ended
+      # one by its outcome, one still to end by its status.
+      RUN_OUTCOME_WORDS = T.let(
+        {
+          Run::Outcome::Success => "succeeded", Run::Outcome::Failure => "failed", Run::Outcome::Busy => "busy", Run::Outcome::Neutral => "neutral",
+        }.freeze,
+        T::Hash[Run::Outcome, String],
+      )
+      RUN_STATUS_WORDS = T.let(
+        { Run::Status::Queued => "queued", Run::Status::InProgress => "running" }.freeze,
+        T::Hash[Run::Status, String],
+      )
 
       # The states under which a node's pass has read the parent's body
       # and not yet opened its PR: what a drifting push refuses over.
@@ -791,10 +803,15 @@ module Dev
       def graph(ref, reach: false, json: false, check: false, deep: false, org: false, out: $stdout)
         issue = graph_subject(ref, org:)
         snapshot = if json
-          graph_snapshot(issue, reach:, check:, deep:)
+          graph_snapshot(issue, reach:, check:, deep:, abandoned: ->(_ref, _record) {})
         else
           @ui.frame(graph_title(issue, reach:)) do
-            snap = @ui.spin(graph_reading(issue)) { graph_snapshot(issue, reach:, check:, deep:) }
+            # Said after the spin, so the notice lands as a line of the frame, not inside the spinner.
+            abandoned = T.let([], T::Array[String])
+            snap = @ui.spin(graph_reading(issue)) do
+              graph_snapshot(issue, reach:, check:, deep:, abandoned: ->(node, record) { abandoned << record.abandoned_notice(node, from: issue&.owner_repo) })
+            end
+            abandoned.each { |notice| @ui.note(notice) }
             @graph_renderer.lines(snap, width: @ui.width).each { |line| @ui.note(line) }
             snap
           end
@@ -1111,9 +1128,10 @@ module Dev
       # `dev plan watch [<ref> | <dispatch id>]` — this machine's local
       # builds, from the records every local driver leaves (dev#1155).
       # Without an argument, the listing: one row per record, newest
-      # first — the ref, when it started, whether it is running, finished
+      # first — the ref, when it started, whether it is running (its
+      # passes counted as their run records stand, dev#1179), finished
       # (with the tally's counts) or abandoned (the driver died without a
-      # tally; its last event's time), and its id. With a ref, the board
+      # tally; its last event's time, then its passes), and its id. With a ref, the board
       # of the newest build of that ref; with an id, that build's —
       # following while the driver runs, frozen at its tally after, `q`
       # to leave. The board needs a terminal.
@@ -1459,8 +1477,9 @@ module Dev
       end
 
       # One row of the listing: the ref, when it started, where it is —
-      # a finished build's tally counts, an abandoned one's last event —
-      # and its id.
+      # a finished build's tally counts; a running or abandoned one's
+      # passes as its run records say them (dev#1179), an abandoned
+      # one's last event first — and its id.
       #
       # @param record [BuildRecord]
       # @return [String]
@@ -1469,11 +1488,34 @@ module Dev
         status = record.status
         detail = case status
         when BuildRecord::Status::Finished then tally_counts(T.must(record.tally))
-        when BuildRecord::Status::Abandoned then "last event #{record.last_event_at.localtime.strftime(LISTING_TIME_FORMAT)}"
-        else nil
+        when BuildRecord::Status::Abandoned
+          ["last event #{record.last_event_at.localtime.strftime(LISTING_TIME_FORMAT)}", run_counts(record)].compact.join(" · ")
+        else run_counts(record)
         end
         started = record.driver.started_at.localtime.strftime(LISTING_TIME_FORMAT)
         "#{record.driver.ref}  #{started}  #{status.serialize}#{detail ? " (#{detail})" : ""}  — #{record.id}"
+      end
+
+      # @param record [BuildRecord]
+      # @return [String, nil] `running 1 · failed 1`, the build's passes
+      #   counted by how each stands, in the order first seen; nil with no run record
+      sig { params(record: BuildRecord).returns(T.nilable(String)) }
+      def run_counts(record)
+        runs = record.runs.sort_by(&:dispatched_at)
+        return nil if runs.empty?
+
+        alive = record.alive?
+        runs.map { |run| run_word(run, alive) }.tally.map { |word, count| "#{word} #{count}" }.join(" · ")
+      end
+
+      # @param run [BuildRecord::RunRecord]
+      # @param alive [Boolean] whether the build's driver is alive: an unended pass of a dead one is abandoned
+      # @return [String] how the pass stands, in the listing's words
+      sig { params(run: BuildRecord::RunRecord, alive: T::Boolean).returns(String) }
+      def run_word(run, alive)
+        return RUN_OUTCOME_WORDS.fetch(T.must(run.outcome)) if run.completed?
+
+        alive ? RUN_STATUS_WORDS.fetch(run.status) : "abandoned"
       end
 
       # @param tally [Hash] the tally event
@@ -1772,19 +1814,33 @@ module Dev
       end
 
       # Read, derive and check: the snapshot of an issue's reach or of the
-      # org's open plans.
+      # org's open plans. The runs derived over are this machine's: the
+      # newest run record of every node but the root in any local build
+      # dir (dev#1179), so a `--local` pass that failed reads `failed`
+      # here as it does on the board that ran it; a run on GitHub is the
+      # dispatched executor's and is not read.
       #
       # @param issue [IssueRef, nil] nil for the org's
       # @param reach [Boolean] show the reach; the subtree alone otherwise
+      # @param check [Boolean] apply the validity rules
+      # @param deep [Boolean] show every sub-plan's nodes
+      # @param abandoned [Proc] told each node whose newest local record was abandoned, with the build that left it
       # @return [Snapshot]
-      sig { params(issue: T.nilable(IssueRef), reach: T::Boolean, check: T::Boolean, deep: T::Boolean).returns(Snapshot) }
-      def graph_snapshot(issue, reach:, check:, deep:)
+      # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
+      sig do
+        params(
+          issue: T.nilable(IssueRef), reach: T::Boolean, check: T::Boolean, deep: T::Boolean,
+          abandoned: T.proc.params(ref: IssueRef, record: BuildRecord).void,
+        ).returns(Snapshot)
+      end
+      def graph_snapshot(issue, reach:, check:, deep:, abandoned:)
         # The reader narrows what is shown, never what is read: the subtree
         # view is the same graph with its externals unshown.
         graph = issue ? @graph_reader.reach(issue, subtree: !reach, deep:) : @graph_reader.org(@settings.plans_repo, deep:)
-        derived = Derivation.new(reach: graph).call
+        runs = build_records.latest_runs(graph.nodes.keys - [graph.root].compact, &abandoned)
+        derived = Derivation.new(reach: graph, runs: runs).call
         checks = check ? Checks.new(reach: graph).call : []
-        Snapshot.new(reach: graph, derived: derived, checks: checks)
+        Snapshot.new(reach: graph, derived: derived, checks: checks, runs: runs)
       end
 
       # @param issue [IssueRef, nil]
