@@ -16,7 +16,7 @@ The GitHub issue is the canonical plan; the local
 | `dev plan new "<title>" [--blank] [--org] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan. Templated from the repo's `.github/ISSUE_TEMPLATE/plan.md` when present, else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. A dev-managed mirror that lacks the Scope subsections draws a warning naming them. |
 | `dev plan link <n> [<file>]` / `link <file>` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue, or create an issue from it; placed the same way. |
 | `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
-| `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). |
+| `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
@@ -91,6 +91,19 @@ whatever its nodes show: the hold keeps the driver from dispatching
 more, and `dev plan hold` then edit then `resume` is how an author
 reworks a plan deliberately while passes finish. Once the run completed,
 the push reports without refusing.
+
+After the update, `push` runs `graph --check` over the pushed issue's
+reach — read off GitHub, so it judges the body every node will read —
+and prints each failure in the check's words, then the count:
+
+```
+✗ failure: demo#1 Consumes entry "the port — dev#1" names no contract — write it as `name` — <ref>
+! d3mlabs/demo#1: 1 check failure — the plan does not build until fixed
+```
+
+The push stands whatever the check says; a failure is the author's to
+fix at the edit that made it red, not at the next build. A clean body
+prints nothing after the pushed line.
 
 ### The plan workflow stub
 

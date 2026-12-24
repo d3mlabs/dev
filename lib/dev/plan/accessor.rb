@@ -665,8 +665,27 @@ module Dev
             updated = @ui.spin("Updating #{header.issue_ref}") { update_issue(header, plan, issue) }
             record_sync(path, plan, updated)
             @ui.note("{{v}} pushed #{path} to #{header.issue_ref} (#{updated.html_url})")
+            report_checks(IssueRef.new(owner_repo: header.owner_repo, number: header.number))
           end
         end
+      end
+
+      # `graph --check` over the pushed ref's reach, read off GitHub after
+      # the update so it judges what every node will read, each failure a
+      # note in the check's words and a count to close; never a refusal —
+      # a half-written body is pushed to be rendered, and its red is the
+      # author's to fix at the edit that made it red.
+      #
+      # @param ref [IssueRef] the pushed issue
+      # @return [void]
+      sig { params(ref: IssueRef).void }
+      def report_checks(ref)
+        checks = @ui.spin("Checking #{ref}") { Checks.new(reach: @graph_reader.reach(ref)).call }
+        failures = checks.select(&:failure?)
+        return if failures.empty?
+
+        failures.each { |check| @ui.note(BuildEvent::CheckFinding.new(check: check, plan: ref.to_s).row(from: ref.owner_repo).text) }
+        @ui.note("{{!}} #{ref}: #{failures.size} check failure#{"s" unless failures.size == 1} — the plan does not build until fixed")
       end
 
       # `dev plan hook-after-edit` — the Cursor afterFileEdit hook entry point.
