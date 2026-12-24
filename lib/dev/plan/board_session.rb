@@ -24,7 +24,10 @@ module Dev
     # elsewhere (`dev plan watch`): it knows the driver by its record
     # alone. Detaching from a build still running says how to come
     # back; a build that ended stays on the board, its tally the footer,
-    # until `q`.
+    # until `q` — unless the caller says when the build `ended`, as the
+    # watcher `build --local` attaches does (dev#1161): the sitting then
+    # leaves on the tick it reads so, everything the driver wrote before
+    # it ended drawn, for the caller to print the tally on the terminal.
     class BoardSession
       extend T::Sig
 
@@ -36,10 +39,16 @@ module Dev
         enums do
           # The operator pressed `q`.
           Detached = new("detached")
-          # The driver asked the board to close (its own way out).
-          Stopped = new("stopped")
+          # The caller's `ended` answered: the driver is done.
+          Ended = new("ended")
         end
       end
+
+      # Whether the driver the board follows is done — a watcher's answer,
+      # from the process it holds.
+      Ended = T.type_alias { T.proc.returns(T::Boolean) }
+      # A sitting nobody ends from outside: `q` alone leaves it.
+      NEVER_ENDED = T.let(-> { false }, Ended)
 
       # One stream being followed: where the last read ended.
       class Tail < T::Struct
@@ -53,18 +62,21 @@ module Dev
       # @param records [BuildRecords] where a sub-plan's record is found by its dispatch id
       # @param record [BuildRecord] the driver watched
       # @param ui [Dev::Ui] where the line on detaching goes, once the screen is given back
+      # @param ended [Proc] answers whether the driver is done, asked every
+      #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
       # @param renderer [BoardRenderer]
       # @param poll_interval [Float] seconds between looks at the streams
       sig do
         params(
-          screen: Screen, records: BuildRecords, record: BuildRecord, ui: Dev::Ui, renderer: BoardRenderer, poll_interval: Float,
+          screen: Screen, records: BuildRecords, record: BuildRecord, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer, poll_interval: Float,
         ).void
       end
-      def initialize(screen:, records:, record:, ui:, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
+      def initialize(screen:, records:, record:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
         @screen = screen
         @records = records
         @record = record
         @ui = ui
+        @ended = ended
         @renderer = renderer
         @poll_interval = poll_interval
         @state = T.let(BoardState.new, BoardState)
@@ -72,39 +84,16 @@ module Dev
         @tails = T.let([Tail.new(record: record, own: true)], T::Array[Tail])
         @children = T.let({}, T::Hash[IssueRef, BuildRecord])
         @viewing = T.let(nil, T.nilable(IssueRef))
-        @stopping = T.let(false, T::Boolean)
-        @sitting = T.let(false, T::Boolean)
       end
 
-      # The sitting: until `q`, or until {#stop}.
+      # The sitting: until `q`, or until the driver `ended`.
       #
       # @return [Outcome]
       sig { returns(Outcome) }
       def run
-        @sitting = true
         outcome = @screen.open { attend }
-        @sitting = false
         @ui.note(detached_line) if outcome == Outcome::Detached && @state.tally.nil?
         outcome
-      ensure
-        @sitting = false
-      end
-
-      # Ask the sitting to end on its next tick, from another thread.
-      #
-      # @return [void]
-      sig { void }
-      def stop
-        @stopping = true
-      end
-
-      # Whether the board owns the terminal: from the screen's opening
-      # until it is given back — before and after, the terminal is the Ui's.
-      #
-      # @return [Boolean]
-      sig { returns(T::Boolean) }
-      def sitting?
-        @sitting
       end
 
       private
@@ -115,9 +104,12 @@ module Dev
       sig { returns(Outcome) }
       def attend
         loop do
+          # Asked before the streams are read: a driver writes its tally
+          # before it ends, so the tick that finds it ended draws the whole record.
+          ended = @ended.call
           ingest
           draw
-          return Outcome::Stopped if @stopping
+          return Outcome::Ended if ended
 
           key = @screen.read_key(@poll_interval)
           next if key.nil?

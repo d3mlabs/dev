@@ -280,7 +280,6 @@ class Dev::Plan::BoardTest < Minitest::Test
     outcome == Dev::Plan::BoardSession::Outcome::Detached
     screen.opened == 1
     !screen.open?
-    !session.sitting?
     screen.frames.size == keys.size
     screen.frames.fetch(0).fetch(2) == "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
     screen.frames.fetch(2).fetch(3) == "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21"
@@ -357,23 +356,29 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "stop from another thread ends the sitting on its next tick: how the driver closes the board when its loop is done" do
-    Given
+  test "a sitting told the driver ended leaves on that tick, the tally ingested and no key pressed, saying nothing: how the watcher leaves the board to print it (dev#1161)" do
+    Given "a stream whose tally lands on the third tick, and an `ended` that answers once it has"
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir, child: nil)
-    screen = FakeScreen.new
-    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01)
+    ui = RecordingUi.new
+    ticks = 0
+    screen = FakeScreen.new(then: lambda { |_screen|
+      ticks += 1
+      record.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{PLANS}#1", states: { ref("demo#10") => Dev::Plan::State::Built })) if ticks == 3
+      nil
+    })
+    ended = -> { !record.tally.nil? }
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, ended: ended, poll_interval: 0.01)
 
     When
-    sitting = Thread.new { session.run }
-    sleep(0.05)
-    session.stop
-    outcome = sitting.value
+    outcome = session.run
 
     Then
-    outcome == Dev::Plan::BoardSession::Outcome::Stopped
+    outcome == Dev::Plan::BoardSession::Outcome::Ended
     !screen.open?
-    screen.frames.size >= 2
+    screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
+    screen.last_frame.fetch(-2) == "tally — built: demo#10"
+    ui.rows == []
 
     Cleanup
     FileUtils.rm_rf(dir)

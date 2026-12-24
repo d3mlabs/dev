@@ -62,7 +62,11 @@ module Dev
           [
             Cli::Flag.new(REACH_FLAG, desc: "build the ref's reach: its subtree plus every node it waits on, across plans, each plan entered named"),
             Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
-            Cli::Flag.new(LOCAL_FLAG, desc: "run the nodes on this machine, in its checkouts, instead of dispatching each to its repo's plan workflow (implies #{WATCH_FLAG})"),
+            Cli::Flag.new(
+              LOCAL_FLAG,
+              desc: "run the nodes on this machine, in its checkouts, instead of dispatching each to its repo's plan workflow " \
+                "(implies #{WATCH_FLAG}); the driver is its own process — `q` leaves it building, Ctrl-C stops it",
+            ),
             Cli::Flag.new(
               JOBS_FLAG, takes_value: true,
               desc: "cap how many node passes run at once under #{LOCAL_FLAG}; without it every ready node runs, " \
@@ -79,6 +83,27 @@ module Dev
           RETIRED_FLAGS
         end
 
+        class << self
+          extend T::Sig
+
+          # The one reading of `--jobs`, shared with the driver's own verb.
+          #
+          # @param args [Cli::ParsedArgs]
+          # @return [Integer, nil] `--jobs`, a positive count; nil when absent —
+          #   the setting, else the frontier, decides (dev#1153)
+          # @raise [Dev::Plan::Accessor::UsageError] a value that is not one
+          sig { params(args: Cli::ParsedArgs).returns(T.nilable(Integer)) }
+          def jobs_of(args)
+            value = args.value(JOBS_FLAG)
+            return nil if value.nil?
+
+            jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
+            raise Dev::Plan::Accessor::UsageError, "#{JOBS_FLAG} takes a positive count, not #{value.inspect}" if jobs.nil? || jobs < 1
+
+            jobs
+          end
+        end
+
         private
 
         sig { override.params(accessor: Dev::Plan::Accessor, args: Cli::ParsedArgs).void }
@@ -91,26 +116,11 @@ module Dev
             reach: args.flag?(REACH_FLAG),
             dry: args.flag?(DRY_FLAG),
             local: args.flag?(LOCAL_FLAG),
-            jobs: jobs_of(args),
+            jobs: self.class.jobs_of(args),
             watch: args.flag?(WATCH_FLAG),
             model: args.value(MODEL_FLAG),
             json: args.flag?(JSON_FLAG),
           )
-        end
-
-        # @param args [Cli::ParsedArgs]
-        # @return [Integer, nil] `--jobs`, a positive count; nil when absent —
-        #   the setting, else the frontier, decides (dev#1153)
-        # @raise [Dev::Plan::Accessor::UsageError] a value that is not one
-        sig { params(args: Cli::ParsedArgs).returns(T.nilable(Integer)) }
-        def jobs_of(args)
-          value = args.value(JOBS_FLAG)
-          return nil if value.nil?
-
-          jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
-          raise Dev::Plan::Accessor::UsageError, "#{JOBS_FLAG} takes a positive count, not #{value.inspect}" if jobs.nil? || jobs < 1
-
-          jobs
         end
       end
     end

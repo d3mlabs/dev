@@ -123,6 +123,23 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.calls.none? { |argv| argv.first(2) == ["workflow", "run"] }
   end
 
+  test "stop ends nothing — a dispatched run is GitHub's — and answers no node; the executor stops watching what it knew (dev#1161)" do
+    Given "a run of this driver's in flight"
+    executor = executor()
+    executor.dispatch(node_dispatch)
+    @actions.start(@actions.dispatched.fetch(0))
+    before = executor.in_flight?
+
+    When
+    stopped = executor.stop
+
+    Then "the run goes on, on GitHub; here nothing is in flight"
+    before
+    stopped == []
+    !executor.in_flight?
+    @actions.calls.none? { |argv| argv.first(2) == ["run", "cancel"] }
+  end
+
   test "a restart in the dispatch window dispatches once more: the second run queues behind the first under the node's group, and status reads the first" do
     Given "a driver killed after its dispatch was accepted and before the run was listed; its successor asks GitHub"
     actions = FakePlanActions.new(carrying: ["d3mlabs/x"], listing_lag: 1)

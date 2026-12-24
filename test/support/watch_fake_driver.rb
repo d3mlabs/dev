@@ -1,0 +1,31 @@
+# typed: false
+# frozen_string_literal: true
+
+# A watcher as a process of its own, for the tests that kill or signal
+# one (dev#1161): it starts the fake driver (fake_plan_driver.rb, beside
+# this file) the way `build --local` starts the real one —
+# `DriverProcess.spawn`, the builds root on its environment — and
+# follows it off a terminal with `DriverWatcher`, the log on stdout,
+# exiting as the driver did. Arguments: the scenario directory, the
+# builds root, the dispatch id.
+require "bundler/setup"
+$LOAD_PATH.unshift(File.expand_path("../../lib", __dir__))
+require "sorbet-runtime"
+require "pathname"
+require "dev/ui"
+require "dev/plan/build_records"
+require "dev/plan/driver_process"
+require "dev/plan/driver_watcher"
+
+scenario, root, id = ARGV
+records = Dev::Plan::BuildRecords.new(root: Pathname(root))
+driver = Dev::Plan::DriverProcess.spawn(
+  argv: [RbConfig.ruby, File.expand_path("fake_plan_driver.rb", __dir__), scenario, "plan", "build-driver", "d3mlabs/demo#1", "--record", id],
+  env: { Dev::Plan::BuildRecords::DIR_ENV => root },
+  dir: records.dir(id),
+  chdir: Pathname(Dir.pwd),
+)
+watcher = Dev::Plan::DriverWatcher.new(
+  driver: driver, records: records, id: id, ui: Dev::NoUi.new(out: $stdout), out: $stdout, err: $stderr, screen: nil, json: false,
+)
+exit(watcher.run.exitstatus)

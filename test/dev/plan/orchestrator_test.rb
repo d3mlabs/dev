@@ -133,7 +133,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
     tally.fields == {
       "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
-      "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}, "logs" => {}
+      "held" => [], "not_planned" => [], "manual" => [], "stopped" => [], "worktrees" => {}, "logs" => {}
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
@@ -208,6 +208,33 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     states_of(events) == { "d3mlabs/dev#10" => "failed", "d3mlabs/dev#11" => "blocked" }
     tally.refs(State::Failed) == refs("dev#10")
     tally.line(from: PLANS) == "tally — failed: dev#10"
+  end
+
+  test "an interrupt while a pass is in flight stops the executor and ends the loop on a tally naming the stopped node; one during the first derivation tallies nothing (dev#1161)" do
+    Given "an executor whose wait is the interrupt, and a store whose read is"
+    store = linear_store
+    executor = FakePlanExecutor.new
+    executor.define_singleton_method(:wait) { |timeout:| raise Interrupt }
+    orchestrator, events = build(store, executor)
+    unread = linear_store
+    unread.define_singleton_method(:fetch) { |_ref| raise Interrupt }
+    early_executor = FakePlanExecutor.new
+    early, early_events = build(unread, early_executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+    early_tally = early.run(ref("plans#1"), watch: true)
+
+    Then "the base's pass was stopped and is the tally's `stopped`, its dependent still blocked; the tally is the last event either way"
+    executor.stopped == refs("dev#10")
+    tally.stopped == refs("dev#10")
+    tally.line(from: PLANS) == "tally — stopped: dev#10"
+    tally.fields.fetch("stopped") == ["d3mlabs/dev#10"]
+    states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
+    events.last.equal?(tally)
+    early_executor.stopped == []
+    early_tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
+    early_events == [early_tally]
   end
 
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do

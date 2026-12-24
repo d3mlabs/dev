@@ -135,6 +135,14 @@ module Dev
         end
       end
 
+      # A dispatched run is GitHub's: the driver stops watching it, and
+      # ends nothing — a run in a job is cancelled there, not here.
+      sig { override.returns(T::Array[IssueRef]) }
+      def stop
+        @known.clear
+        []
+      end
+
       private
 
       # Read the runs in flight again.

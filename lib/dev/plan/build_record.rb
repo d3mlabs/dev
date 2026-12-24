@@ -15,11 +15,13 @@ module Dev
     # under for a sub-plan's driver, one it minted for a driver an
     # operator started — holding `driver.json` (the ref, the pid, the
     # command, when it started, the checkout), `stream.ndjson` (the
-    # driver's own `--json` stream, every event, appended as emitted) and
+    # driver's own `--json` stream, every event, appended as emitted),
     # one `<node number>.log` per pass, the pass's combined output as the
-    # executor's pipe delivered it. The board renders the stream and
-    # nothing else; `dev plan watch` lists and re-attaches from these. A
-    # record may be deleted any time after its tally.
+    # executor's pipe delivered it, and `driver.log`, the driver's own
+    # stdout and stderr — the log it would have printed on a terminal —
+    # opened by the watcher that started it (dev#1161). The board renders
+    # the stream and nothing else; `dev plan watch` lists and re-attaches
+    # from these. A record may be deleted any time after its tally.
     class BuildRecord
       extend T::Sig
 
@@ -29,6 +31,7 @@ module Dev
 
       DRIVER_FILE = "driver.json"
       STREAM_FILE = "stream.ndjson"
+      DRIVER_LOG_FILE = "driver.log"
       LOG_SUFFIX = ".log"
       # How `started_at` is written: ISO 8601, UTC, to the second — what `Time.iso8601` reads back.
       TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -94,6 +97,9 @@ module Dev
         extend T::Sig
 
         # Write a new record: its directory, `driver.json`, an empty stream.
+        # The facts land whole, by a rename: a watcher polling for the
+        # record (`BuildRecords#record`) finds no `driver.json` or a whole
+        # one, never the first bytes of it.
         #
         # @param dir [Pathname] the record's directory, named by the dispatch id
         # @param driver [Driver]
@@ -101,7 +107,9 @@ module Dev
         sig { params(dir: Pathname, driver: Driver).returns(BuildRecord) }
         def create(dir:, driver:)
           FileUtils.mkdir_p(dir)
-          (dir / DRIVER_FILE).write("#{JSON.pretty_generate(driver.to_h)}\n")
+          staged = dir / "#{DRIVER_FILE}.tmp"
+          staged.write("#{JSON.pretty_generate(driver.to_h)}\n")
+          File.rename(staged, dir / DRIVER_FILE)
           FileUtils.touch(dir / STREAM_FILE)
           new(dir: dir, driver: driver)
         end
@@ -162,6 +170,12 @@ module Dev
       sig { params(number: Integer).returns(Pathname) }
       def log_path(number)
         @dir / "#{number}#{LOG_SUFFIX}"
+      end
+
+      # @return [Pathname] `<dir>/driver.log`, the driver's own output
+      sig { returns(Pathname) }
+      def driver_log_path
+        @dir / DRIVER_LOG_FILE
       end
 
       # Every event of the stream so far, as the JSON objects the driver

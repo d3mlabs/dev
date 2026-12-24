@@ -128,7 +128,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     JSON.parse(full.json) == {
       "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
       "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "not_planned" => ["d3mlabs/dev#5"],
-      "manual" => ["d3mlabs/dev#6"], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" },
+      "manual" => ["d3mlabs/dev#6"], "stopped" => [], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" },
       "logs" => {
         "d3mlabs/dev#1" => "/state/dev/plan-builds/20261223T100000Z-ab12/1.log",
         "d3mlabs/dev#2" => "/state/dev/plan-builds/20261223T100000Z-ab12/2.log",
@@ -136,7 +136,33 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     }
     full.refs(State::Failed) == [ref("dev#2")]
     empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
-    JSON.parse(empty.json).values_at("worktrees", "logs") == [{}, {}]
+    JSON.parse(empty.json).values_at("stopped", "worktrees", "logs") == [[], {}, {}]
+  end
+
+  test "a stopped driver's tally names the nodes whose pass it ended under `stopped`, the kept worktree and log beside each, after the states; the line read back from the stream is the line (dev#1161)" do
+    Given "a node built before the stop, one whose pass the stop ended, and a tally written without the key by an earlier dev"
+    worktrees = { ref("dev#2") => Pathname("/src/dev/.git/dev/worktrees/2") }
+    logs = { ref("dev#2") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/2.log") }
+    tally = Dev::Plan::BuildEvent::Tally.new(
+      plan: "d3mlabs/plans#1", states: { ref("dev#1") => State::Built, ref("dev#2") => State::Running }, stopped: [ref("dev#2")],
+      worktrees: worktrees, logs: logs,
+    )
+    nothing_ran = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: {}, stopped: [ref("dev#2")])
+    before_the_key = JSON.parse(tally.json).except("stopped")
+
+    When
+    read_back = Dev::Plan::BuildEvent::Tally.from_h(JSON.parse(tally.json))
+    read_back_older = Dev::Plan::BuildEvent::Tally.from_h(before_the_key)
+
+    Then
+    tally.line(from: DEV) == "tally — built: dev#1 · stopped: dev#2 (worktree: /src/dev/.git/dev/worktrees/2, " \
+      "log: /state/dev/plan-builds/20261223T100000Z-ab12/2.log)"
+    tally.stopped == [ref("dev#2")]
+    JSON.parse(tally.json).values_at("built", "stopped") == [["d3mlabs/dev#1"], ["d3mlabs/dev#2"]]
+    nothing_ran.line(from: DEV) == "tally — stopped: dev#2"
+    read_back.line(from: DEV) == tally.line(from: DEV)
+    read_back.to_h == tally.to_h
+    read_back_older.line(from: DEV) == "tally — built: dev#1"
   end
 
   test "a failed node whose pass kept no worktree is named bare, its log unnamed on the line: the log sits beside the worktree" do

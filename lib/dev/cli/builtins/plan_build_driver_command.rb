@@ -1,0 +1,84 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/cli/builtins/plan_build_command"
+require "dev/cli/builtins/plan_verb_command"
+
+module Dev
+  module Cli
+    module Builtins
+      # `dev plan build-driver <ref> --record <id> [--reach] [--dry]
+      # [--jobs N] [--watch] [--model <id>]`: the local driver as its own
+      # process (dev#1161) — what `dev plan build --local` starts and
+      # watches, and what the in-process executor starts for a sub-plan.
+      # Plumbing, so hidden from the listings: the flags are `build`'s,
+      # `--record` the dispatch id its record is written under.
+      class PlanBuildDriverCommand < PlanVerbCommand
+        extend T::Sig
+
+        RECORD_FLAG = "--record"
+        REACH_FLAG = PlanBuildCommand::REACH_FLAG
+        DRY_FLAG = PlanBuildCommand::DRY_FLAG
+        JOBS_FLAG = PlanBuildCommand::JOBS_FLAG
+        WATCH_FLAG = PlanBuildCommand::WATCH_FLAG
+        MODEL_FLAG = PlanBuildCommand::MODEL_FLAG
+        USAGE = T.let(
+          "usage: dev plan build-driver <ref> #{RECORD_FLAG} <dispatch id> [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] " \
+            "[#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]".freeze,
+          String,
+        )
+
+        sig { override.returns(String) }
+        def desc
+          "The local driver `dev plan build --local` starts as its own process: the build's loop over this machine's checkouts"
+        end
+
+        sig { override.returns(T::Boolean) }
+        def hidden?
+          true
+        end
+
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "<ref> #{RECORD_FLAG} <dispatch id> [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]"
+        end
+
+        sig { override.returns(T::Array[Cli::Positional]) }
+        def positionals
+          [Cli::Positional.new("ref", desc: "the plan, sub-plan or leaf the driver builds, as `build` took it")]
+        end
+
+        sig { override.returns(T::Array[Cli::Flag]) }
+        def flags
+          [
+            Cli::Flag.new(RECORD_FLAG, takes_value: true, desc: "the dispatch id the driver's record is written under"),
+            Cli::Flag.new(REACH_FLAG, desc: "build the ref's reach: its subtree plus every node it waits on, across plans"),
+            Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
+            Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "cap how many node passes run at once"),
+            Cli::Flag.new(WATCH_FLAG, desc: "the watcher said --watch; implied either way"),
+            Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for every node built"),
+          ]
+        end
+
+        private
+
+        sig { override.params(accessor: Dev::Plan::Accessor, args: Cli::ParsedArgs).void }
+        def perform(accessor, args)
+          ref = args.positionals.first
+          record = args.value(RECORD_FLAG)
+          raise Dev::Plan::Accessor::UsageError, USAGE unless args.positionals.size == 1 && ref && record
+
+          accessor.build_driver(
+            ref,
+            record: record,
+            reach: args.flag?(REACH_FLAG),
+            dry: args.flag?(DRY_FLAG),
+            jobs: PlanBuildCommand.jobs_of(args),
+            watch: args.flag?(WATCH_FLAG),
+            model: args.value(MODEL_FLAG),
+          )
+        end
+      end
+    end
+  end
+end
