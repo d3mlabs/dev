@@ -260,7 +260,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: SplitFakeSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: SplitNoopHostService.new,
-      store: store, agent: agent,
+      store: store, agent: agent, build_records: Dev::Plan::BuildRecords.new(root: Pathname.new(dir) / "plan-builds"),
     )
     [accessor, issues, Pathname.new(project) / ".cursor" / "plans"]
   end

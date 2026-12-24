@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "json"
 require "pathname"
 require "tmpdir"
 require "test_helper"
@@ -170,7 +171,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a sub-plan's driver has no log of its own under the parent's record: its passes' logs are under its own" do
+  test "a sub-plan's driver has no log of its own under the parent's record — its passes' logs are under its own — but its run record is there, with no log named" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, _fake = build_env(dir)
@@ -182,10 +183,188 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Then
     executor.status([dispatched.plan]).fetch(dispatched.plan).log.nil?
-    (Pathname(dir) / "builds" / "20261223T100000Z-ab12").children.map { |path| path.basename.to_s }.sort == ["driver.json", "stream.ndjson"]
+    (Pathname(dir) / "builds" / "20261223T100000Z-ab12").children.map { |path| path.basename.to_s }.sort == ["4.json", "driver.json", "stream.ndjson"]
+    recorded_run(dir, 4).fetch("log").nil?
+    recorded_run(dir, 4).fetch("outcome") == "success"
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  test "a pass writes its run record beside its log at dispatch — in progress, the child's pid, when — and again at its end: completed, its outcome, exit status, when it ended, the kept worktree (dev#1179)" do
+    Given "a child that holds, then fails keeping its worktree"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, fake = build_env(dir)
+    FileUtils.touch(fake / "hold")
+    FileUtils.touch(fake / "keep-worktree")
+    (fake / "exit").write("1")
+    dispatched = dispatch(node: "other#7")
+    before = Time.now.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    When "dispatched; the record read while it runs; then the hold lifts and it ends"
+    executor.dispatch(dispatched)
+    in_flight = recorded_run(dir, 7)
+    FileUtils.rm_f(fake / "hold")
+    executor.wait(timeout: TICK)
+    ended = recorded_run(dir, 7)
+
+    Then "in flight: the schema, the ref, the dispatch id, in progress, a live pid, dispatched at or after the test began, nothing ended; " \
+         "ended: completed, the failure, the exit status, when, the worktree the pass kept — what the run in memory says, read back as a Run"
+    in_flight.fetch("schema") == "dev-plan-run/1"
+    in_flight.fetch("ref") == "d3mlabs/other#7"
+    in_flight.fetch("dispatch_id") == dispatched.id
+    in_flight.fetch("status") == "in_progress"
+    in_flight.fetch("outcome").nil?
+    in_flight.fetch("exit_status").nil?
+    in_flight.fetch("pid").is_a?(Integer)
+    in_flight.fetch("dispatched_at") >= before
+    in_flight.fetch("ended_at").nil?
+    in_flight.fetch("worktree").nil?
+    in_flight.fetch("log") == (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").to_s
+    ended.fetch("status") == "completed"
+    ended.fetch("outcome") == "failure"
+    ended.fetch("exit_status") == 1
+    ended.fetch("pid") == in_flight.fetch("pid")
+    ended.fetch("dispatched_at") == in_flight.fetch("dispatched_at")
+    ended.fetch("ended_at") >= ended.fetch("dispatched_at")
+    ended.fetch("worktree") == (Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7").to_s
+    build_record_at(dir).runs.map(&:run) == [executor.status([dispatched.node]).fetch(dispatched.node)]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "under a cap a queued pass's run record says queued with no pid, then in progress as it starts" do
+    Given "a cap of one, two passes, the first holding"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, fake = build_env(dir, jobs: 1)
+    FileUtils.touch(fake / "hold")
+    first = dispatch(node: "demo#7")
+    second = dispatch(node: "demo#8")
+
+    When
+    executor.dispatch(first)
+    executor.dispatch(second)
+    queued = recorded_run(dir, 8)
+    FileUtils.rm_f(fake / "hold")
+    executor.wait(timeout: TICK)
+    started = recorded_run(dir, 8)
+    executor.wait(timeout: TICK) until !executor.in_flight?
+
+    Then
+    [queued.fetch("status"), queued.fetch("pid"), queued.fetch("dispatch_id")] == ["queued", nil, second.id]
+    started.fetch("status") == "in_progress"
+    started.fetch("pid").is_a?(Integer)
+    recorded_run(dir, 8).fetch("outcome") == "success"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "status answers a ref this driver never dispatched from the newest run record of another build dir on the machine: a failed pass there is this driver's `failed` (dev#1179)" do
+    Given "a second build dir — another driver's, finished — holding a failed pass of demo#9 and, older, a succeeded one"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, _fake = build_env(dir)
+    other = other_driver_record(dir, id: "20261223T090000Z-cd34", pid: Process.pid)
+    older = other_driver_record(dir, id: "20261223T080000Z-ef56", pid: Process.pid)
+    other.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T090100Z-1111", outcome: Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 9, 1), dir: other.dir))
+    older.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T080100Z-2222", outcome: Run::Outcome::Success, at: Time.utc(2026, 12, 23, 8, 1), dir: older.dir))
+
+    When
+    status = executor.status([ref("demo#9"), ref("demo#10")])
+
+    Then "the newest dispatched answers, the run as the other driver recorded it; a ref with no record has none"
+    status == {
+      ref("demo#9") => Run.new(
+        status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:20261223T090100Z-1111",
+        worktree: Pathname("/src/demo/.git/dev/worktrees/9"), log: other.dir / "9.log",
+      ),
+    }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a run record still in flight whose driver is gone is abandoned: no run — the node derives ready — and a notice names the build dir, once" do
+    Given "a build dir of a pid nothing has, its pass of demo#9 in progress; an older build's failed pass of it"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, ui: ui)
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    dead = other_driver_record(dir, id: "20261223T090000Z-cd34", pid: dead_pid)
+    dead.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T090100Z-1111", outcome: nil, at: Time.utc(2026, 12, 23, 9, 1), dir: dead.dir))
+    dead.write_run(run_record(ref("demo#11"), dispatch_id: "20261223T090100Z-3333", outcome: Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 9, 1), dir: dead.dir))
+    older = other_driver_record(dir, id: "20261223T080000Z-ef56", pid: Process.pid)
+    older.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T080100Z-2222", outcome: Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 8, 1), dir: older.dir))
+
+    When
+    first = executor.status([ref("demo#9"), ref("demo#11")])
+    again = executor.status([ref("demo#9")])
+
+    Then "the abandoned record answers nothing and the older one stands in; a pass the dead driver did end still reads; the notice is said once"
+    first.fetch(ref("demo#9")).url == "local:20261223T080100Z-2222"
+    first.fetch(ref("demo#11")).outcome == Run::Outcome::Failure
+    again == first.slice(ref("demo#9"))
+    ui.rows == [
+      [
+        :note,
+        "{{!}} demo#9: its pass under #{dead.dir} was abandoned — the driver of build 20261223T090000Z-cd34 (pid #{dead_pid}) " \
+          "is gone before it ended; no run read from it",
+        0,
+      ],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "this driver's own pass answers from memory over any record, and its own run records are not read back as another driver's" do
+    Given "a pass of demo#7 here, and another build's newer record saying demo#7 failed"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, _fake = build_env(dir)
+    other = other_driver_record(dir, id: "20271223T090000Z-cd34", pid: Process.pid)
+    other.write_run(run_record(ref("demo#7"), dispatch_id: "20271223T090100Z-1111", outcome: Run::Outcome::Failure, at: Time.utc(2027, 12, 23, 9, 1), dir: other.dir))
+    dispatched = dispatch(node: "demo#7")
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait(timeout: TICK)
+
+    Then
+    executor.status([dispatched.node]).fetch(dispatched.node) ==
+      Run.new(
+        status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}",
+        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log",
+      )
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The run record of `<n>.json` under the driver's record, parsed.
+  def recorded_run(dir, number)
+    JSON.parse((Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "#{number}.json").read)
+  end
+
+  def build_record_at(dir)
+    Dev::Plan::BuildRecord.open(Pathname(dir) / "builds" / "20261223T100000Z-ab12")
+  end
+
+  # Another driver's record beside this driver's, as a finished or dead driver of demo#2 left it.
+  def other_driver_record(dir, id:, pid:)
+    facts = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#2"), pid: pid, command: "dev plan build #{REPO}#2 --local", started_at: Time.utc(2026, 12, 23, 9), checkout: Pathname("/src/demo"),
+    )
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: id, driver: facts)
+  end
+
+  # A run record as another driver writes one: ended with `outcome`, or in flight when nil.
+  def run_record(node, dispatch_id:, outcome:, at:, dir:)
+    Dev::Plan::BuildRecord::RunRecord.new(
+      ref: node, dispatch_id: dispatch_id, status: outcome ? Run::Status::Completed : Run::Status::InProgress, outcome: outcome,
+      exit_status: outcome && 1, pid: 4242, dispatched_at: at, ended_at: outcome && at + 60,
+      worktree: outcome == Run::Outcome::Failure ? Pathname("/src/demo/.git/dev/worktrees/#{node.number}") : nil, log: dir / "#{node.number}.log",
+    )
   end
 
   test "a driver's pass is framed by the plan's ref alone when the dispatch carries no title" do
@@ -617,7 +796,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     lock_after = File.open(Pathname(dir) / "locks" / "d3mlabs--demo--8.lock", File::RDWR | File::CREAT, 0o644)
     second_lock_free = lock_after.flock(File::LOCK_EX | File::LOCK_NB)
 
-    Then "the running pass ended on the interrupt, its output in its log; the queued one never ran and is nobody's; nothing is in flight"
+    Then "the running pass ended on the interrupt, its output in its log and its run record saying so; the queued one never ran and is nobody's, " \
+         "its run record taken back (dev#1179); nothing is in flight"
     stopped == [first.node]
     after.fetch(first.node).status == Run::Status::Completed
     after.fetch(first.node).outcome == Run::Outcome::Failure
@@ -627,6 +807,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     !executor.in_flight?
     echoes(ui) == [[:echo, "pass of d3mlabs/demo#7 begins", 0]]
     (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").read == "pass of d3mlabs/demo#7 begins\n"
+    recorded_run(dir, 7).values_at("status", "outcome") == ["completed", "failure"]
+    !(Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "8.json").exist?
 
     Cleanup
     lock_after.close

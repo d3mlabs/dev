@@ -7,6 +7,7 @@ require "pathname"
 require "time"
 require_relative "build_event"
 require_relative "issue_ref"
+require_relative "run"
 
 module Dev
   module Plan
@@ -17,11 +18,14 @@ module Dev
     # command, when it started, the checkout), `stream.ndjson` (the
     # driver's own `--json` stream, every event, appended as emitted),
     # one `<node number>.log` per pass, the pass's combined output as the
-    # executor's pipe delivered it, and `driver.log`, the driver's own
-    # stdout and stderr — the log it would have printed on a terminal —
-    # opened by the watcher that started it (dev#1161). The board renders
-    # the stream and nothing else; `dev plan watch` lists and re-attaches
-    # from these. A record may be deleted any time after its tally.
+    # executor's pipe delivered it, one `<node number>.json` per pass —
+    # the run record: how the pass stands and how it ended, the local
+    # executor's fact any driver or board on the machine reads back
+    # (dev#1179) — and `driver.log`, the driver's own stdout and stderr
+    # — the log it would have printed on a terminal — opened by the
+    # watcher that started it (dev#1161). The board renders the stream
+    # and nothing else; `dev plan watch` lists and re-attaches from
+    # these. A record may be deleted any time after its tally.
     class BuildRecord
       extend T::Sig
 
@@ -29,10 +33,18 @@ module Dev
       # as a driver's facts: not a record.
       class MissingDriverError < RuntimeError; end
 
+      # A `<node number>.json` that cannot be read as a run record: not
+      # this dev's schema, or a field missing or malformed.
+      class MalformedRunError < RuntimeError; end
+
       DRIVER_FILE = "driver.json"
       STREAM_FILE = "stream.ndjson"
       DRIVER_LOG_FILE = "driver.log"
       LOG_SUFFIX = ".log"
+      RUN_SUFFIX = ".json"
+      # What names a run record among the directory's files: the node's
+      # number and the suffix — `driver.json` is not one.
+      RUN_FILE = /\A\d+#{Regexp.escape(RUN_SUFFIX)}\z/
       # How `started_at` is written: ISO 8601, UTC, to the second — what `Time.iso8601` reads back.
       TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
       # The event kind the record ends on when its driver ended.
@@ -93,6 +105,87 @@ module Dev
         end
       end
 
+      # What `<node number>.json` holds (dev#1179): one pass the local
+      # executor dispatched — a node's, or a sub-plan driver's — as it
+      # stands. Written by the driver that dispatched it, at dispatch
+      # and at every change after (the child started, the child ended),
+      # so a reader in another process — a parent's driver, a restarted
+      # one, a board — derives the node from the same facts the driver's
+      # memory holds. Schema `dev-plan-run/1`.
+      class RunRecord < T::Struct
+        extend T::Sig
+
+        SCHEMA = "dev-plan-run/1"
+
+        # The node the pass built, or the sub-plan the driver drove.
+        const :ref, IssueRef
+        # The dispatch id the pass ran under — the run's `local:<id>` URL.
+        const :dispatch_id, String
+        const :status, Run::Status
+        # How the pass ended; nil until it has.
+        const :outcome, T.nilable(Run::Outcome)
+        # The child's exit status; nil until it ended, or when a signal ended it.
+        const :exit_status, T.nilable(Integer)
+        # The child's pid; nil while queued under a cap.
+        const :pid, T.nilable(Integer)
+        const :dispatched_at, Time
+        const :ended_at, T.nilable(Time)
+        # The worktree the pass kept, read back once it ended; nil for one that left none, or a driver's.
+        const :worktree, T.nilable(Pathname)
+        # The pass's log beside this file; nil for a driver's, which has none here.
+        const :log, T.nilable(Pathname)
+
+        # @return [Boolean] whether the pass has ended
+        sig { returns(T::Boolean) }
+        def completed?
+          status == Run::Status::Completed
+        end
+
+        # @return [Run] the run as the executor answers it from memory
+        sig { returns(Run) }
+        def run
+          Run.new(status: status, outcome: outcome, url: "#{Run::LOCAL_SCHEME}#{dispatch_id}", worktree: worktree, log: log)
+        end
+
+        # @return [Hash] JSON-ready
+        sig { returns(T::Hash[String, T.untyped]) }
+        def to_h
+          {
+            "schema" => SCHEMA, "ref" => ref.to_s, "dispatch_id" => dispatch_id, "status" => status.serialize,
+            "outcome" => outcome&.serialize, "exit_status" => exit_status, "pid" => pid,
+            "dispatched_at" => dispatched_at.utc.strftime(TIME_FORMAT), "ended_at" => ended_at&.utc&.strftime(TIME_FORMAT),
+            "worktree" => worktree&.to_s, "log" => log&.to_s,
+          }
+        end
+
+        class << self
+          extend T::Sig
+
+          # @param hash [Hash] as {#to_h} wrote it
+          # @return [RunRecord]
+          # @raise [KeyError, ArgumentError, IssueRef::MalformedError] on a hash of another shape or schema
+          sig { params(hash: T::Hash[String, T.untyped]).returns(RunRecord) }
+          def from_h(hash)
+            schema = hash.fetch("schema")
+            raise ArgumentError, "schema #{schema.inspect} is not #{SCHEMA}" unless schema == SCHEMA
+
+            outcome = hash.fetch("outcome")
+            new(
+              ref: IssueRef.parse(hash.fetch("ref"), default_repo: ""),
+              dispatch_id: hash.fetch("dispatch_id").to_s,
+              status: Run::Status.deserialize(hash.fetch("status")),
+              outcome: outcome.nil? ? nil : Run::Outcome.deserialize(outcome),
+              exit_status: hash.fetch("exit_status")&.then { |value| Integer(value) },
+              pid: hash.fetch("pid")&.then { |value| Integer(value) },
+              dispatched_at: Time.iso8601(hash.fetch("dispatched_at").to_s).utc,
+              ended_at: hash.fetch("ended_at")&.then { |value| Time.iso8601(value.to_s).utc },
+              worktree: hash.fetch("worktree")&.then { |value| Pathname(value) },
+              log: hash.fetch("log")&.then { |value| Pathname(value) },
+            )
+          end
+        end
+      end
+
       class << self
         extend T::Sig
 
@@ -107,11 +200,23 @@ module Dev
         sig { params(dir: Pathname, driver: Driver).returns(BuildRecord) }
         def create(dir:, driver:)
           FileUtils.mkdir_p(dir)
-          staged = dir / "#{DRIVER_FILE}.tmp"
-          staged.write("#{JSON.pretty_generate(driver.to_h)}\n")
-          File.rename(staged, dir / DRIVER_FILE)
+          write_whole(dir / DRIVER_FILE, driver.to_h)
           FileUtils.touch(dir / STREAM_FILE)
           new(dir: dir, driver: driver)
+        end
+
+        # A JSON file landed whole: written beside its place and renamed
+        # into it, so a reader in another process finds the file absent
+        # or complete, never its first bytes.
+        #
+        # @param path [Pathname] where the file goes
+        # @param hash [Hash] what it holds, JSON-ready
+        # @return [void]
+        sig { params(path: Pathname, hash: T::Hash[String, T.untyped]).void }
+        def write_whole(path, hash)
+          staged = path.sub_ext("#{path.extname}.tmp")
+          staged.write("#{JSON.pretty_generate(hash)}\n")
+          File.rename(staged, path)
         end
 
         # Read a record another process wrote.
@@ -176,6 +281,60 @@ module Dev
       sig { returns(Pathname) }
       def driver_log_path
         @dir / DRIVER_LOG_FILE
+      end
+
+      # @param number [Integer] the node's number
+      # @return [Pathname] `<dir>/<number>.json`, the pass's run record
+      sig { params(number: Integer).returns(Pathname) }
+      def run_path(number)
+        @dir / "#{number}#{RUN_SUFFIX}"
+      end
+
+      # The pass's run record, as it now stands — whole, so a reader in
+      # another process never sees half of it.
+      #
+      # @param run [RunRecord]
+      # @return [void]
+      sig { params(run: RunRecord).void }
+      def write_run(run)
+        self.class.write_whole(run_path(run.ref.number), run.to_h)
+      end
+
+      # Take a pass's run record back: a queued pass a stop dropped never
+      # ran, and a record of it would read as abandoned once the driver exits.
+      #
+      # @param ref [IssueRef] the pass's node or sub-plan
+      # @return [void]
+      sig { params(ref: IssueRef).void }
+      def remove_run(ref)
+        FileUtils.rm_f(run_path(ref.number))
+      end
+
+      # What a reader says of a run record of this build it dropped as
+      # abandoned: the node, the build dir, and why nothing will end it.
+      #
+      # @param ref [IssueRef] the node whose record was in flight
+      # @param from [String, nil] "owner/repo" to shorten the ref against
+      # @return [String] the notice
+      sig { params(ref: IssueRef, from: T.nilable(String)).returns(String) }
+      def abandoned_notice(ref, from: nil)
+        "{{!}} #{from ? ref.relative_to(from) : ref}: its pass under #{@dir} was abandoned — " \
+          "the driver of build #{id} (pid #{@driver.pid}) is gone before it ended; no run read from it"
+      end
+
+      # Every pass this driver recorded, in no particular order.
+      #
+      # @return [Array<RunRecord>]
+      # @raise [MalformedRunError] a `<number>.json` of another shape
+      sig { returns(T::Array[RunRecord]) }
+      def runs
+        return [] unless @dir.directory?
+
+        @dir.children.select { |path| path.basename.to_s.match?(RUN_FILE) }.map do |path|
+          RunRecord.from_h(JSON.parse(path.read))
+        rescue JSON::ParserError, KeyError, ArgumentError, TypeError, IssueRef::MalformedError => e
+          raise MalformedRunError, "#{path} cannot be read as a run record: #{e.message}"
+        end
       end
 
       # Every event of the stream so far, as the JSON objects the driver

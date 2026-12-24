@@ -2,9 +2,11 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "set"
 require_relative "build_record"
 require_relative "dispatch"
 require_relative "issue_ref"
+require_relative "run"
 require_relative "state_home"
 
 module Dev
@@ -14,8 +16,9 @@ module Dev
     # dispatch id. A driver creates its own here; `dev plan watch` lists
     # them newest first and finds one by ref (its newest build) or by id;
     # a board finds a sub-plan's record by the dispatch id the parent's
-    # stream names. A directory without a readable `driver.json` is not
-    # a record and is passed over.
+    # stream names; the local executor and `graph` read every record's
+    # run records for a node's latest local run (dev#1179). A directory
+    # without a readable `driver.json` is not a record and is passed over.
     class BuildRecords
       extend T::Sig
 
@@ -109,6 +112,42 @@ module Dev
       sig { params(ref: IssueRef).returns(T.nilable(BuildRecord)) }
       def newest(ref)
         all.find { |record| record.driver.ref == ref }
+      end
+
+      # The latest local run of each ref asked, read off every record on
+      # this machine (dev#1179): whichever driver dispatched the pass,
+      # the newest dispatched run record of the ref answers. A record
+      # still in flight whose driver is gone is abandoned — the driver
+      # died between the dispatch and the end, and nothing will write
+      # the end — so it answers nothing and is told to the block, the
+      # next newest standing in; a ref with no record has no entry.
+      #
+      # @param refs [Array<IssueRef>] the nodes and sub-plans asked about
+      # @yieldparam ref [IssueRef] a ref whose newest record was abandoned
+      # @yieldparam record [BuildRecord] the build whose driver left it
+      # @return [Hash{IssueRef => Run}]
+      # @raise [BuildRecord::MalformedRunError] a run record of another shape
+      sig do
+        params(refs: T::Array[IssueRef], abandoned: T.nilable(T.proc.params(ref: IssueRef, record: BuildRecord).void))
+          .returns(T::Hash[IssueRef, Run])
+      end
+      def latest_runs(refs, &abandoned)
+        wanted = refs.to_set
+        recorded = all.flat_map { |record| record.runs.select { |run| wanted.include?(run.ref) }.map { |run| [record, run] } }
+        # Newest dispatched first; two in one second are told apart by the build's id, an instant and a nonce.
+        recorded = recorded.sort_by { |record, run| [run.dispatched_at, record.id] }.reverse
+        latest = T.let({}, T::Hash[IssueRef, Run])
+        recorded.each do |record, run|
+          next if latest.key?(run.ref)
+
+          if !run.completed? && !record.alive?
+            abandoned&.call(run.ref, record)
+            next
+          end
+
+          latest[run.ref] = run.run
+        end
+        latest
       end
     end
   end

@@ -1778,14 +1778,105 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#1", title: "This repo's leaf", blocked_by: ["other/private#9"])
   end
 
+  # The accessor over an in-memory store for `graph`; the local run
+  # records it derives over live under `dir`, never the machine's state home.
   def build_graph_env(dir, ui: RecordingUi.new, store: graph_store)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store,
+      host_service: NoopHostService.new, store: store, build_records: build_records(dir),
     )
+  end
+
+  # Another driver's record under `dir` — of `driver_ref`, its driver `pid` —
+  # holding one run record per `runs` entry: `[ref text, outcome]`, an
+  # outcome of nil for a pass still in flight.
+  def other_build(dir, id:, driver_ref:, pid: Process.pid, started_at: Time.utc(2026, 12, 23, 9), runs: [])
+    facts = Dev::Plan::BuildRecord::Driver.new(
+      ref: driver_ref, pid: pid, command: "dev plan build #{driver_ref} --local", started_at: started_at, checkout: Pathname("/src/demo"),
+    )
+    record = build_records(dir).create(id: id, driver: facts)
+    runs.each_with_index do |(text, outcome), index|
+      node = Dev::Plan::IssueRef.parse(text, default_repo: REPO)
+      record.write_run(
+        Dev::Plan::BuildRecord::RunRecord.new(
+          ref: node, dispatch_id: "20261223T09010#{index}Z-ab#{index}#{index}",
+          status: outcome ? Dev::Plan::Run::Status::Completed : Dev::Plan::Run::Status::InProgress, outcome: outcome,
+          exit_status: outcome && 1, pid: 4242, dispatched_at: Time.utc(2026, 12, 23, 9, 1, index), ended_at: outcome && Time.utc(2026, 12, 23, 9, 2),
+          worktree: outcome == Dev::Plan::Run::Outcome::Failure ? Pathname("/src/#{node.owner_repo}/.git/dev/worktrees/#{node.number}") : nil,
+          log: record.log_path(node.number),
+        ),
+      )
+    end
+    record
+  end
+
+  test "graph derives over this machine's local run records: a sub-plan's node whose pass failed in that sub-plan's driver reads ❌ on the parent's graph, by id in the snapshot (dev#1179)" do
+    Given "plans#95's driver, finished, left ai-flow#253's pass failed; plans#105's left ai-flow#252 in flight under a live driver"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+    other_build(dir, id: "20261223T090000Z-0001", driver_ref: Dev::Plan::IssueRef.parse("plans#95", default_repo: REPO), runs: [["ai-flow#253", Dev::Plan::Run::Outcome::Failure]])
+    other_build(dir, id: "20261223T091000Z-0002", driver_ref: Dev::Plan::IssueRef.parse("plans#105", default_repo: REPO), runs: [["ai-flow#252", nil]])
+
+    When
+    build_graph_env(dir, ui: ui).graph("plans#106", deep: true)
+    build_graph_env(dir).graph("plans#106", deep: true, json: true, out: out)
+
+    Then "the sub-plans read what their nodes do — failed, running — and the leaf rows carry the run each record names"
+    ui.rows.select { |(kind, _, _)| kind == :note } == [
+      [:note, "🟢 ready       ai-flow#231  Build node", 1],
+      [:note, "❌ failed      plans#95     Carve ai-flow — sub-plan of 2", 1],
+      [:note, "⏳ running     ai-flow#252  Executor port — local:20261223T090100Z-ab00", 1],
+      [:note, "🟢 ready       plans#104    The model", 1],
+      [:note, "❌ failed      ai-flow#253  Drive — local:20261223T090100Z-ab00", 1],
+      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1 — blocked by plans#104 (ready)", 1],
+      [:note, "ready: ai-flow#231, plans#104", 1],
+    ]
+    JSON.parse(out.string)["nodes"].to_h { |node| [node["ref"], [node["state"], node["run"]]] }.slice("d3mlabs/ai-flow#253", "d3mlabs/ai-flow#252") == {
+      "d3mlabs/ai-flow#253" => ["failed", "local:20261223T090100Z-ab00"],
+      "d3mlabs/ai-flow#252" => ["running", "local:20261223T090100Z-ab00"],
+    }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph drops a run record left in flight by a driver that is gone: the node reads ready again, and the frame says which build dir left it; --json says nothing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    dead = other_build(
+      dir, id: "20261223T090000Z-0001", driver_ref: Dev::Plan::IssueRef.parse("plans#95", default_repo: REPO), pid: dead_pid,
+      runs: [["ai-flow#231", nil]],
+    )
+
+    When
+    build_graph_env(dir, ui: ui).graph("plans#95")
+    build_graph_env(dir).graph("plans#95", json: true, out: out)
+
+    Then
+    ui.rows == [
+      [:frame, "Graph of d3mlabs/plans#95 (the subtree)", 0],
+      [:spin, "Reading d3mlabs/plans#95's reach off GitHub", 1],
+      [
+        :note,
+        "{{!}} ai-flow#231: its pass under #{dead.dir} was abandoned — the driver of build 20261223T090000Z-0001 (pid #{dead_pid}) " \
+          "is gone before it ended; no run read from it",
+        1,
+      ],
+      [:note, "🟢 ready       ai-flow#231  Build node", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "ready: ai-flow#231", 1],
+    ]
+    JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.values_at("state", "run") == ["ready", nil]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "graph <plan> lists the sub-plans as nodes with derived states, in one frame, the spin naming the read" do
@@ -1850,7 +1941,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:JPDuchesne/demo.git", exception: true)
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: graph_store,
+      host_service: NoopHostService.new, store: graph_store, build_records: build_records(dir),
     )
 
     When
@@ -3182,17 +3273,25 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "watch with no argument lists this machine's builds newest first — running, finished with its counts, abandoned with its last event — and says where they are when there are none" do
-    Given "three records: one of this process without a tally, one finished, one of a pid nothing has"
+  test "watch with no argument lists this machine's builds newest first — running and abandoned with their passes as the run records stand, " \
+       "finished with its counts, abandoned with its last event — and says where they are when there are none" do
+    Given "four records: one of this process without a tally and no pass yet, one running with passes recorded, one finished, one of a pid nothing has"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
     records = build_records(dir)
     dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
-    running = records.create(id: "20261223T110000Z-0003", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 16)))
+    running = records.create(id: "20261223T120000Z-0004", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 17)))
+    passing = other_build(
+      dir, id: "20261223T110000Z-0003", driver_ref: demo_ref(1), started_at: Time.utc(2026, 12, 23, 16),
+      runs: [["demo#10", Dev::Plan::Run::Outcome::Failure], ["demo#11", nil], ["demo#12", nil], ["demo#13", Dev::Plan::Run::Outcome::Success]],
+    )
     finished = records.create(id: "20261223T100000Z-0002", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 15)))
     finished.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built, demo_ref(11) => Dev::Plan::State::Failed }))
-    abandoned = records.create(id: "20261223T090000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14), pid: dead_pid))
+    abandoned = other_build(
+      dir, id: "20261223T090000Z-0001", driver_ref: demo_ref(1), pid: dead_pid, started_at: Time.utc(2026, 12, 23, 14),
+      runs: [["demo#10", Dev::Plan::Run::Outcome::Failure], ["demo#11", nil]],
+    )
     empty_ui = RecordingUi.new
     empty, _issues, _executor = build_plan_env(Dir.mktmpdir("empty-", dir), linear_plan_store, ui: empty_ui)
 
@@ -3200,13 +3299,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.watch
     empty.watch
 
-    Then
+    Then "a running build's passes in the order dispatched; an abandoned build's unended pass is abandoned too; a build with no pass recorded says only its status"
     ui.rows.fetch(0) == [:frame, "Builds on this machine", 0]
     notes(ui) == [
-      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T110000Z-0003",
+      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T120000Z-0004",
+      "#{REPO}#1  #{passing.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running (failed 1 · running 2 · succeeded 1)  — 20261223T110000Z-0003",
       "#{REPO}#1  #{finished.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1 · failed 1)  — 20261223T100000Z-0002",
       "#{REPO}#1  #{abandoned.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  abandoned (last event " \
-        "#{abandoned.last_event_at.localtime.strftime("%Y-%m-%d %H:%M")})  — 20261223T090000Z-0001",
+        "#{abandoned.last_event_at.localtime.strftime("%Y-%m-%d %H:%M")} · failed 1 · abandoned 1)  — 20261223T090000Z-0001",
     ]
     notes(empty_ui).fetch(0).start_with?("no local builds under ")
     notes(empty_ui).fetch(0).end_with?("/plan-builds — `dev plan build <ref> --local` leaves one")

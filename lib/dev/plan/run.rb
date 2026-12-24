@@ -21,6 +21,9 @@ module Dev
       # turn (sysexits' EX_TEMPFAIL): the one spelling an executor reads
       # the `busy` outcome from.
       BUSY_EXIT = 75
+      # The URL scheme of a run on this machine: `local:<dispatch id>`,
+      # the one the in-process executor answers and its record keeps.
+      LOCAL_SCHEME = "local:"
 
       # Where the run is in its life.
       class Status < T::Enum

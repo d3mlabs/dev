@@ -741,15 +741,54 @@ sub-plan driver the in-process executor starts — writes
 started, the checkout it ran from), `stream.ndjson` (its own `--json`
 stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
-placed them) and `<node number>.log` per pass — the child's stdout and
+placed them), and per pass `<node number>.log` — the child's stdout and
 stderr as the driver drained them, the file the failed-pass tally line
-names. A sub-plan's driver writes its record under the id its parent
-dispatched it by (`DEV_PLAN_DISPATCH_ID` on its environment); a
-dispatched driver on GitHub writes nothing. The record is not the
-build: delete any record freely once its tally is in (the last line of
-its stream) — nothing reads it back but `dev plan watch`, `dev plan
-stop` and the board; a record deleted while its driver runs costs that
-board, nothing else.
+names — and `<node number>.json`, the pass's run record. A sub-plan's
+driver writes its record under the id its parent dispatched it by
+(`DEV_PLAN_DISPATCH_ID` on its environment); a dispatched driver on
+GitHub writes nothing. The record is not the build: delete any record
+freely once its tally is in (the last line of its stream) — nothing
+reads it back but `dev plan watch`, `dev plan stop`, the board and the
+run-record read below; a record deleted while its driver runs costs
+that board and those reads, nothing else.
+
+**The run record.** The driver — never the `build-node` child — writes
+`<node number>.json` (schema `dev-plan-run/1`) when it dispatches a
+pass (`status: in_progress`, the child's pid, when dispatched; a pass
+queued under `--concurrency` is `queued` until its turn) and again when
+the pass ends (`status: completed`, its `outcome` — `success`,
+`failure`, `busy` — the exit status, when it ended, and the worktree a
+failed pass kept). It is the local counterpart of a GitHub run, and it
+is what answers "what became of that pass" once the driver is gone:
+`dev plan graph`, the board and any driver on the machine asked about a
+node none of their own passes ran read the newest run record of any
+build dir here, so a sub-plan's node whose pass failed in the
+sub-plan's driver reads ❌ on the parent's graph — and still does after
+a restart. Memory wins over records (a driver's own pass is the run it
+holds), and records are never read from GitHub: a dispatched pass's
+record is its GitHub run. A run record still `in_progress` whose
+driver's pid is gone is *abandoned*: nothing reads a run from it, the
+node derives `ready` again, and the surface that read it says which
+build dir left it — `{{!}} ai-flow#231: its pass under
+~/.local/state/dev/plan-builds/20261222T080311Z-c1f0 was abandoned — the
+driver of build 20261222T080311Z-c1f0 (pid 4242) is gone before it
+ended; no run read from it`.
+
+```json
+{
+  "schema": "dev-plan-run/1",
+  "ref": "d3mlabs/ai-flow#253",
+  "dispatch_id": "20261223T101631Z-0b4e",
+  "status": "completed",
+  "outcome": "failure",
+  "exit_status": 1,
+  "pid": 48213,
+  "dispatched_at": "2026-12-23T10:16:31Z",
+  "ended_at": "2026-12-23T10:41:07Z",
+  "worktree": "/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253",
+  "log": "/Users/me/.local/state/dev/plan-builds/20261223T101502Z-7c21/253.log"
+}
+```
 
 ```
 dev plan watch                       # this machine's builds, newest first
@@ -761,17 +800,21 @@ dev plan stop 20261223T101502Z-1f3a  # stop one build, by its dispatch id
 
 ```
 ┏━━ Builds on this machine ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-┃ plans#105  2026-12-23 11:15  running  — 20261223T101502Z-1f3a
-┃ plans#106  2026-12-23 11:15  running  — 20261223T101502Z-7c21
+┃ plans#105  2026-12-23 11:15  running (succeeded 1)  — 20261223T101502Z-1f3a
+┃ plans#106  2026-12-23 11:15  running (succeeded 1 · running 1)  — 20261223T101502Z-7c21
 ┃ plans#104  2026-12-22 17:40  finished (built 4 · failed 1)  — 20261222T164002Z-3e9d
-┃ plans#95   2026-12-22 09:03  abandoned (last event 2026-12-22 09:41)  — 20261222T080311Z-c1f0
+┃ plans#95   2026-12-22 09:03  abandoned (last event 2026-12-22 09:41 · failed 1 · abandoned 1)  — 20261222T080311Z-c1f0
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
 A build is `running` while its driver's pid is alive and no tally has
 landed — a detached driver is one — `finished` once one has, with its
 counts, and `abandoned` when the driver is gone without one, with the
-time of its last event. `watch <ref>` opens the board of the ref's
+time of its last event. A running or abandoned build also counts its
+passes as their run records stand, in dispatch order (`succeeded`,
+`failed`, `busy`, `queued`, `running`; a pass an abandoned driver left
+in flight is `abandoned`); a build that dispatched nothing yet shows
+its status alone. `watch <ref>` opens the board of the ref's
 newest record (a detached driver's board re-attached, or a finished
 one's, tally as footer); `watch <id>` a build by id; both need a
 terminal, `q` leaves either — the driver, if running, builds on — and
