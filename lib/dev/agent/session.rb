@@ -56,6 +56,14 @@ module Dev
       # caller's own timeout is the bound.
       RESUME_BACKOFF_SECONDS = 20
 
+      # How many times in a row a `session/prompt` answered with a JSON-RPC
+      # internal error is resumed before the run gives up. A CLI's
+      # transport line is retried without bound because the channel is
+      # what failed; an internal error may be the agent's answer to this
+      # prompt every time, so it is bounded. A turn that completes resets
+      # the count.
+      INTERNAL_ERROR_RESUMES = 3
+
       # The wait as production takes it: Kernel#sleep. The one definition
       # every constructor defaulting a `sleeper:` refers to, so a test
       # injecting a recorder replaces one thing.
@@ -125,7 +133,7 @@ module Dev
             # The model the run reports: the one selected, else the one the
             # agent opened the session as — the exact id, not "the default".
             model_id = model.id ? client.select_model(opened, method: @provider.set_model_method, model: T.must(model.id)) : opened.current_model_id
-            stop_reason = resume_transport_errors(client, chunks, client.turn(prompt: turn_prompt), resumes)
+            stop_reason = run_turns(client, chunks, turn_prompt, resumes)
           rescue Client::ProtocolError => e
             # Captured, not raised: the transport closes and surfaces its
             # stderr before the failure story is told.
@@ -185,23 +193,37 @@ module Dev
         decision.outcome
       end
 
-      # Resume a turn the CLI ended on a retriable error, for as long as
-      # it keeps ending that way: the turn closed normally, so the stop
-      # reason is end_turn and the text ends on the CLI's line. Any other
-      # ending is handed back for the verdict.
+      # The prompt's turns: the first, then a resume for every turn that
+      # ends on the agent's side — a CLI transport line (ai-flow#225), for
+      # as long as it keeps ending that way, or a JSON-RPC internal error
+      # answering the prompt (dev#1161), INTERNAL_ERROR_RESUMES times in a
+      # row at most. Either way the session is still open and the work is
+      # picked up where it dropped. Any other ending is handed back for
+      # the verdict.
       #
       # @param client [Client] the open session
       # @param chunks [Array<String>] the run's text accumulator
-      # @param stop_reason [String] the first turn's stopReason
-      # @param resumes [Array<String>] the error lines resumed from, appended to
+      # @param prompt [String] the first turn's prompt
+      # @param resumes [Array<String>] the failures resumed from, appended to
       # @return [String] the last turn's stopReason
-      # @raise [Client::ProtocolError] a resumed turn broke the protocol
-      sig { params(client: Client, chunks: T::Array[String], stop_reason: String, resumes: T::Array[String]).returns(String) }
-      def resume_transport_errors(client, chunks, stop_reason, resumes)
+      # @raise [Client::ProtocolError] a turn broke the protocol; an internal
+      #   error once more than INTERNAL_ERROR_RESUMES times in a row
+      sig { params(client: Client, chunks: T::Array[String], prompt: String, resumes: T::Array[String]).returns(String) }
+      def run_turns(client, chunks, prompt, resumes)
         turn_start = 0
-        while stop_reason == Client::END_TURN
-          failure = CliError.ending(chunks.drop(turn_start).join)
-          break unless failure&.retriable?
+        internal_errors = 0
+        loop do
+          stop_reason, rpc_error = attempt_turn(client, prompt)
+          if rpc_error
+            internal_errors += 1
+            raise Client::ProtocolError, "#{rpc_error.message} — still after #{INTERNAL_ERROR_RESUMES} resumes in a row" if internal_errors > INTERNAL_ERROR_RESUMES
+
+            failure = CliError.internal(rpc_error)
+          else
+            internal_errors = 0
+            failure = stop_reason == Client::END_TURN ? CliError.ending(chunks.drop(turn_start).join) : nil
+            return T.must(stop_reason) unless failure&.retriable?
+          end
 
           resumes << failure.to_s
           @stream.resume(failure: failure, attempt: resumes.length, backoff_seconds: RESUME_BACKOFF_SECONDS)
@@ -210,9 +232,24 @@ module Dev
           # where it fell, and the resumed turn's text does not run into it.
           chunks << TURN_SEPARATOR
           turn_start = chunks.length
-          stop_reason = client.turn(prompt: resume_prompt(failure))
+          prompt = resume_prompt(failure)
         end
-        stop_reason
+      end
+
+      # One turn, with the one JSON-RPC error the caller resumes from
+      # caught; every other protocol error propagates.
+      #
+      # @param client [Client]
+      # @param prompt [String]
+      # @return [Array(String, nil), Array(nil, Client::RpcError)] the stop
+      #   reason, or the internal error the prompt was answered with
+      sig { params(client: Client, prompt: String).returns([T.nilable(String), T.nilable(Client::RpcError)]) }
+      def attempt_turn(client, prompt)
+        [client.turn(prompt: prompt), nil]
+      rescue Client::RpcError => e
+        raise unless e.internal?
+
+        [nil, e]
       end
 
       # @param failure [CliError] the line the previous turn ended on
@@ -220,7 +257,7 @@ module Dev
       sig { params(failure: CliError).returns(String) }
       def resume_prompt(failure)
         <<~PROMPT
-          Your previous turn ended on the agent CLI's own transport error, not on a decision of yours:
+          Your previous turn ended on the agent CLI's own error, not on a decision of yours:
 
           #{failure}
 

@@ -189,6 +189,66 @@ class Dev::Agent::SessionTest < Minitest::Test
     ]
   end
 
+  # dev#1161's pass: an hour in, the agent answered session/prompt with a
+  # JSON-RPC internal error and the run raised. The session is still open
+  # when that answer comes, so it is resumed like a CLI transport line —
+  # bounded, since an internal error may be the agent's answer every time.
+  test "a session/prompt the agent answers with a JSON-RPC internal error is resumed in-session after the backoff; the text keeps the turns that completed" do
+    Given "a first turn that streams then ends on the internal error, a second that completes"
+    turns = [
+      { "chunks" => ["first\n"], "error" => { "code" => -32_603, "message" => "Internal error" } },
+      { "chunks" => ["finished"] },
+    ]
+    agent = fixture_agent({ "turns" => turns })
+    stream = RecordingStream.new
+    slept = []
+
+    When
+    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then "two prompts on one session, one wait, the resume prompt naming the error, the turn recorded as a resume"
+    agent.requests("session/prompt").size == 2
+    agent.requests("session/new").size == 1
+    agent.requests("session/prompt")[1]["params"]["prompt"].first["text"].include?("Error: InternalError: session/prompt: Internal error (code -32603)")
+    slept == [20]
+    result.resumes == ["Error: InternalError: session/prompt: Internal error (code -32603)"]
+    result.text == "first\n\n\nfinished"
+    result.completed?
+    stream.events.select { |event| event.first == :resume } == [[:resume, "Error: InternalError: session/prompt: Internal error (code -32603)", 1, 20]]
+  end
+
+  test "an internal error answered more than INTERNAL_ERROR_RESUMES times in a row is the transport's failure naming it; the count resets on a turn that completes" do
+    Given "four internal errors in a row after one completed turn that ended on a retriable line"
+    internal = { "error" => { "code" => -32_603, "message" => "Internal error" } }
+    agent = fixture_agent({ "turns" => [{ "chunks" => ["Error: RetriableError: blip"] }, internal, internal, internal, internal] })
+    slept = []
+
+    When
+    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then "the retriable line and three internal errors were resumed, the fourth raises"
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("session/prompt: Internal error (code -32603)")
+    error.message.include?("after #{Dev::Agent::Session::INTERNAL_ERROR_RESUMES} resumes")
+    agent.requests("session/prompt").size == 5
+    slept.size == 4
+  end
+
+  test "a JSON-RPC error on session/prompt that is not the internal error is not resumed" do
+    Given
+    agent = fixture_agent({ "turns" => [{ "error" => { "code" => -32_602, "message" => "Invalid params" } }] })
+    slept = []
+
+    When
+    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+
+    Then
+    error = raises Dev::Agent::Session::TransportError
+    error.message.include?("Invalid params (code -32602)")
+    slept.empty?
+    agent.requests("session/prompt").size == 1
+  end
+
   test "a turn ending on a CLI error that is not retriable is the agent's failure: the stream carries the end, then the run raises" do
     Given
     agent = fixture_agent({ "turns" => [{ "chunks" => ["Error: AuthError: bad key"] }] })

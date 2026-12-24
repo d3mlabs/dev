@@ -778,9 +778,13 @@ in-process.
 A turn the agent CLI ends on its own transport error (a text ending in
 `Error: RetriableError: …`) is resumed in the same session after a
 20-second backoff, for as long as it keeps ending that way; the final
-text keeps every turn as a paragraph. A stop reason other than
-`end_turn`, or a turn ending on another CLI error, fails the run, naming
-it.
+text keeps every turn as a paragraph. A `session/prompt` the agent
+answers with a JSON-RPC internal error (`-32603`) instead of a stop
+reason is resumed the same way, at most three times in a row — a turn
+that completes resets the count — and the stream shows it as
+`Error: InternalError: …`. A stop reason other than `end_turn`, a turn
+ending on another CLI error, or any other JSON-RPC error fails the run,
+naming it.
 
 The checkout's `dev.yml` may carry an `agent:` block
 ([dev.yml](dev-yml.md)):
