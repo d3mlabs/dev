@@ -7,13 +7,14 @@ require "dev/cli/command"
 
 # A builtin declaring a vocabulary, or opaque, for the gate to read.
 class VocabularyFakeBuiltin < Dev::Cli::BuiltinCommand
-  def initialize(flags: [], opaque_args: false)
+  def initialize(flags: [], retired_flags: {}, opaque_args: false)
     super()
     @flags = flags
+    @retired_flags = retired_flags
     @opaque_args = opaque_args
   end
 
-  attr_reader :flags
+  attr_reader :flags, :retired_flags
 
   def desc
     "a builtin"
@@ -156,6 +157,42 @@ class Dev::Cli::FlagVocabularyTest < Minitest::Test
     error.path == ["plan", "new"]
     error.command == command
     error.message == "unknown flag '--hlep' for 'dev plan new'"
+  end
+
+  test "parse refuses a retired flag as unknown, the message naming what replaced it: #{args.inspect} (dev#1163)" do
+    Given "a builtin declaring --reach and retiring --subtree and --yes"
+    vocabulary = Dev::Cli::FlagVocabulary.new
+    command = VocabularyFakeBuiltin.new(
+      flags: [Dev::Cli::Flag.new("--reach")],
+      retired_flags: { "--subtree" => "a bare `build` builds the subtree; --reach follows blockers", "--yes" => "nothing is asked" },
+    )
+
+    When
+    error = assert_raises(Dev::Cli::FlagVocabulary::RetiredFlagError) { vocabulary.parse(command, path: ["plan", "build"], args: args) }
+
+    Then "an unknown flag, as typed, with the replacement; the live flag still parses"
+    error.is_a?(Dev::Cli::FlagVocabulary::UnknownFlagError)
+    error.flag == flag
+    error.message == message
+    vocabulary.parse(command, path: ["plan", "build"], args: ["104", "--reach"]).flag?("--reach")
+
+    Where
+    args                       | flag           | message
+    ["104", "--subtree"]       | "--subtree"    | "unknown flag '--subtree' (retired: a bare `build` builds the subtree; --reach follows blockers) for 'dev plan build'"
+    ["--yes", "104"]           | "--yes"        | "unknown flag '--yes' (retired: nothing is asked) for 'dev plan build'"
+    ["104", "--subtree=true"]  | "--subtree=true" | "unknown flag '--subtree=true' (retired: a bare `build` builds the subtree; --reach follows blockers) for 'dev plan build'"
+  end
+
+  test "a retired flag after the terminator is a positional, and one in an opaque node's words is the script's" do
+    Given
+    vocabulary = Dev::Cli::FlagVocabulary.new
+    retired = { "--subtree" => "gone" }
+    command = VocabularyFakeBuiltin.new(retired_flags: retired)
+    opaque = VocabularyFakeBuiltin.new(retired_flags: retired, opaque_args: true)
+
+    Expect
+    vocabulary.parse(command, path: ["plan", "build"], args: ["--", "--subtree"]).positionals == ["--subtree"]
+    vocabulary.parse(opaque, path: ["complete"], args: ["--subtree"]).words == ["--subtree"]
   end
 
   test "parse refuses an undeclared value-flag by its name" do

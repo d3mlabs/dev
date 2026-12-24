@@ -453,15 +453,17 @@ module Dev
 
       # @param dispatch [Dispatch]
       # @return [Array<String>] `dev plan build-node <plan> <node>`, or
-      #   `dev plan build <plan> --local --yes [--jobs N]` for a driver —
-      #   the cap carried only when one is in effect, so a sub-plan's
-      #   driver inherits it as it inherits the model
+      #   `dev plan build <plan> --local [--jobs N]` for a driver — the
+      #   cap carried only when one is in effect, so a sub-plan's driver
+      #   inherits it as it inherits the model, and no selection flag: a
+      #   sub-plan's driver builds its subtree; the selection was the
+      #   operator's, once, at the root (dev#1163)
       sig { params(dispatch: Dispatch).returns(T::Array[String]) }
       def argv_of(dispatch)
         node = dispatch.node
         model = dispatch.model
         cap = @jobs
-        verb = node ? ["build-node", dispatch.plan.to_s, node.to_s] : ["build", dispatch.plan.to_s, "--local", "--yes", *(cap ? ["--jobs", cap.to_s] : [])]
+        verb = node ? ["build-node", dispatch.plan.to_s, node.to_s] : ["build", dispatch.plan.to_s, "--local", *(cap ? ["--jobs", cap.to_s] : [])]
         [*@dev, "plan", *verb, *(model ? ["--model", model] : [])]
       end
 

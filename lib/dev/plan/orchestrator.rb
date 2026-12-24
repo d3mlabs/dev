@@ -28,19 +28,22 @@ module Dev
     # plans#121 runs once per event: reconcile, wait for a run to finish,
     # reconcile again while something is left to run, then the tally.
     #
-    # What a pass schedules is the ref's own nodes — a leaf itself, a
-    # plan's direct nodes — plus, unless `subtree`, every upstream blocker
-    # the reach followed, a sub-plan blocker as a driver. A sub-plan's
-    # descendants are derived and reported on every pass, never scheduled
-    # here: its driver schedules them. A held node is never started and
-    # never lifted; a node whose repo the executor cannot run is a
-    # placeholder; a manual node waits for a human.
+    # What a pass schedules is the ref's subtree — a leaf itself, a plan's
+    # direct nodes — an external blocker waiting in place; under `reach`
+    # (plans#104, *a build is the ref's subtree; `--reach` is the selection
+    # that follows blockers into other plans*) every upstream blocker the
+    # reach followed is scheduled too, a sub-plan blocker as a driver. A
+    # sub-plan's descendants are derived and reported on every pass, never
+    # scheduled here: its driver schedules them. A held node is never
+    # started and never lifted; a node whose repo the executor cannot run
+    # is a placeholder; a manual node waits for a human.
     class Orchestrator
       extend T::Sig
 
-      # `--subtree` on a leaf whose blocker has no PR to stack on: the leaf
-      # is the one node on its blockers' open PRs, so there is nothing to
-      # stand it on until the blocker is built.
+      # A bare build of a leaf whose blocker has no PR to stack on: the
+      # leaf is the one node on its blockers' open PRs, so there is
+      # nothing to stand it on until the blocker is built — which
+      # `--reach` does first.
       class BlockedLeafError < RuntimeError; end
 
       # What the stream is told: one callable per event.
@@ -62,7 +65,7 @@ module Dev
         attr_reader :runs
 
         # @return [Array<IssueRef>] the nodes the build covers: the
-        #   subtree (a plan's root excepted) and, unless `subtree`, the upstream
+        #   subtree (a plan's root excepted) and, under `reach`, the upstream
         sig { returns(T::Array[IssueRef]) }
         attr_reader :members
 
@@ -120,8 +123,8 @@ module Dev
       # @param listener [Proc] told every event
       # @param requester [String] the login the dispatches carry
       # @param runner [String] the runner label a node's dispatch carries
-      # @param subtree [Boolean] stop the build at the ref's subtree
-      # @param model [String, nil] `--model`, passed to every node of the reach
+      # @param reach [Boolean] `--reach`: follow the subtree's blockers into other plans
+      # @param model [String, nil] `--model`, passed to every node built
       # @param dry [Boolean] derive and report, start nothing
       # @param driver_run [String, nil] this driver's run URL; nil on a laptop
       # @param driver_runner [String, nil] the runner label a sub-plan's
@@ -133,36 +136,37 @@ module Dev
           listener: Listener,
           requester: String,
           runner: String,
-          subtree: T::Boolean,
+          reach: T::Boolean,
           model: T.nilable(String),
           dry: T::Boolean,
           driver_run: T.nilable(String),
           driver_runner: T.nilable(String),
         ).void
       end
-      def initialize(graph_reader:, executor:, listener:, requester:, runner:, subtree: false, model: nil, dry: false,
+      def initialize(graph_reader:, executor:, listener:, requester:, runner:, reach: false, model: nil, dry: false,
         driver_run: nil, driver_runner: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
         @requester = requester
         @runner = runner
-        @subtree = subtree
+        @reach = reach
         @model = model
         @dry = dry
         @driver_run = driver_run
         @driver_runner = T.let(driver_runner || runner, String)
       end
 
-      # The plans the build would enter beyond the ref's subtree, each
-      # with the nodes it would run there — what the CLI shows and asks
-      # about before the first pass. Empty under `subtree`.
+      # The plans a `reach` build enters beyond the ref's subtree, each
+      # with the nodes it runs there — what the CLI says before the first
+      # pass, as information. Empty without `reach`: a bare build never
+      # leaves the subtree.
       #
       # @param plan [IssueRef]
       # @return [Hash{IssueRef => Array<IssueRef>}] by the plan's root
       sig { params(plan: IssueRef).returns(T::Hash[IssueRef, T::Array[IssueRef]]) }
       def departures(plan)
-        return {} if @subtree
+        return {} unless @reach
 
         reach = @graph_reader.reach(plan)
         _runs, derived = derive(reach)
@@ -179,7 +183,7 @@ module Dev
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
-      # @raise [BlockedLeafError] `subtree` on a leaf a blocker without a PR holds back
+      # @raise [BlockedLeafError] a bare build of a leaf a blocker without a PR holds back
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
@@ -279,18 +283,18 @@ module Dev
 
       # @param reach [Reach]
       # @return [Array<IssueRef>] the subtree (a plan's own root excepted)
-      #   then the upstream, in the reach's order
+      #   then, under `reach`, the upstream, in the reach's order
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def members_of(reach)
         root = T.must(reach.root)
         covered = reach.subtree.dup
-        covered.merge(reach.upstream) unless @subtree
+        covered.merge(reach.upstream) if @reach
         covered.delete(root) unless leaf?(reach)
         reach.nodes.keys.select { |ref| covered.include?(ref) }
       end
 
       # What this driver starts: the leaf itself or the plan's direct
-      # nodes, then the upstream's top-level blockers.
+      # nodes, then, under `reach`, the upstream's top-level blockers.
       #
       # @param reach [Reach]
       # @return [Array<IssueRef>]
@@ -298,7 +302,7 @@ module Dev
       def scheduled(reach)
         root = T.must(reach.root)
         own = leaf?(reach) ? [root] : T.must(reach.plans[root]).nodes.map(&:ref)
-        @subtree ? own : own + upstream_scheduled(reach)
+        @reach ? own + upstream_scheduled(reach) : own
       end
 
       # The upstream blockers this driver would start: each followed ref
@@ -339,13 +343,17 @@ module Dev
         plan.nil? || plan.leaf?
       end
 
+      # A bare build of a leaf is the leaf on its blockers' open PRs: a
+      # blocker with none is refused naming it and the selection that
+      # builds it first. A `reach` build runs the blocker instead.
+      #
       # @param reach [Reach]
       # @param derived [Hash{IssueRef => Derivation::Derived}]
       # @return [void]
       # @raise [BlockedLeafError]
       sig { params(reach: Reach, derived: T::Hash[IssueRef, Derivation::Derived]).void }
       def refuse_blocked_leaf(reach, derived)
-        return unless @subtree && leaf?(reach)
+        return if @reach || !leaf?(reach)
 
         root = T.must(reach.root)
         state = derived.fetch(root)
@@ -353,7 +361,7 @@ module Dev
 
         raise BlockedLeafError,
           "#{root} is #{state.reason(from: root.owner_repo)} — a blocker with no PR to stack on; " \
-            "run without --subtree to build it first"
+            "`--reach` builds it first"
       end
 
       # Start one ready node through the executor — its pass for a leaf,

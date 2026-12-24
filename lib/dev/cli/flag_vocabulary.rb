@@ -58,9 +58,19 @@ module Dev
 
       # A `-`-prefixed argument outside the node's vocabulary.
       class UnknownFlagError < UsageError
-        sig { params(flag: String, path: T::Array[String], command: Command).void }
-        def initialize(flag:, path:, command:)
-          super(flag:, path:, command:, message: "unknown flag '#{flag}'")
+        sig { params(flag: String, path: T::Array[String], command: Command, message: String).void }
+        def initialize(flag:, path:, command:, message: "unknown flag '#{flag}'")
+          super(flag:, path:, command:, message:)
+        end
+      end
+
+      # An unknown flag the node once declared (Command#retired_flags):
+      # refused as any unknown flag is, the message saying what replaced
+      # it, so the operator who typed the old spelling reads the new one.
+      class RetiredFlagError < UnknownFlagError
+        sig { params(flag: String, path: T::Array[String], command: Command, replacement: String).void }
+        def initialize(flag:, path:, command:, replacement:)
+          super(flag:, path:, command:, message: "unknown flag '#{flag}' (retired: #{replacement})")
         end
       end
 
@@ -111,6 +121,7 @@ module Dev
       # @param path [Array<String>] the path that reached it
       # @param args [Array<String>] the tokens left over for it
       # @return [ParsedArgs]
+      # @raise [RetiredFlagError] for a flag the node retired, naming its replacement
       # @raise [UnknownFlagError] for a flag outside the node's vocabulary
       # @raise [MissingFlagValueError] for a value flag with nothing after it
       # @raise [UnexpectedFlagValueError] for a switch given an inline value
@@ -142,9 +153,7 @@ module Dev
             next
           end
 
-          flag = declared[name]
-          raise UnknownFlagError.new(flag: token, path:, command:) if flag.nil?
-
+          flag = declared[name] || refuse_undeclared(name, token, command:, path:)
           read_flag(flag, inline_value, tokens, switches:, values:, path:, command:)
         end
 
@@ -186,6 +195,24 @@ module Dev
         end
 
         ParsedArgs.new(words: args, positionals: args, switches:, values:)
+      end
+
+      # A flag the node does not declare: retired, with its replacement in
+      # the message, or plainly unknown.
+      #
+      # @param name [String] the flag's name, without any inline value
+      # @param token [String] the flag as typed
+      # @param command [Command] for the error
+      # @param path [Array<String>] for the error
+      # @return [void] never returns
+      # @raise [RetiredFlagError] when the node retired the flag
+      # @raise [UnknownFlagError] otherwise
+      sig { params(name: String, token: String, command: Command, path: T::Array[String]).returns(T.noreturn) }
+      def refuse_undeclared(name, token, command:, path:)
+        replacement = command.retired_flags[name]
+        raise RetiredFlagError.new(flag: token, path:, command:, replacement:) if replacement
+
+        raise UnknownFlagError.new(flag: token, path:, command:)
       end
 
       # One declared flag read by its arity: a value flag takes its inline

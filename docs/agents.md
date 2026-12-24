@@ -18,9 +18,9 @@ The GitHub issue is the canonical plan; the local
 | `dev plan pull <n> [--merge]` | Fetch the issue body; 3-way merge when both sides changed. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
 | `dev plan push [<file>\|<n>] [--force]` | Update the issue body. Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
-| `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node in topological order with its derived state, blockers and links, the ready set, the check findings. See [The graph](#the-graph). |
+| `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
-| `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]` | Drive a plan: every node of the ref's reach run as its blockers finish, each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
+| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's local builds: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
@@ -159,17 +159,19 @@ restarted driver sees the same graph.
 ```bash
 dev plan graph 106                    # a plan: its sub-plans as nodes, each state derived from its own nodes
 dev plan graph 106 --deep             # every leaf under every sub-plan, each sub-plan checked too
-dev plan graph ai-flow#253            # a leaf: itself plus everything it waits on, across plans
-dev plan graph 95 --subtree           # the subtree alone; a blocker outside it waits in place
+dev plan graph ai-flow#253            # a leaf: itself, waiting on whatever it waits on
+dev plan graph ai-flow#253 --reach    # the leaf plus everything it waits on, across plans
 dev plan graph 104 --check            # the validity rules; non-zero on any failure
 dev plan graph 106 --json | jq .ready # the snapshot, for a driver or a dashboard
 dev plan graph --org                  # every open plan of the org plans repo as a node
 ```
 
-What `<ref>` shows is its **reach**: the ref's subtree plus, transitively,
-every node its nodes are blocked by, in whatever plan. One line per node,
-in topological order — the state's glyph and word, the ref, the title,
-then what explains the state and the PR or run link:
+What `<ref>` shows is its **subtree** — what a bare `build <ref>` drives
+— with a blocker outside it waiting in place; `--reach` shows the
+**reach**: the subtree plus, transitively, every node its nodes are
+blocked by, in whatever plan — what `build --reach` drives. One line per
+node, in topological order — the state's glyph and word, the ref, the
+title, then what explains the state and the PR or run link:
 
 ```
 🟢 ready       ai-flow#252  Executor port (plans#105)
@@ -187,7 +189,7 @@ wraps at the terminal's width with a hanging indent at the title column
 would not fit moves whole to its own continuation line (the `ready:`
 line and a check finding hang under their own prefix). `--json` rows
 never wrap.
-`--subtree` narrows what is shown to the subtree, not what is read: the
+The selection narrows what is shown, not what is read: bare, the
 external blocker is still loaded, and the node waiting on it reads
 `blocked by ai-flow#252 (ready)`. A sub-plan (an issue with sub-issues)
 is one node of its parent, its state derived from its own nodes;
@@ -462,47 +464,58 @@ mark.
 ### Driving a plan
 
 ```
-dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json] [--yes]
+dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]
 ```
 
 The readiness-driven driver, what ai-flow's `/build` runs: one pass reads
-the ref's reach off GitHub, asks the executor for the runs it knows,
-derives every node's state (the table above), reports each, and starts
-every node whose blockers are done or built — a leaf as a `build-node`
-pass stacked on its blockers' open PRs, a sub-plan as a `plan build
-<sub>` driver of its own. Then, while something is left to run, it waits
-for a run to finish and passes again, and ends on a tally. Nothing is
-stored between passes: a restarted driver derives the same answer from
-GitHub and the executor, and two drivers on one node converge through
-the executor's lock — a node in flight is never started twice.
+the ref's graph off GitHub, asks the executor for the runs it knows,
+derives every node's state (the table above), reports each of the
+selection, and starts every selected node whose blockers are done or
+built — a leaf as a `build-node` pass stacked on its blockers' open PRs,
+a sub-plan as a `plan build <sub>` driver of its own. Then, while
+something is left to run, it waits for a run to finish and passes again,
+and ends on a tally. Nothing is stored between passes: a restarted
+driver derives the same answer from GitHub and the executor, and two
+drivers on one node converge through the executor's lock — a node in
+flight is never started twice.
 
 ```bash
-dev plan build 106                  # the plan and everything its nodes wait on, across plans
-dev plan build 95 --subtree         # the subtree alone; a blocker outside it waits in place
-dev plan build ai-flow#253          # a leaf: its blockers first, then itself on their PRs
+dev plan build 106                  # the plan: its nodes in edge order; a blocker outside it waits in place
+dev plan build 106 --reach          # the plan and everything its nodes wait on, across plans
+dev plan build ai-flow#253          # a leaf alone, on its blockers' open PRs; refused while one has none
+dev plan build ai-flow#253 --reach  # a leaf: its blockers first, then itself on their PRs
 dev plan build 106 --dry            # derive and report every node, run nothing, lift nothing
 dev plan build 106 --json | jq .    # the stream, one event per line
 dev plan build 106 --local          # every ready node at once on this machine
 dev plan build 106 --local --jobs 3 # at most three node passes at once, this build
 ```
 
-**The reach.** A bare `build <ref>` covers the ref's subtree plus,
-transitively, every node its nodes are blocked by, in whatever plan —
-what `dev plan graph <ref>` shows. Before leaving the subtree the verb
-names each plan it would enter and the nodes it would run there (`enters
-plans#105 — would run ai-flow#252`) and asks; `--yes` answers for a
-script, and a stream with no terminal refuses unless it is passed. An
-external node of the stream carries its own `plan`. `--subtree` stops at
-the subtree: an external blocker waits in place and the node waiting on
-it reads `blocked by ai-flow#252 (ready)`; on a leaf, `--subtree` stacks
-it on its blockers' open PRs and is refused, naming the blocker, when one
-has no PR to stand on — run without `--subtree` to build it first.
+**The selection.** A bare `build <ref>` builds the ref's **subtree** —
+what `dev plan graph <ref>` shows. A plan's nodes run in edge order and
+a blocker outside the plan waits in place: the node waiting on it reads
+`blocked by ai-flow#252 (ready)`, labelled with the blocker's plan. A
+leaf is built alone, stacked on its blockers' open PRs, and is refused
+when one has no PR to stand on — `ai-flow#253 is blocked by ai-flow#252
+(ready) — a blocker with no PR to stack on; \`--reach\` builds it
+first`. No question is asked, on a terminal or off one. `--reach`
+selects the **reach** instead: the subtree plus, transitively, every
+node its nodes are blocked by, in whatever plan; before the first pass
+the verb names each plan it enters and the nodes it runs there (`enters
+plans#105 — runs ai-flow#252`), as information, and an external node of
+the stream carries its own `plan`. Building a leaf and building a leaf
+with its requirements are two operations, and the flag names the
+second; a build spawns agents and opens PRs, so the verb whose bare form
+could run nodes in a plan the ref does not contain takes a flag for
+that, not a prompt. `--subtree` and `--yes` are gone: bare is the
+subtree, and nothing asks — either spelling is refused naming `--reach`.
 
-**Sub-plans and holds.** A sub-plan the reach covers runs as its own
+**Sub-plans and holds.** A sub-plan the selection covers runs as its own
 driver, and its nodes are reported with their plan on every pass, never
-started by the outer driver. A held issue — `held` on the node or on its
-plan's root — is never started and never lifted by a build that recurses
-into it: `new` and `link` hold the plan they create so nothing runs
+started by the outer driver; that driver builds the sub-plan's subtree —
+the selection was the operator's, once, at the root, and no driver a
+driver dispatches carries a selection flag. A held issue — `held` on the
+node or on its plan's root — is never started and never lifted by a
+build that recurses into it: `new` and `link` hold the plan they create so nothing runs
 before a human means it; `build <ref>` lifts the hold on its ref alone,
 says so (`✓ lifted the hold on plans#95 — its nodes may run; a held plan
 it reaches stays held.`), and `hold` / `resume` set and lift it by hand.
@@ -521,7 +534,7 @@ the id, the requester, the runner label from `plan.runner` (the org's
 `ai-build`) and the bases — and the run is found in the listing by the
 name the stub computes from them. A sub-plan's driver is dispatched the
 same way in its plan's repo, on `plan.driver_runner` (`ai-orchestrator`),
-and runs there as `dev plan build <sub> --watch --yes`; the two labels
+and runs there as `dev plan build <sub> --watch`; the two labels
 come from the deployment's configuration (`DEV_PLAN_RUNNER`,
 `DEV_PLAN_DRIVER_RUNNER`), and a build without them refuses and names
 `--local`. The lock is GitHub's: the stub's concurrency group is
@@ -564,7 +577,7 @@ a provider and the network, not a CPU, so no core count predicts the
 right number. Two nodes of one repo run side by side, each in its
 worktree, and a node of the repo the driver runs from runs in a
 worktree like any other — the driver's tree is never moved. A sub-plan's
-driver runs as `dev plan build <sub> --local --yes` in this checkout,
+driver runs as `dev plan build <sub> --local` in this checkout,
 with `--jobs N` when a cap is in effect and without it when none is.
 Each child runs as the driver's own `bin/dev` — the checkout's when the
 driver runs from dev's checkout, the installed tree's otherwise — so a
@@ -578,9 +591,9 @@ A failed node's run carries the worktree its pass kept, read back from
 the checkout once the child exits, and the log of the pass the driver
 wrote (below), and the tally names both (`failed: ai-flow#253 (worktree:
 <path>, log: <path>)`).
-Under either executor `--model` rides on every node of the reach and
+Under either executor `--model` rides on every node of the selection and
 wins over a node's own `Model:` line. There is no `--only` or `--until`:
-a plan is built whole or by its subtree.
+a ref is built as its subtree, or with `--reach` as what it needs.
 
 **The terminal, under `--local`.** The driver's terminal reads as one
 frame. A child's stdout and stderr go through a pipe the driver drains

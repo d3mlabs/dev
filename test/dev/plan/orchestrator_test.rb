@@ -196,10 +196,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "queued (the dispatching executor)"   | Run::Status::Queued     | "queued"  | "🕒"
   end
 
-  test "a sub-plan whose driver was just dispatched is reported running after the dispatch; its nodes, not started here, are said once" do
+  test "under --reach a sub-plan whose driver was just dispatched is reported running after the dispatch; its nodes, not started here, are said once" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, events = build(sub_plan_blocker_store, executor)
+    orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
 
     When
     orchestrator.reconcile(ref("plans#105"))
@@ -307,16 +307,16 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     orchestrator.run(ref("plans#1"), watch: true).line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
   end
 
-  test "a bare build follows a cross-plan edge: the other plan's blocker runs as a node of its plan, reported external with it" do
+  test "--reach follows a cross-plan edge: the other plan's blocker runs as a node of its plan, reported external with it (dev#1163)" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, events = build(org_store, executor)
+    orchestrator, events = build(org_store, executor, reach: true)
 
     When
     departures = orchestrator.departures(ref("plans#95"))
     pass = orchestrator.reconcile(ref("plans#95"))
 
-    Then "the departure names 105 and the node it would run there; the pass covers 95's nodes then 252, " \
+    Then "the departure names 105 and the node it runs there; the pass covers 95's nodes then 252, " \
          "dispatching 231 for 95 and 252 for 105"
     departures == { ref("plans#105") => refs("ai-flow#252") }
     pass.members == refs("ai-flow#231", "ai-flow#253", "ai-flow#252")
@@ -328,10 +328,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     external.line(from: "d3mlabs/ai-flow") == "🟢 ready       ai-flow#252  Executor port (plans#105)"
   end
 
-  test "--subtree on a plan leaves the external blocker in place: the dependent waits, naming it, and nothing departs" do
+  test "a bare build of a plan leaves the external blocker in place: the dependent waits, naming it, and nothing departs (dev#1163)" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, events = build(org_store, executor, subtree: true)
+    orchestrator, events = build(org_store, executor)
 
     When
     pass = orchestrator.reconcile(ref("plans#95"))
@@ -345,25 +345,25 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     waiting.fields.fetch("reason") == "blocked by d3mlabs/ai-flow#231 (ready), d3mlabs/ai-flow#252 (ready)"
   end
 
-  test "--subtree on a leaf a blocker without a PR holds back is refused, naming the blocker" do
+  test "a bare build of a leaf a blocker without a PR holds back is refused, naming the blocker and --reach (dev#1163)" do
     Given
-    orchestrator, _events = build(org_store, FakePlanExecutor.new, subtree: true)
+    orchestrator, _events = build(org_store, FakePlanExecutor.new)
 
     When
     error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { orchestrator.reconcile(ref("ai-flow#253")) }
 
     Then
     error.message == "d3mlabs/ai-flow#253 is blocked by ai-flow#231 (ready), ai-flow#252 (ready) — a blocker with no PR to stack on; " \
-      "run without --subtree to build it first"
+      "`--reach` builds it first"
   end
 
-  test "--subtree on a leaf whose blockers have open PRs stacks it on their heads, in edge order" do
+  test "a bare build of a leaf whose blockers have open PRs stacks it on their heads, in edge order (dev#1163)" do
     Given
     store = org_store
       .add("ai-flow#231", title: "Build node", parent: "plans#95", pull_request: pr("ai/231-build-node"))
       .add("ai-flow#252", title: "Executor port", parent: "plans#105", pull_request: pr("ai/252-port"))
     executor = FakePlanExecutor.new
-    orchestrator, events = build(store, executor, subtree: true)
+    orchestrator, events = build(store, executor)
 
     When
     pass = orchestrator.reconcile(ref("ai-flow#253"))
@@ -376,10 +376,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       "{{v}} dispatched ai-flow#253 of plans#95 on ai/231-build-node, ai/252-port — #{executor.dispatches.fetch(0).id}"
   end
 
-  test "a bare build on a leaf runs its blockers first, each as a node of its own plan" do
+  test "--reach on a leaf runs its blockers first, each as a node of its own plan" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, _events = build(org_store, executor)
+    orchestrator, _events = build(org_store, executor, reach: true)
 
     When
     pass = orchestrator.reconcile(ref("ai-flow#253"))
@@ -390,10 +390,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass.state(ref("ai-flow#253")) == State::Blocked
   end
 
-  test "a sub-plan blocker runs as its own driver; its nodes are reported with their plan, never started here" do
+  test "under --reach a sub-plan blocker runs as its own driver; its nodes are reported with their plan, never started here" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, events = build(sub_plan_blocker_store, executor)
+    orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
 
     When
     orchestrator.reconcile(ref("plans#105"))
@@ -407,6 +407,21 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     inner.fields.fetch("plan") == "d3mlabs/plans#104"
     inner.fields.fetch("state") == "ready"
     states_of(events).fetch("d3mlabs/plans#104") == "running"
+  end
+
+  test "a bare build of a plan whose node waits on another plan leaves that plan alone: nothing of it starts, the dependent reads it ready (dev#1163)" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(sub_plan_blocker_store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#105"))
+
+    Then
+    pass.members == refs("ai-flow#252")
+    executor.dispatches.empty?
+    states_of(events) == { "d3mlabs/ai-flow#252" => "blocked" }
+    events.find { |event| event.kind == "state" }.fields.fetch("reason") == "blocked by d3mlabs/plans#104 (ready)"
   end
 
   test "a sub-plan's driver is dispatched to the driver pool, a node to the node pool; one label serves both when no driver pool is named (dev#1106)" do
@@ -432,8 +447,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     leaf_executor = FakePlanExecutor.new
     sub_plan_executor = FakePlanExecutor.new
     plan_driver, _events = build(linear_store, plan_executor)
-    leaf_driver, _events = build(linear_store, leaf_executor)
-    sub_plan_driver, _events = build(sub_plan_blocker_store, sub_plan_executor)
+    leaf_driver, _events = build(linear_store, leaf_executor, reach: true)
+    sub_plan_driver, _events = build(sub_plan_blocker_store, sub_plan_executor, reach: true)
 
     When
     plan_driver.reconcile(ref("plans#1"))
@@ -448,10 +463,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     (sub_plan_executor.asked.fetch(0) & refs("plans#105", "plans#106")).empty?
   end
 
-  test "a held sub-plan blocker is never started and never lifted: it and its nodes read held, the dependent waits" do
+  test "a held sub-plan blocker --reach enters is never started and never lifted: it and its nodes read held, the dependent waits" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, events = build(sub_plan_blocker_store(held: true), executor)
+    orchestrator, events = build(sub_plan_blocker_store(held: true), executor, reach: true)
 
     When
     orchestrator.reconcile(ref("plans#105"))
@@ -465,7 +480,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a node in a repo with no checkout here is a placeholder, never started; a sub-plan's driver is not" do
     Given
     executor = FakePlanExecutor.new(unrunnable: ["d3mlabs/ai-flow", PLANS])
-    orchestrator, events = build(sub_plan_blocker_store, executor)
+    orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
 
     When
     orchestrator.reconcile(ref("plans#105"))
@@ -508,10 +523,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.fields.values_at("built", "failed").all?(&:empty?)
   end
 
-  test "--model and the driver's run ride on every dispatch" do
+  test "--model and the driver's run ride on every dispatch, the external one included" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, _events = build(org_store, executor, model: "opus", driver_run: "https://github.com/d3mlabs/plans/actions/runs/7")
+    orchestrator, _events = build(org_store, executor, reach: true, model: "opus", driver_run: "https://github.com/d3mlabs/plans/actions/runs/7")
 
     When
     orchestrator.reconcile(ref("plans#95"))
