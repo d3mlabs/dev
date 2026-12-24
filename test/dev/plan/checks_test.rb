@@ -35,6 +35,21 @@ class Dev::Plan::ChecksTest < Minitest::Test
     findings(valid_store, "plans#1") == []
   end
 
+  test "a Provides entry whose code span is not leading is one failure naming the line — never a guessed name reported as unrealized" do
+    Given "a root entry written as prose with a code span mid-text, and a child carrying the name the old parser would have guessed"
+    store = valid_store
+      .add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — the port", "`adapter` — the adapter", "ai-flow delegation — `/build` → dev"]))
+      .add("dev#3", title: "Build", parent: "plans#1", body: BODY.call("Build", provides: ["`/build` — the verb"]))
+
+    When
+    found = findings(store, "plans#1")
+
+    Then
+    found.include?("failure d3mlabs/plans#1: Provides entry \"ai-flow delegation — `/build` → dev\" has no leading `name` — write it as `name` — what it is")
+    found.none? { |finding| finding.include?("Provides `/build` is realized by no child") }
+    found.none? { |finding| finding.include?("Provides `ai-flow delegation` is realized by no child") }
+  end
+
   test "#{label} is a failure" do
     Given
     store = valid_store
@@ -49,7 +64,7 @@ class Dev::Plan::ChecksTest < Minitest::Test
     "a templated node with an empty goal" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], goal: "")) } | "failure d3mlabs/dev#1: its Problem / Opportunity section is empty"
     "a templated node with empty Success criteria" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], success: "")) } | "failure d3mlabs/dev#1: its Success criteria are empty"
     "a templated node with an empty Provides" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: [])) } | "failure d3mlabs/dev#1: its Provides is empty"
-    "a Consumes entry with no code span" | ->(s) { s.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1"], body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["the port — dev#1"])) } | "failure d3mlabs/dev#2: Consumes entry \"the port — dev#1\" names no contract — write it as `name` — <ref>"
+    "a Consumes entry with no code span" | ->(s) { s.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1"], body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["the port — dev#1"])) } | "failure d3mlabs/dev#2: Consumes entry \"the port — dev#1\" has no leading `name` — write it as `name` — <ref>"
     "a Consumes entry naming an issue with no blocked_by edge" | ->(s) { s.add("dev#2", title: "Adapter", parent: "plans#1", body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["`port` — dev#1"])) } | "failure d3mlabs/dev#2: Consumes `port` names d3mlabs/dev#1 with no blocked_by edge to it"
     "a Consumes entry matching no Provides of its target" | ->(s) { s.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1"], body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["`socket` — dev#1"])) } | "failure d3mlabs/dev#2: Consumes `socket` matches no Provides entry of d3mlabs/dev#1"
     "a Consumes entry naming an opaque issue" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1") } | "failure d3mlabs/dev#2: Consumes `port` names d3mlabs/dev#1, an opaque issue with no Provides to match"

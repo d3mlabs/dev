@@ -686,7 +686,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:spin, "Updating #{REPO}#1", 1],
       [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
       [:spin, "Checking #{REPO}#1", 1],
-      [:note, "{{x}} failure: demo#1 Consumes entry \"the port — dev#1\" names no contract — write it as `name` — <ref>", 1],
+      [:note, "{{x}} failure: demo#1 Consumes entry \"the port — dev#1\" has no leading `name` — write it as `name` — <ref>", 1],
       [:note, "{{!}} #{REPO}#1: 1 check failure — the plan does not build until fixed", 1],
     ]
 
@@ -711,7 +711,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then
     ui.rows.last(3) == [
       [:spin, "Checking d3mlabs/plans#1", 1],
-      [:note, "{{x}} failure: plans#1 Consumes entry \"the port — dev#1\" names no contract — write it as `name` — <ref>", 1],
+      [:note, "{{x}} failure: plans#1 Consumes entry \"the port — dev#1\" has no leading `name` — write it as `name` — <ref>", 1],
       [:note, "{{!}} d3mlabs/plans#1: 1 check failure — the plan does not build until fixed", 1],
     ]
 

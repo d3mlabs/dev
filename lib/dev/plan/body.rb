@@ -48,7 +48,11 @@ module Dev
       CHAMPION_LINE = /^\s*(?:[-*]\s+)?(?:\*\*)?Champion(?:\*\*)?:\s*@?(?<login>[A-Za-z0-9][A-Za-z0-9-]*)/
       HEADING = /\A(?<level>\#{1,6}) (?<title>.+?)\s*\z/
       LIST_ITEM = /\A\s*[-*] (?<text>.+)\z/
+      # A code span anywhere in prose — what a manual node's text is read for.
       CODE_SPAN = /`(?<name>[^`]+)`/
+      # A Scope entry's grammar: its name is the leading code span, and the
+      # dash follows. Anything else leads to an entry with no name.
+      SCOPE_ENTRY = /\A`(?<name>[^`]+)`\s*—/
       FENCE = /\A\s*```/
       # An issue named in prose, as the org writes it: `owner/repo#n`,
       # `repo#n` (same owner), `#n` (same repo) — or its URL.
@@ -71,22 +75,23 @@ module Dev
       # One Provides entry: a contract this plan exposes, `` `name` — what it
       # is ``. The name is the identity the check matches on — across a
       # `blocked_by` edge for a Consumes, and from a root's Provides to a
-      # child's for realization. An entry written without a code span is
-      # named by its text up to the dash, so a freehand entry still matches
-      # a child that repeats it exactly.
+      # child's for realization — and it is the entry's *leading* code
+      # span, followed by the dash. An entry written any other way has no
+      # name: the check reports the line, and never guesses a name from
+      # its prose or from a code span further in.
       class Contract
         extend T::Sig
         include Dev::ValueEquality::Derived
 
-        sig { returns(String) }
+        sig { returns(T.nilable(String)) }
         attr_reader :name
 
         sig { returns(String) }
         attr_reader :text
 
-        # @param name [String] the backticked name, or the lead phrase
+        # @param name [String, nil] the leading backticked name; nil when the entry has none
         # @param text [String] the whole entry as written
-        sig { params(name: String, text: String).void }
+        sig { params(name: T.nilable(String), text: String).void }
         def initialize(name:, text:)
           @name = name
           @text = text
@@ -100,8 +105,8 @@ module Dev
 
       # One Consumes entry: a contract this plan takes from another issue,
       # `` `name` — <ref> ``. `refs` are the issues the entry names (usually
-      # one); `name` is nil for an entry written without a code span, which
-      # the check can match to nothing.
+      # one); `name` is nil for an entry not led by a code span and the
+      # dash, which the check can match to nothing.
       class Consumption
         extend T::Sig
         include Dev::ValueEquality::Derived
@@ -293,17 +298,13 @@ module Dev
       # @return [Array<Contract>] the Provides entries, in order
       sig { returns(T::Array[Contract]) }
       def provides
-        list_items(PROVIDES_HEADING).map do |item|
-          Contract.new(name: CODE_SPAN.match(item)&.[](:name) || lead_phrase(item), text: item)
-        end
+        list_items(PROVIDES_HEADING).map { |item| Contract.new(name: entry_name(item), text: item) }
       end
 
       # @return [Array<Consumption>] the Consumes entries, in order
       sig { returns(T::Array[Consumption]) }
       def consumes
-        list_items(CONSUMES_HEADING).map do |item|
-          Consumption.new(name: CODE_SPAN.match(item)&.[](:name), refs: refs_in(item), text: item)
-        end
+        list_items(CONSUMES_HEADING).map { |item| Consumption.new(name: entry_name(item), refs: refs_in(item), text: item) }
       end
 
       # @return [Array<Amendment>] the `### Amends` entries, in order
@@ -444,11 +445,12 @@ module Dev
         (@sections[heading] || []).filter_map { |line| LIST_ITEM.match(line)&.[](:text)&.strip }
       end
 
-      # @param item [String] a list item's text
-      # @return [String] the text before its ` — `, emphasis stripped
-      sig { params(item: String).returns(String) }
-      def lead_phrase(item)
-        T.must(item.split(" — ").first).gsub(/[*_]/, "").strip
+      # @param item [String] a Scope list item's text
+      # @return [String, nil] its leading backticked name; nil when the
+      #   entry does not start with one
+      sig { params(item: String).returns(T.nilable(String)) }
+      def entry_name(item)
+        SCOPE_ENTRY.match(item)&.[](:name)
       end
 
       # @param item [String] a list item's text
