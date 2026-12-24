@@ -9,15 +9,16 @@ require_relative "plan"
 
 module Dev
   module Plan
-    # What a build of a ref would drive (plans#104, *a build's reach is
-    # what the ref needs*): the ref's subtree plus, transitively, every
-    # node its nodes are blocked by, in whatever plan — each node outside
-    # the subtree labelled with its plan. Under `--subtree` the same graph
-    # is loaded but only the subtree is shown, its external blockers
-    # waiting in place; under `--org` the roots are every open plan of the
-    # org plans repo. Derivation is whole on every view: every plan the
-    # reach touches is loaded entire, so a node's state never depends on
-    # what the view left out.
+    # Everything a build of a ref could drive (plans#104, *a build is the
+    # ref's subtree; `--reach` is the selection that follows blockers into
+    # other plans*): the ref's subtree plus, transitively, every node its
+    # nodes are blocked by, in whatever plan — each node outside the
+    # subtree labelled with its plan. In the subtree view (a bare `graph`)
+    # the same graph is loaded but only the subtree is shown, its external
+    # blockers waiting in place; `--reach` shows it all; under `--org` the
+    # roots are every open plan of the org plans repo. Derivation is whole
+    # on every view: every plan the reach touches is loaded entire, so a
+    # node's state never depends on what the view left out.
     #
     # Built by GraphReader; read by the derivation, the checks and the
     # snapshot. `nodes` is everything loaded; `shown` what the view lists,

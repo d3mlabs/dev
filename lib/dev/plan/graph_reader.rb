@@ -33,7 +33,8 @@ module Dev
       # The reach of one ref — a plan, a sub-plan or a leaf.
       #
       # @param ref [IssueRef]
-      # @param subtree [Boolean] show the subtree alone, externals waiting in place
+      # @param subtree [Boolean] show the subtree alone, externals waiting in
+      #   place (a bare `graph`); false shows the whole reach (`--reach`)
       # @param deep [Boolean] show every sub-plan's nodes under it
       # @return [Reach]
       # @raise [Store::UnreadableError] when the ref itself cannot be read

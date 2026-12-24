@@ -1799,7 +1799,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     ui.rows == [
-      [:frame, "Graph of d3mlabs/plans#106 (the reach)", 0],
+      [:frame, "Graph of d3mlabs/plans#106 (the subtree)", 0],
       [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
       [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2", 1],
       [:note, "🟢 ready       plans#104  The model", 1],
@@ -1811,17 +1811,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "graph <leaf> shows its upstream across plans, externals labelled with their plan; --subtree shows the leaf alone, waiting" do
+  test "graph <leaf> --reach shows its upstream across plans, externals labelled with their plan; bare shows the leaf alone, waiting (dev#1163)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     reach_ui = RecordingUi.new
     subtree_ui = RecordingUi.new
 
     When
-    build_graph_env(dir, ui: reach_ui).graph("ai-flow#253")
-    build_graph_env(dir, ui: subtree_ui).graph("ai-flow#253", subtree: true)
+    build_graph_env(dir, ui: reach_ui).graph("ai-flow#253", reach: true)
+    build_graph_env(dir, ui: subtree_ui).graph("ai-flow#253")
 
     Then
+    reach_ui.rows.fetch(0) == [:frame, "Graph of d3mlabs/ai-flow#253 (the reach)", 0]
     reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
       [:note, "🟢 ready       ai-flow#231  Build node (plans#95)", 1],
       [:note, "🟢 ready       ai-flow#252  Executor port (plans#105)", 1],
@@ -1880,14 +1881,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "graph --json for a readable ref: the snapshot alone on out, the Ui silent" do
+  test "graph --json for a readable ref: the snapshot alone on out, the Ui silent — the subtree bare, the external row under --reach" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     out = StringIO.new
 
     When
-    build_graph_env(dir, ui: ui).graph("plans#95", json: true, out: out)
+    build_graph_env(dir, ui: ui).graph("plans#95", reach: reach, json: true, out: out)
 
     Then
     data = JSON.parse(out.string)
@@ -1895,13 +1896,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
     data["plan"] == "d3mlabs/plans#95"
     data["nodes"].map { |node| [node["ref"], node["external"], node["plan"]] } == [
       ["d3mlabs/ai-flow#231", false, "d3mlabs/plans#95"],
-      ["d3mlabs/ai-flow#252", true, "d3mlabs/plans#105"],
+      (["d3mlabs/ai-flow#252", true, "d3mlabs/plans#105"] if reach),
       ["d3mlabs/ai-flow#253", false, "d3mlabs/plans#95"],
-    ]
+    ].compact
     ui.rows == []
 
     Cleanup
     FileUtils.rm_rf(dir)
+
+    Where
+    reach | _
+    false | nil
+    true  | nil
   end
 
   test "graph --check reports each finding, then fails the verb on any failure with the typed error; exit is the Runner's" do
@@ -2169,7 +2175,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "both nodes ran on the agent pool, the second on the first's head; the frame holds each pass's rows and the tally"
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
       [[demo_ref(10), [], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "ai-build", nil]]
-    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
+    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
+    ui.rows.none? { |_kind, text, _depth| text.include?("beyond its subtree") }
     notes(ui).none? { |text| text.include?("implies --watch") }
     notes(ui).include?("🟢 ready       demo#10  Base")
     notes(ui).include?("⛔ blocked     demo#11  Dependent — blocked by demo#10 (ready)")
@@ -2329,7 +2336,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build lifts the hold on the ref it was given and says so; a held plan it reaches stays held" do
+  test "build lifts the hold on the ref it was given and says so; a held plan --reach enters stays held" do
     Given "the plan itself is held, and so is the other plan its node waits on"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2339,7 +2346,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.seed_label(demo_ref(2), "held")
 
     When
-    accessor.build("1", yes: true, environment: {})
+    accessor.build("1", reach: true, environment: {})
 
     Then "#1's label is gone and #2's stays; the held prerequisite never ran and #10 waits on it"
     issues.labels(demo_ref(1)) == []
@@ -2589,9 +2596,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     second_ui = RecordingUi.new
     second = dispatched_plan_env(dir, store, actions, ui: second_ui) { |_world| nil }
 
-    When "each driver makes its one pass"
+    When "each driver makes its one pass, the second following its blocker into plan 1"
     first.build("1", environment: {})
-    second.build("2", yes: true, environment: {})
+    second.build("2", reach: true, environment: {})
 
     Then "one run of node 10, which the second driver reports as queued with the first's link"
     actions.dispatched.map { |run| run.inputs.fetch("node") } == ["#{REPO}#10"]
@@ -2679,7 +2686,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.log_path(10).read == "Building node 10\nbundle install in the worktree\n"
     record.log_path(11).read == "Building node 11\nbundle install in the worktree\n"
-    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the reach)", 0]
+    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
     ui.rows.select { |kind, _text, depth| kind == :frame && depth == 1 } == [[:frame, "demo#10  Base", 1], [:frame, "demo#11  Dependent", 1]]
     ui.rows.select { |kind, _text, _depth| kind == :echo } == [
       [:echo, "Building node 10", 2], [:echo, "bundle install in the worktree", 2],
@@ -2710,7 +2717,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "state", "tally"]
     events.fetch(0).values_at("level", "ref") == ["notice", "#{REPO}#1"]
     events.last.fetch("failed") == ["#{REPO}#10"]
-    err.string.include?("Building #{REPO}#1 (the reach)")
+    err.string.include?("Building #{REPO}#1 (the subtree)")
     !err.string.include?("dev-plan-build/1")
 
     Cleanup
@@ -2836,11 +2843,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build("1", local: true, yes: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T100000Z-ab12", "DEV_PLAN_REQUESTER" => "operator" })
+    accessor.build("1", local: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T100000Z-ab12", "DEV_PLAN_REQUESTER" => "operator" })
 
     Then
     build_records(dir).record("20261223T100000Z-ab12").driver.ref == demo_ref(1)
-    build_records(dir).record("20261223T100000Z-ab12").driver.command == "dev plan build #{REPO}#1 --local --yes"
+    build_records(dir).record("20261223T100000Z-ab12").driver.command == "dev plan build #{REPO}#1 --local"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3026,37 +3033,34 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
   end
 
-  test "build names the plans it would enter and asks before leaving the subtree: #{label}" do
-    Given
+  test "the selection asks nothing, on a terminal or off one: #{label} (dev#1163)" do
+    Given "a plan whose node waits on a node of another plan"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = AnsweringUi.new(answer: answer)
     accessor, _issues, executor = build_plan_env(dir, two_plan_store, ui: ui)
     executor.finish(demo_ref(20), Dev::Plan::Run::Outcome::Failure)
 
     When
-    error = nil
-    begin
-      accessor.build("1", yes: yes, subtree: subtree, environment: {})
-    rescue Dev::Plan::Accessor::DeparturesDeclinedError => e
-      error = e
-    end
+    accessor.build("1", reach: reach, environment: {})
 
-    Then
-    notes(ui).include?("{{i}} enters demo#2 — would run demo#20") == told
-    ui.questions.map(&:text) == (asked ? ["Build beyond demo#1's subtree, into 1 other plan?"] : [])
-    executor.dispatches.map(&:node) == (ran ? [demo_ref(20)] : [])
-    (error&.message || "") == (declined ? "#{REPO}#1 reaches into 1 other plan — pass --yes to build there too, or --subtree to stop at the subtree" : "")
+    Then "no question either way; --reach says which plan it enters and runs the node there, bare leaves it waiting"
+    ui.questions == []
+    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (#{reach ? "the reach" : "the subtree"})", 0]
+    notes(ui).include?("{{i}} enters demo#2 — runs demo#20") == reach
+    ui.rows.include?([:spin, "Reading what #{REPO}#1 waits on beyond its subtree", 1]) == reach
+    executor.dispatches.map(&:node) == (reach ? [demo_ref(20)] : [])
+    notes(ui).include?("⛔ blocked     demo#10  Base — blocked by demo#20 (ready)")
+    notes(ui).include?("🟢 ready       demo#20  Prereq (demo#2)") == reach
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    label                          | answer | yes   | subtree | told  | asked | ran   | declined
-    "a yes at the terminal builds" | true   | false | false   | true  | true  | true  | false
-    "a no refuses"                 | false  | false | false   | true  | true  | false | true
-    "no terminal refuses"          | nil    | false | false   | true  | true  | false | true
-    "--yes asks nothing"           | nil    | true  | false   | true  | false | true  | false
-    "--subtree never leaves"       | nil    | false | true    | false | false | false | false
+    label                                 | answer | reach
+    "bare on a terminal"                  | true   | false
+    "bare with no terminal"               | nil    | false
+    "--reach on a terminal"               | true   | true
+    "--reach with no terminal"            | nil    | true
   end
 
   test "build stops at a check failure, the finding reported, nothing dispatched" do
@@ -3104,17 +3108,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build --subtree on a leaf whose blocker has no PR is refused naming it" do
+  test "a bare build of a leaf whose blocker has no PR is refused naming the blocker and --reach; --reach builds the blocker (dev#1163)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    accessor, _issues, executor = build_plan_env(dir, two_plan_store)
+    refused, _issues, idle = build_plan_env(dir, two_plan_store)
+    reaching, _issues, executor = build_plan_env(dir, two_plan_store)
+    executor.finish(demo_ref(20), Dev::Plan::Run::Outcome::Failure)
 
     When
-    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { accessor.build("10", subtree: true, environment: {}) }
+    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { refused.build("10", environment: {}) }
+    reaching.build("10", reach: true, environment: {})
 
     Then
-    error.message.start_with?("#{REPO}#10 is blocked by demo#20 (ready) — a blocker with no PR to stack on")
-    executor.dispatches.empty?
+    error.message == "#{REPO}#10 is blocked by demo#20 (ready) — a blocker with no PR to stack on; `--reach` builds it first"
+    idle.dispatches.empty?
+    executor.dispatches.map(&:node) == [demo_ref(20)]
 
     Cleanup
     FileUtils.rm_rf(dir)

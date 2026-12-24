@@ -399,7 +399,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local --yes, the cap and model carried" do
+  test "a sub-plan's driver runs `dev plan build` in the driver's own checkout, --local, the cap and model carried and no selection flag (dev#1163)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir, jobs: 3)
@@ -410,7 +410,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --yes --jobs 3 --model opus\n"
+    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --jobs 3 --model opus\n"
     recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "repo"))
     recorded(fake, "env", dispatched).include?("DEV_PLAN_MODEL=opus\n")
     executor.status([dispatched.plan]).fetch(dispatched.plan).outcome == Run::Outcome::Success
@@ -430,7 +430,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local --yes\n"
+    recorded(fake, "argv", dispatched) == "plan build d3mlabs/demo#4 --local\n"
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -15,7 +15,7 @@ module Dev
     # ordering and grouping, never for scheduling (plans#104, *the driver
     # is readiness-driven; waves are not a concept*).
     #
-    # Edges to nodes outside the set are ignored: under `--subtree` an
+    # Edges to nodes outside the set are ignored: in the subtree view an
     # external blocker adds no depth, since nothing here dispatches it.
     class Topology
       extend T::Sig

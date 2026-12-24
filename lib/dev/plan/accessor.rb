@@ -72,10 +72,6 @@ module Dev
       # still (or still not) on the issue after the write.
       class HoldError < RuntimeError; end
 
-      # The build would leave the ref's subtree and the operator did not
-      # agree — declined at the terminal, or nobody to ask and no `--yes`.
-      class DeparturesDeclinedError < RuntimeError; end
-
       # The push edits a section a node links while that node's pass is
       # dispatched or running: the pass read the previous text and would
       # open its PR against it. `--force` pushes anyway; a `held` plan is
@@ -734,14 +730,17 @@ module Dev
         end
       end
 
-      # `dev plan graph <ref> [--subtree] [--deep] [--check] [--json]` /
+      # `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` /
       # `dev plan graph --org […]` — the plan's DAG read off GitHub on every
       # call, states derived and never stored. `<ref>` is any issue; the
-      # graph shown is its *reach* — its subtree plus, transitively, every
-      # node its nodes are blocked by, in whatever plan, each node outside
-      # the subtree labelled with its plan — and `subtree` narrows it to the
-      # subtree with externals shown as waiting. `deep` flattens sub-plans;
-      # `org` roots the graph at every open plan of the org plans repo.
+      # graph shown is its *subtree* — what a bare `build` drives — with
+      # its external blockers shown as waiting, and `reach` widens it to
+      # the subtree plus, transitively, every node its nodes are blocked
+      # by, in whatever plan, each node outside the subtree labelled with
+      # its plan — what `build --reach` drives. Either way every plan the
+      # graph touches is read whole, so a state never depends on the
+      # selection. `deep` flattens sub-plans; `org` roots the graph at
+      # every open plan of the org plans repo.
       #
       # The terminal render is the Ui's; `json` is a plumbing form — the
       # snapshot alone on `out`, nothing else said on stdout. `check`
@@ -749,7 +748,7 @@ module Dev
       # failure ends the verb non-zero.
       #
       # @param ref [String, nil] the issue as typed; nil with `org`
-      # @param subtree [Boolean] show the subtree alone
+      # @param reach [Boolean] show the reach, not the subtree alone
       # @param json [Boolean] print the snapshot as JSON
       # @param check [Boolean] apply the validity rules, failing on any failure
       # @param deep [Boolean] show every sub-plan's nodes
@@ -761,7 +760,7 @@ module Dev
       sig do
         params(
           ref: T.nilable(String),
-          subtree: T::Boolean,
+          reach: T::Boolean,
           json: T::Boolean,
           check: T::Boolean,
           deep: T::Boolean,
@@ -769,13 +768,13 @@ module Dev
           out: T.any(IO, StringIO),
         ).void
       end
-      def graph(ref, subtree: false, json: false, check: false, deep: false, org: false, out: $stdout)
+      def graph(ref, reach: false, json: false, check: false, deep: false, org: false, out: $stdout)
         issue = graph_subject(ref, org:)
         snapshot = if json
-          graph_snapshot(issue, subtree:, check:, deep:)
+          graph_snapshot(issue, reach:, check:, deep:)
         else
-          @ui.frame(graph_title(issue, subtree:)) do
-            snap = @ui.spin(graph_reading(issue)) { graph_snapshot(issue, subtree:, check:, deep:) }
+          @ui.frame(graph_title(issue, reach:)) do
+            snap = @ui.spin(graph_reading(issue)) { graph_snapshot(issue, reach:, check:, deep:) }
             @graph_renderer.lines(snap, width: @ui.width).each { |line| @ui.note(line) }
             snap
           end
@@ -885,17 +884,19 @@ module Dev
         @ui.frame("Building #{job.node} of #{job.plan}") { node_pass.call(job) }
       end
 
-      # `dev plan build <ref> [--subtree] [--dry] [--local [--jobs N]]
-      # [--watch] [--model <id>] [--json] [--yes]` — the driver
-      # (Orchestrator): `graph --check` first, the hold on the ref lifted,
-      # then one reconcile — every node of the ref's reach derived,
-      # reported, and run through the executor when its blockers are done
-      # or built — repeated under `watch` while something is left to run,
-      # and the tally. The reach is the subtree plus every node it waits
-      # on, in whatever plan; before the build leaves the subtree the plans
-      # it enters and the nodes it would run there are shown and asked
-      # about (`yes` answers). `subtree` stops at the subtree, an external
-      # blocker waiting in place. The nodes run through the dispatched
+      # `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]]
+      # [--watch] [--model <id>] [--json]` — the driver (Orchestrator):
+      # `graph --check` first, the hold on the ref lifted, then one
+      # reconcile — every node of the selection derived, reported, and run
+      # through the executor when its blockers are done or built —
+      # repeated under `watch` while something is left to run, and the
+      # tally. The selection is the ref's subtree (plans#104, *a build is
+      # the ref's subtree*): a plan's nodes with an external blocker
+      # waiting in place, a leaf alone on its blockers' open PRs, refused
+      # naming the blocker when one has none. `reach` selects the subtree
+      # plus every node it waits on, in whatever plan, and says which
+      # plans it enters and what it runs there — as information, never a
+      # question (dev#1163). The nodes run through the dispatched
       # executor — each a `workflow_dispatch` of the plan workflow stub in
       # its repo, to the `plan.runner` pool (a sub-plan's driver to
       # `plan.driver_runner`) — and the driver exits after the pass, the
@@ -919,15 +920,14 @@ module Dev
       # terminal the output is the log, byte for byte as before.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
-      # @param subtree [Boolean] stop at the subtree
+      # @param reach [Boolean] follow the subtree's blockers into other plans
       # @param dry [Boolean] derive and report, run nothing, lift nothing
       # @param local [Boolean] run the nodes on this machine
       # @param jobs [Integer, nil] `--jobs N`, the cap on how many passes run at
       #   once under `local`; nil defers to `plan.jobs`, else no cap
       # @param watch [Boolean] stay alive while something is left to run
-      # @param model [String, nil] the agent model for every node of the reach
+      # @param model [String, nil] the agent model for every node built
       # @param json [Boolean] stream NDJSON on `out`
-      # @param yes [Boolean] agree to building beyond the subtree unasked
       # @param out [IO, StringIO] where the stream goes
       # @param err [IO, StringIO] where the verb speaks under `json`
       # @param environment [Hash{String => String, nil}] the process environment
@@ -939,22 +939,21 @@ module Dev
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
       # @raise [HoldError] the hold did not lift
-      # @raise [DeparturesDeclinedError] the build would leave the subtree unagreed
-      # @raise [Orchestrator::BlockedLeafError] `subtree` on a leaf whose blocker has no PR
+      # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
       sig do
         params(
-          ref: String, subtree: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
-          model: T.nilable(String), json: T::Boolean, yes: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
+          ref: String, reach: T::Boolean, dry: T::Boolean, local: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
+          model: T.nilable(String), json: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
           environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build(ref, subtree: false, dry: false, local: false, jobs: nil, watch: false,
-        model: nil, json: false, yes: false, out: $stdout, err: $stderr, environment: ENV.to_h)
+      def build(ref, reach: false, dry: false, local: false, jobs: nil, watch: false,
+        model: nil, json: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
         cap = local ? jobs_cap(jobs) : nil
-        record = local ? open_record(issue, driver, build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)) : nil
+        record = local ? open_record(issue, driver, build_command(issue, reach:, dry:, jobs:, model:, json:)) : nil
         screen = record && !json && !dry ? @screen_factory.call : nil
         session = screen && record ? BoardSession.new(screen: screen, records: build_records, record: record, ui: ui) : nil
         log = T.let(
@@ -982,19 +981,19 @@ module Dev
         )
         runner = local ? LOCAL_RUNNER : @settings.plan_runner
         driver_runner = local ? LOCAL_RUNNER : @settings.plan_driver_runner
-        ui.frame("Building #{issue} (#{subtree ? "the subtree" : "the reach"})") do
+        ui.frame("Building #{issue} (#{selection_name(reach)})") do
           ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if local && !watch && !dry
           ui.note("jobs: #{cap}") if cap && dry
-          reach = check_before_build(issue, listener, ui)
+          graph = check_before_build(issue, listener, ui)
           executor = @executor_factory.call(local, cap&.limit, err, session ? BehindBoardUi.new(session: session, terminal: ui) : ui, record)
-          refuse_running_driver(reach, executor, ui) if !local && !dry && !driver.hosted?
+          refuse_running_driver(graph, executor, ui) if !local && !dry && !driver.hosted?
           lift_hold(issue, ui, dry:)
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, subtree: subtree, model: model, dry: dry, driver_run: driver.run_url,
+            runner: runner, driver_runner: driver_runner, reach: reach, model: model, dry: dry, driver_run: driver.run_url,
           )
-          confirm_departures(orchestrator, issue, ui, yes:)
+          note_departures(orchestrator, issue, ui) if reach
           tally = at_the_board(session) { orchestrator.run(issue, watch: !dry && (watch || local)) }
           log.call(tally) unless tallied
         end
@@ -1157,32 +1156,21 @@ module Dev
         raise HoldError, "#{issue} still carries `#{Node::HELD_LABEL}` after the write" if after.include?(Node::HELD_LABEL)
       end
 
-      # Before the reach leaves the subtree: the plans it enters and the
-      # nodes it would run there, then the question — `yes` answers it, no
-      # terminal or a no refuses.
+      # Before a `--reach` build's first pass: the plans it enters beyond
+      # the ref's subtree and the nodes it runs there, said once each as
+      # information. Nothing is asked — the flag was the answer (dev#1163).
       #
       # @param orchestrator [Orchestrator]
       # @param issue [IssueRef]
       # @param ui [Dev::Ui]
-      # @param yes [Boolean]
       # @return [void]
-      # @raise [DeparturesDeclinedError]
-      sig { params(orchestrator: Orchestrator, issue: IssueRef, ui: Dev::Ui, yes: T::Boolean).void }
-      def confirm_departures(orchestrator, issue, ui, yes:)
+      sig { params(orchestrator: Orchestrator, issue: IssueRef, ui: Dev::Ui).void }
+      def note_departures(orchestrator, issue, ui)
         departures = ui.spin("Reading what #{issue} waits on beyond its subtree") { orchestrator.departures(issue) }
-        return if departures.empty?
-
         from = issue.owner_repo
         departures.each do |plan, refs|
-          ui.note("{{i}} enters #{plan.relative_to(from)} — would run #{refs.map { |ref| ref.relative_to(from) }.join(", ")}")
+          ui.note("{{i}} enters #{plan.relative_to(from)} — runs #{refs.map { |ref| ref.relative_to(from) }.join(", ")}")
         end
-        return if yes
-
-        plans = "#{departures.size} other plan#{"s" unless departures.size == 1}"
-        return if ui.confirm("Build beyond #{issue.relative_to(from)}'s subtree, into #{plans}?")
-
-        raise DeparturesDeclinedError,
-          "#{issue} reaches into #{plans} — pass --yes to build there too, or --subtree to stop at the subtree"
       end
 
       # The default executor: a `workflow_dispatch` of the plan workflow
@@ -1250,19 +1238,17 @@ module Dev
 
       # @return [String] `dev plan build <ref> --local …`, the flags given spelled back
       sig do
-        params(
-          issue: IssueRef, subtree: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String), json: T::Boolean, yes: T::Boolean,
-        ).returns(String)
+        params(issue: IssueRef, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String), json: T::Boolean)
+          .returns(String)
       end
-      def build_command(issue, subtree:, dry:, jobs:, model:, json:, yes:)
+      def build_command(issue, reach:, dry:, jobs:, model:, json:)
         [
           "dev plan build #{issue} --local",
-          ("--subtree" if subtree),
+          ("--reach" if reach),
           ("--dry" if dry),
           ("--jobs #{jobs}" if jobs),
           ("--model #{model}" if model),
           ("--json" if json),
-          ("--yes" if yes),
         ].compact.join(" ")
       end
 
@@ -1623,23 +1609,33 @@ module Dev
       # org's open plans.
       #
       # @param issue [IssueRef, nil] nil for the org's
+      # @param reach [Boolean] show the reach; the subtree alone otherwise
       # @return [Snapshot]
-      sig { params(issue: T.nilable(IssueRef), subtree: T::Boolean, check: T::Boolean, deep: T::Boolean).returns(Snapshot) }
-      def graph_snapshot(issue, subtree:, check:, deep:)
-        reach = issue ? @graph_reader.reach(issue, subtree:, deep:) : @graph_reader.org(@settings.plans_repo, deep:)
-        derived = Derivation.new(reach: reach).call
-        checks = check ? Checks.new(reach: reach).call : []
-        Snapshot.new(reach: reach, derived: derived, checks: checks)
+      sig { params(issue: T.nilable(IssueRef), reach: T::Boolean, check: T::Boolean, deep: T::Boolean).returns(Snapshot) }
+      def graph_snapshot(issue, reach:, check:, deep:)
+        # The reader narrows what is shown, never what is read: the subtree
+        # view is the same graph with its externals unshown.
+        graph = issue ? @graph_reader.reach(issue, subtree: !reach, deep:) : @graph_reader.org(@settings.plans_repo, deep:)
+        derived = Derivation.new(reach: graph).call
+        checks = check ? Checks.new(reach: graph).call : []
+        Snapshot.new(reach: graph, derived: derived, checks: checks)
       end
 
       # @param issue [IssueRef, nil]
-      # @param subtree [Boolean]
+      # @param reach [Boolean]
       # @return [String] the frame's title
-      sig { params(issue: T.nilable(IssueRef), subtree: T::Boolean).returns(String) }
-      def graph_title(issue, subtree:)
+      sig { params(issue: T.nilable(IssueRef), reach: T::Boolean).returns(String) }
+      def graph_title(issue, reach:)
         return "Graph of #{@settings.plans_repo}'s open plans" if issue.nil?
 
-        "Graph of #{issue} (#{subtree ? "the subtree" : "the reach"})"
+        "Graph of #{issue} (#{selection_name(reach)})"
+      end
+
+      # @param reach [Boolean]
+      # @return [String] what a frame calls the selection in effect
+      sig { params(reach: T::Boolean).returns(String) }
+      def selection_name(reach)
+        reach ? "the reach" : "the subtree"
       end
 
       # @param issue [IssueRef, nil]

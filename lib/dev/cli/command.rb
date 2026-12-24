@@ -125,6 +125,17 @@ module Dev
         []
       end
 
+      # The flags this command once declared and no longer reads, each with
+      # what replaced it. Cli::FlagVocabulary refuses one as it refuses any
+      # unknown flag, the message naming the replacement — the migration
+      # for an operator who still types the old spelling. Absent from
+      # `flags`, so help and completion never offer them. Nothing by
+      # default.
+      sig { overridable.returns(T::Hash[String, String]) }
+      def retired_flags
+        {}
+      end
+
       # The positional arguments this command reads from its argv, in the
       # order it reads them (Cli::Positional) — what its usage line spells
       # after the invocation and its Arguments block describes. Help renders

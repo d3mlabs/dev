@@ -107,16 +107,16 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false, force: false }
     LEAVES[:push]   | :push     | ["7", "--force"]       | ["7"]         | { org: false, force: true }
     LEAVES[:status] | :status   | []                     | []            | {}
-    LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { subtree: false, json: false, check: false, deep: false, org: false }
-    LEAVES[:graph]  | :graph    | ["ai-flow#253", "--subtree", "--json"] | ["ai-flow#253"] | { subtree: true, json: true, check: false, deep: false, org: false }
-    LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { subtree: false, json: false, check: true, deep: true, org: false }
-    LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { subtree: false, json: false, check: false, deep: false, org: true }
+    LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { reach: false, json: false, check: false, deep: false, org: false }
+    LEAVES[:graph]  | :graph    | ["ai-flow#253", "--reach", "--json"] | ["ai-flow#253"] | { reach: true, json: true, check: false, deep: false, org: false }
+    LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { reach: false, json: false, check: true, deep: true, org: false }
+    LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { reach: false, json: false, check: false, deep: false, org: true }
     LEAVES[:split]  | :split    | ["104"] | ["104"] | { dry: false, model: nil }
     LEAVES[:split]  | :split    | ["plans#104", "--dry", "--model", "acme-mini"] | ["plans#104"] | { dry: true, model: "acme-mini" }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
-    LEAVES[:build] | :build | ["104"] | ["104"] | { subtree: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false, yes: false }
-    LEAVES[:build] | :build | ["plans#104", "--subtree", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json", "--yes"] | ["plans#104"] | { subtree: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true, yes: true }
+    LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
+    LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:init] | :init | [] | [] | {}
@@ -163,6 +163,25 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:resume] | ["1", "2"]           | "one ref only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"
     LEAVES[:watch] | ["1", "2"] | "one ref or id at most"
+  end
+
+  test "#{klass} refuses the retired #{flag} before the accessor is touched, the message naming --reach (dev#1163)" do
+    Given "the leaf, and the vocabulary parsing its argv as the CLI does"
+    command = klass.new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+
+    When
+    error = assert_raises(Dev::Cli::FlagVocabulary::RetiredFlagError) { parsed_args(command, ["104", flag]) }
+
+    Then "unknown, and the replacement named; neither the live vocabulary nor completion offers the old spelling"
+    error.message == message
+    command.flags.map(&:name).include?("--reach")
+    !command.flags.map(&:name).include?(flag)
+
+    Where
+    klass           | flag        | message
+    LEAVES[:build]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
+    LEAVES[:build]  | "--yes"     | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
+    LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
   end
 
   test "hook-after-edit refreshes the host, then hands the injected stdin payload to the accessor" do
