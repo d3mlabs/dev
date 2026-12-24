@@ -86,6 +86,9 @@ module Dev
           failure(node.ref, "its Problem / Opportunity section is empty") if body.goal.empty?
           failure(node.ref, "its Success criteria are empty") if body.success_criteria.empty?
           failure(node.ref, "its Provides is empty") if body.provides.empty?
+          body.provides.select { |contract| contract.name.nil? }.each do |contract|
+            failure(node.ref, "Provides entry \"#{contract.text}\" has no leading `name` — write it as `name` — what it is")
+          end
           body.consumes.each { |consumption| check_consumption(node, consumption) }
         else
           notice(node.ref, "is opaque (no `### Scope` subsections) — no contract to check")
@@ -102,7 +105,7 @@ module Dev
       def check_consumption(node, consumption)
         name = consumption.name
         if name.nil?
-          failure(node.ref, "Consumes entry \"#{consumption.text}\" names no contract — write it as `name` — <ref>")
+          failure(node.ref, "Consumes entry \"#{consumption.text}\" has no leading `name` — write it as `name` — <ref>")
           return
         end
 
@@ -135,8 +138,8 @@ module Dev
         root = plan.root
         return unless root.body.templated?
 
-        root_names = root.body.provides.map(&:name)
-        children_names = plan.nodes.flat_map { |node| node.body.provides.map(&:name) }
+        root_names = root.body.provides.filter_map(&:name)
+        children_names = plan.nodes.flat_map { |node| node.body.provides.filter_map(&:name) }
         (root_names - children_names).each { |name| failure(root.ref, "Provides `#{name}` is realized by no child") }
         plan.sinks.select(&:templated?).each do |sink|
           next if sink.body.provides.any? { |contract| root_names.include?(contract.name) }

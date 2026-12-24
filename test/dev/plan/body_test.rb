@@ -35,6 +35,7 @@ class Dev::Plan::BodyTest < Minitest::Test
 
     - `graph verb` — the DAG read off GitHub
     - Plain contract — no code span
+    - ai-flow delegation — `/build` → `dev plan build`
 
     #### Consumes
 
@@ -79,11 +80,12 @@ class Dev::Plan::BodyTest < Minitest::Test
     body.rollout_names_human_step?
   end
 
-  test "Provides entries are named by code span, or by the lead phrase when written without one" do
+  test "a Provides entry is named by its leading code span; one written without it, or with the code span mid-text, has no name" do
     Expect
     parse(TEMPLATED).provides == [
       Dev::Plan::Body::Contract.new(name: "graph verb", text: "`graph verb` — the DAG read off GitHub"),
-      Dev::Plan::Body::Contract.new(name: "Plain contract", text: "Plain contract — no code span"),
+      Dev::Plan::Body::Contract.new(name: nil, text: "Plain contract — no code span"),
+      Dev::Plan::Body::Contract.new(name: nil, text: "ai-flow delegation — `/build` → `dev plan build`"),
     ]
   end
 

@@ -75,14 +75,17 @@ check.
   calls, runs or reads at a release — a type, a flag, a verb, a target, a
   file schema, a behaviour, a release. The state of another document is
   never one: an edit to another plan is an `### Amends` entry (below). The
-  backticked name is the identity the check matches; for a root plan the
-  list is its deliverables, and after a split each entry is realized by a
-  child carrying the same name.
+  backticked name is the identity the check matches, and it is the entry's
+  *leading* code span followed by the dash — an entry that starts with prose
+  or puts the code span further in has no name and fails the check naming
+  the line; nothing is ever guessed from the text. For a root plan the list
+  is its deliverables, and after a split each entry is realized by a child
+  carrying the same name.
 - **Consumes** lists what this plan takes from other issues, as
-  `` `name` — <ref> ``. **A Consumes entry has a `blocked_by` edge to the
-  issue it names**, and the name is a Provides entry of that issue; an edge
-  without a Consumes entry is pure ordering and needs no entry. A plan that
-  stands alone writes "Nothing".
+  `` `name` — <ref> ``, the same grammar. **A Consumes entry has a
+  `blocked_by` edge to the issue it names**, and the name is a Provides
+  entry of that issue; an edge without a Consumes entry is pure ordering and
+  needs no entry. A plan that stands alone writes "Nothing".
 - The freehand header lines (`Depends on: …`, `Follows …`, `Unblocks …`) are
   Consumes and Provides without a section; `Part of` stays, since the native
   parent link is the record.
