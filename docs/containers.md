@@ -206,6 +206,15 @@ What survives what:
 | an `image` block or lock change | new tag pulled or built on next use | old one reaped on next use | running |
 | `docker image rm` / `dev cache gc` | re-pulled or rebuilt on next use | kept while the tag is live | running |
 | `dev up --no-cache` | kept | untouched | running |
+| the checkout deleted and re-created at its path | kept | kept, restarted on next use | running |
+
+A container's bind mount of the checkout is resolved when the container
+starts and then follows the directory, not the path: a checkout removed
+and created again at the same path (a node's worktree replaced on
+re-dispatch) leaves a running container looking at the old, empty
+directory. Before using a running container, dev checks the checkout's
+`dev.yml` is visible inside; when it is not, the container is restarted,
+which resolves the mount again and keeps the writable layer.
 
 Every container dev starts carries labels (`dev.managed=true`,
 `dev.project_root`, `dev.project`, `dev.workspace`, `dev.image`). dev

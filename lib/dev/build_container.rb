@@ -613,10 +613,17 @@ module Dev
         exists = false
       end
 
-      if exists
-        start_container(name) unless container_running?(name)
-      else
+      if !exists
         create_service_container(name, image_tag, project_root:, volumes:)
+      elsif !container_running?(name)
+        start_container(name)
+      elsif !checkout_mounted?(name, project_root)
+        # A bind mount is resolved at start and then follows the directory,
+        # not the path: a checkout deleted and re-created at the same path
+        # (a node's worktree replaced on re-dispatch) leaves a running
+        # container looking at the old, empty directory. A restart
+        # re-resolves the path; the writable layer survives.
+        restart_container(name)
       end
       name
     end
@@ -865,6 +872,29 @@ module Dev
     sig { params(name: String).void }
     def start_container(name)
       @engine.run(["start", name], out: File::NULL, err: File::NULL)
+    end
+
+    # Stop and start the container: its mounts are resolved again, its
+    # writable layer kept.
+    #
+    # @param name [String] the container
+    # @return [void]
+    sig { params(name: String).void }
+    def restart_container(name)
+      @engine.run(["restart", name], out: File::NULL, err: File::NULL)
+    end
+
+    # Whether the running container sees the checkout where the host has
+    # it: its `dev.yml` answers from inside. False when the mount follows a
+    # directory that no longer is the checkout.
+    #
+    # @param name [String] the running container
+    # @param project_root [Pathname] the checkout
+    # @return [Boolean]
+    sig { params(name: String, project_root: Pathname).returns(T::Boolean) }
+    def checkout_mounted?(name, project_root)
+      marker = File.join(self.class.workspace_path(project_root), "dev.yml")
+      @engine.run(["exec", name, "test", "-e", marker], out: File::NULL, err: File::NULL)
     end
 
     # Create the detached, idle service container: its own data root, the

@@ -562,8 +562,8 @@ class BuildContainerTest < Minitest::Test
       project_root: root, volumes: [])
   end
 
-  test "ensure_service! is a no-op when the container is already running" do
-    Given "an image tag whose container is already up"
+  test "ensure_service! is a no-op when the container is already running on a live checkout mount" do
+    Given "an image tag whose container is already up, the checkout visible inside"
     tag = "jpduchesne89/snappy-linux:content-abc"
     root = @checkout
     name = Dev::BuildContainer.service_container_name(tag, root)
@@ -572,13 +572,72 @@ class BuildContainerTest < Minitest::Test
     When "ensuring the service"
     bc.ensure_service!(tag, project_root: root)
 
-    Then "neither start nor create is invoked"
+    Then "neither start, restart nor create is invoked"
     1 * bc.reap_stale_services!(tag, root) >> nil
     1 * bc.container_exists?(name) >> true
     1 * bc.container_prefix_volume(name) >> "dev-linuxbrew"
     1 * bc.legacy_shadowenv_bind?(name, root) >> false
     1 * bc.container_running?(name) >> true
+    1 * bc.checkout_mounted?(name, root) >> true
     0 * bc.start_container(name)
+    0 * bc.restart_container(name)
+  end
+
+  # A bind mount is resolved when the container starts and then follows the
+  # directory, not the path: a checkout deleted and re-created at the same
+  # path (a node's worktree replaced on re-dispatch, dev#1143) leaves a
+  # running container looking at the old, now empty, directory — `dev up`
+  # inside it found no dev.yml (cellbound-3d#359's second pass). A restart
+  # re-resolves the path; the writable layer survives.
+  test "ensure_service! restarts a running container whose checkout mount no longer shows the checkout" do
+    Given "a running container in which the checkout's dev.yml is not visible"
+    tag = "jpduchesne89/snappy-linux:content-abc"
+    root = @checkout
+    name = Dev::BuildContainer.service_container_name(tag, root)
+    bc = build_container
+
+    When
+    bc.ensure_service!(tag, project_root: root)
+
+    Then "it is restarted, not recreated"
+    1 * bc.reap_stale_services!(tag, root) >> nil
+    1 * bc.container_exists?(name) >> true
+    1 * bc.container_prefix_volume(name) >> "dev-linuxbrew"
+    1 * bc.legacy_shadowenv_bind?(name, root) >> false
+    1 * bc.container_running?(name) >> true
+    1 * bc.checkout_mounted?(name, root) >> false
+    1 * bc.restart_container(name) >> true
+    0 * bc.remove_container(name)
+    0 * bc.create_service_container(name, tag, project_root: root, volumes: [])
+  end
+
+  test "restart_container restarts the container by name, quietly" do
+    Given
+    engine = FakeContainerEngine.new
+
+    When
+    build_container(engine: engine).restart_container("dev-x")
+
+    Then
+    engine.runs.last == ["restart", "dev-x"]
+  end
+
+  test "checkout_mounted? asks the running container whether the checkout's dev.yml is there: #{what}" do
+    Given
+    engine = FakeContainerEngine.new { |_args| answer }
+    checkout = Dev::BuildContainer.workspace_path(@checkout)
+
+    When
+    mounted = build_container(engine: engine).checkout_mounted?("dev-x", @checkout)
+
+    Then
+    mounted == expected
+    engine.runs.last == ["exec", "dev-x", "test", "-e", "#{checkout}/dev.yml"]
+
+    Where
+    what            | answer | expected
+    "it is"         | true   | true
+    "it is not"     | false  | false
   end
 
   # A container's mounts are fixed at creation. One created before the
