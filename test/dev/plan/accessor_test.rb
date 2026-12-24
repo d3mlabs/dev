@@ -655,6 +655,64 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:spin, "Reading #{REPO}#1's reach off GitHub", 1],
       [:spin, "Updating #{REPO}#1", 1],
       [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
+      [:spin, "Checking #{REPO}#1", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # A templated body whose one Consumes entry has no backticked name — the
+  # body `graph --check` fails.
+  RED_BODY = FakePlanStore.templated_body(title: "Carve system", provides: ["`carve` — the verb"], consumes: ["the port — dev#1"])
+
+  test "push prints the pushed body's check failures as notices after the update, in `graph --check`'s words, and the push stands" do
+    Given "a linked plan whose local edit makes a Consumes entry prose"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + RED_BODY)
+    ui.events.clear
+
+    When "pushing"
+    accessor.push(nil, org: false)
+
+    Then "the body is on GitHub, and the check — read off GitHub after the update — reports the failure and its count, refusing nothing"
+    issues.get(REPO, 1).body == RED_BODY.rstrip + "\n"
+    ui.rows.drop(ui.rows.index([:spin, "Updating #{REPO}#1", 1])) == [
+      [:spin, "Updating #{REPO}#1", 1],
+      [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
+      [:spin, "Checking #{REPO}#1", 1],
+      [:note, "{{x}} failure: demo#1 Consumes entry \"the port — dev#1\" names no contract — write it as `name` — <ref>", 1],
+      [:note, "{{!}} #{REPO}#1: 1 check failure — the plan does not build until fixed", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push --org checks the org plan's reach the same way" do
+    Given "a linked org plan whose local edit makes a Consumes entry prose"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, _issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: true)
+    path = root / ".cursor" / "plans" / "gh-plans-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + RED_BODY)
+    ui.events.clear
+
+    When "pushing by number with --org"
+    accessor.push("1", org: true)
+
+    Then
+    ui.rows.last(3) == [
+      [:spin, "Checking d3mlabs/plans#1", 1],
+      [:note, "{{x}} failure: plans#1 Consumes entry \"the port — dev#1\" names no contract — write it as `name` — <ref>", 1],
+      [:note, "{{!}} d3mlabs/plans#1: 1 check failure — the plan does not build until fixed", 1],
     ]
 
     Cleanup
@@ -866,6 +924,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "{{i}} re-run `dev plan split #{REPO}#1` to bring the affected nodes' specs along.", 1],
       [:spin, "Updating #{REPO}#1", 1],
       [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
+      [:spin, "Checking #{REPO}#1", 1],
     ]
 
     Cleanup
@@ -886,7 +945,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then
     issues.get(REPO, 1).body.include?("One: who flips the label?")
     runs.asked == []
-    ui.rows.map(&:first) == [:frame, :spin, :spin, :spin, :note]
+    ui.rows.map(&:first) == [:frame, :spin, :spin, :spin, :note, :spin]
     ui.rows.none? { |row| row[1].include?("changed by this push") }
 
     Cleanup
