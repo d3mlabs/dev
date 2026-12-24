@@ -170,7 +170,12 @@ module Dev
         pending.group_by { |ref| reach.plan_root_of(ref).ref }
       end
 
-      # One pass: read, derive, report, start what is ready.
+      # One pass: read, derive, report, start what is ready, then report
+      # what was started as its run now is. The first report is what
+      # `dry` prints and what the refusals read; the second is the stream's
+      # last word on a dispatched node until the next pass — `running` or
+      # `queued`, as the executor answered, never the `ready` it was
+      # started from (dev#1162).
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -182,11 +187,10 @@ module Dev
         runs, derived = derive(reach)
         members = members_of(reach)
         refuse_blocked_leaf(reach, derived)
-        members.each do |ref|
-          emit(BuildEvent::NodeState.new(node: reach.node(ref), derived: derived.fetch(ref), run: runs[ref], external: reach.external?(ref)))
-        end
-        dispatched = scheduled(reach).select { |ref| startable?(ref, derived, runs) }.map { |ref| start(reach, ref) }
-        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched)
+        members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
+        started = scheduled(reach).select { |ref| startable?(ref, derived, runs) }.to_h { |ref| [ref, start(reach, ref)] }
+        report_started(reach, runs, started.transform_values(&:last).compact)
+        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first))
       end
 
       # The loop: reconcile, and while something is left to run — a pass
@@ -218,12 +222,38 @@ module Dev
         @listener.call(event)
       end
 
-      # The executor's runs and the derivation over them, the nodes of
-      # repos it cannot run as placeholders. A plan's own run is a driver
-      # of it, so the executor is asked about the plans this driver
-      # starts — a sub-plan blocker — and every node, never about the
-      # plan being driven or one above it: that run is this driver's own,
-      # when dispatched, and would keep it watching itself.
+      # @param reach [Reach]
+      # @param ref [IssueRef]
+      # @param derived [Derivation::Derived]
+      # @param run [Run, nil]
+      # @return [void]
+      sig { params(reach: Reach, ref: IssueRef, derived: Derivation::Derived, run: T.nilable(Run)).void }
+      def emit_state(reach, ref, derived, run)
+        emit(BuildEvent::NodeState.new(node: reach.node(ref), derived: derived, run: run, external: reach.external?(ref)))
+      end
+
+      # The nodes this pass started, derived again over the runs the
+      # executor answered for them: `running` for a pass in this process,
+      # `queued` or `running` for one dispatched. Nothing under `dry`,
+      # which starts nothing and so has no run to say.
+      #
+      # @param reach [Reach]
+      # @param runs [Hash{IssueRef => Run}] the runs the pass derived from
+      # @param started [Hash{IssueRef => Run}] each started node's run
+      # @return [void]
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], started: T::Hash[IssueRef, Run]).void }
+      def report_started(reach, runs, started)
+        return if started.empty?
+
+        derivation = derivation_of(reach, runs.merge(started))
+        started.each { |ref, run| emit_state(reach, ref, derivation.of(ref), run) }
+      end
+
+      # The executor's runs and the derivation over them. A plan's own run
+      # is a driver of it, so the executor is asked about the plans this
+      # driver starts — a sub-plan blocker — and every node, never about
+      # the plan being driven or one above it: that run is this driver's
+      # own, when dispatched, and would keep it watching itself.
       #
       # @param reach [Reach]
       # @return [Array(Hash{IssueRef => Run}, Hash{IssueRef => Derivation::Derived})]
@@ -232,9 +262,19 @@ module Dev
         started_here = scheduled(reach)
         asked = reach.nodes.keys.select { |ref| !reach.plans.key?(ref) || started_here.include?(ref) }
         runs = @executor.status(asked)
+        [runs, derivation_of(reach, runs).call]
+      end
+
+      # The derivation over the reach and some runs, the nodes of repos
+      # the executor cannot run as placeholders.
+      #
+      # @param reach [Reach]
+      # @param runs [Hash{IssueRef => Run}]
+      # @return [Derivation]
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).returns(Derivation) }
+      def derivation_of(reach, runs)
         placeholders = reach.nodes.values.select { |node| node.open? && !node.sub_plan? && !@executor.runnable?(node.repo) }
-        derived = Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set).call
-        [runs, derived]
+        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set)
       end
 
       # @param reach [Reach]
@@ -321,13 +361,14 @@ module Dev
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
-      # @return [Dispatch]
-      sig { params(reach: Reach, ref: IssueRef).returns(Dispatch) }
+      # @return [Array(Dispatch, Run | nil)] the dispatch and the run the
+      #   executor answered; no run under `dry`
+      sig { params(reach: Reach, ref: IssueRef).returns([Dispatch, T.nilable(Run)]) }
       def start(reach, ref)
         dispatch = dispatch_of(reach, reach.node(ref))
         run = @dry ? nil : @executor.dispatch(dispatch)
         emit(BuildEvent::Dispatched.new(dispatch: dispatch, run: run, dry: @dry))
-        dispatch
+        [dispatch, run]
       end
 
       # @param reach [Reach]

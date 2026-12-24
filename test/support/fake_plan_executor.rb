@@ -5,12 +5,14 @@ require "dev/plan"
 
 # An in-memory Dev::Plan::Executor — the port the orchestrator runs nodes
 # through, so its tests hold for any adapter. `dispatch` records the
-# dispatch and answers a run in progress (or the run already in flight
-# for that node: the port's one rule); `status` answers the runs it knows;
-# `runnable?` is false for the repos the test names; `wait` plays the next
-# scripted completion — the node's outcome and, through the block the
-# test gave, what GitHub shows afterwards (a PR on the node) — and raises
-# when nothing is scripted, so a loop that would never end fails instead.
+# dispatch and answers a run in progress — queued, when the test says the
+# executor answers as a dispatching one does — or the run already in
+# flight for that node: the port's one rule; `status` answers the runs it
+# knows; `runnable?` is false for the repos the test names; `wait` plays
+# the next scripted completion — the node's outcome and, through the
+# block the test gave, what GitHub shows afterwards (a PR on the node) —
+# and raises when nothing is scripted, so a loop that would never end
+# fails instead.
 class FakePlanExecutor < Dev::Plan::Executor
   class NothingScriptedError < RuntimeError; end
 
@@ -21,9 +23,11 @@ class FakePlanExecutor < Dev::Plan::Executor
   attr_reader :asked
 
   # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
-  def initialize(unrunnable: [])
+  # @param dispatched_as [Dev::Plan::Run::Status] the status a fresh dispatch's run answers with
+  def initialize(unrunnable: [], dispatched_as: Dev::Plan::Run::Status::InProgress)
     super()
     @unrunnable = unrunnable
+    @dispatched_as = dispatched_as
     @dispatches = []
     @asked = []
     @runs = {}
@@ -58,7 +62,7 @@ class FakePlanExecutor < Dev::Plan::Executor
     return known if known && known.status != Dev::Plan::Run::Status::Completed
 
     @dispatches << dispatch
-    @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "fake:#{dispatch.id}")
+    @runs[ref] = Dev::Plan::Run.new(status: @dispatched_as, outcome: nil, url: "fake:#{dispatch.id}")
   end
 
   def status(refs)
