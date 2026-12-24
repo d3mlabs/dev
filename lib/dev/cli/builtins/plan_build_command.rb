@@ -54,7 +54,11 @@ module Dev
             Cli::Flag.new(SUBTREE_FLAG, desc: "stop at the ref's subtree: a blocker outside it waits in place, reported with its plan"),
             Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
             Cli::Flag.new(LOCAL_FLAG, desc: "run the nodes on this machine, in its checkouts, instead of dispatching each to its repo's plan workflow (implies #{WATCH_FLAG})"),
-            Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "how many node passes run at once under #{LOCAL_FLAG} (default #{Dev::Plan::InProcessExecutor::DEFAULT_JOBS})"),
+            Cli::Flag.new(
+              JOBS_FLAG, takes_value: true,
+              desc: "cap how many node passes run at once under #{LOCAL_FLAG}; without it every ready node runs, " \
+                "or as many as this machine's `#{Dev::Settings::PLAN_JOBS_KEY}` setting allows",
+            ),
             Cli::Flag.new(WATCH_FLAG, desc: "stay alive while something is left to run, reconciling as each node finishes; without it the driver dispatches what is ready and exits"),
             Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for every node of the reach, over each node's own `Model:`"),
             Cli::Flag.new(JSON_FLAG, desc: "stream NDJSON events (schema #{Dev::Plan::BuildEvent::SCHEMA}) on stdout and nothing else there"),
@@ -83,12 +87,13 @@ module Dev
         end
 
         # @param args [Cli::ParsedArgs]
-        # @return [Integer] `--jobs`, a positive count; the default when absent
+        # @return [Integer, nil] `--jobs`, a positive count; nil when absent —
+        #   the setting, else the frontier, decides (dev#1153)
         # @raise [Dev::Plan::Accessor::UsageError] a value that is not one
-        sig { params(args: Cli::ParsedArgs).returns(Integer) }
+        sig { params(args: Cli::ParsedArgs).returns(T.nilable(Integer)) }
         def jobs_of(args)
           value = args.value(JOBS_FLAG)
-          return Dev::Plan::InProcessExecutor::DEFAULT_JOBS if value.nil?
+          return nil if value.nil?
 
           jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
           raise Dev::Plan::Accessor::UsageError, "#{JOBS_FLAG} takes a positive count, not #{value.inspect}" if jobs.nil? || jobs < 1

@@ -412,8 +412,8 @@ tree without a `dev.yml` has nothing to set up and is left as it is, and
 an `up` that fails refuses the pass before the agent starts, naming the
 tree and what `up` said. A fresh worktree is clean by construction; the
 operator's tree is never inspected — a dirty clone on another branch
-builds the node all the same and is left exactly as it was. Two nodes
-of one repo under `--jobs 2` run at once in two worktrees.
+builds the node all the same and is left exactly as it was. Two ready
+nodes of one repo run at once in two worktrees.
 
 **The result.** The agent's changes are swept into one commit on
 `ai/<n>-<slug>` (a nested checkout's gitlink is left out), the branch
@@ -482,7 +482,8 @@ dev plan build 95 --subtree         # the subtree alone; a blocker outside it wa
 dev plan build ai-flow#253          # a leaf: its blockers first, then itself on their PRs
 dev plan build 106 --dry            # derive and report every node, run nothing, lift nothing
 dev plan build 106 --json | jq .    # the stream, one event per line
-dev plan build 106 --local --jobs 3 # three node passes at once on this machine
+dev plan build 106 --local          # every ready node at once on this machine
+dev plan build 106 --local --jobs 3 # at most three node passes at once, this build
 ```
 
 **The reach.** A bare `build <ref>` covers the ref's subtree plus,
@@ -551,11 +552,20 @@ this checkout when the repo is its origin, else
 `$DEV_CD_ROOT`/`github.com/<owner>/<repo>` (default `~/src`, the `dev
 clone` layout) — in a [worktree of its own](#building-a-node) under that
 checkout's `.git`, with the dispatch on the environment as the job would
-have it, up to `--jobs` at once (default 1), the rest queued; two nodes
-of one repo run side by side, each in its worktree, and a node of the
-repo the driver runs from runs in a worktree like any other — the
-driver's tree is never moved. A sub-plan's
-driver runs as `dev plan build <sub> --local --yes` in this checkout.
+have it. Every ready node starts the moment it is ready, as under the
+dispatching executor — a frontier of eight is eight passes at once —
+unless a cap queues the rest: `--jobs N` on the build, else this
+machine's `plan.jobs` setting (`DEV_PLAN_JOBS`; a value that is not a
+positive count is refused at load). `--dry` prints the cap in effect
+(`jobs: all ready`, `jobs: 2 (plan.jobs)`, `jobs: 3 (--jobs)`) beside
+the ready rows, so the width of the frontier is read before anything
+runs. The cap is the machine's, never derived from it: a pass waits on
+a provider and the network, not a CPU, so no core count predicts the
+right number. Two nodes of one repo run side by side, each in its
+worktree, and a node of the repo the driver runs from runs in a
+worktree like any other — the driver's tree is never moved. A sub-plan's
+driver runs as `dev plan build <sub> --local --yes` in this checkout,
+with `--jobs N` when a cap is in effect and without it when none is.
 Each child runs as the driver's own `bin/dev` — the checkout's when the
 driver runs from dev's checkout, the installed tree's otherwise — so a
 pass runs the code that drove it, whatever `dev` the node repo's PATH
@@ -606,11 +616,11 @@ link moves whole to its own line rather than being cut:
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (9m40s) ━
 ```
 
-Under `--jobs` above one, the passes running together share one nested
-frame — titled with each, `ai-flow#252  Executor port · ai-flow#253
-Drive` — and every line of a pass is prefixed with its node,
-`ai-flow#252 │ ✓ dev up in …`, so two interleaved streams stay legible;
-under one job there is no prefix. A line the child redraws in place with
+When several passes run together they share one nested frame — titled
+with each, `ai-flow#252  Executor port · ai-flow#253 Drive` — and every
+line of a pass in it is prefixed with its node, `ai-flow#252 │ ✓ dev up
+in …`, so two interleaved streams stay legible; a frame of one pass has
+no prefix, its title names the pass. A line the child redraws in place with
 a carriage return (a progress bar) shows its last state. `--json` is
 unchanged by any of this: the stream on stdout carries no frame, prefix
 or wrap, and the children's lines land plain on stderr. That is the

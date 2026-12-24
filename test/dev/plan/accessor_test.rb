@@ -138,9 +138,13 @@ end unless defined?(FakePlanIssues)
 class FakePlanSettings
   # @param pools [Boolean] whether the deployment named the plan pools;
   #   without them a dispatched build has nowhere to go
-  def initialize(pools: true)
+  # @param plan_jobs [Integer, nil] the machine's `plan.jobs` cap; none by default
+  def initialize(pools: true, plan_jobs: nil)
     @pools = pools
+    @plan_jobs = plan_jobs
   end
+
+  attr_reader :plan_jobs
 
   def plans_repo
     "d3mlabs/plans"
@@ -2367,6 +2371,90 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("would lift the hold on #{REPO}#1")
     notes(ui).include?("would dispatch demo#10 of demo#1")
     !notes(ui).include?("{{i}} --local implies --watch: a node finishes inside this process.")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # An accessor whose executor factory records the jobs cap it is handed.
+  def jobs_cap_env(dir, ui:, settings:, received:)
+    project = Dir.mktmpdir("repo-", dir)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    issues = FakePlanIssues.new
+    issues.define_singleton_method(:viewer_login) { "operator" }
+    executor = FakePlanExecutor.new
+    Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      host_service: NoopHostService.new, store: linear_plan_store,
+      executor_factory: lambda { |_local, jobs, _err, _ui, _record|
+        received << jobs
+        executor
+      },
+      build_records: build_records(dir), screen_factory: -> { nil },
+    )
+  end
+
+  test "build --local resolves its jobs cap — #{label} — hands it to the executor, says it under --dry and records the flag alone (dev#1153)" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    received = []
+    accessor = jobs_cap_env(dir, ui: ui, settings: FakePlanSettings.new(plan_jobs: setting), received: received)
+
+    When
+    accessor.build("1", dry: true, local: true, jobs: flag, environment: {})
+
+    Then
+    received == [expected_limit]
+    notes(ui).include?("jobs: #{printed}")
+    build_records(dir).all.map { |record| record.driver.command } == ["dev plan build #{REPO}#1 --local --dry#{" --jobs #{flag}" if flag}"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                      | flag | setting | expected_limit | printed
+    "no --jobs and no plan.jobs: the frontier" | nil  | nil     | nil            | "all ready"
+    "plan.jobs 2 caps the machine"             | nil  | 2       | 2              | "2 (plan.jobs)"
+    "--jobs 3 wins over plan.jobs 2"           | 3    | 2       | 3              | "3 (--jobs)"
+    "--jobs 3 wins over no setting"            | 3    | nil     | 3              | "3 (--jobs)"
+  end
+
+  test "a plan.jobs that is not a positive count refuses a --local build before anything runs or is recorded; --jobs N never reads it (dev#1153)" do
+    Given "a machine whose plan.jobs is refused at load"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    settings = FakePlanSettings.new
+    settings.define_singleton_method(:plan_jobs) { raise Dev::Settings::InvalidSettingError, "plan.jobs is `0` (from user); it must be a positive count." }
+    received = []
+    accessor = jobs_cap_env(dir, ui: RecordingUi.new, settings: settings, received: received)
+
+    When "a build with --jobs, then one without"
+    accessor.build("1", dry: true, local: true, jobs: 2, environment: {})
+    error = assert_raises(Dev::Settings::InvalidSettingError) { accessor.build("1", dry: true, local: true, environment: {}) }
+
+    Then "the flagged build ran under its flag; the other was refused naming the key and the value, with no record left"
+    received == [2]
+    error.message == "plan.jobs is `0` (from user); it must be a positive count."
+    build_records(dir).all.size == 1
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --dry off --local says nothing of jobs: the dispatching executor has no cap, and the factory is handed none" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    received = []
+    accessor = jobs_cap_env(dir, ui: ui, settings: FakePlanSettings.new(plan_jobs: 2), received: received)
+
+    When
+    accessor.build("1", dry: true, environment: {})
+
+    Then
+    received == [nil]
+    notes(ui).none? { |note| note.start_with?("jobs:") }
 
     Cleanup
     FileUtils.rm_rf(dir)

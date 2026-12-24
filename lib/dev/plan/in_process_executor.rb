@@ -24,8 +24,10 @@ module Dev
     # subprocess per node — this dev's own `bin/dev`, in the node repo's
     # checkout, the dispatch inputs on its environment under the stub's
     # `DEV_PLAN_*` names, so the pass reads them as it would in a job — or
-    # `dev plan build` for a sub-plan's driver, up to `jobs` at once, the
-    # rest queued — each node's pass in a worktree of its own, so two
+    # `dev plan build` for a sub-plan's driver — every queued job started
+    # as it is dispatched, so the frontier runs at once as it does under
+    # the dispatching executor, unless a `jobs` cap queues the rest
+    # (dev#1153) — each node's pass in a worktree of its own, so two
     # nodes of one repo run side by side (dev#1143); `status`
     # is that subprocess; the lock is a flock per node under the state
     # dir, so two drivers on one machine converge on a node instead of
@@ -40,10 +42,11 @@ module Dev
     # through the driver's Ui inside a frame opened for the passes running
     # — titled `<ref>  <title>`, so the pass's `dev up`, its agent stream
     # and its notes all render nested under the driver's frame, none at
-    # column 0 — and, above one job, prefixed `<ref> │ ` so a reader can
-    # tell two interleaved passes apart. Under one job a frame is one
-    # pass; above one it holds the passes running together and closes
-    # when one of them ends, the next `wait` opening the next. A child
+    # column 0 — and, in a frame holding several passes, prefixed
+    # `<ref> │ ` so a reader can tell two interleaved passes apart; a
+    # frame of one pass has no prefix, its title names the pass. A frame
+    # holds the passes running when `wait` opened it and closes when one
+    # of them ends, the next `wait` opening the next. A child
     # that never closes its pipe (a grandchild holding it) is drained
     # until its process exits; the outcome path is the exit status as
     # before.
@@ -60,7 +63,6 @@ module Dev
       # so, and the driver should not have dispatched it.
       class NoCheckoutError < RuntimeError; end
 
-      DEFAULT_JOBS = 1
       # How often a driver waiting on another driver's lock looks again,
       # and the longest a pass's line waits in the pipe before it is shown.
       POLL_INTERVAL = 2.0
@@ -73,7 +75,7 @@ module Dev
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
       # Where the per-node locks live under the state home (`StateHome`).
       LOCKS_DIR_NAME = "plan-locks"
-      # What separates the ref from the line it prefixes, above one job.
+      # What separates the ref from the line it prefixes, in a frame of several passes.
       PREFIX_SEPARATOR = " │ "
       # What separates a pass's ref from its title in the frame's title.
       TITLE_SEPARATOR = "  "
@@ -179,17 +181,18 @@ module Dev
       # @param checkouts [Checkouts] where each repo's checkout is
       # @param ui [Dev::Ui] where the children's output is echoed, framed per pass
       # @param record [BuildRecord] the driver's build record, where each pass's log goes
-      # @param jobs [Integer] how many passes run at once
+      # @param jobs [Integer, nil] the cap on how many passes run at once; nil, the
+      #   default, starts every queued one (dev#1153)
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks_dir [Pathname] where the per-node locks live
       # @param poll_interval [Float] seconds between looks at the pipes and at another driver's lock
       sig do
         params(
-          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: Integer, dev: T::Array[String], locks_dir: Pathname,
+          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks_dir: Pathname,
           poll_interval: Float,
         ).void
       end
-      def initialize(checkouts:, ui:, record:, jobs: DEFAULT_JOBS, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
+      def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
         poll_interval: POLL_INTERVAL)
         super()
         @checkouts = checkouts
@@ -201,6 +204,8 @@ module Dev
         @poll_interval = poll_interval
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
+        # Whether the open frame holds several passes, so their lines need telling apart.
+        @interleaved = T.let(false, T::Boolean)
       end
 
       class << self
@@ -264,14 +269,15 @@ module Dev
 
       private
 
-      # Start queued jobs while a slot is free.
+      # Start every queued job — or, under a cap, as many as the cap leaves room for.
       #
       # @return [void]
       sig { void }
       def pump
         queued = @own.values.select { |job| job.status == Run::Status::Queued }
-        running = @own.values.count(&:running?)
-        queued.take([@jobs - running, 0].max).each { |job| start(job) }
+        cap = @jobs
+        startable = cap.nil? ? queued : queued.take([cap - @own.values.count(&:running?), 0].max)
+        startable.each { |job| start(job) }
       end
 
       # Spawn the job's child with one pipe for both its streams; the
@@ -315,6 +321,7 @@ module Dev
       # @return [void]
       sig { params(running: T::Array[Job]).void }
       def attend(running)
+        @interleaved = running.size > 1
         loop do
           relay(running)
           finished = running.select { |job| exited?(job) }
@@ -399,7 +406,7 @@ module Dev
       # One line of the child's, as the terminal would have left it:
       # what follows the last carriage return (a progress bar redrawn in
       # place shows its last state; a `\r\n` ending shows nothing extra),
-      # prefixed with the pass's ref above one job.
+      # prefixed with the pass's ref when the frame holds several passes.
       #
       # @param job [Job]
       # @param line [String] without its newline
@@ -407,7 +414,7 @@ module Dev
       sig { params(job: Job, line: String).void }
       def echo(job, line)
         shown = line.split("\r").last || ""
-        @ui.echo(@jobs > 1 ? "#{job.short_ref}#{PREFIX_SEPARATOR}#{shown}" : shown)
+        @ui.echo(@interleaved ? "#{job.short_ref}#{PREFIX_SEPARATOR}#{shown}" : shown)
       end
 
       # Whether the child has exited, reaping it when it has.
@@ -446,12 +453,15 @@ module Dev
 
       # @param dispatch [Dispatch]
       # @return [Array<String>] `dev plan build-node <plan> <node>`, or
-      #   `dev plan build <plan> --local --yes [--jobs N]` for a driver
+      #   `dev plan build <plan> --local --yes [--jobs N]` for a driver —
+      #   the cap carried only when one is in effect, so a sub-plan's
+      #   driver inherits it as it inherits the model
       sig { params(dispatch: Dispatch).returns(T::Array[String]) }
       def argv_of(dispatch)
         node = dispatch.node
         model = dispatch.model
-        verb = node ? ["build-node", dispatch.plan.to_s, node.to_s] : ["build", dispatch.plan.to_s, "--local", "--yes", "--jobs", @jobs.to_s]
+        cap = @jobs
+        verb = node ? ["build-node", dispatch.plan.to_s, node.to_s] : ["build", dispatch.plan.to_s, "--local", "--yes", *(cap ? ["--jobs", cap.to_s] : [])]
         [*@dev, "plan", *verb, *(model ? ["--model", model] : [])]
       end
 

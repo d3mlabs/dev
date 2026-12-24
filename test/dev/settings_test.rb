@@ -323,6 +323,80 @@ class Dev::SettingsTest < Minitest::Test
     :plan_driver_runner  | Dev::Settings::PLAN_DRIVER_RUNNER_KEY   | "DEV_PLAN_DRIVER_RUNNER"
   end
 
+  test "plan_jobs is this machine's cap on concurrent local passes, read from the layers like every other key, DEV_PLAN_JOBS over the file (dev#1153)" do
+    Given "a user file setting the key through set, then an ENV override"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_JOBS")
+    settings = build_settings(dir)
+    settings.set(Dev::Settings::PLAN_JOBS_KEY, "2")
+    from_file = settings.plan_jobs
+    ENV["DEV_PLAN_JOBS"] = "4"
+    from_env = build_settings(dir).plan_jobs
+
+    Expect
+    Dev::Settings::PLAN_JOBS_KEY == "plan.jobs"
+    Dev::Settings::KNOWN_KEYS.fetch("plan.jobs") == "DEV_PLAN_JOBS"
+    from_file == 2
+    from_env == 4
+
+    Cleanup
+    saved_env ? ENV["DEV_PLAN_JOBS"] = saved_env : ENV.delete("DEV_PLAN_JOBS")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a plan.jobs written as a YAML integer reads as the count" do
+    Given "a user file with a bare integer, as a hand edit writes it"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_JOBS")
+    write_user(dir, "plan.jobs: 3\n")
+
+    Expect
+    build_settings(dir).plan_jobs == 3
+
+    Cleanup
+    ENV["DEV_PLAN_JOBS"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an unset plan_jobs is nil — no cap, every ready node runs" do
+    Given "no config file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_JOBS")
+
+    Expect
+    build_settings(dir).plan_jobs.nil?
+
+    Cleanup
+    ENV["DEV_PLAN_JOBS"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a plan.jobs of #{value.inspect} is refused at load as a typed error naming the key, the value and the layer" do
+    Given "the value in the user file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_JOBS")
+    write_user(dir, "plan.jobs: #{value}\n")
+    settings = build_settings(dir)
+
+    When "reading it"
+    settings.plan_jobs
+
+    Then
+    error = raises Dev::Settings::InvalidSettingError
+    error.message == "plan.jobs is `#{value}` (from user); it must be a positive count."
+
+    Cleanup
+    ENV["DEV_PLAN_JOBS"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+
+    Where
+    value | _
+    "0"   | nil
+    "-1"  | nil
+    "two" | nil
+    "1.5" | nil
+  end
+
   test "engine_resources defaults to enforce and reads the layers like every other key" do
     Given "an engine_resources value in one layer"
     dir = Dir.mktmpdir("dev-settings-test-")
