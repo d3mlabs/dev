@@ -14,9 +14,11 @@ require "yaml"
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::DispatchWorkflowTest < Minitest::Test
   # The shipped file is the stub an adopter commits; the body it calls is
-  # dev's own `.github/workflows/dev-plan.yml`, reached at the gh channel's
-  # series tag.
-  BODY = Pathname(DEV_ROOT) / ".github" / "workflows" / "dev-plan.yml"
+  # dev's own `.github/workflows/dev-plan-body.yml`, reached at the gh
+  # channel's series tag. dev's `.github/workflows/dev-plan.yml` is the stub
+  # itself: dev adopts its own plan workflow.
+  WORKFLOWS = Pathname(DEV_ROOT) / ".github" / "workflows"
+  BODY = WORKFLOWS / Dev::Plan::DispatchWorkflow::BODY_FILE_NAME
   INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner"].freeze
   REQUIRED = ["plan", "requester", "id", "runner"].freeze
   SECRETS = ["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze
@@ -102,10 +104,21 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     }
     shipped.fetch("permissions") == READ_GRANTS
     shipped.fetch("jobs").size == 1
-    job.fetch("uses") == "d3mlabs/dev/.github/workflows/dev-plan.yml@v0"
+    job.fetch("uses") == "d3mlabs/dev/.github/workflows/#{Dev::Plan::DispatchWorkflow::BODY_FILE_NAME}@v0"
     job.fetch("with") == INPUTS.to_h { |input| [input, "${{ inputs.#{input} }}"] }
     job.fetch("secrets") == SECRETS.to_h { |secret| [secret, "${{ secrets.#{secret} }}"] }
     job.key?("steps") == false
+  end
+
+  test "dev adopts its own plan workflow: the body's file name is not the stub's, and dev's checkout carries the stub at the stub's path, current" do
+    Given "the mirror as `dev plan init` manages it in dev's own checkout"
+    mirror = Dev::Plan::DispatchWorkflow.new(root: Pathname(DEV_ROOT)).mirror
+
+    Expect
+    Dev::Plan::DispatchWorkflow::BODY_FILE_NAME != Dev::Plan::DispatchWorkflow::FILE_NAME
+    BODY.file?
+    mirror.path == WORKFLOWS / Dev::Plan::DispatchWorkflow::FILE_NAME
+    mirror.state == Dev::Plan::Mirror::State::Current
   end
 
   test "the body is callable alone, takes the stub's inputs and secrets by the same names, asks the same grants, and runs on the self-hosted runners carrying the label" do

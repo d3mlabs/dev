@@ -19,6 +19,12 @@ module Dev
       extend T::Sig
 
       FILE_NAME = "dev-plan.yml"
+      # The body the stub's one job `uses:` at dev's series tag, in dev's own
+      # `.github/workflows/`. It is not at the stub's path, unlike the
+      # lifecycle body, because dev adopts its own plan workflow: a driver
+      # dispatches FILE_NAME by that one name in every repo, dev included,
+      # so dev's `.github/workflows/dev-plan.yml` is the stub `init` wrote.
+      BODY_FILE_NAME = "dev-plan-body.yml"
       # The stub's one trigger: what a driver sends, and what a listing of
       # the workflow's runs is narrowed to.
       EVENT = "workflow_dispatch"
