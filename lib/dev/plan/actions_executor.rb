@@ -24,10 +24,11 @@ module Dev
     # identity cannot see, cannot run here; its nodes are placeholders.
     #
     # `wait` polls the listing of the runs in flight until one moves —
-    # queued to in progress, or to its conclusion — and says so once when
-    # a dispatch of this driver's has sat queued past the queue wait: no
-    # runner of the label serves the repo, a fleet fact the driver cannot
-    # fix, so it reports and keeps waiting.
+    # queued to in progress, or to its conclusion — or the driver's tick
+    # is spent (dev#1178), and says so once when a dispatch of this
+    # driver's has sat queued past the queue wait: no runner of the label
+    # serves the repo, a fleet fact the driver cannot fix, so it reports
+    # and keeps waiting.
     class ActionsExecutor < Executor
       extend T::Sig
 
@@ -116,12 +117,19 @@ module Dev
         @known.values.any?(&:in_flight?)
       end
 
-      sig { override.void }
-      def wait
+      # Looks at the poll interval, the last one cut to what is left of
+      # the timeout, so a tick shorter than the interval still returns on
+      # time and a longer one is several looks.
+      sig { override.params(timeout: Integer).void }
+      def wait(timeout:)
         return unless in_flight?
 
+        deadline = @clock.call + timeout
         loop do
-          @sleeper.call(@poll_interval)
+          remaining = deadline - @clock.call
+          return if remaining <= 0
+
+          @sleeper.call([@poll_interval, remaining.ceil].min)
           return if refresh_in_flight
           report_unserved
         end

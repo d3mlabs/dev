@@ -85,6 +85,7 @@ map has its own section and table.
 | `targets` | map of name → [target](#targets) | no | none | What the project builds. Declaring any makes `dev build` and `dev package` exist. |
 | `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `confined: true` for a work step that runs as a separate identity) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
 | `agent` | map, see [agent](#agent) | no | none | The project's policy for agents dev runs in this checkout (`dev agent run --cwd`, `dev plan split`, `dev plan build-node`): a model per verb, and the MCP servers the agent may be handed. See [Agents](agents.md#dev-agent-run). |
+| `plan` | map, see [plan](#plan) | no | none | The project's policy for plan drivers run from this checkout (`dev plan build`): how often a watching driver re-derives the plan. See [Agents](agents.md#driving-a-plan). |
 | `coverage` | `false` or map, see [coverage](#coverage) | no | one report at `coverage/lcov.info` covering every path | The coverage reports `dev coverage` judges the branch's lines by, each with the paths it covers; `false` declares the project has none. See [Coverage](coverage.md). |
 
 ### engine
@@ -110,6 +111,12 @@ map has its own section and table.
 | `command` | string | yes | — | The executable that starts the server. |
 | `args` | list of string | no | `[]` | Its arguments. |
 | `env` | list of string | no | `[]` | Environment variable *names* whose values, read from dev's own environment at session open, the server is started with. A variable unset there is left out. |
+
+### plan
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `watch_tick` | positive integer | no | `30` | Seconds between a watching driver's re-derivations: `dev plan build --watch` (and `--local`, which implies it) re-reads the plan off GitHub and says every node's state again at least this often, whether or not a pass ended, so a PR merged or an issue closed by hand shows on the board within a tick. Each tick is one reach read against GitHub's API per driver; a plan with many external blockers raises it. Read from the checkout the driver runs from. |
 
 ### coverage
 

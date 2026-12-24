@@ -9,10 +9,12 @@ require "dev/plan"
 # executor answers as a dispatching one does — or the run already in
 # flight for that node: the port's one rule; `status` answers the runs it
 # knows; `runnable?` is false for the repos the test names; `wait` plays
-# the next scripted completion — the node's outcome and, through the
-# block the test gave, what GitHub shows afterwards (a PR on the node) —
-# and raises when nothing is scripted, so a loop that would never end
-# fails instead.
+# the next scripted entry — a completion: the node's outcome and, through
+# the block the test gave, what GitHub shows afterwards (a PR on the
+# node); or a tick: nothing ends, the block alone is what GitHub shows by
+# hand — and raises when nothing is scripted, so a loop that would never
+# end fails instead. The timeout of every `wait` is kept (`waits`), so a
+# test reads the tick the driver waits by.
 class FakePlanExecutor < Dev::Plan::Executor
   class NothingScriptedError < RuntimeError; end
 
@@ -22,6 +24,9 @@ class FakePlanExecutor < Dev::Plan::Executor
   # @return [Array<Array<Dev::Plan::IssueRef>>] the refs of each `status` call, in order
   attr_reader :asked
 
+  # @return [Array<Integer>] the timeout of each `wait`, in order
+  attr_reader :waits
+
   # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
   # @param dispatched_as [Dev::Plan::Run::Status] the status a fresh dispatch's run answers with
   def initialize(unrunnable: [], dispatched_as: Dev::Plan::Run::Status::InProgress)
@@ -30,6 +35,7 @@ class FakePlanExecutor < Dev::Plan::Executor
     @dispatched_as = dispatched_as
     @dispatches = []
     @asked = []
+    @waits = []
     @runs = {}
     @script = []
   end
@@ -56,6 +62,15 @@ class FakePlanExecutor < Dev::Plan::Executor
     self
   end
 
+  # Script the next `wait` as a tick: no run ends, and the block is what
+  # GitHub shows by then (a PR merged by hand, an issue closed by hand).
+  #
+  # @return [FakePlanExecutor] self
+  def tick(&then_block)
+    @script << [nil, nil, then_block]
+    self
+  end
+
   def dispatch(dispatch)
     ref = dispatch.node || dispatch.plan
     known = @runs[ref]
@@ -78,12 +93,16 @@ class FakePlanExecutor < Dev::Plan::Executor
     @runs.values.any? { |run| run.status != Dev::Plan::Run::Status::Completed }
   end
 
-  def wait
-    ref, outcome, then_block = @script.shift
-    raise NothingScriptedError, "a run is in flight and nothing is scripted to finish it" if ref.nil?
+  def wait(timeout:)
+    @waits << timeout
+    entry = @script.shift
+    raise NothingScriptedError, "a run is in flight and nothing is scripted to finish it" if entry.nil?
 
-    run = @runs.fetch(ref) { raise NothingScriptedError, "#{ref} was never dispatched" }
-    @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: outcome, url: run.url)
+    ref, outcome, then_block = entry
+    if ref
+      run = @runs.fetch(ref) { raise NothingScriptedError, "#{ref} was never dispatched" }
+      @runs[ref] = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: outcome, url: run.url)
+    end
     then_block&.call
   end
 end

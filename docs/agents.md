@@ -473,11 +473,22 @@ derives every node's state (the table above), reports each of the
 selection, and starts every selected node whose blockers are done or
 built — a leaf as a `build-node` pass stacked on its blockers' open PRs,
 a sub-plan as a `plan build <sub>` driver of its own. Then, while
-something is left to run, it waits for a run to finish and passes again,
-and ends on a tally. Nothing is stored between passes: a restarted
-driver derives the same answer from GitHub and the executor, and two
-drivers on one node converge through the executor's lock — a node in
-flight is never started twice.
+something is left to run, it waits for a run to finish — at most one
+**tick**, the checkout's `plan: watch_tick:` in seconds
+([dev.yml](dev-yml.md#plan); 30 unset) — and passes again, and ends on
+a tally. Nothing is stored between passes: a restarted driver derives
+the same answer from GitHub and the executor, and two drivers on one
+node converge through the executor's lock — a node in flight is never
+started twice. The tick is why a mark made by hand shows: a PR merged
+on GitHub, an issue closed there, a node's PR opened by another driver
+end no run of this driver's, and a derivation repeated only when a pass
+ends would hold the last pass's answer until an unrelated node
+finished. A tick that ended nothing is a pass like any other — every
+node's `state` said again as GitHub now shows it, `running` for a node
+still running, never a second dispatch — so the board, the log and a
+`--json` consumer see a hand-made change within the tick. One reach
+read per tick per driver is the cost; a plan with many external
+blockers raises `watch_tick`.
 
 ```bash
 dev plan build 106                  # the plan: its nodes in edge order; a blocker outside it waits in place
@@ -554,9 +565,10 @@ this identity cannot see, is a `placeholder` — it waits, never fails.
 Without `--watch`, the dispatching driver makes one pass — dispatch what
 is ready, print each run's link after its `dispatch` line — and exits;
 with it, the driver polls the runs in flight every 15 seconds and passes
-again as each moves, saying once when a dispatch of its own has sat
-queued ten minutes (`no runner picked up ai-build for d3mlabs/x within
-10 minutes — ask the fleet owner to add d3mlabs/x to the pool's
+again as each moves and at every tick besides (the last poll before a
+tick cut to what is left of it), saying once when a dispatch of its own
+has sat queued ten minutes (`no runner picked up ai-build for d3mlabs/x
+within 10 minutes — ask the fleet owner to add d3mlabs/x to the pool's
 repos:`) and keeping on.
 
 `--local` selects the in-process executor instead: each node's pass runs
@@ -586,7 +598,9 @@ would find. The lock is a `flock`
 per node under `$XDG_STATE_HOME/dev/plan-locks` (default
 `~/.local/state`), so two drivers on one machine converge: the second
 reads the node as `running` and waits. `--local` implies `--watch`: a
-node finishes inside the process, so the loop runs until the tally.
+node finishes inside the process, so the loop runs until the tally —
+and ticks as any watching driver does, the passes' output streaming on
+between ticks.
 A failed node's run carries the worktree its pass kept, read back from
 the checkout once the child exits, and the log of the pass the driver
 wrote (below), and the tally names both (`failed: ai-flow#253 (worktree:

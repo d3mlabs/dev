@@ -13,7 +13,9 @@ module Dev
     # facts the derivation turns into `queued`, `running`, `failed` and
     # `busy` — `runnable?` says whether a repo's nodes can run here at all
     # (else they are placeholders in the reach), and `in_flight?` / `wait`
-    # are what a watching driver blocks on. The lock is the port's rule,
+    # are what a watching driver blocks on — `wait` for at most the tick
+    # the driver re-derives on, since a mark made by hand on GitHub ends
+    # no run here (dev#1178). The lock is the port's rule,
     # not each adapter's caller's: a node whose run is in flight — under
     # this driver or another — is never started twice; `dispatch` answers
     # the run in flight and starts nothing.
@@ -62,12 +64,16 @@ module Dev
       sig { abstract.returns(T::Boolean) }
       def in_flight?; end
 
-      # Block until a run in flight completes — the wake-up a watching
-      # driver reconciles on. Returns at once when nothing is in flight.
+      # Block until a run in flight completes or `timeout` seconds pass,
+      # whichever comes first — the wake-up a watching driver reconciles
+      # on, either way: a run's end is what it derives a built node from,
+      # the tick what it derives a hand-made mark from. Returns at once
+      # when nothing is in flight.
       #
+      # @param timeout [Integer] the most seconds to wait, the driver's tick
       # @return [void]
-      sig { abstract.void }
-      def wait; end
+      sig { abstract.params(timeout: Integer).void }
+      def wait(timeout:); end
     end
   end
 end

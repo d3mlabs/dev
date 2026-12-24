@@ -64,6 +64,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       .add("ai-flow#252", title: "Executor port", parent: "plans#105", blocked_by: ["plans#104"])
   end
 
+  # The tick a test that is not about the tick watches by.
+  TICK = 30
+
   # The orchestrator over the store and executor, every event kept.
   # Returns [orchestrator, events].
   def build(store, executor, **options)
@@ -74,7 +77,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       listener: ->(event) { events << event },
       requester: "operator",
       runner: "local",
-      **options,
+      **{ watch_tick: TICK }.merge(options),
     )
     [orchestrator, events]
   end
@@ -134,6 +137,61 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
+  end
+
+  test "under watch the loop waits at most one tick and derives again whether or not a pass ended: a PR merged by hand reads done at the tick, the pass still in flight (dev#1178)" do
+    Given "a plan of one node; by the first tick its PR was merged by hand, the pass still running; the pass ends at the second wait"
+    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new
+      .tick { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true)) }
+      .finish(ref("dev#10"))
+    orchestrator, events = build(store, executor, watch_tick: 45)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "each wait was bounded by the tick; the tick's pass said done with the run in flight; one dispatch in all"
+    executor.waits == [45, 45]
+    sequence_of(events) == [
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["dispatch", "d3mlabs/dev#10", nil],
+      ["state", "d3mlabs/dev#10", "running"],
+      ["state", "d3mlabs/dev#10", "done"],
+      ["state", "d3mlabs/dev#10", "done"],
+      ["tally", nil, nil],
+    ]
+    dispatched_refs(executor) == refs("dev#10")
+    tally.fields.except("plan").values.all?(&:empty?)
+  end
+
+  test "a tick that changed nothing says every member's state again and starts nothing: a node still running is running, never dispatched twice (dev#1178)" do
+    Given "a pass in flight over two ticks before it ends with a PR; the dependent's pass then ends with its own"
+    store = linear_store
+    executor = FakePlanExecutor.new
+      .tick
+      .tick
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+      .finish(ref("dev#11")) do
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+      end
+    orchestrator, events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "four waits at the tick; both nodes said at each tick as they were; each node dispatched once"
+    executor.waits == [TICK] * 4
+    sequence_of(events).first(7) == [
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["dispatch", "d3mlabs/dev#10", nil],
+      ["state", "d3mlabs/dev#10", "running"],
+      ["state", "d3mlabs/dev#10", "running"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["state", "d3mlabs/dev#10", "running"],
+    ]
+    dispatched_refs(executor) == refs("dev#10", "dev#11")
+    tally.refs(State::Built) == refs("dev#10", "dev#11")
   end
 
   test "a run that failed leaves the node failed, not retried, its dependent blocked; the tally names it" do

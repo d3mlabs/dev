@@ -117,7 +117,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     events = []
     driver = Dev::Plan::Orchestrator.new(
       graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
-      requester: "operator", runner: "local",
+      requester: "operator", runner: "local", watch_tick: 30,
     )
     driver.reconcile(ref("plans#1"))
     tree = Dev::Plan::BoardState.new

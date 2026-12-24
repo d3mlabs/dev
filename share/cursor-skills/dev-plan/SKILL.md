@@ -120,8 +120,10 @@ sub-issues in dependency waves; `dev plan build <ref>` is the driver
 behind `/build`: it runs every node of the ref's subtree as its blockers
 finish (`--reach` to follow them into other plans) — each dispatched to
 its repo's plan workflow and linked,
-`--watch` to stay until the tally, or `--local` to run them on this
-machine — and `dev plan build-node <plan> <node>`
+`--watch` to stay until the tally, re-deriving the plan at least every
+`plan: watch_tick:` seconds of the checkout's dev.yml (30 unset) so a
+PR merged or an issue closed by hand shows within a tick, or `--local`
+to run them on this machine — and `dev plan build-node <plan> <node>`
 is one node's pass run by the plan workflow (or the local driver) in a
 git worktree of its own under the repo's `.git/dev/worktrees/<n>`,
 leaving a PR on `ai/<n>-…` or the node closed as not planned, and one

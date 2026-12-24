@@ -16,6 +16,9 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/x", number: 7)
   SUB_PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 105)
   DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/1"
+  # A tick longer than any wait here that ends on a run moving: what the
+  # wait is bounded by when the test is about the run, not the tick.
+  TICK = 600
 
   def setup
     @actions = FakePlanActions.new(carrying: ["d3mlabs/x", "d3mlabs/plans"])
@@ -198,9 +201,9 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
 
     When
     in_flight = executor.in_flight?
-    executor.wait
+    executor.wait(timeout: TICK)
     after = executor.status([NODE]).fetch(NODE)
-    executor.wait if after.status == Run::Status::Completed
+    executor.wait(timeout: TICK) if after.status == Run::Status::Completed
 
     Then
     in_flight == true
@@ -223,11 +226,32 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.before_listing(4) { |actions| actions.start(actions.dispatched.fetch(0)) }
 
     When
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     @slept == [10, 10, 10]
     executor.status([NODE]).fetch(NODE).status == Run::Status::InProgress
+  end
+
+  test "wait returns when the tick is spent with nothing moved — #{what} — the run still in flight, so the driver re-derives what GitHub shows by hand (dev#1178)" do
+    Given "a dispatch nothing picks up"
+    executor = executor(poll_interval: 15)
+    executor.dispatch(node_dispatch)
+
+    When
+    executor.wait(timeout: timeout)
+
+    Then "the looks stopped at the tick; the run is as it was"
+    @slept == slept
+    @now == timeout.to_f
+    executor.in_flight?
+    executor.status([NODE]).fetch(NODE).status == Run::Status::Queued
+
+    Where
+    what                                            | timeout | slept
+    "a tick of two intervals is two looks"          | 30      | [15, 15]
+    "a tick between intervals cuts the last look"   | 20      | [15, 5]
+    "a tick shorter than the interval is one look"  | 10      | [10]
   end
 
   test "a dispatch of this driver's queued past the queue wait is reported once, naming the label, the repo and the pool's repos:, and the wait goes on" do
@@ -237,7 +261,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.before_listing(5) { |actions| actions.start(actions.dispatched.fetch(0)) }
 
     When
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then "the report came once, at the look past the wait, and the looks went on until the run moved"
     @slept == [60, 60, 60, 60]
@@ -252,7 +276,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.before_listing(4) { |actions| actions.start(other) }
 
     When
-    executor.wait
+    executor.wait(timeout: TICK)
 
     Then
     @slept == [60, 60, 60]
