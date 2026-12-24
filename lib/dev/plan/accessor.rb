@@ -1046,7 +1046,7 @@ module Dev
             after = @ui.spin("Adding `#{Node::HELD_LABEL}` to #{issue}") { @issues.add_labels(issue, [Node::HELD_LABEL]) }
             raise HoldError, "#{issue} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
 
-            @ui.note("{{v}} held #{issue} — `dev plan resume #{issue.number}` or `dev plan build #{issue.number}` lifts it.")
+            @ui.note("{{v}} held #{issue} — `dev plan resume #{issue}` or `dev plan build #{issue}` lifts it.")
           end
         end
       end
