@@ -102,7 +102,13 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     marks.no_changes_comment("  ").end_with?("(the agent left no account of why)")
   end
 
-  test "the PR body implements the node, names the requester, closes the node and ends in the stamp" do
+  # ai-flow's `/build` rebases a PR from the fork point its own marker
+  # records — `<!-- ai-flow:build #n base:<sha> -->` — else from the
+  # merge-base with the base, which for a branch cut on a dependency's
+  # head falls below the dependency's commits once that dependency was
+  # rebased: the squash then folds the dependency into the branch and
+  # takes its message (dev#1189). The pass writes that marker too.
+  test "the PR body implements the node, names the requester, closes the node and ends in the stamp and ai-flow's fork-point marker" do
     Given
     stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: "acme-mini", parent_synced_at: "2026-12-19T09:15:02Z")
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)
@@ -117,6 +123,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       Closes d3mlabs/dev#1075
 
       #{stamp}
+      <!-- ai-flow:build #1075 base:abc1234 -->
     BODY
     Dev::Plan::BuildStamp.parse(marks.pull_request_body(stamp)) == stamp
   end
