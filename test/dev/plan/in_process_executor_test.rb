@@ -238,6 +238,32 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a child's non-ASCII line is echoed as UTF-8 under the node prefix, and a chunk split mid-codepoint is joined, not scrubbed" do
+    Given "two jobs (so the `│` prefix applies) and a child writing a glyph, an em dash, and a codepoint split across two writes"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    ui = RecordingUi.new
+    executor, _fake = build_env(dir, jobs: 2, ui: ui, script: <<~'SH')
+      #!/bin/sh
+      printf '\342\234\223 done \342\200\224 ok\n'
+      printf '\342\234'
+      sleep 0.2
+      printf '\223 split\n'
+    SH
+
+    When
+    executor.dispatch(dispatch)
+    executor.wait
+    executor.wait until !executor.in_flight?
+
+    Then "both lines arrive whole, UTF-8, prefixed"
+    lines = echoes(ui).map { |_kind, text, _depth| text }
+    lines == ["demo#7 │ ✓ done — ok", "demo#7 │ ✓ split"]
+    lines.all? { |line| line.encoding == Encoding::UTF_8 && line.valid_encoding? }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a pass whose exited child left a grandchild holding the pipe is finished at the exit, what was written echoed, the pipe let go" do
     Given "a child that says a line, leaves a sleeper on its pipe, and exits"
     dir = Dir.mktmpdir("dev-plan-exec-")

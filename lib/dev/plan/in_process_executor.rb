@@ -81,6 +81,9 @@ module Dev
       FRAME_SEPARATOR = " · "
       # How much of a child's pipe is read at once.
       READ_CHUNK = 65_536
+      # The line end looked for in the byte buffer — as bytes, so the
+      # search runs on a BINARY string.
+      NEWLINE = T.let("\n".b, String)
 
       # One dispatch this process owns, from acceptance to its exit.
       class Job
@@ -133,7 +136,7 @@ module Dev
           @worktree = T.let(nil, T.nilable(Pathname))
           @pid = T.let(nil, T.nilable(Integer))
           @output = T.let(nil, T.nilable(IO))
-          @pending = T.let(+"", String)
+          @pending = T.let((+"").b, String)
           @exit_status = T.let(nil, T.nilable(Process::Status))
           @log = T.let(nil, T.nilable(File))
         end
@@ -341,7 +344,9 @@ module Dev
 
       # Read what the child has written, write it to the pass's log as it
       # came, echo the whole lines of it, and keep the rest for the next
-      # read. EOF closes the pipe's read end.
+      # read. EOF closes the pipe's read end. The pending buffer holds
+      # bytes: a read can end inside a codepoint, and a line is decoded
+      # only once its newline has arrived (`echo_lines`).
       #
       # @param job [Job]
       # @return [Boolean] whether anything was read (false at EOF or with nothing ready)
@@ -365,13 +370,30 @@ module Dev
         true
       end
 
+      # Cut every whole line off the byte buffer, by byte, and echo it
+      # decoded; what follows the last newline — possibly half a
+      # codepoint — waits for the next read.
+      #
       # @param job [Job]
       # @return [void]
       sig { params(job: Job).void }
       def echo_lines(job)
-        while (line = job.pending.slice!(/\A[^\n]*\n/))
-          echo(job, line.chomp)
+        while (newline = job.pending.index(NEWLINE))
+          echo(job, decode(T.must(job.pending.slice!(0..newline))).chomp)
         end
+      end
+
+      # The child's bytes as the UTF-8 they are. The pipe hands over
+      # BINARY, and a BINARY line cannot join the UTF-8 prefix (`│`);
+      # a byte sequence that is not UTF-8 — a child writing another
+      # encoding, a codepoint cut by the child's own exit — is shown
+      # with the replacement character rather than refused.
+      #
+      # @param bytes [String]
+      # @return [String]
+      sig { params(bytes: String).returns(String) }
+      def decode(bytes)
+        bytes.force_encoding(Encoding::UTF_8).scrub
       end
 
       # One line of the child's, as the terminal would have left it:
@@ -411,7 +433,7 @@ module Dev
       sig { params(job: Job).void }
       def finish(job)
         nil while read_some(job)
-        echo(job, job.pending) unless job.pending.empty?
+        echo(job, decode(job.pending.dup)) unless job.pending.empty?
         job.pending.clear
         job.output&.close
         job.output = nil
