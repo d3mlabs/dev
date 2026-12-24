@@ -113,9 +113,12 @@ per sub-plan whose driver it delegates. The stub is dev's
 `share/workflows/dev-plan.yml` verbatim, as the lifecycle stub is: the
 `workflow_dispatch` inputs, `run-name`, `concurrency`, read-only
 `permissions`, and one job `uses:
-d3mlabs/dev/.github/workflows/dev-plan.yml@v0` forwarding the inputs and
-the adopter's ai-flow secrets (`AI_FLOW_APP_ID`, `AI_FLOW_APP_PRIVATE_KEY`).
-The body runs on the self-hosted runners carrying the `runner` label.
+d3mlabs/dev/.github/workflows/dev-plan-body.yml@v0` forwarding the inputs
+and the adopter's ai-flow secrets (`AI_FLOW_APP_ID`,
+`AI_FLOW_APP_PRIVATE_KEY`). The body runs on the self-hosted runners
+carrying the `runner` label. dev is an adopter too: its own
+`.github/workflows/dev-plan.yml` is the stub `dev plan init` wrote, which
+is why the body is not at the stub's path as the lifecycle body is.
 
 Inputs (`Dev::Plan::DispatchWorkflow`, eight of GitHub's ten): `plan` and
 `node` as `owner/repo#n` (`node` empty dispatches the plan's own driver),

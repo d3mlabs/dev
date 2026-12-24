@@ -1,40 +1,36 @@
-# The generic plan workflow (plans#104; dev#1076): the job every adopter's
-# `.github/workflows/dev-plan.yml` calls.
+# mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update
 #
-# This file is the body, reached by reference, in the dev#766 shape: an
-# adopter commits the stub dev ships (`share/workflows/dev-plan.yml`,
-# written by `dev plan init`) whose one job is `uses:
-# d3mlabs/dev/.github/workflows/dev-plan.yml@v0` — `v0` being dev's gh
-# channel's series head, moved by `dev deploy gh` from each release and
-# by nothing else. A `dev plan build` driver dispatches the stub on the
-# node repo's default branch, once per ready node of a plan that lands
-# there and once per sub-plan whose driver it delegates, and finds the run
-# by the name the stub computes from the inputs (`workflow_dispatch`
-# returns no run id).
+# The plan workflow stub dev ships (plans#104; dev#1076): the job a `dev
+# plan build` driver dispatches on this repo, once per node of a plan that
+# lands here, and once per sub-plan whose driver it delegates. `dev plan
+# init` writes this file beside the plan template mirror; a copy carrying
+# the marker above is dev's to update, one without it is the repo's. The
+# job is dev's generic plan workflow, by reference: `@v0` is dev's gh
+# channel's series head — the `^0` constraint in the one syntax Actions
+# resolves — moved only by `dev deploy gh` from an immutable dev release,
+# never by a merge to main. A major bump is an edit here. The body
+# (d3mlabs/dev/.github/workflows/dev-plan-body.yml) is what runs: it checks out
+# the default branch, brings dev to the tap's latest, exits *already
+# underway* when the node has an open PR or an earlier run in progress,
+# mints the App token from the secrets below, runs the verb and ends with
+# `dev cache gc`.
 #
-# The job runs on the self-hosted runners carrying the `runner` label —
-# the agent role's pool serving the repo — and runs one verb: `dev plan
-# build-node <plan> <node>` for a node, `dev plan build <plan> --watch
-# --yes` when `node` is empty (a sub-plan's driver: the one long
-# orchestrator job of its plan, alive while its nodes have successors to
-# dispatch, its departures agreed by whoever started the driver above
-# it). Every other input rides the environment as `DEV_PLAN_*`
-# (Dev::Plan::DispatchWorkflow::INPUT_ENV); `runner` is the job's
-# placement, not the verb's, and is not exported.
+# `workflow_dispatch` returns no run id, so the run is named from the
+# inputs and the driver finds it by that name: `plan build-node <plan>
+# <node> <id>` for a node, `plan build <plan> <id>` when `node` is empty —
+# a sub-plan's driver. The concurrency group serialises two dispatches of
+# one node (`plan-node-<node>`) or two drivers of one plan (`plan-<plan>`)
+# and cancels neither: the later run's first step finds the earlier one,
+# or its PR, and exits. A surface that runs a driver in its own job
+# declares `plan-<plan>` on that job for the same reason (ai-flow#255).
 #
-# Two identities. The job's own token reads and writes nothing: the
-# checkout and the already-underway step's two listings. What the verb
-# writes to the forge — the node's PR, its comments, a closure — it
-# writes with the App token the identity step mints from the adopter's
-# ai-flow secrets, handed to the verb step alone as `GH_TOKEN`. dev never
-# holds the key, and the `permissions` below ask for no more than the
-# stub granted (a called workflow cannot raise its caller's grant).
-#
-# Only `workflow_call` triggers it, from the stub's `workflow_dispatch`.
+# The secrets are ai-flow's adoption secrets, present in every adopter; the
+# body mints the App token from them in-job. dev never holds the key.
 name: dev plan
+run-name: "${{ inputs.node != '' && format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) || format('plan build {0} {1}', inputs.plan, inputs.id) }}"
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       plan:
         description: "the plan being built, as `owner/repo#n`"
@@ -72,14 +68,15 @@ on:
         description: "runner label the job demands beside self-hosted (the agent role's pool serving this repo)"
         required: true
         type: string
-    secrets:
-      AI_FLOW_APP_ID:
-        description: "the ai-flow GitHub App's id (the adopter's adoption secret)"
-        required: true
-      AI_FLOW_APP_PRIVATE_KEY:
-        description: "the ai-flow GitHub App's private key (the adopter's adoption secret)"
-        required: true
 
+concurrency:
+  group: "${{ inputs.node != '' && format('plan-node-{0}', inputs.node) || format('plan-{0}', inputs.plan) }}"
+  cancel-in-progress: false
+
+# The job's own token reads and writes nothing: the checkout, the open-PR
+# and in-progress-run reads of the already-underway step. What the verb
+# writes to the forge — the PR, the node's comments, a closure — it writes
+# with the App token the body mints, so the grant stays the App's.
 permissions:
   contents: read
   actions: read
@@ -87,92 +84,16 @@ permissions:
 
 jobs:
   plan:
-    runs-on: [self-hosted, "${{ inputs.runner }}"]
-    steps:
-      # The default branch, as dispatched: a dispatch creates no branch, and
-      # `dev plan build-node` fetches the node's bases itself.
-      - uses: actions/checkout@v4
-
-      # Install or upgrade dev to the tap's latest, then `dev up`: the dev
-      # that runs the verb is the release this body shipped with. The
-      # action puts brew's prefix on PATH for the steps after it.
-      - uses: d3mlabs/dev/up@main
-
-      # The driver's derivation made once more, here, before anything is
-      # minted or marked: the concurrency group queued this run behind an
-      # earlier dispatch of the same node (or the same plan's driver) and
-      # cancelled neither, so the earlier one may have finished into a PR
-      # or still be running. An open PR on the node's branch (`ai/<n>-…`)
-      # or an earlier in-progress run of this workflow with this run's
-      # name (the id aside) means the work is already underway: this run
-      # exits green without a mark, and the driver watches the other. Read
-      # with the job's own token; the App's is not minted for a run that
-      # does nothing.
-      - name: Already underway?
-        id: underway
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEV_PLAN_PLAN: ${{ inputs.plan }}
-          DEV_PLAN_NODE: ${{ inputs.node }}
-        run: |
-          set -euo pipefail
-          underway=false
-          if [ -n "$DEV_PLAN_NODE" ]; then
-            number="${DEV_PLAN_NODE##*#}"
-            heads="$(gh pr list --state open --json headRefName --jq '.[].headRefName')"
-            if grep -q "^ai/${number}-" <<< "$heads"; then
-              echo "::notice::already underway: an open PR on ai/${number}-… builds $DEV_PLAN_NODE"
-              underway=true
-            fi
-            name="plan build-node $DEV_PLAN_PLAN $DEV_PLAN_NODE "
-          else
-            name="plan build $DEV_PLAN_PLAN "
-          fi
-          if [ "$underway" = false ] &&
-             gh run list --workflow dev-plan.yml --status in_progress --json databaseId,displayTitle --jq '.[] | "\(.databaseId)\t\(.displayTitle)"' |
-               awk -F'\t' -v me="$GITHUB_RUN_ID" -v name="$name" '$1 != me && index($2, name) == 1 { found = 1 } END { exit !found }'; then
-            echo "::notice::already underway: an earlier run named \`${name}…\` is in progress"
-            underway=true
-          fi
-          echo "underway=$underway" >> "$GITHUB_OUTPUT"
-
-      # The App identity, minted in-job from the adopter's secrets for the
-      # verb step alone. The token is the installation's on this repo.
-      - name: Mint the App token
-        id: app-token
-        if: ${{ steps.underway.outputs.underway != 'true' }}
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.AI_FLOW_APP_ID }}
-          private-key: ${{ secrets.AI_FLOW_APP_PRIVATE_KEY }}
-
-      # The dispatch, on the environment, never in the script text. The
-      # verb's writes to the forge are the App's: `GH_TOKEN` is the minted
-      # token, on this step and no other.
-      - name: Run the verb
-        if: ${{ steps.underway.outputs.underway != 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          DEV_PLAN_PLAN: ${{ inputs.plan }}
-          DEV_PLAN_NODE: ${{ inputs.node }}
-          DEV_PLAN_BASES: ${{ inputs.bases }}
-          DEV_PLAN_REQUESTER: ${{ inputs.requester }}
-          DEV_PLAN_DISPATCH_ID: ${{ inputs.id }}
-          DEV_PLAN_MODEL: ${{ inputs.model }}
-          DEV_PLAN_DRIVER_RUN: ${{ inputs.driver_run }}
-        run: |
-          set -euo pipefail
-          if [ -n "$DEV_PLAN_NODE" ]; then
-            dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE"
-          else
-            dev plan build "$DEV_PLAN_PLAN" --watch --yes
-          fi
-
-      # The run is a moment the host's store may have grown, and on a box
-      # that runs only dispatches, the one moment it is trimmed. Whatever
-      # the verb concluded. See docs/data-root.md.
-      - name: dev cache gc
-        if: always()
-        run: dev cache gc
+    uses: d3mlabs/dev/.github/workflows/dev-plan-body.yml@v0
+    with:
+      plan: ${{ inputs.plan }}
+      node: ${{ inputs.node }}
+      bases: ${{ inputs.bases }}
+      requester: ${{ inputs.requester }}
+      id: ${{ inputs.id }}
+      model: ${{ inputs.model }}
+      driver_run: ${{ inputs.driver_run }}
+      runner: ${{ inputs.runner }}
+    secrets:
+      AI_FLOW_APP_ID: ${{ secrets.AI_FLOW_APP_ID }}
+      AI_FLOW_APP_PRIVATE_KEY: ${{ secrets.AI_FLOW_APP_PRIVATE_KEY }}
