@@ -21,7 +21,7 @@ class Dev::Plan::DisplayWidthTest < Minitest::Test
     "🛠️"         | 2
     "\u{FE0F}"   | 0
     "\u{200D}"   | 0
-    "🛠️ done"    | 7
+    "✅ done"     | 7
     "⏸️ held x"  | 9
   end
 

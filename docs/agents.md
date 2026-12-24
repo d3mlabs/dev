@@ -196,7 +196,7 @@ every open plan of the org plans repo and takes no ref.
 
 | State | Glyph | Derived from |
 |---|---|---|
-| `done` | 🛠️ | closed as completed, or its PR merged; a sub-plan: every node done or no_changes |
+| `done` | ✅ | closed as completed, or its PR merged; a sub-plan: every node done or no_changes |
 | `no_changes` | ➖ | closed as not planned |
 | `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |

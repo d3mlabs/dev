@@ -48,11 +48,13 @@ module Dev
       # cannot ship without one.
       #
       # @return [String] one emoji, a variation selector included where
-      #   the glyph carries one (🛠️, ⏸️, ⚠️)
+      #   the glyph carries one (🛠️, ⏸️, ⚠️); done is ✅, the mark the
+      #   node's comment ends on, and built keeps 🛠️ — the two read apart
       sig { returns(String) }
       def glyph
         case self
-        when Done, Built then "🛠️"
+        when Done then "✅"
+        when Built then "🛠️"
         when NoChanges then "➖"
         when Running then "⏳"
         when Queued then "🕒"
