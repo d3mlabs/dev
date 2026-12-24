@@ -122,6 +122,14 @@ merge-base with HEAD in this history)`.
 
 ## In a job
 
+The CI `test` job runs the gate on pull requests only: `dev test`, then the
+shallow fetch of `main`, then `dev coverage`, the last two under
+`if: github.event_name == 'pull_request'`. A push to `main` runs the tests
+and prints the project total; it has no patch to judge — every commit on
+`main` passed the gate as a pull request — and a shallow checkout's
+`origin/main` cannot be fetched forward once another merge lands during
+the job.
+
 `dev coverage` knows it runs under GitHub Actions. Each listed line also
 goes out as a workflow command, which GitHub renders on the pull request's
 diff at the line:
