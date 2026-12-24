@@ -3136,7 +3136,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:frame, "Holding #{REPO}#1", 0],
       [:spin, "Reading #{REPO}#1's labels", 1],
       [:spin, "Adding `held` to #{REPO}#1", 1],
-      [:note, "{{v}} held #{REPO}#1 — `dev plan resume 1` or `dev plan build 1` lifts it.", 1],
+      [:note, "{{v}} held #{REPO}#1 — `dev plan resume #{REPO}#1` or `dev plan build #{REPO}#1` lifts it.", 1],
       [:frame, "Holding #{REPO}#1", 0],
       [:spin, "Reading #{REPO}#1's labels", 1],
       [:note, "{{v}} #{REPO}#1 is already held.", 1],
