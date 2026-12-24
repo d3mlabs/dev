@@ -140,9 +140,9 @@ class Dev::Plan::BoardTest < Minitest::Test
     Then
     drawn == [
       "plans#1 · running · 20261223T100000Z-0001",
-      "❯   🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "❯   🛠️  built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
       "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
-      "    🛠️ built       demo#30  Prereq elsewhere (plans#3) — https://github.com/d3mlabs/demo/pull/30",
+      "    🛠️  built       demo#30  Prereq elsewhere (plans#3) — https://github.com/d3mlabs/demo/pull/30",
       "",
       "",
       "",
@@ -152,7 +152,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     ]
     drawn.size == 10
     lines(tree, Dev::Plan::Board.new, width: 30).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 30 }
-    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       demo#10  B…"
+    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️  built       demo#10  B…"
   end
 
   test "keys: ↓ moves, → expands the sub-plan under the cursor (its nodes indented, in stream order), ← collapses, Space and Enter toggle, ← on a child goes to its plan; state keyed by ref" do
@@ -170,9 +170,9 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Then
     expanded[1..4] == [
-      "    🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "    🛠️  built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
       "❯ ▾ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
-      "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21",
+      "      🛠️  built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21",
       "      ⏳ running     demo#22  Second of sub — local:20261223T100100Z-0022",
     ]
     board.expanded == Set[ref("plans#2")]
@@ -283,7 +283,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     !session.sitting?
     screen.frames.size == keys.size
     screen.frames.fetch(0).fetch(2) == "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
-    screen.frames.fetch(2).fetch(3) == "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21"
+    screen.frames.fetch(2).fetch(3) == "      🛠️  built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21"
     screen.frames.fetch(5).size == 12
     screen.frames.fetch(5).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
     screen.frames.fetch(5)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]

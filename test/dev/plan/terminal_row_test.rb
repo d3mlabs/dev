@@ -42,13 +42,13 @@ class Dev::Plan::TerminalRowTest < Minitest::Test
   test "a link that does not fit the line moves whole to its own continuation line, and one wider than the terminal stands alone rather than cut" do
     Given
     link = "https://github.com/d3mlabs/dev/pull/1160"
-    narrow = row("🛠️ built       dev#7  Node — #{link}", indent: 22)
+    narrow = row("🛠️  built       dev#7  Node — #{link}", indent: 22)
 
     When
     lines = narrow.lines(40)
 
     Then
-    lines == ["🛠️ built       dev#7  Node —", "                      #{link}"]
+    lines == ["🛠️  built       dev#7  Node —", "                      #{link}"]
     lines.none? { |line| line.include?("https://github.com/d3mlabs/dev/pull/1") && !line.end_with?(link) }
   end
 

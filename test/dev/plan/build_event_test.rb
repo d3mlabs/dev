@@ -92,9 +92,9 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     Where
     label                 | state          | hold              | waits_on                                                     | pr_head | run_url      | external | reason                       | line
     "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "🟢 ready       dev#7  Node"
-    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️ held        dev#7  Node (plans#1) — held by its plan"
+    "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️  held        dev#7  Node (plans#1) — held by its plan"
     "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "⛔ blocked     dev#7  Node — blocked by dev#6 (ready)"
-    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️ built       dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
+    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️  built       dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
     "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "⏳ running     dev#7  Node — local:abcd"
   end
 
@@ -171,7 +171,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     would.row(from: DEV).indent == 0
     tally.row(from: DEV).indent == "tally — ".size
     wrapped == [
-      "🛠️ built       dev#7  The terminal view reads as one frame: a node",
+      "🛠️  built       dev#7  The terminal view reads as one frame: a node",
       "                      pass's output nested under the driver's frame —",
       "                      https://github.com/d3mlabs/dev/pull/1160",
     ]

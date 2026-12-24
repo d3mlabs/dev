@@ -11,7 +11,8 @@ module Dev
     # `dev plan build`'s `state` lines so a node reads the same on both
     # (dev#1146). The padding is by display width (`DisplayWidth`), not
     # character count, so the ref column after it starts at one offset
-    # whatever the glyph.
+    # whatever the glyph; the gap after the glyph is `DisplayWidth`'s, two
+    # spaces after one the font draws over the cell after it.
     class StateColumn
       extend T::Sig
 
@@ -27,7 +28,7 @@ module Dev
       attr_reader :width
 
       # @param state [State]
-      # @return [String] `<glyph> <state>`, padded with spaces to the column's width
+      # @return [String] `<glyph><gap><state>`, padded with spaces to the column's width
       sig { params(state: State).returns(String) }
       def cell(state)
         unpadded = text(state)
@@ -40,7 +41,7 @@ module Dev
       # @return [String] the cell before padding
       sig { params(state: State).returns(String) }
       def text(state)
-        "#{state.glyph} #{state.serialize}"
+        "#{state.glyph}#{DisplayWidth.gap(state.glyph)}#{state.serialize}"
       end
     end
   end
