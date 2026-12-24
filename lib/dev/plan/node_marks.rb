@@ -3,6 +3,7 @@
 
 require "pathname"
 require_relative "build_stamp"
+require_relative "fork_point_marker"
 require_relative "node"
 require_relative "node_job"
 
@@ -106,7 +107,8 @@ module Dev
       end
 
       # The PR body: what it implements, who asked, the closing keyword,
-      # and the stamp (which carries the parent's `synced_at`).
+      # the stamp (which carries the parent's `synced_at`) and ai-flow's
+      # fork-point marker, which its `/build` rebases the PR from.
       #
       # @param stamp [BuildStamp]
       # @return [String]
@@ -120,6 +122,7 @@ module Dev
           Closes #{@node.ref}
 
           #{stamp}
+          #{ForkPointMarker.of(stamp)}
         BODY
       end
 

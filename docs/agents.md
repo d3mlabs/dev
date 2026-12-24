@@ -425,7 +425,14 @@ when the branch already has an open PR, that PR's body refreshed. The
 PR body ends in a stamp carrying the base commit, the model, and the
 parent's `synced_at` — `<!-- dev:build-node owner/repo#n base:<sha>
 model:<id> parent-synced-at:<ts> -->` — and the job summary repeats the
-same facts. When the agent changes nothing the node is closed as not
+same facts. Beside the stamp sits ai-flow's fork-point marker, `<!--
+ai-flow:build #n base:<sha> -->`, which a later `/build` on the PR
+rebases from: the sha everything above is the branch's own, moved to
+the base head by each rebase ai-flow makes. Without it a branch cut on
+a dependency's head would fork from the merge-base, below the
+dependency's commits once that dependency was itself rebased, and the
+squash before the rebase would fold the dependency in under its
+message. When the agent changes nothing the node is closed as not
 planned under a ➖ comment carrying the agent's account of why. Once the
 PR is open or the node closed, the build containers `dev up` stood on
 the worktree are removed, then the worktree (`git worktree remove`) and
