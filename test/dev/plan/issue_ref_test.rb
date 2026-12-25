@@ -60,6 +60,52 @@ class Dev::Plan::IssueRefTest < Minitest::Test
     "a/b/c#1"
   end
 
+  test "ref? tells #{text.inspect} apart as #{expected ? "a ref" : "not a ref — a file path, say"}: every form parse reads, nothing else" do
+    Expect
+    Dev::Plan::IssueRef.ref?(text) == expected
+
+    Where
+    text                                              | expected
+    "176"                                             | true
+    "#176"                                            | true
+    "plans#176"                                       | true
+    "d3mlabs/plans#176"                               | true
+    "https://github.com/d3mlabs/plans/issues/176"     | true
+    "x.plan.md"                                       | false
+    ".cursor/plans/gh-1-plan.plan.md"                 | false
+    "d3mlabs/demo"                                    | false
+    ""                                                | false
+  end
+
+  test "parse_repo reads #{text.inspect} as #{expected} from JPDuchesne/snappy under default_org #{default_org.inspect}: owner/repo as given, a bare repo under the org, else the target's owner" do
+    Expect
+    Dev::Plan::IssueRef.parse_repo(text, default_repo: "JPDuchesne/snappy", default_org:) == expected
+
+    Where
+    text               | default_org | expected
+    "ai-flow"          | "d3mlabs"   | "d3mlabs/ai-flow"
+    "ai-flow"          | nil         | "JPDuchesne/ai-flow"
+    "acme/tool"        | "d3mlabs"   | "acme/tool"
+    "acme/tool"        | nil         | "acme/tool"
+  end
+
+  test "parse_repo refuses #{text.inspect} with the typed error naming the forms it takes" do
+    Expect
+    error = assert_raises(Dev::Plan::IssueRef::MalformedError) do
+      Dev::Plan::IssueRef.parse_repo(text, default_repo: "d3mlabs/demo")
+    end
+    error.message.include?(text)
+    error.message.include?(Dev::Plan::IssueRef::REPO_FORMS)
+
+    Where
+    text
+    ""
+    "a/b/c"
+    "plans#104"
+    "d3mlabs/"
+    "with space"
+  end
+
   test "url is the issue's page" do
     Expect
     Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5).url == "https://github.com/d3mlabs/demo/issues/5"

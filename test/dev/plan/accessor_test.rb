@@ -24,7 +24,10 @@ class FakePlanIssues
   def initialize
     @issues = {}
     @files = {}
-    @next_number = 1
+    # Numbers are per repo, as GitHub's are (the same number names a
+    # different issue in each repo); ids are global, as GitHub's are.
+    @next_number = Hash.new(1)
+    @next_id = 1001
     @clock = 0
   end
 
@@ -37,10 +40,12 @@ class FakePlanIssues
   end
 
   def create(owner_repo, title:, body:)
-    number = @next_number
-    @next_number += 1
+    number = @next_number[owner_repo]
+    @next_number[owner_repo] += 1
+    id = @next_id
+    @next_id += 1
     @issues[[owner_repo, number]] = Dev::Plan::GithubIssues::Issue.new(
-      id: 1000 + number, number: number, title: title, body: body, updated_at: tick,
+      id: id, number: number, title: title, body: body, updated_at: tick,
       html_url: "https://github.com/#{owner_repo}/issues/#{number}",
     )
     get(owner_repo, number)
@@ -598,6 +603,92 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "new --repo #{repo.inspect} files the issue in another target repo from this checkout: its template, its file prefix, a bare --parent read there (dev#1183)" do
+    Given "a parent plan in the other repo, which carries its own template"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create("d3mlabs/ai-flow", title: "Theme plan", body: "# Theme plan\n")
+    issues.add_file("d3mlabs/ai-flow", ".github/ISSUE_TEMPLATE/plan.md", "---\nname: Plan\n---\n\n## Their section\n")
+
+    When "creating a node there under the parent"
+    accessor.new_plan("Re-homed node", blank: false, org: false, repo: repo, parent: "1", blocked_by: [])
+
+    Then "the issue is ai-flow's, templated from ai-flow's mirror, parented to ai-flow#1, and the plan file is prefixed with the repo"
+    issues.get("d3mlabs/ai-flow", 2).title == "Re-homed node"
+    issues.get("d3mlabs/ai-flow", 2).body.include?("## Their section")
+    !issues.get("d3mlabs/ai-flow", 2).body.include?("Target repos:")
+    issues.sub_issue_adds == [["d3mlabs/ai-flow#1", 1002]]
+    header, _body = read_plan(root, "gh-ai-flow-2-re-homed-node.plan.md")
+    header.issue_ref == "d3mlabs/ai-flow#2"
+    ui.rows.take(3) == [
+      [:frame, "Creating \"Re-homed node\" at d3mlabs/ai-flow", 0],
+      [:spin, "Fetching d3mlabs/ai-flow's plan template", 1],
+      [:spin, "Fetching d3mlabs/ai-flow#1 and its sub-issues", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    repo
+    "ai-flow"
+    "d3mlabs/ai-flow"
+  end
+
+  test "new --repo naming this checkout's own repo reads the local template mirror, as a bare new does" do
+    Given "a checkout carrying its own plan template"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    mirror = root / ".github" / "ISSUE_TEMPLATE" / "plan.md"
+    FileUtils.mkdir_p(mirror.dirname)
+    mirror.write("---\nname: Plan\n---\n\n## Local section\n")
+
+    When "creating with --repo spelling this repo"
+    accessor.new_plan("Carve system", blank: false, org: false, repo: "demo")
+
+    Then "no template is fetched; the local mirror is the body"
+    issues.get(REPO, 1).body.include?("## Local section")
+    ui.rows.none? { |_kind, text, _depth| text.include?("plan template") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --org --repo is refused as one choice made twice, and nothing was created" do
+    Given "a workspace"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _root, issues = build_env(dir)
+
+    When "creating with both"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.new_plan("Plan", blank: true, org: true, repo: "ai-flow") }
+
+    Then
+    error.message.include?("--org and --repo are one choice")
+    assert_raises(KeyError) { issues.get("d3mlabs/plans", 1) }.is_a?(KeyError)
+    assert_raises(KeyError) { issues.get("d3mlabs/ai-flow", 1) }.is_a?(KeyError)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "new --repo with a malformed repo is a usage error naming the forms, and nothing was created" do
+    Given "a workspace"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _root, issues = build_env(dir)
+
+    When "creating in a repo spelled in no known form"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.new_plan("Plan", blank: true, org: false, repo: "a/b/c") }
+
+    Then
+    error.message.include?(Dev::Plan::IssueRef::REPO_FORMS)
+    assert_raises(KeyError) { issues.get(REPO, 1) }.is_a?(KeyError)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "new with a malformed ref is a usage error, and nothing was created" do
     Given "a workspace"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -804,16 +895,135 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "push by a number with no linked plan errors with pull-first guidance" do
-    Given "a workspace with no linked plan for issue 7"
+  test "push by a number with no linked plan errors with pull-first guidance naming the full ref (dev#1183)" do
+    Given "a workspace holding only another repo's issue of that number"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    accessor, _root, _issues = build_env(dir)
+    accessor, _root, issues = build_env(dir)
+    issues.create("d3mlabs/ai-flow", title: "Re-homed node", body: "# Re-homed node\n")
+    accessor.pull("ai-flow#1", merge: false, org: false)
 
-    When "pushing by that number"
-    accessor.push("7", org: false)
+    When "pushing by the bare number"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.push("1", org: false) }
+
+    Then "the bare number is this repo's, and the hint spells the ref in full so the reader sees which repo was meant"
+    error.message == "no linked plan for #{REPO}#1 — run `dev plan pull #{REPO}#1` first."
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push <ref> in the #{form} form finds the linked plan of another repo by its repo and number (dev#1183)" do
+    Given "a node of another target repo pulled into this checkout, then edited"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create("d3mlabs/ai-flow", title: "Re-homed node", body: "# Re-homed node\n")
+    accessor.pull("ai-flow#1", merge: false, org: false)
+    path = root / ".cursor" / "plans" / "gh-ai-flow-1-re-homed-node.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Re-homed node\n\nFrom the dev checkout.\n")
+
+    When "pushing by ref"
+    accessor.push(ref, org: false)
 
     Then
-    raises Dev::Plan::Accessor::UsageError
+    issues.get("d3mlabs/ai-flow", 1).body == "# Re-homed node\n\nFrom the dev checkout.\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    form           | ref
+    "repo#n"       | "ai-flow#1"
+    "owner/repo#n" | "d3mlabs/ai-flow#1"
+    "URL"          | "https://github.com/d3mlabs/ai-flow/issues/1"
+  end
+
+  test "pull refuses a malformed ref with the forms it takes, before anything is fetched" do
+    Given "a workspace"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _root, _issues = build_env(dir, ui: ui)
+
+    When "pulling a ref in no known form"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.pull("d3mlabs/demo", merge: false, org: false) }
+
+    Then
+    error.message.include?(Dev::Plan::IssueRef::FORMS)
+    ui.rows.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull <ref> in the #{form} form pulls a node of another target repo into a file named by its repo (dev#1183)" do
+    Given "an issue in another repo of the org, and the checkout standing in #{REPO}"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create("d3mlabs/ai-flow", title: "Re-homed node", body: "# Re-homed node\n")
+
+    When "pulling it by ref"
+    accessor.pull(ref, merge: false, org: false)
+
+    Then "the file carries the repo in its name and the full ref in its header; the frame names the ref"
+    path = root / ".cursor" / "plans" / "gh-ai-flow-1-re-homed-node.plan.md"
+    header, body = read_plan(root, "gh-ai-flow-1-re-homed-node.plan.md")
+    header.issue_ref == "d3mlabs/ai-flow#1"
+    body == "# Re-homed node\n"
+    ui.rows == [
+      [:frame, "Pulling d3mlabs/ai-flow#1", 0],
+      [:spin, "Fetching d3mlabs/ai-flow#1", 1],
+      [:note, "{{v}} pulled d3mlabs/ai-flow#1 into #{path}", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    form           | ref
+    "repo#n"       | "ai-flow#1"
+    "owner/repo#n" | "d3mlabs/ai-flow#1"
+    "URL"          | "https://github.com/d3mlabs/ai-flow/issues/1"
+  end
+
+  test "pull of the same number from two repos writes two files — plan_path names the file by the ref's repo (dev#1183 tripwire)" do
+    Given "issue 1 in this repo and issue 1 in another"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create(REPO, title: "Ours", body: "# Ours\n")
+    issues.create("d3mlabs/ai-flow", title: "Theirs", body: "# Theirs\n")
+
+    When "pulling both, and the other repo's again"
+    accessor.pull("1", merge: false, org: false)
+    accessor.pull("ai-flow#1", merge: false, org: false)
+    accessor.pull("ai-flow#1", merge: false, org: false)
+
+    Then "neither clobbers the other, and a second pull finds its own file rather than writing a third"
+    read_plan(root, "gh-1-ours.plan.md").fetch(0).issue_ref == "#{REPO}#1"
+    read_plan(root, "gh-ai-flow-1-theirs.plan.md").fetch(0).issue_ref == "d3mlabs/ai-flow#1"
+    (root / ".cursor" / "plans").glob("*.plan.md").size == 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull <n> --org is unchanged: the bare number is the org plans repo's, and the merge hint names the full ref" do
+    Given "an org plan pulled once, then edited on both sides"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create("d3mlabs/plans", title: "Org plan", body: "# Org plan\n")
+    accessor.pull("1", merge: false, org: true)
+    path = root / ".cursor" / "plans" / "gh-plans-1-org-plan.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Org plan\n\nLocal.\n")
+    issues.edit_remotely("d3mlabs/plans", 1, body: "# Org plan\n\nRemote.\n")
+
+    When "pulling again without --merge"
+    error = assert_raises(RuntimeError) { accessor.pull("1", merge: false, org: true) }
+
+    Then "the org plan was the one pulled, and the way out is spelled as a ref that works from any checkout"
+    read_plan(root, "gh-plans-1-org-plan.plan.md").fetch(0).issue_ref == "d3mlabs/plans#1"
+    error.message == "both #{path} and d3mlabs/plans#1 changed since the last sync — run `dev plan pull d3mlabs/plans#1 --merge`."
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -1046,7 +1256,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "the local body matches the remote and synced_at advances; the frame holds the fetch and the result"
     header, body = read_plan(root, "gh-1-carve-system.plan.md")
@@ -1071,7 +1281,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then
     ui.rows.last == [:note, "{{v}} #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"} is already up to date.", 1]
@@ -1092,7 +1302,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "the local edits stand and the note says why nothing was pulled"
     Dev::Plan::Content.parse(path.read).body == "# Carve system\n\nLocal addition.\n"
@@ -1129,7 +1339,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, root, issues = build_env(dir, ui: ui)
     accessor.new_plan("Carve system", blank: true, org: false)
     sibling, sibling_root = build_sibling_checkout(dir, issues)
-    sibling.pull(1, merge: false, org: false)
+    sibling.pull("1", merge: false, org: false)
     sibling_path = sibling_root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
     header, _body = Dev::Plan::Header.split(sibling_path.read)
     sibling_path.write(header.render + "# Carve system\n\nPushed from the sibling.\n")
@@ -1137,7 +1347,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "the first checkout pulls"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "its copy is behind, not ahead: the pushed body lands"
     _header, body = read_plan(root, "gh-1-carve-system.plan.md")
@@ -1154,7 +1364,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, root, issues = build_env(dir)
     accessor.new_plan("Carve system", blank: true, org: false)
     sibling, sibling_root = build_sibling_checkout(dir, issues)
-    sibling.pull(1, merge: false, org: false)
+    sibling.pull("1", merge: false, org: false)
     sibling_path = sibling_root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
     header, _body = Dev::Plan::Header.split(sibling_path.read)
     sibling_path.write(header.render + "# Carve system\n\nPushed from the sibling.\n")
@@ -1182,7 +1392,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.create(REPO, title: "Remote-born plan", body: "# Remote-born plan\n")
 
     When "pulling it"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "a linked plan file materializes, and the result names it — the line an agent opens"
     header, body = read_plan(root, "gh-1-remote-born-plan.plan.md")
@@ -1207,7 +1417,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
 
     When "pulling, then editing the body and pushing"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
     pulled = path.read
     plan = Dev::Plan::Content.parse(pulled)
     path.write(plan.with_body(plan.body + "\nLocal addition.\n").render)
@@ -1238,12 +1448,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, root, issues = build_env(dir, ui: ui)
     accessor.new_plan("Carve system", blank: true, org: false)
     issues.seed_sub_issue(REPO, 1, ref: "#{REPO}#2", title: "Chunk streaming")
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
     issues.sub_issues(REPO, 1).fetch(0).state = "closed"
     ui.events.clear
 
     When "pulling again"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "the render shows it closed, and the note still says the body is up to date"
     (root / ".cursor" / "plans" / "gh-1-carve-system.plan.md").read.include?("- [x] #{REPO}#2 Chunk streaming")
@@ -1265,7 +1475,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.edit_remotely(REPO, 1, body: original.body + "\nRemote last line.\n")
 
     When "pulling with --merge"
-    accessor.pull(1, merge: true, org: false)
+    accessor.pull("1", merge: true, org: false)
 
     Then "the merged body holds both edits and the render follows it"
     merged = Dev::Plan::Content.parse(path.read)
@@ -1289,7 +1499,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     path.write(header.render + "# Carve system\n\nLocal addition.\n")
 
     When "pulling without --merge"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then
     raises RuntimeError
@@ -1309,11 +1519,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(File.join(dir, "state"))
 
     When "pulling without --merge"
-    error = assert_raises(RuntimeError) { accessor.pull(1, merge: false, org: false) }
+    error = assert_raises(RuntimeError) { accessor.pull("1", merge: false, org: false) }
 
     Then "refused, naming both ways out; the local body stands"
     error.message == "no record of #{path}'s last sync, and its body differs from #{REPO}#1 — " \
-      "`dev plan pull 1 --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
+      "`dev plan pull #{REPO}#1 --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
       "or delete the file to take the issue's body."
     Dev::Plan::Content.parse(path.read).body == "# Carve system\n\nLocal addition.\n"
 
@@ -1335,7 +1545,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling with --merge, then pushing"
-    accessor.pull(1, merge: true, org: false)
+    accessor.pull("1", merge: true, org: false)
     ahead = accessor.send(:sync_state, T.must(Dev::Plan::Content.parse(path.read).header), Dev::Plan::Content.parse(path.read).body, "# Carve system\n\nRemote addition.\n")
     accessor.push(path.to_s, org: false)
 
@@ -1358,7 +1568,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then
     ui.rows.last == [:note, "{{v}} #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"} is already up to date.", 1]
@@ -1375,7 +1585,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, root, issues = build_env(dir, ui: ui)
     base = "# Plan\n\nalpha\n\none\ntwo\nthree\nfour\n\nomega\n"
     issues.create(REPO, title: "Plan", body: "#{base}\n")
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
     issues.edit_remotely(REPO, 1, body: "#{base.sub("omega", "omega REMOTE")}\n")
     path = root / ".cursor" / "plans" / "gh-1-plan.plan.md"
     header, _body = Dev::Plan::Header.split(path.read)
@@ -1383,7 +1593,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.events.clear
 
     When "pulling with --merge, then pushing the merged result"
-    accessor.pull(1, merge: true, org: false)
+    accessor.pull("1", merge: true, org: false)
     accessor.push(nil, org: false)
 
     Then "both edits are in the issue; the merge (git, captured) spun inside the pull's frame and its result points at push"
@@ -1409,7 +1619,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     path = root / ".cursor" / "plans" / "gh-1-plan.plan.md"
     header, _body = Dev::Plan::Header.split(path.read)
     path.write(header.render + "# Plan local\n")
-    accessor.pull(1, merge: true, org: false)
+    accessor.pull("1", merge: true, org: false)
 
     When "pushing without resolving the markers"
     accessor.push(nil, org: false)
@@ -1472,6 +1682,100 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "the existing issue was placed by its own id, the new one by its; the edge reads the URL form"
     issues.sub_issue_adds == [["#{REPO}#1", 1002], ["#{REPO}#1", 1003]]
     issues.blocked_by_adds == [["#{REPO}#2", "#{REPO}#1"]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "link <ref> attaches a draft to an issue in another repo, the file named by that repo and a bare --parent read there (dev#1183)" do
+    Given "an issue and a parent in another repo of the org, and a draft here"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    issues.create("d3mlabs/ai-flow", title: "Theme plan", body: "# Theme plan\n")
+    issues.create("d3mlabs/ai-flow", title: "Loose issue", body: "# Loose issue\n")
+    draft = root / ".cursor" / "plans" / "draft.plan.md"
+    FileUtils.mkdir_p(draft.dirname)
+    draft.write("# My draft\n\nLocal thinking.\n")
+
+    When "attaching it by ref, under the parent by its bare number"
+    accessor.link("ai-flow#2", file: draft.to_s, org: false, parent: "1", blocked_by: [])
+
+    Then "the draft moved under the repo's prefix, linked to ai-flow#2, placed under ai-flow#1"
+    !draft.exist?
+    linked = root / ".cursor" / "plans" / "gh-ai-flow-2-loose-issue.plan.md"
+    Dev::Plan::Content.parse(linked.read).header.issue_ref == "d3mlabs/ai-flow#2"
+    issues.sub_issue_adds == [["d3mlabs/ai-flow#1", 1002]]
+    ui.rows.take(2) == [
+      [:frame, "Linking #{draft} to d3mlabs/ai-flow#2", 0],
+      [:spin, "Fetching d3mlabs/ai-flow#2", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "link <ref> --repo is refused — the ref names its repo — and the draft stands" do
+    Given "an issue in another repo and a draft"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create("d3mlabs/ai-flow", title: "Loose issue", body: "# Loose issue\n")
+    draft = root / ".cursor" / "plans" / "draft.plan.md"
+    FileUtils.mkdir_p(draft.dirname)
+    draft.write("# My draft\n")
+
+    When "attaching with --repo beside the ref"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.link("ai-flow#1", file: draft.to_s, org: false, repo: "ai-flow") }
+
+    Then
+    error.message.include?("takes no --repo")
+    draft.exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "link <ref> with no file and #{what} asks for the file in the verb's own words" do
+    Given "an issue and #{what}"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    issues.create(REPO, title: "Loose issue", body: "# Loose issue\n")
+    plans = root / ".cursor" / "plans"
+    FileUtils.mkdir_p(plans)
+    drafts.each { |name| (plans / name).write("# #{name}\n") }
+
+    When "attaching without naming the file"
+    error = assert_raises(Dev::Plan::Accessor::UsageError) { accessor.link("1", file: nil, org: false) }
+
+    Then
+    error.message == "specify the plan file: dev plan link <ref> <file>"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    what                  | drafts
+    "no unlinked draft"   | []
+    "two unlinked drafts" | ["a.plan.md", "b.plan.md"]
+  end
+
+  test "link <file> --repo creates the issue in the named repo, as new --repo does" do
+    Given "an unlinked draft"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    draft = root / ".cursor" / "plans" / "draft.plan.md"
+    FileUtils.mkdir_p(draft.dirname)
+    draft.write("# Fresh node\n\nContent.\n")
+
+    When "canonizing it into another repo"
+    accessor.link(draft.to_s, file: nil, org: false, repo: "ai-flow")
+
+    Then "the issue is ai-flow's and the file is prefixed with the repo"
+    issues.get("d3mlabs/ai-flow", 1).title == "Fresh node"
+    header, _body = read_plan(root, "gh-ai-flow-1-fresh-node.plan.md")
+    header.issue_ref == "d3mlabs/ai-flow#1"
+    ui.rows.first == [:frame, "Creating an issue from #{draft} at d3mlabs/ai-flow", 0]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -1689,7 +1993,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.edit_remotely(REPO, 1, body: "# Carve system\n\nRemote addition.\n")
 
     When "pulling"
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
 
     Then "the markdown matches the remote and frontmatter is untouched"
     _header, body, frontmatter = read_plan(root, "gh-1-carve-system.plan.md")
@@ -1733,7 +2037,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, root, issues = build_env(dir)
     base = "# Plan\n\nalpha\n\none\ntwo\nthree\nfour\n\nomega\n"
     issues.create(REPO, title: "Plan", body: "#{base}\n")
-    accessor.pull(1, merge: false, org: false)
+    accessor.pull("1", merge: false, org: false)
     path = root / ".cursor" / "plans" / "gh-1-plan.plan.md"
     plan = Dev::Plan::Content.parse(path.read)
     path.write(Dev::Plan::Content.new(
@@ -1744,7 +2048,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.edit_remotely(REPO, 1, body: "#{base.sub("omega", "omega REMOTE")}\n")
 
     When "pulling with --merge"
-    accessor.pull(1, merge: true, org: false)
+    accessor.pull("1", merge: true, org: false)
 
     Then "both markdown edits land and frontmatter is preserved"
     _header, body, frontmatter = read_plan(root, "gh-1-plan.plan.md")

@@ -6,14 +6,17 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan link <n> [<file>] | link <file> [--org] [--parent <ref>] [--blocked-by <ref>]...`:
-      # attach a plan file to issue #n, or create an issue from a plan file; either
+      # `dev plan link <ref> [<file>] [--org] | link <file> [--org | --repo <owner/repo>]
+      # [--parent <ref>] [--blocked-by <ref>]...`: attach a plan file to an
+      # issue in any repo, or create an issue from a plan file — in this
+      # project's repo, the org plans repo, or the one `--repo` names; either
       # way placed under its parent and behind what it waits on.
       class PlanLinkCommand < PlanVerbCommand
         extend T::Sig
 
         USAGE = T.let(
-          "usage: dev plan link <n> [<file>] | link <file> [#{ORG_FLAG}] [#{PARENT_FLAG} <ref>] [#{BLOCKED_BY_FLAG} <ref>]...".freeze,
+          "usage: dev plan link <ref> [<file>] [#{ORG_FLAG}] | " \
+            "link <file> [#{ORG_FLAG} | #{REPO_FLAG} <owner/repo>] [#{PARENT_FLAG} <ref>] [#{BLOCKED_BY_FLAG} <ref>]...".freeze,
           String,
         )
 
@@ -25,20 +28,23 @@ module Dev
         # Two forms: an issue to attach to, or a file to create from.
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "<n> [<file>] | <file>"
+          "<ref> [<file>] | <file>"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
         def positionals
           [
-            Cli::Positional.new("n", desc: "the number of the issue to attach the plan to; its local content is kept until push"),
+            Cli::Positional.new(
+              "ref",
+              desc: "the issue to attach the plan to, as n, #n, repo#n, owner/repo#n or URL; its local content is kept until push",
+            ),
             Cli::Positional.new("file", desc: "the plan file (default, with an issue: the workspace's sole unlinked plan)"),
           ]
         end
 
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          [ORG, PARENT, BLOCKED_BY]
+          [ORG, REPO, PARENT, BLOCKED_BY]
         end
 
         private
@@ -49,7 +55,7 @@ module Dev
           raise Dev::Plan::Accessor::UsageError, USAGE if target.nil? || args.positionals.size > 2
 
           accessor.link(
-            target, file:, org: args.flag?(ORG_FLAG),
+            target, file:, org: args.flag?(ORG_FLAG), repo: args.value(REPO_FLAG),
             parent: args.value(PARENT_FLAG), blocked_by: args.values(BLOCKED_BY_FLAG),
           )
         end

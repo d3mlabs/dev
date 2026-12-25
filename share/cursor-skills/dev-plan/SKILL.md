@@ -22,19 +22,20 @@ conflict guard so local content can never clobber newer remote edits.
 
 | User intent | Action |
 |---|---|
-| "load issue 123 as a plan" / "open issue 123 as a plan" | `dev plan pull 123`, then open the file it reports (under `.cursor/plans/`) |
-| "push this plan" / "sync this plan to GitHub" | `dev plan push` (add the issue number or file path if several plans are linked, e.g. `dev plan push 123`; `--org` for org plans pushed by number). A plan with sub-issues reports the nodes whose linked sections the edit changed and refuses under a dispatched or running one; `--force` pushes anyway, and a `held` plan is never refused. After the update the push runs `graph --check` over the issue's reach and prints each failure as a notice — fix the body and push again; the push itself stands |
-| "canonize this plan" / "link this plan to an issue" | `dev plan link <file>` to create a new issue from it, or `dev plan link <n> <file>` to attach it to existing issue #n |
+| "load issue 123 as a plan" / "open issue 123 as a plan" / "load ai-flow#268 as a plan" | `dev plan pull <ref>` — `dev plan pull 123`, or any ref form for an issue of another repo (`dev plan pull ai-flow#268` from the dev checkout writes `gh-ai-flow-268-<slug>.plan.md`) — then open the file it reports (under `.cursor/plans/`) |
+| "push this plan" / "sync this plan to GitHub" | `dev plan push` (add the ref or file path if several plans are linked, e.g. `dev plan push 123` or `dev plan push ai-flow#268`; `--org` makes a bare number the org plans repo's). A plan with sub-issues reports the nodes whose linked sections the edit changed and refuses under a dispatched or running one; `--force` pushes anyway, and a `held` plan is never refused. After the update the push runs `graph --check` over the issue's reach and prints each failure as a notice — fix the body and push again; the push itself stands |
+| "canonize this plan" / "link this plan to an issue" | `dev plan link <file>` to create a new issue from it (`--repo <owner/repo>` to create it in another repo), or `dev plan link <ref> <file>` to attach it to an existing issue in any repo |
 | "create a plan / project brief / tech design for X" | `dev plan new "X"` — templated by default (brief sections + empty `## Tech design`), then edit the created file |
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
 | "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `repo#n` (under the `default_org` setting, else the target's owner), `owner/repo#n` or a URL. The template is prefilled: Background with N's anchors, Out with N's other children, Consumes with one `` `<name>` — M `` placeholder per M |
+| "file X in repo R" / "this node belongs in ai-flow" | `dev plan new "X" --repo R [--parent N]` — the issue is created in R (`owner/repo`, or a bare `repo` under `default_org`) without leaving the checkout; a bare `--parent` is read in R. `link <file> --repo R` does the same from a draft. Never beside `--org`, which is `--repo <plans repo>` |
 | "set up / update the plan template in this repo" / "install the dev plan workflow stub" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md` and `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "build this plan" / "run the plan" / "build everything it waits on" | `dev plan build <ref>` — every node of the ref's subtree run as its blockers finish, a blocker outside it waiting in place; a leaf whose blocker has no PR is refused naming it. `--reach` follows the blockers into other plans (the subtree plus what it waits on), each plan entered printed as a notice — nothing is ever asked; `--dry` shows what would run, `--json` streams events. A new plan is held at creation: `build <ref>` lifts the hold on that ref alone |
 | "pause this plan" / "don't build this yet" / "let it run again" | `dev plan hold <ref>` / `dev plan resume <ref>` — the `held` label; a held plan holds every node under it and a build that reaches into it never lifts it |
 | "what's building on this machine?" / "get back to that build" / "stop that build" | `dev plan watch` — the local builds newest first, running / finished / abandoned; `dev plan watch <ref>` (or a dispatch id from the listing) re-attaches the board of a `build --local` whose watcher was left with `q` — the driver is its own process and builds on; `q` leaves the board again, and `dev plan stop <ref>` (or the id) ends the driver as Ctrl-C at its watcher would and prints its tally; the driver's stream, its log and each pass's log and run record (`<n>.json` — what became of the pass, read by every driver and `graph` on the machine, so a failed pass still reads ❌ after a restart) sit under `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` |
 | "address the open feedback on this plan" | see below |
-| org-wide / cross-repo plan (not tied to this repo) | add `--org` to `new`/`link`/`pull` — targets the configured org plans repo |
+| org-wide / cross-repo plan (not tied to this repo) | add `--org` to `new`/`link`/`pull`/`push` — the configured org plans repo: `--repo <plans repo>` on the creating verbs, "a bare number is the plans repo's" on the rest |
 
 ## Document stages: brief → tech design
 
@@ -167,7 +168,7 @@ Open feedback lives as issue comments (often quote-anchored). To address it:
 1. Read the plan file's `<!-- ai-flow … -->` header for the `issue:` reference
    (`owner/repo#n`).
 2. Fetch the comments: `gh api repos/<owner>/<repo>/issues/<n>/comments --paginate`.
-3. `dev plan pull <n> --merge` first if the plan is behind.
+3. `dev plan pull <ref> --merge` first if the plan is behind.
 4. Apply the quoted feedback to the local plan file (a quote anchors the
    section it concerns), then `dev plan push`.
 5. Report which comments were addressed and which were skipped (and why).
@@ -239,7 +240,7 @@ the file.
 - A plan file without the header is a local draft; nothing syncs until it is
   linked (`dev plan link`). Ask before canonizing a scratch draft.
 - If `dev plan push` refuses because the remote changed, run
-  `dev plan pull <n> --merge`, resolve any conflict markers in the file, then
+  `dev plan pull <ref> --merge`, resolve any conflict markers in the file, then
   push again.
 - If `dev plan push` reports nodes `changed by this push`, the edit reached
   sections those sub-issues were written against (their Background links,

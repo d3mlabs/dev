@@ -33,8 +33,20 @@ module Dev
 
         # Target the org plans repo instead of the enclosing project's. Shared
         # by every verb that resolves a repo, as the one flag they all list.
+        # On a verb taking a `<ref>` it is sugar: a bare number is the plans
+        # repo's; on a creating verb it is `--repo <plans repo>`.
         ORG_FLAG = "--org"
         ORG = Cli::Flag.new(ORG_FLAG, desc: "target the org plans repo instead of this project's").freeze
+
+        # Where a creating verb files the issue (dev#1183): a repo of the
+        # plan's other target repos, named as `owner/repo` or as the bare
+        # `repo` of `repo#n`. Only the verbs that have no issue yet to name
+        # take it — everything else names its repo in the ref.
+        REPO_FLAG = "--repo"
+        REPO = Cli::Flag.new(
+          REPO_FLAG, takes_value: true,
+          desc: "create the issue in this repo instead of the project's (owner/repo, or a bare repo under the default_org setting); #{ORG_FLAG} is #{REPO_FLAG} <the org plans repo>"
+        ).freeze
 
         # Placement at creation (dev#993): the plan the issue is a sub-issue of,
         # and the issues it waits on. Shared by the verbs that create or attach

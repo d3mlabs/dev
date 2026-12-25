@@ -115,15 +115,21 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
 
     Where
     klass           | verb      | args                   | positional    | options
-    LEAVES[:new]    | :new_plan | ["A title", "--blank"] | ["A title"]   | { blank: true, org: false, parent: nil, blocked_by: [] }
-    LEAVES[:new]    | :new_plan | ["A title", "--org"]   | ["A title"]   | { blank: false, org: true, parent: nil, blocked_by: [] }
-    LEAVES[:new]    | :new_plan | ["A title", "--parent", "176", "--blocked-by", "189", "--blocked-by", "o/r#1"] | ["A title"] | { blank: false, org: false, parent: "176", blocked_by: ["189", "o/r#1"] }
-    LEAVES[:link]   | :link     | ["12", "x.plan.md"]    | ["12"]        | { file: "x.plan.md", org: false, parent: nil, blocked_by: [] }
-    LEAVES[:link]   | :link     | ["x.plan.md", "--org"] | ["x.plan.md"] | { file: nil, org: true, parent: nil, blocked_by: [] }
-    LEAVES[:link]   | :link     | ["x.plan.md", "--parent", "176"] | ["x.plan.md"] | { file: nil, org: false, parent: "176", blocked_by: [] }
-    LEAVES[:pull]   | :pull     | ["12", "--merge"]      | [12]          | { merge: true, org: false }
+    LEAVES[:new]    | :new_plan | ["A title", "--blank"] | ["A title"]   | { blank: true, org: false, repo: nil, parent: nil, blocked_by: [] }
+    LEAVES[:new]    | :new_plan | ["A title", "--org"]   | ["A title"]   | { blank: false, org: true, repo: nil, parent: nil, blocked_by: [] }
+    LEAVES[:new]    | :new_plan | ["A title", "--repo", "ai-flow", "--parent", "plans#104"] | ["A title"] | { blank: false, org: false, repo: "ai-flow", parent: "plans#104", blocked_by: [] }
+    LEAVES[:new]    | :new_plan | ["A title", "--parent", "176", "--blocked-by", "189", "--blocked-by", "o/r#1"] | ["A title"] | { blank: false, org: false, repo: nil, parent: "176", blocked_by: ["189", "o/r#1"] }
+    LEAVES[:link]   | :link     | ["12", "x.plan.md"]    | ["12"]        | { file: "x.plan.md", org: false, repo: nil, parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["x.plan.md", "--org"] | ["x.plan.md"] | { file: nil, org: true, repo: nil, parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["ai-flow#268", "x.plan.md"] | ["ai-flow#268"] | { file: "x.plan.md", org: false, repo: nil, parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["x.plan.md", "--repo", "d3mlabs/ai-flow"] | ["x.plan.md"] | { file: nil, org: false, repo: "d3mlabs/ai-flow", parent: nil, blocked_by: [] }
+    LEAVES[:link]   | :link     | ["x.plan.md", "--parent", "176"] | ["x.plan.md"] | { file: nil, org: false, repo: nil, parent: "176", blocked_by: [] }
+    LEAVES[:pull]   | :pull     | ["12", "--merge"]      | ["12"]        | { merge: true, org: false }
+    LEAVES[:pull]   | :pull     | ["104", "--org"]       | ["104"]       | { merge: false, org: true }
+    LEAVES[:pull]   | :pull     | ["ai-flow#268"]        | ["ai-flow#268"] | { merge: false, org: false }
     LEAVES[:push]   | :push     | ["--org"]              | [nil]         | { org: true, force: false }
     LEAVES[:push]   | :push     | ["7"]                  | ["7"]         | { org: false, force: false }
+    LEAVES[:push]   | :push     | ["https://github.com/d3mlabs/ai-flow/issues/268"] | ["https://github.com/d3mlabs/ai-flow/issues/268"] | { org: false, force: false }
     LEAVES[:push]   | :push     | ["7", "--force"]       | ["7"]         | { org: false, force: true }
     LEAVES[:status] | :status   | []                     | []            | {}
     LEAVES[:graph]  | :graph    | ["106"]                | ["106"]       | { reach: false, json: false, check: false, deep: false, org: false }
@@ -167,9 +173,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:new]  | ["A", "B"]           | "one title only"
     LEAVES[:link] | []                   | "a target is required"
     LEAVES[:link] | ["1", "a.md", "b"]   | "at most a number and a file"
-    LEAVES[:pull] | []                   | "a number is required"
-    LEAVES[:pull] | ["x"]                | "the number must be digits"
-    LEAVES[:pull] | ["1", "2"]           | "one number only"
+    LEAVES[:pull] | []                   | "a ref is required"
+    LEAVES[:pull] | ["1", "2"]           | "one ref only"
     LEAVES[:push] | ["a", "b"]           | "at most one target"
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
     LEAVES[:split] | []                   | "a ref is required"
@@ -211,6 +216,54 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
     LEAVES[:build]  | "--yes"     | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
     LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
+  end
+
+  test "#{klass} spells <ref> for a verb naming an issue and --repo for a creating verb, in its usage error and its --help line alike (dev#1183)" do
+    Given "the leaf and the usage printer"
+    command = klass.new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+    out = StringIO.new
+
+    When
+    Dev::Cli::UsagePrinter.new.print_node(path: ["plan", verb], command: command, out: out)
+
+    Then "the refusal's usage string and the help's first line read the same grammar"
+    klass::USAGE == usage
+    out.string.lines.first == "#{help}\n"
+
+    Where
+    klass         | verb   | usage | help
+    LEAVES[:pull] | "pull" | "usage: dev plan pull <ref> [--merge] [--org]" | "Usage: dev plan pull <ref>"
+    LEAVES[:push] | "push" | "usage: dev plan push [<file>|<ref>] [--org] [--force]" | "Usage: dev plan push [<file>|<ref>]"
+    LEAVES[:link] | "link" | "usage: dev plan link <ref> [<file>] [--org] | link <file> [--org | --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]..." | "Usage: dev plan link <ref> [<file>] | <file>"
+    LEAVES[:new]  | "new"  | "usage: dev plan new \"<title>\" [--blank] [--org | --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]..." | "Usage: dev plan new <title>"
+  end
+
+  test "#{klass} lists --repo: it creates an issue and needs a home for it (dev#1183)" do
+    Given "the leaf"
+    command = klass.new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+
+    Expect "the vocabulary reads the flag's value"
+    command.flags.map(&:name).include?("--repo")
+    parsed_args(command, ["x", "--repo", "ai-flow"]).value("--repo") == "ai-flow"
+
+    Where
+    klass           | _
+    LEAVES[:new]    | 0
+    LEAVES[:link]   | 0
+  end
+
+  test "#{klass} refuses --repo as an unknown flag: the ref names its repo, so a second way to say it is not offered (dev#1183 tripwire)" do
+    Given "the leaf"
+    command = klass.new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+
+    Expect "the vocabulary refuses before the accessor is touched"
+    !command.flags.map(&:name).include?("--repo")
+    assert_raises(Dev::Cli::FlagVocabulary::UnknownFlagError) { parsed_args(command, ["104", "--repo", "ai-flow"]) }.is_a?(StandardError)
+
+    Where
+    klass           | _
+    LEAVES[:pull]   | 0
+    LEAVES[:push]   | 0
   end
 
   test "#{klass} #{probed ? "asks the terminal how far a selector glyph advances before drawing, and draws by the answer" : "never asks the terminal about glyphs"}" do
