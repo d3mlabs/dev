@@ -34,6 +34,7 @@ require "dev/deps/registry"
 require "dev/deps/resolver"
 require "dev/cli/dispatch_resolver"
 require "dev/coverage"
+require "dev/cli/fleet_host_reader"
 require "dev/environment_image"
 require "dev/fleet/locked_roles"
 require "dev/cli/execution_context"
@@ -867,15 +868,18 @@ module Dev
       # `runner` is ungated: enrollment is a machine concern (register derives
       # the repo label from the enclosing project; a role by address and a
       # grant need no project at all), so the command exists everywhere —
-      # including the projectless catalog.
+      # including the projectless catalog. `plan` and `apply` read a
+      # fleet's plan against this host and drive the three verbs with the
+      # same host seams.
       #
       # @return [Hash{String => Command}]
       sig { returns(T::Hash[String, Command]) }
       def runner_builtins
+        fleet_host_reader = FleetHostReader.new(runner_user_factory:)
         {
           "runner" => CommandGroup.new(
             path: ["runner"],
-            desc: "Converge, enroll, inspect or unenroll this host as a self-hosted runner; grant a repo a role's pool",
+            desc: "Converge, enroll, inspect or unenroll this host as a self-hosted runner; grant a repo a role's pool; plan and apply a fleet's plan here",
             category: Command::Category::Environment,
             children: {
               "up" => Builtins::RunnerUpCommand.new(runner_host_factory:, runner_user_factory:),
@@ -883,6 +887,15 @@ module Dev
               "grant" => Builtins::RunnerGrantCommand.new(runner_user_factory:),
               "status" => Builtins::RunnerStatusCommand.new(runner_user_factory:),
               "unregister" => Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
+              "plan" => Builtins::RunnerPlanCommand.new(reader: fleet_host_reader),
+              "apply" => Builtins::RunnerApplyCommand.new(
+                reader: fleet_host_reader,
+                applier_factory: Builtins::RunnerApplyCommand.applier_factory(
+                  register_factory: Builtins::RunnerApplyCommand.register_factory(runner_host_factory:, runner_user_factory:),
+                  unregister: Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
+                  grant: Builtins::RunnerGrantCommand.new(runner_user_factory:),
+                ),
+              ),
             },
           ),
         }

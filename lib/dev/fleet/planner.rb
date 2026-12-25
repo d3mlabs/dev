@@ -64,16 +64,17 @@ module Dev
       end
 
       # @param pools_file [PoolsFile]
+      # @param fleet [String] the fleet repo, "owner/repo"
       # @param version [String] the fleet's VERSION: the generation
       # @return [Plan]
       # @raise [RoleUnreadableError]
       # @raise [RolePlacementError]
       # @raise [PublicRepoInUnpinnedGroupError]
-      sig { params(pools_file: PoolsFile, version: String).returns(Plan) }
-      def plan(pools_file, version:)
+      sig { params(pools_file: PoolsFile, fleet: String, version: String).returns(Plan) }
+      def plan(pools_file, fleet:, version:)
         resolutions = pools_file.pools.to_h { |pool| [pool.id, resolve(pool)] }
         Plan.new(
-          generation: generation(version, resolutions),
+          generation: generation(fleet, version, resolutions),
           hosts: pools_file.hosts.values.map { |host| host_plan(pools_file, host, resolutions) },
           groups: pools_file.groups.map { |id, pools| group(id, pools, resolutions) },
         )
@@ -125,16 +126,17 @@ module Dev
         group && RunnerGroupContract.new(name: group, visibility: pool.visibility)
       end
 
+      # @param fleet [String] the fleet repo
       # @param version [String]
       # @param resolutions [Hash{Dev::RunnerFamily::Id => Resolution}]
       # @return [Plan::Generation] the archive pins by project, one per project
-      sig { params(version: String, resolutions: T::Hash[RunnerFamily::Id, Resolution]).returns(Plan::Generation) }
-      def generation(version, resolutions)
+      sig { params(fleet: String, version: String, resolutions: T::Hash[RunnerFamily::Id, Resolution]).returns(Plan::Generation) }
+      def generation(fleet, version, resolutions)
         roles = resolutions.values.each_with_object({}) do |resolution, pins|
           address = resolution.address
           pins[address.project] = T.must(resolution.pin) if address
         end
-        Plan::Generation.new(version: version, roles: roles)
+        Plan::Generation.new(fleet: fleet, version: version, roles: roles)
       end
 
       # @param pools_file [PoolsFile]

@@ -1,0 +1,427 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/runner_family/id"
+require "dev/runner_role"
+require "dev/runner_slots"
+require "dev/value_equality"
+require_relative "enrolled"
+require_relative "plan"
+
+module Dev
+  module Fleet
+    # What a host must do to carry its share of a plan (plans#105): the
+    # structured difference between the plan's families for this host and
+    # the families enrolled here (Enrolled), per family by id — **enroll**
+    # one nothing holds, **amend** one in place, **retire** one the plan
+    # no longer declares — with the slots by ordinal each touches; and per
+    # runner group this host's families sit in, the repos to **add** or
+    # **remove** from its selection and whether its pins or visibility
+    # moved. `dev runner plan` prints it; `dev runner apply` performs it.
+    # Pure: computed from the plan and what was read, nothing asked.
+    #
+    # A family matching the plan in every respect but its record's fleet
+    # and generation is an amend too — the record gains the generation
+    # (Amend#re_enrolls? is false: nothing is re-enrolled for it). One
+    # matching in every respect is unchanged. A host the plan does not
+    # declare has no diff to speak of (#host_declared?): the fleet does
+    # not know it, which is a fact to report, not a host to empty.
+    class Diff
+      extend T::Sig
+      include Dev::ValueEquality::Derived
+
+      # One slot a transition touches: its id, its runner name, and its
+      # dir — the one it is enrolled in, which `register --dir` keeps
+      # warm, or the one beside its siblings it will be enrolled in.
+      class Slot < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :id, RunnerFamily::Id
+        const :name, String
+        const :dir, String
+        const :enrolled, T::Boolean
+
+        # The slot's ordinal.
+        sig { returns(Integer) }
+        def number
+          T.must(id.slot)
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [id, name, dir, enrolled]
+        end
+      end
+
+      # A family the plan declares and nothing here holds: `register`
+      # enrolls it whole, naming and placing its slots.
+      class Enroll < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :family, Plan::Family
+
+        sig { returns(RunnerFamily::Id) }
+        def id
+          family.id
+        end
+
+        # @return [String] the line `dev runner plan` prints
+        sig { returns(String) }
+        def to_s
+          "enroll #{id}: #{family.slots} slot#{"s" if family.slots != 1}, #{Diff.role_clause(family.role)}"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [family]
+        end
+      end
+
+      # A family both hold, differently: each kept slot is re-enrolled in
+      # its own dir when the role or the group moved (`changes`), slots
+      # the plan adds are enrolled beside them, slots past the plan's
+      # count are retired, and every record gains the plan's generation
+      # (`stamp` says what the record said before).
+      class Amend < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :family, Plan::Family
+        const :kept, T::Array[Slot]
+        const :added, T::Array[Slot]
+        const :dropped, T::Array[Slot]
+        const :changes, T::Array[String]
+        const :stamp, T.nilable(String)
+
+        sig { returns(RunnerFamily::Id) }
+        def id
+          family.id
+        end
+
+        # Whether the kept slots are re-enrolled: the role, the labels,
+        # the confinement or the group's pin moved under them.
+        sig { returns(T::Boolean) }
+        def re_enrolls?
+          !changes.empty?
+        end
+
+        # @return [String] the line `dev runner plan` prints
+        sig { returns(String) }
+        def to_s
+          parts = changes.dup
+          parts << "slots #{kept.length + dropped.length} → #{kept.length + added.length}" unless added.empty? && dropped.empty?
+          record = stamp
+          parts << record if record
+          "amend #{id} in place: #{parts.join("; ")}"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [family, kept, added, dropped, changes, stamp]
+        end
+      end
+
+      # A family enrolled here that the plan does not declare: every slot
+      # is unregistered.
+      class Retire < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :id, RunnerFamily::Id
+        const :slots, T::Array[Slot]
+
+        # @return [String] the line `dev runner plan` prints
+        sig { returns(String) }
+        def to_s
+          "retire #{id}: #{slots.length} slot#{"s" if slots.length != 1} (#{slots.map(&:name).join(", ")})"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [id, slots]
+        end
+      end
+
+      # One runner group this host's families sit in, against GitHub's:
+      # the repos to grant and revoke, and what `register` re-converges
+      # (the pins, the visibility, the group itself when absent).
+      class GroupChange < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :group, Plan::Group
+        const :add, T::Array[String]
+        const :remove, T::Array[String]
+        const :changes, T::Array[String]
+
+        sig { returns(RunnerFamily::Id) }
+        def id
+          group.id
+        end
+
+        # Whether the group differs at all.
+        sig { returns(T::Boolean) }
+        def empty?
+          add.empty? && remove.empty? && changes.empty?
+        end
+
+        # @return [String] the line `dev runner plan` prints
+        sig { returns(String) }
+        def to_s
+          parts = changes.dup
+          parts << "grant #{add.join(", ")}" unless add.empty?
+          parts << "revoke #{remove.join(", ")}" unless remove.empty?
+          "group #{id}: #{parts.join("; ")}"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [group, add, remove, changes]
+        end
+      end
+
+      sig { returns(String) }
+      attr_reader :host
+
+      sig { returns(Plan::Generation) }
+      attr_reader :generation
+
+      sig { returns(T::Array[Enroll]) }
+      attr_reader :enrolls
+
+      sig { returns(T::Array[Amend]) }
+      attr_reader :amends
+
+      sig { returns(T::Array[Retire]) }
+      attr_reader :retires
+
+      # The families enrolled as the plan declares them, generation included.
+      sig { returns(T::Array[RunnerFamily::Id]) }
+      attr_reader :unchanged
+
+      sig { returns(T::Array[GroupChange]) }
+      attr_reader :groups
+
+      class << self
+        extend T::Sig
+
+        # The diff between a plan and a host.
+        #
+        # @param plan [Plan]
+        # @param host [String] this host's name, as the plan's `hosts:` spells it
+        # @param enrolled [Enrolled] this host's enrollments
+        # @param groups [Hash{Dev::RunnerFamily::Id => Enrolled::Group, nil}] GitHub's
+        #   record of each runner group the plan puts this host's families in; nil where the org has none
+        # @return [Diff]
+        sig { params(plan: Plan, host: String, enrolled: Enrolled, groups: T::Hash[RunnerFamily::Id, T.nilable(Enrolled::Group)]).returns(Diff) }
+        def between(plan:, host:, enrolled:, groups:)
+          host_plan = plan.hosts.find { |candidate| candidate.host.name == host }
+          return new(host: host, generation: plan.generation, host_declared: false) unless host_plan
+
+          declared = host_plan.families.to_h { |family| [family.id, family] }
+          group_changes = plan.groups.filter_map do |group|
+            next unless declared.keys.any? { |id| id.org_scoped? && id.group_prefix == group.id }
+
+            change = group_change(group, groups.fetch(group.id, nil))
+            change.empty? ? nil : change
+          end
+          enrolls = T.let([], T::Array[Enroll])
+          amends = T.let([], T::Array[Amend])
+          unchanged = T.let([], T::Array[RunnerFamily::Id])
+          declared.each_value do |family|
+            current = enrolled.family(family.id)
+            if current.nil?
+              enrolls << Enroll.new(family: family)
+              next
+            end
+
+            amend = amend(family, current, plan.generation, group_changes)
+            amend ? amends << amend : unchanged << family.id
+          end
+          retires = enrolled.families.reject { |family| declared.key?(family.id) }.map do |family|
+            Retire.new(id: family.id, slots: family.slots.map { |slot| enrolled_slot(slot) })
+          end
+          new(host: host, generation: plan.generation, host_declared: true, enrolls: enrolls, amends: amends, retires: retires,
+            unchanged: unchanged, groups: group_changes)
+        end
+
+        # How a plan's role reads in a line: its address at its version,
+        # or its labels for an inline role, and its confinement.
+        #
+        # @param role [Plan::Role]
+        # @return [String]
+        sig { params(role: Plan::Role).returns(String) }
+        def role_clause(role)
+          address = role.address
+          shape = address ? "role #{address}" : "labels #{role.labels.join(",")}"
+          role.confined ? "#{shape}, confined" : shape
+        end
+
+        private
+
+        # @param family [Plan::Family] as the plan declares it
+        # @param current [Enrolled::Family] as enrolled
+        # @param generation [Plan::Generation]
+        # @param group_changes [Array<GroupChange>] the groups that moved
+        # @return [Amend, nil] nil when the family is as the plan declares it
+        sig do
+          params(family: Plan::Family, current: Enrolled::Family, generation: Plan::Generation, group_changes: T::Array[GroupChange])
+            .returns(T.nilable(Amend))
+        end
+        def amend(family, current, generation, group_changes)
+          changes = role_changes(family.role, current) + group_pin_changes(family, group_changes)
+          naming = naming_of(current)
+          kept = current.slots.select { |slot| slot.number <= family.slots }.map { |slot| enrolled_slot(slot) }
+          dropped = current.slots.select { |slot| slot.number > family.slots }.map { |slot| enrolled_slot(slot) }
+          enrolled_numbers = current.slots.map(&:number)
+          added = (1..family.slots).reject { |number| enrolled_numbers.include?(number) }.map do |number|
+            Slot.new(id: family.id.at_slot(number), name: naming.slot_name(number), dir: naming.slot_dir(number), enrolled: false)
+          end
+          stamp = stamp_change(current, generation)
+          return nil if changes.empty? && added.empty? && dropped.empty? && stamp.nil?
+
+          Amend.new(family: family, kept: kept, added: added, dropped: dropped, changes: changes, stamp: stamp)
+        end
+
+        # What moved under the slots: the role's address or version, the
+        # labels, the confinement — each as the plan reads against the
+        # record and GitHub.
+        #
+        # @param role [Plan::Role]
+        # @param current [Enrolled::Family]
+        # @return [Array<String>]
+        sig { params(role: Plan::Role, current: Enrolled::Family).returns(T::Array[String]) }
+        def role_changes(role, current)
+          changes = []
+          desired = role.address
+          recorded = current.address
+          recorded_at = recorded && current.version ? recorded.at(T.must(current.version)) : recorded
+          if desired.to_s != recorded_at.to_s
+            changes << "role #{recorded_at || "inline (labels #{(current.labels || []).join(",")})"} → #{desired || "inline (labels #{role.labels.join(",")})"}"
+          end
+          labels = current.labels
+          changes << "labels #{labels.join(",")} → #{role.labels.join(",")}" if labels && labels.sort != role.labels.sort
+          changes << (role.confined ? "now confined (as #{RunnerRole::Confinement::USER})" : "no longer confined") if role.confined != current.confined?
+          changes
+        end
+
+        # An org family whose group's pins or visibility moved: its slots
+        # re-enroll so `register` re-converges the group.
+        #
+        # @param family [Plan::Family]
+        # @param group_changes [Array<GroupChange>]
+        # @return [Array<String>]
+        sig { params(family: Plan::Family, group_changes: T::Array[GroupChange]).returns(T::Array[String]) }
+        def group_pin_changes(family, group_changes)
+          return [] unless family.id.org_scoped?
+
+          change = group_changes.find { |candidate| candidate.id == family.id.group_prefix }
+          change && !change.changes.empty? ? ["group #{change.id}: #{change.changes.join(", ")}"] : []
+        end
+
+        # @param current [Enrolled::Family]
+        # @param generation [Plan::Generation]
+        # @return [String, nil] what the record gains, when it does not already say this generation
+        sig { params(current: Enrolled::Family, generation: Plan::Generation).returns(T.nilable(String)) }
+        def stamp_change(current, generation)
+          return nil if current.fleet == generation.fleet && current.generation == generation.version
+
+          was = current.fleet ? "#{current.fleet}@#{current.generation || SlotRegistration::UNRECORDED_GENERATION}" : "no fleet"
+          "record #{was} → #{generation}"
+        end
+
+        # @param slot [Enrolled::Slot]
+        # @return [Slot] the slot as a transition names it
+        sig { params(slot: Enrolled::Slot).returns(Slot) }
+        def enrolled_slot(slot)
+          Slot.new(id: slot.id, name: slot.name, dir: slot.dir, enrolled: true)
+        end
+
+        # The family's naming, from its enrolled slots: the base their
+        # names share and the stem their dirs share (RunnerSlots).
+        #
+        # @param current [Enrolled::Family]
+        # @return [Dev::RunnerSlots]
+        sig { params(current: Enrolled::Family).returns(RunnerSlots) }
+        def naming_of(current)
+          first = T.must(current.slots.first)
+          RunnerSlots.new(base: RunnerSlots.base_of(first.name), dir: RunnerSlots.base_of(first.dir))
+        end
+
+        # @param group [Plan::Group]
+        # @param current [Enrolled::Group, nil] GitHub's record; nil when absent
+        # @return [GroupChange]
+        sig { params(group: Plan::Group, current: T.nilable(Enrolled::Group)).returns(GroupChange) }
+        def group_change(group, current)
+          return GroupChange.new(group: group, add: group.repos, remove: [], changes: ["absent at #{group.id.org} — register creates it"]) if current.nil?
+
+          changes = []
+          changes << "visibility #{current.visibility} → #{group.contract.visibility}" if current.visibility != group.contract.visibility
+          changes << "pins #{current.workflows.sort.join(", ")} → #{group.contract.workflows.sort.join(", ")}" if current.workflows.sort != group.contract.workflows.sort
+          selects = group.contract.visibility == RunnerGroupContract::SELECTED
+          add = selects ? group.repos.reject { |repo| current.repos.any? { |selected| selected.casecmp?(repo) } } : []
+          remove = selects ? current.repos.reject { |selected| group.repos.any? { |repo| repo.casecmp?(selected) } } : []
+          GroupChange.new(group: group, add: add, remove: remove, changes: changes)
+        end
+      end
+
+      # @param host [String]
+      # @param generation [Plan::Generation]
+      # @param host_declared [Boolean] whether the plan declares the host
+      # @param enrolls [Array<Enroll>]
+      # @param amends [Array<Amend>]
+      # @param retires [Array<Retire>]
+      # @param unchanged [Array<Dev::RunnerFamily::Id>]
+      # @param groups [Array<GroupChange>]
+      sig do
+        params(
+          host: String, generation: Plan::Generation, host_declared: T::Boolean, enrolls: T::Array[Enroll], amends: T::Array[Amend],
+          retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], groups: T::Array[GroupChange],
+        ).void
+      end
+      def initialize(host:, generation:, host_declared:, enrolls: [], amends: [], retires: [], unchanged: [], groups: [])
+        @host = host
+        @generation = generation
+        @host_declared = host_declared
+        @enrolls = T.let(enrolls.sort_by { |change| change.id.to_s }.freeze, T::Array[Enroll])
+        @amends = T.let(amends.sort_by { |change| change.id.to_s }.freeze, T::Array[Amend])
+        @retires = T.let(retires.sort_by { |change| change.id.to_s }.freeze, T::Array[Retire])
+        @unchanged = T.let(unchanged.sort_by(&:to_s).freeze, T::Array[RunnerFamily::Id])
+        @groups = T.let(groups.sort_by { |change| change.id.to_s }.freeze, T::Array[GroupChange])
+      end
+
+      # Whether the plan declares this host at all.
+      sig { returns(T::Boolean) }
+      def host_declared?
+        @host_declared
+      end
+
+      # Whether there is nothing to do: the host is as the plan declares.
+      sig { returns(T::Boolean) }
+      def empty?
+        @enrolls.empty? && @amends.empty? && @retires.empty? && @groups.empty?
+      end
+
+      # The ids the diff touches, every transition's.
+      #
+      # @return [Array<Dev::RunnerFamily::Id>]
+      sig { returns(T::Array[RunnerFamily::Id]) }
+      def ids
+        (@enrolls.map(&:id) + @amends.map(&:id) + @retires.map(&:id)).sort_by(&:to_s)
+      end
+
+      # @return [Array] the members that constitute identity
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        [@host, @generation, @host_declared, @enrolls, @amends, @retires, @unchanged, @groups]
+      end
+    end
+  end
+end

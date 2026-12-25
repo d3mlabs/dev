@@ -89,8 +89,24 @@ module Dev
     # which reads as an unrecorded version, not as drift.
     const :role_version, T.nilable(String), default: nil
 
+    # The fleet that holds the slot (plans#105): the fleet repo,
+    # "owner/repo", whose plan `dev runner apply` enrolled or last
+    # stamped it under, and the generation — the fleet's version — of
+    # that plan. Both nil for a slot a human's `register` made, which no
+    # fleet declares; `dev runner status` names a slot's fleet and
+    # generation per family (`fleet: d3mlabs/fleet@2.4.0`), and reads a
+    # family without one on a host the fleet deployed as drift.
+    const :fleet, T.nilable(String), default: nil
+    const :generation, T.nilable(String), default: nil
+
     # The record's key for the confined identity.
     CONFINED_AS_KEY = "confined_as"
+
+    # The verb that remakes a fleet's slot.
+    APPLY = "dev runner apply"
+
+    # How a fleet record with no generation reads.
+    UNRECORDED_GENERATION = "an unrecorded generation"
 
     class << self
       extend T::Sig
@@ -123,13 +139,18 @@ module Dev
           role_address: address.is_a?(String) ? RunnerRole::Address.parse(address) : nil,
           role_ref: record["role_ref"]&.to_s,
           role_version: record["role_version"]&.to_s,
+          fleet: record["fleet"]&.to_s,
+          generation: record["generation"]&.to_s,
         )
       rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES, RunnerRole::Address::MalformedAddressError
         nil
       end
     end
 
-    # The register run that makes the family: the flags that select it
+    # The run that makes the family. For a slot a fleet holds, `dev
+    # runner apply` of the fleet's plan: `register` reads no pinned role,
+    # so the plan is the one way to remake it. Else the register run: the
+    # flags that select it
     # and nothing that defaults from what is enrolled (`--slots`, names,
     # dirs). A role is spelled in the address form whatever `--role`
     # typed (#role_spelling), so the run reads the released declaration
@@ -145,6 +166,8 @@ module Dev
     # @return [String]
     sig { returns(String) }
     def command
+      return APPLY if fleet
+
       flags = []
       flags << "--org" if org && role.nil?
       flags << "--role #{role_spelling}" if role
@@ -190,11 +213,14 @@ module Dev
     # build host registered from a checkout keeps the checkout: its
     # engine and image pins are the slot's (a Linux host's in-container
     # identity is read from them), and a bare build host reads its label
-    # there.
+    # there. For a fleet's slot, the fleet's plan at the
+    # generation recorded.
     #
     # @return [String]
     sig { returns(String) }
     def remedy
+      return "re-run `#{command} <archive>` with #{fleet_generation}'s plan" if fleet
+
       place = org && !role_without_address? ? nil : checkout
       "re-run `#{command}` from #{place || "any directory"}"
     end
@@ -211,6 +237,27 @@ module Dev
     sig { returns(T::Boolean) }
     def role_without_address?
       !role.nil? && role_address.nil?
+    end
+
+    # The fleet and generation the record names, `<owner/fleet>@<generation>`;
+    # nil for a slot no fleet holds. A record naming a fleet but no
+    # generation — none is written — reads the generation as unrecorded.
+    #
+    # @return [String, nil]
+    sig { returns(T.nilable(String)) }
+    def fleet_generation
+      fleet && "#{fleet}@#{generation || UNRECORDED_GENERATION}"
+    end
+
+    # The record as a fleet's apply leaves it: the same run, held by the
+    # fleet at the generation applied.
+    #
+    # @param fleet [String] the fleet repo, "owner/repo"
+    # @param generation [String] the plan's generation: the fleet's version
+    # @return [SlotRegistration]
+    sig { params(fleet: String, generation: String).returns(SlotRegistration) }
+    def held_by(fleet:, generation:)
+      with(fleet: fleet, generation: generation)
     end
 
     # Which dev made the host, when it is not the one reading it — the
@@ -234,13 +281,14 @@ module Dev
         "checkout" => checkout, "repo" => repo, "org" => org, "role" => role, "repo_given" => repo_given,
         CONFINED_AS_KEY => confined_as, "dev_version" => dev_version,
         "role_address" => role_address&.to_s, "role_ref" => role_ref, "role_version" => role_version,
+        "fleet" => fleet, "generation" => generation,
       ) + "\n"
     end
 
     # @return [Array] the members that constitute identity
     sig { override.returns(T::Array[T.anything]) }
     def equality_members
-      [checkout, repo, org, role, repo_given, confined_as, dev_version, role_address, role_ref, role_version]
+      [checkout, repo, org, role, repo_given, confined_as, dev_version, role_address, role_ref, role_version, fleet, generation]
     end
 
     # Writes a registration into a slot dir: with the operator's own

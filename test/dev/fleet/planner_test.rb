@@ -114,12 +114,12 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    plan = planner.plan(file, version: "2.4.0")
+    plan = planner.plan(file, fleet: "d3mlabs/fleet", version: "2.4.0")
 
-    Then "the generation is the fleet's version and the one archive pin; every host is in the plan, families sorted, each " \
+    Then "the generation is the fleet repo, its version and the one archive pin; every host is in the plan, families sorted, each " \
       "with its slots and the role resolved; a group unions its pools' selections and its roles' pins at the archive's repo " \
       "and series, and an inline group pins nothing"
-    plan.generation == PLAN::Generation.new(version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") })
+    plan.generation == PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") })
     agent_role = PLAN::Role.new(labels: AGENT_LABELS, confined: true, address: Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0"))
     plan.hosts == [
       PLAN::HostPlan.new(
@@ -176,7 +176,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     Expect
-    planner.plan(one, version: "2.4.0").render == planner.plan(other, version: "2.4.0").render
+    planner.plan(one, fleet: "d3mlabs/fleet", version: "2.4.0").render == planner.plan(other, fleet: "d3mlabs/fleet", version: "2.4.0").render
   end
 
   test "a pinned role placed at a repo joins no group, and its pins stay the role's" do
@@ -188,7 +188,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    plan = planner.plan(file, version: "1.0.0")
+    plan = planner.plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     plan.groups == []
@@ -206,7 +206,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    planner.plan(file, version: "1.0.0")
+    planner.plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     e = raises(Dev::Fleet::Planner::RoleUnreadableError)
@@ -223,7 +223,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    planner.plan(file, version: "1.0.0")
+    planner.plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     e = raises(Dev::Fleet::Planner::RoleUnreadableError)
@@ -240,7 +240,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    planner.plan(file, version: "1.0.0")
+    planner.plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     e = raises(Dev::Fleet::Planner::RolePlacementError)
@@ -257,7 +257,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    planner(public_repos: ["d3mlabs/dev"]).plan(file, version: "1.0.0")
+    planner(public_repos: ["d3mlabs/dev"]).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     e = raises(Dev::Fleet::Planner::PublicRepoInUnpinnedGroupError)
@@ -281,7 +281,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    plan = Dev::Fleet::Planner.new(roles: roles, repositories: visibility).plan(file, version: "1.0.0")
+    plan = Dev::Fleet::Planner.new(roles: roles, repositories: visibility).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     visibility.asked == ["d3mlabs/private-game"]

@@ -14,6 +14,12 @@ require_relative "fleet/repository_visibility"
 require_relative "fleet/github_repository_visibility"
 require_relative "fleet/planner"
 require_relative "fleet/builder"
+require_relative "fleet/plan_archive"
+require_relative "fleet/enrolled"
+require_relative "fleet/diff"
+require_relative "fleet/host_verbs"
+require_relative "fleet/slot_service"
+require_relative "fleet/applier"
 
 module Dev
   # A fleet (plans#105): the runner pools an owner runs, declared in one
@@ -25,6 +31,13 @@ module Dev
   # spell. The shell hands in the lock and store (LockedRoles) and the
   # GitHub boundary (GithubRepositoryVisibility); Lifecycle::Ports binds
   # the builder for a `builder: fleet` target.
+  #
+  # On a host, the plan is read back from the release archive
+  # (PlanArchive) and held against what is enrolled (Enrolled) as a Diff
+  # — enroll, amend, retire per family, add, remove, re-pin per group —
+  # which `dev runner plan` prints and `dev runner apply` performs
+  # (Applier) slot by slot through plans#95's verbs (HostVerbs, bound by
+  # the shell) around a drained, stopped slot (SlotService).
   module Fleet
   end
 end

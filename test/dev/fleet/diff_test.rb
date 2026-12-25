@@ -1,0 +1,227 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "support/fleet_fixtures"
+require "dev/fleet/diff"
+require "dev/fleet/enrolled"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Fleet::DiffTest < Minitest::Test
+  include FleetFixtures
+
+  DIFF = Dev::Fleet::Diff
+
+  # @param slots [Array<Dev::Fleet::Enrolled::Slot>]
+  # @param groups [Hash{Dev::RunnerFamily::Id => Dev::Fleet::Enrolled::Group, nil}]
+  # @return [Dev::Fleet::Diff] the plan against `box` holding the slots
+  def diff(plan, slots, groups: { id("d3mlabs:ai-flow") => github_agent_group }, host: HOST)
+    DIFF.between(plan: plan, host: host, enrolled: Dev::Fleet::Enrolled.of(slots), groups: groups)
+  end
+
+  test "a host the plan does not declare has no diff: the fact is reported, nothing is enrolled, amended or retired" do
+    When
+    result = diff(fleet_plan, [enrolled_agent_slot(1)], host: "elsewhere")
+
+    Then
+    !result.host_declared?
+    result.host == "elsewhere"
+    result.generation.to_s == "d3mlabs/fleet@2.4.0"
+    result.enrolls == [] && result.amends == [] && result.retires == [] && result.groups == []
+    result.empty?
+  end
+
+  test "a family the plan declares and nothing here holds is an enroll, naming the slots and the role" do
+    When
+    result = diff(fleet_plan(families: [agent_family(3)]), [])
+
+    Then
+    result.enrolls.map(&:id) == [id("d3mlabs:ai-flow:agent")]
+    result.enrolls.first.to_s == "enroll d3mlabs:ai-flow:agent: 3 slots, role ai-flow:agent@1.3.0, confined"
+    result.amends == [] && result.retires == []
+    result.ids == [id("d3mlabs:ai-flow:agent")]
+  end
+
+  test "a family enrolled here that the plan does not declare is a retire, every slot named" do
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), [enrolled_agent_slot(1), enrolled_lane_slot])
+
+    Then
+    result.retires.map(&:id) == [id("d3mlabs/cellbound-3d:build-host")]
+    result.retires.first.slots == [DIFF::Slot.new(id: id("d3mlabs/cellbound-3d:build-host:1"), name: "box", dir: "/home/runner/actions-runner-cellbound-3d", enrolled: true)]
+    result.retires.first.to_s == "retire d3mlabs/cellbound-3d:build-host: 1 slot (box)"
+  end
+
+  test "a family matching the plan in every respect but the record's generation is an amend that re-enrolls nothing: the record gains the generation" do
+    Given "two slots registered by hand (no fleet), the plan declaring two"
+    slots = [enrolled_agent_slot(1), enrolled_agent_slot(2)]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(2)]), slots)
+
+    Then
+    result.amends.length == 1
+    amend = result.amends.first
+    !amend.re_enrolls?
+    amend.changes == []
+    amend.kept.map(&:number) == [1, 2]
+    amend.added == [] && amend.dropped == []
+    amend.stamp == "record no fleet → d3mlabs/fleet@2.4.0"
+    amend.to_s == "amend d3mlabs:ai-flow:agent in place: record no fleet → d3mlabs/fleet@2.4.0"
+    result.unchanged == []
+  end
+
+  test "a family stamped at an earlier generation says which it came from" do
+    Given
+    slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: "2.3.0"))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    result.amends.first.stamp == "record d3mlabs/fleet@2.3.0 → d3mlabs/fleet@2.4.0"
+  end
+
+  test "a family stamped at this generation and matching the plan is unchanged; the diff is empty" do
+    Given
+    slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    result.unchanged == [id("d3mlabs:ai-flow:agent")]
+    result.amends == []
+    result.empty?
+  end
+
+  test "the plan growing a family adds slots named and placed beside the enrolled ones; shrinking it drops the highest ordinals" do
+    Given "slots 1 and 2 stamped at this generation"
+    held = agent_registration(fleet: FLEET, generation: GENERATION)
+    slots = [enrolled_agent_slot(1, registration: held), enrolled_agent_slot(2, registration: held)]
+
+    When
+    grown = diff(fleet_plan(families: [agent_family(3)]), slots)
+    shrunk = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then "the added slot is slot 3, named and placed from its siblings, not yet enrolled"
+    grown.amends.first.added == [DIFF::Slot.new(id: id("d3mlabs:ai-flow:agent:3"), name: "box-agent-3", dir: "/home/runner/actions-runner-agent-3", enrolled: false)]
+    grown.amends.first.kept.map(&:number) == [1, 2]
+    !grown.amends.first.re_enrolls?
+    grown.amends.first.to_s == "amend d3mlabs:ai-flow:agent in place: slots 2 → 3"
+    # the dropped slot is slot 2, as enrolled
+    shrunk.amends.first.dropped.map(&:number) == [2]
+    shrunk.amends.first.dropped.first.enrolled
+    shrunk.amends.first.kept.map(&:number) == [1]
+    shrunk.amends.first.to_s == "amend d3mlabs:ai-flow:agent in place: slots 2 → 1"
+  end
+
+  test "what moved under the kept slots is phrased: the role's version, the labels, the confinement" do
+    Given "a slot registered at 1.2.0 with yesterday's labels, unconfined; the plan at 1.3.0, confined"
+    slots = [enrolled_agent_slot(1, registration: agent_registration(version: "1.2.0", confined_as: nil), labels: ["ai-ask"])]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    amend = result.amends.first
+    amend.re_enrolls?
+    amend.changes == [
+      "role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0",
+      "labels ai-ask → ai-ask,ai-edit",
+      "now confined (as ai-agent)",
+    ]
+    amend.to_s == "amend d3mlabs:ai-flow:agent in place: role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0; labels ai-ask → ai-ask,ai-edit; " \
+      "now confined (as ai-agent); record no fleet → d3mlabs/fleet@2.4.0"
+  end
+
+  test "a group whose selection moved is a group change — grant the added repos, revoke the dropped — and re-enrolls no slot" do
+    Given "GitHub selects dev and a retired repo; the plan selects dev and plans"
+    github = github_agent_group(repos: ["d3mlabs/dev", "d3mlabs/retired"])
+    slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots, groups: { id("d3mlabs:ai-flow") => github })
+
+    Then
+    result.groups.length == 1
+    change = result.groups.first
+    change.add == ["d3mlabs/plans"]
+    change.remove == ["d3mlabs/retired"]
+    change.changes == []
+    change.to_s == "group d3mlabs:ai-flow: grant d3mlabs/plans; revoke d3mlabs/retired"
+    result.amends == [] && result.unchanged == [id("d3mlabs:ai-flow:agent")]
+    !result.empty?
+  end
+
+  test "a group whose pins moved re-enrolls the families in it, so register re-converges the group" do
+    Given
+    github = github_agent_group(workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main"])
+    slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots, groups: { id("d3mlabs:ai-flow") => github })
+
+    Then
+    result.groups.first.changes == ["pins d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main → #{AGENT_PIN}"]
+    result.amends.first.re_enrolls?
+    result.amends.first.changes == ["group d3mlabs:ai-flow: pins d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main → #{AGENT_PIN}"]
+  end
+
+  test "a group the org lacks is created by register: every repo of the plan is to be granted" do
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), [], groups: { id("d3mlabs:ai-flow") => nil })
+
+    Then
+    result.groups.first.changes == ["absent at d3mlabs — register creates it"]
+    result.groups.first.add == ["d3mlabs/dev", "d3mlabs/plans"]
+  end
+
+  test "a group no family of this host sits in is not this host's to converge, whatever GitHub holds" do
+    Given "the plan puts only the lane here; the group's record is stale"
+    plan = fleet_plan(families: [lane_family], groups: [agent_group])
+
+    When
+    result = diff(plan, [enrolled_lane_slot(registration: lane_registration(fleet: FLEET, generation: GENERATION))], groups: { id("d3mlabs:ai-flow") => nil })
+
+    Then
+    result.groups == []
+    result.empty?
+  end
+
+  test "transitions are listed by id, whatever order the plan or the host listed them in" do
+    Given "two families to enroll, one to retire, listed out of order"
+    plan = fleet_plan(families: [agent_family(1), lane_family], groups: [])
+
+    When
+    result = diff(plan, [enrolled_agent_slot(1)], groups: {})
+
+    Then
+    result.enrolls.map(&:id) == [id("d3mlabs/cellbound-3d:build-host")]
+    result.amends.map(&:id) == [id("d3mlabs:ai-flow:agent")]
+    result.ids == [id("d3mlabs/cellbound-3d:build-host"), id("d3mlabs:ai-flow:agent")]
+  end
+
+  test "equal diffs are equal" do
+    Given
+    slots = [enrolled_agent_slot(1)]
+
+    Expect
+    diff(fleet_plan, slots) == diff(fleet_plan, slots)
+    diff(fleet_plan, slots) != diff(fleet_plan(version: "2.5.0"), slots)
+  end
+
+  test "an enroll, a retire and a group change are values: equal by what they name" do
+    Given
+    slot = ->(n) { DIFF::Slot.new(id: id("d3mlabs:ai-flow:agent:#{n}"), name: "box-agent-#{n}", dir: "/home/runner/actions-runner-agent-#{n}", enrolled: true) }
+
+    Expect
+    assert_value_semantics(DIFF::Enroll.new(family: agent_family(2)), equal_to: DIFF::Enroll.new(family: agent_family(2)), unequal_to: [DIFF::Enroll.new(family: agent_family(3))])
+    assert_value_semantics(DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
+      equal_to: DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
+      unequal_to: [DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(2)])])
+    assert_value_semantics(DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
+      equal_to: DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
+      unequal_to: [DIFF::GroupChange.new(group: agent_group, add: [], remove: ["d3mlabs/ai-flow"], changes: [])])
+  end
+end

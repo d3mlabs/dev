@@ -82,6 +82,23 @@ module Dev
       runner_from(record)
     end
 
+    # Whether the runner enrolled under `name` at `scope` is running a job
+    # now — GitHub's `busy`, the question `dev runner apply` asks before
+    # it stops a slot (plans#105): a slot is drained, never interrupted.
+    # A runner GitHub does not list runs nothing, so it is not busy.
+    # Read here and nowhere else: `busy` is not the health contract
+    # (Runner#online?), and never enters Runner.
+    #
+    # @param scope [String] "owner/repo" or "owner"
+    # @param name [String] the runner's GitHub-side name
+    # @return [Boolean]
+    # @raise [QueryError] when GitHub can't be queried
+    sig { params(scope: String, name: String).returns(T::Boolean) }
+    def busy?(scope:, name:)
+      record = runners(scope).find { |candidate| candidate["name"] == name }
+      !record.nil? && record["busy"] == true
+    end
+
     # The first runner at `scope` that is online and carries `label` —
     # "available" as the remote dispatch means it: GitHub would route a
     # `runs-on: [self-hosted, <label>]` job in that scope to it now (busy
