@@ -158,8 +158,17 @@ module Dev
         end
       end
 
-      # A node's derived state on one pass, with the plan it belongs to.
+      # A node's derived state on one pass, with the plan it belongs to —
+      # and, for a `built` node, its open PR as a `pull_request` object
+      # (dev#1180): ref, page, head, title, the mergeability and checks
+      # GitHub read, and the standing they make with its glyph, so a
+      # surface prints the PR's row from what it is handed. A merged PR
+      # is the node's `done`: no object.
       class NodeState < BuildEvent
+        # What a PR's line under its node is set in by: one level, as a
+        # sub-plan's nodes are on the board.
+        PULL_REQUEST_INDENT = "  "
+
         sig { params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean).void }
         def initialize(node:, derived:, run:, external:)
           super()
@@ -189,6 +198,7 @@ module Dev
             "glyph" => state.glyph,
             "reason" => @derived.reason,
             "pr" => @node.pull_request&.url,
+            "pull_request" => pull_request&.to_h,
             "run" => @run&.url,
             "external" => @external,
             "sub_plan" => @node.sub_plan?,
@@ -200,16 +210,45 @@ module Dev
 
         # The row hangs under its title column — the state column, a
         # space, the ref, two spaces — as the graph's rows do; the reason
-        # is a subline there.
+        # is a subline there, and a built node's PR a row under it, which
+        # carries the PR's page in the node's stead.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
           ref = @node.ref.relative_to(from)
           text = +"#{STATE_COLUMN.cell(state)} #{ref}  #{@node.title}"
           parent = @node.parent
           text << " (#{parent.relative_to(from)})" if @external && parent
-          link = @node.pull_request&.url || @run&.url
+          open = pull_request
+          link = open ? @run&.url : (@node.pull_request&.url || @run&.url)
           text << " — #{link}" if link
-          TerminalRow.new(text: text, indent: STATE_COLUMN.width + 1 + ref.size + 2, sublines: [@derived.reason(from: from)].compact)
+          TerminalRow.new(
+            text: text, indent: STATE_COLUMN.width + 1 + ref.size + 2, sublines: [@derived.reason(from: from)].compact,
+            under: open ? [pull_request_row(open, from)] : [],
+          )
+        end
+
+        private
+
+        # @return [PullRequest, nil] the open PR a `built` node stands on
+        sig { returns(T.nilable(PullRequest)) }
+        def pull_request
+          state == State::Built ? @node.pull_request : nil
+        end
+
+        # The PR's line under its node: set in by one level, the PR's
+        # standing in the state column, then its ref, title and page.
+        #
+        # @param pull_request [PullRequest] an open PR
+        # @param from [String] "owner/repo" refs are shortened against
+        # @return [TerminalRow]
+        sig { params(pull_request: PullRequest, from: String).returns(TerminalRow) }
+        def pull_request_row(pull_request, from)
+          ref = pull_request.ref.relative_to(from)
+          cell = STATE_COLUMN.standing_cell(pull_request.standing)
+          TerminalRow.new(
+            text: "#{PULL_REQUEST_INDENT}#{cell} #{ref}  #{pull_request.title} — #{pull_request.url}",
+            indent: PULL_REQUEST_INDENT.size + STATE_COLUMN.width + 1 + ref.size + 2,
+          )
         end
       end
 

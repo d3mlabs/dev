@@ -188,8 +188,8 @@ module Dev
         return {} unless @reach
 
         reach = @graph_reader.reach(plan)
-        _runs, derived = derive(reach)
-        pending = upstream_scheduled(reach).reject { |ref| derived.fetch(ref).state.satisfies_dependents? }
+        _runs, derivation = derive(reach)
+        pending = upstream_scheduled(reach).reject { |ref| derivation.satisfies_dependents?(ref) }
         pending.group_by { |ref| reach.plan_root_of(ref).ref }
       end
 
@@ -202,12 +202,13 @@ module Dev
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
-      # @raise [BlockedLeafError] a bare build of a leaf a blocker without a PR holds back
+      # @raise [BlockedLeafError] a bare build of a leaf a blocker with no PR to stack on holds back
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
         reach = @graph_reader.reach(plan)
-        runs, derived = derive(reach)
+        runs, derivation = derive(reach)
+        derived = derivation.call
         members = members_of(reach)
         refuse_blocked_leaf(reach, derived)
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
@@ -312,13 +313,16 @@ module Dev
       # own, when dispatched, and would keep it watching itself.
       #
       # @param reach [Reach]
-      # @return [Array(Hash{IssueRef => Run}, Hash{IssueRef => Derivation::Derived})]
-      sig { params(reach: Reach).returns([T::Hash[IssueRef, Run], T::Hash[IssueRef, Derivation::Derived]]) }
+      # @return [Array(Hash{IssueRef => Run}, Derivation)] the runs and the
+      #   derivation over them, every loaded node derived
+      sig { params(reach: Reach).returns([T::Hash[IssueRef, Run], Derivation]) }
       def derive(reach)
         started_here = scheduled(reach)
         asked = reach.nodes.keys.select { |ref| !reach.plans.key?(ref) || started_here.include?(ref) }
         runs = @executor.status(asked)
-        [runs, derivation_of(reach, runs).call]
+        derivation = derivation_of(reach, runs)
+        derivation.call
+        [runs, derivation]
       end
 
       # The derivation over the reach and some runs, the nodes of repos
@@ -397,7 +401,10 @@ module Dev
 
       # A bare build of a leaf is the leaf on its blockers' open PRs: a
       # blocker with none is refused naming it and the selection that
-      # builds it first. A `reach` build runs the blocker instead.
+      # builds it first — a `reach` build runs the blocker instead. A
+      # blocker that is built but whose PR is no base (conflicting, red;
+      # dev#1180) is refused naming the PR: no selection mends it, a hand
+      # does, and the driver never re-dispatches it (plans#128).
       #
       # @param reach [Reach]
       # @param derived [Hash{IssueRef => Derivation::Derived}]
@@ -411,9 +418,13 @@ module Dev
         state = derived.fetch(root)
         return unless state.state == State::Blocked
 
-        raise BlockedLeafError,
-          "#{root} is #{state.reason(from: root.owner_repo)} — a blocker with no PR to stack on; " \
-            "`--reach` builds it first"
+        remedy =
+          if state.waits_on.all? { |wait| derived[wait.ref]&.state == State::Built }
+            "a blocker whose PR is no base until it merges cleanly and green"
+          else
+            "a blocker with no PR to stack on; `--reach` builds it first"
+          end
+        raise BlockedLeafError, "#{root} is #{state.reason(from: root.owner_repo)} — #{remedy}"
       end
 
       # Start one ready node through the executor — its pass for a leaf,

@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::SplitPromptTest < Minitest::Test
@@ -12,7 +13,7 @@ class Dev::Plan::SplitPromptTest < Minitest::Test
 
   test "render carries the plan's body, each existing node with its state, the repo menu, the rules and the output shape" do
     Given "a plan with one closed node that has a PR"
-    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/3", head: "ai/10-base", merged: true)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/3", head: "ai/10-base", merged: true)
     store = FakePlanStore.new
       .add("#{REPO}#1", title: "Plan", body: "# Plan\n\nThe body.\n")
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed, pull_request: pull_request)

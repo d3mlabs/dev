@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "test_helper"
 require "dev/plan"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::BuildEventTest < Minitest::Test
@@ -79,7 +80,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
   test "a state event is the node's row — its plan, the state with its glyph, the reason, the PR or run — #{label}" do
     Given
-    pull_request = pr_head && Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: pr_head, merged: false)
+    pull_request = pr_head && PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: pr_head)
     derived = Dev::Plan::Derivation::Derived.new(state: state, hold: hold, waits_on: waits_on)
     run = run_url && Run.new(status: Run::Status::InProgress, outcome: nil, url: run_url)
     event = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: run, external: external)
@@ -94,8 +95,53 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "ready, in its plan"  | State::Ready   | nil               | []                                                           | nil     | nil          | false    | nil                          | "🟢 ready       dev#7  Node"
     "external, held"      | State::Held    | "held by its plan" | []                                                          | nil     | nil          | true     | "held by its plan"           | "⏸️ held        dev#7  Node (plans#1)\n                      ↳ held by its plan"
     "blocked"             | State::Blocked | nil               | [WAIT_ON_SIX]                                                | nil     | nil          | false    | "blocked by d3mlabs/dev#6 (ready)" | "⛔ blocked     dev#7  Node\n                      ↳ blocked by dev#6 (ready)"
-    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️ built       dev#7  Node — https://github.com/d3mlabs/dev/pull/9"
+    "built, with its PR"  | State::Built   | nil               | []                                                           | "ai/7"  | nil          | false    | nil                          | "🛠️ built       dev#7  Node\n  ✋ mergeable   dev#9  ai/7 — https://github.com/d3mlabs/dev/pull/9"
     "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "⏳ running     dev#7  Node — local:abcd"
+  end
+
+  # dev#1180: a built node's PR is a row of its own under the node's line,
+  # set in by one level and opening with the PR's standing — ⏳ while
+  # checks run or GitHub has yet to say whether it merges, ❌ conflicting
+  # or a check failed, ✋ mergeable and green — then the PR's ref, title
+  # and page; the `state` event carries the PR as an object with the two
+  # facts, the standing and its glyph. A merged PR is the node's `done`:
+  # no row, no object.
+  test "a built node's state event carries its PR — #{label} — as an object and a row under the node's line" do
+    Given
+    pull_request = PlanPullRequests.pull_request(
+      url: "https://github.com/d3mlabs/dev/pull/30", head: "ai/7-node", title: "Node: the PR", mergeable: mergeable, checks: checks,
+    )
+    event = Dev::Plan::BuildEvent::NodeState.new(
+      node: node("dev#7", pull_request: pull_request), derived: Dev::Plan::Derivation::Derived.new(state: State::Built), run: nil, external: false,
+    )
+
+    Expect
+    event.line(from: DEV) == "🛠️ built       dev#7  Node\n#{pr_line}"
+    JSON.parse(event.json).fetch("pull_request") == {
+      "ref" => "d3mlabs/dev#30", "url" => "https://github.com/d3mlabs/dev/pull/30", "head" => "ai/7-node", "title" => "Node: the PR",
+      "mergeable" => mergeable.serialize, "checks" => checks.serialize, "standing" => standing, "glyph" => glyph,
+    }
+    JSON.parse(event.json).fetch("pr") == "https://github.com/d3mlabs/dev/pull/30"
+
+    Where
+    label                     | mergeable                                         | checks                                  | standing    | glyph | pr_line
+    "mergeable and green"     | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success | "mergeable" | "✋"   | "  ✋ mergeable   dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "checks running"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | "pending"   | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "mergeability unknown"    | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success | "pending"   | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "conflicting"             | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "red"       | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "a check failed"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "red"       | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+  end
+
+  test "a done node's merged PR is no row and no object: the node's line carries the PR's page as before" do
+    Given
+    merged = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/30", head: "ai/7-node", merged: true)
+    event = Dev::Plan::BuildEvent::NodeState.new(
+      node: node("dev#7", pull_request: merged), derived: Dev::Plan::Derivation::Derived.new(state: State::Done), run: nil, external: false,
+    )
+
+    Expect
+    event.line(from: DEV) == "✅ done        dev#7  Node — https://github.com/d3mlabs/dev/pull/30"
+    JSON.parse(event.json).values_at("pr", "pull_request") == ["https://github.com/d3mlabs/dev/pull/30", nil]
   end
 
   test "a state line opens with the graph renderer's column, so a node reads the same in `graph` and in `build`" do
@@ -178,7 +224,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
   test "every event is a terminal row that hangs under its own column — a state row under its title, a glyph row under its word, the tally under its refs — so a narrow terminal wraps it whole (dev#1152)" do
     Given
     long_title = "The terminal view reads as one frame: a node pass's output nested under the driver's frame"
-    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/1160", head: "ai/7", merged: false)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/1160", head: "ai/7")
     state = Dev::Plan::BuildEvent::NodeState.new(
       node: node("dev#7", title: long_title, pull_request: pull_request),
       derived: Dev::Plan::Derivation::Derived.new(state: State::Built), run: nil, external: false,
@@ -201,10 +247,11 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     tally.row(from: DEV).indent == "tally — ".size
     wrapped == [
       "🛠️ built       dev#7  The terminal view reads as one frame: a node",
-      "                      pass's output nested under the driver's frame —",
-      "                      https://github.com/d3mlabs/dev/pull/1160",
+      "                      pass's output nested under the driver's frame",
+      "  ✋ mergeable   dev#1160  ai/7 —",
+      "                           https://github.com/d3mlabs/dev/pull/1160",
     ]
-    state.row(from: DEV).lines(nil) == [state.line(from: DEV)]
+    state.row(from: DEV).lines(nil) == state.line(from: DEV).lines(chomp: true)
     blocked.row(from: DEV).lines(nil) == blocked.line(from: DEV).lines(chomp: true)
   end
 end

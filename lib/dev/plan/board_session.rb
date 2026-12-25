@@ -175,7 +175,7 @@ module Dev
         entry = @board.current(@state)
         case key
         when Key::Quit then return Outcome::Detached
-        when Key::Enter then entry && !entry.row.sub_plan ? @viewing = entry.row.ref : @board = @board.press(key, @state)
+        when Key::Enter then entry && leaf?(entry) ? @viewing = entry.row.ref : @board = @board.press(key, @state)
         when Key::Open then open_page(entry)
         else @board = @board.press(key, @state)
         end
@@ -193,12 +193,21 @@ module Dev
         nil
       end
 
+      # @param entry [Board::Entry] the focused row
+      # @return [Boolean] whether Enter opens its log: a leaf node's row — not a sub-plan's, not a PR's
+      sig { params(entry: Board::Entry).returns(T::Boolean) }
+      def leaf?(entry)
+        !entry.row.sub_plan && !entry.pull_request?
+      end
+
+      # `o`: the focused row's page — the node's issue, or the PR's on its
+      # row (dev#1180).
+      #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
       sig { params(entry: T.nilable(Board::Entry)).void }
       def open_page(entry)
-        page = entry&.row&.page
-        @screen.open_in_browser(page) if page
+        @screen.open_in_browser(entry.page) if entry
       end
 
       # @param ref [IssueRef] the leaf whose log is viewed

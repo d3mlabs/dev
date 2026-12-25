@@ -9,6 +9,7 @@ require "fileutils"
 require "pathname"
 require "support/fake_container_engine"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 require "support/recording_ui"
 require "tmpdir"
 
@@ -174,7 +175,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
   end
 
-  BLOCKER_PR = Dev::Plan::PullRequest.new(url: PR_A, head: "ai/11-first", merged: false)
+  BLOCKER_PR = PlanPullRequests.pull_request(url: PR_A, head: "ai/11-first")
 
   # A plan of three: #11 the node's blocker — built (open PR), done
   # (closed) or ready (nothing yet) — #12 the node waiting on it, #13 a
@@ -702,7 +703,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     when "a blocked node" then store(blocker: :ready)
     when "a built node"
       store.add(NODE, title: "Second thing", parent: PLAN,
-        pull_request: Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/demo/pull/5", head: "ai/12-x", merged: false))
+        pull_request: PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/demo/pull/5", head: "ai/12-x"))
     when "a done node" then store(node_closure: Dev::Plan::Closure::Completed)
     when "not a node of the plan" then store.add(NODE, title: "Elsewhere", parent: "d3mlabs/demo#99")
     else raise ArgumentError, label

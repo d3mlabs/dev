@@ -4,19 +4,21 @@
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::DerivationTest < Minitest::Test
   State = Dev::Plan::State
   Run = Dev::Plan::Run
+  PullRequest = Dev::Plan::PullRequest
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: "d3mlabs/plans")
   end
 
   PR_URL = "https://github.com/d3mlabs/dev/pull/9"
-  OPEN_PR = Dev::Plan::PullRequest.new(url: PR_URL, head: "ai/1-x", merged: false)
-  MERGED_PR = Dev::Plan::PullRequest.new(url: PR_URL, head: "ai/1-x", merged: true)
+  OPEN_PR = PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x")
+  MERGED_PR = PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", merged: true)
 
   def derive(store, root, runs: {})
     reach = Dev::Plan::GraphReader.new(store: store).reach(ref(root))
@@ -212,9 +214,80 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "built already (a PR is a PR)" | []         | []         | OPEN_PR      | State::Built
   end
 
-  test "satisfies_dependents? holds for done, no_changes and built; finished? for done and no_changes alone" do
+  test "finished? holds for done and no_changes alone" do
     Expect
-    State.values.select(&:satisfies_dependents?) == [State::Done, State::NoChanges, State::Built]
     State.values.select(&:finished?) == [State::Done, State::NoChanges]
+  end
+
+  # dev#1180: a built blocker is a base only through a PR that can merge
+  # — mergeable and green. Conflicting or red is no base; a mergeability
+  # GitHub has yet to compute is a wait, not a base either way. The
+  # blocker stays `built` throughout: the PR is the dependent's reason.
+  test "a built blocker whose PR is #{label} #{satisfies ? "is a base" : "blocks its dependent, the PR named"}" do
+    Given
+    pull_request = PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", mergeable: mergeable, checks: checks)
+    store = FakePlanStore.new
+      .add("dev#1", title: "Base", pull_request: pull_request)
+      .add("dev#2", title: "Dependent", blocked_by: ["dev#1"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#2"))
+    derivation = Dev::Plan::Derivation.new(reach: reach)
+
+    When
+    derived = derivation.call
+
+    Then
+    derived.fetch(ref("dev#1")).state == State::Built
+    derivation.satisfies_dependents?(ref("dev#1")) == satisfies
+    dependent = derived.fetch(ref("dev#2"))
+    [dependent.state, dependent.reason(from: "d3mlabs/dev")] == [satisfies ? State::Ready : State::Blocked, reason]
+
+    Where
+    label                    | mergeable                              | checks                       | satisfies | reason
+    "mergeable and green"    | PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Success | true      | nil
+    "mergeable, no checks"   | PullRequest::Mergeability::Mergeable   | PullRequest::Checks::None    | true      | nil
+    "conflicting"            | PullRequest::Mergeability::Conflicting | PullRequest::Checks::Success | false     | "blocked by dev#1 (built, PR conflicting — #{PR_URL})"
+    "red"                    | PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Failure | false     | "blocked by dev#1 (built, PR checks failed — #{PR_URL})"
+    "conflicting and red"    | PullRequest::Mergeability::Conflicting | PullRequest::Checks::Failure | false     | "blocked by dev#1 (built, PR conflicting and checks failed — #{PR_URL})"
+    "still being checked"    | PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Pending | false     | "blocked by dev#1 (built, PR checks running — #{PR_URL})"
+    "of unknown mergeability" | PullRequest::Mergeability::Unknown    | PullRequest::Checks::Success | false     | "blocked by dev#1 (built, PR mergeability not yet computed — #{PR_URL})"
+  end
+
+  test "a built sub-plan is a base through every node's PR: one conflicting PR among them blocks a dependent, the node and its PR named" do
+    Given
+    red = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/12", head: "ai/11-x", mergeable: PullRequest::Mergeability::Conflicting)
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1")
+      .add("dev#10", title: "Green", parent: "plans#2", pull_request: OPEN_PR)
+      .add("dev#11", title: "Red", parent: "plans#2", pull_request: red)
+      .add("plans#3", title: "Dependent", parent: "plans#1", blocked_by: ["plans#2"])
+      .add("dev#20", title: "Node", parent: "plans#3")
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+    derivation = Dev::Plan::Derivation.new(reach: reach)
+
+    When
+    derived = derivation.call
+
+    Then "the sub-plan is built — the PR is a row, never a state — and is no base"
+    derived.fetch(ref("plans#2")).state == State::Built
+    !derivation.satisfies_dependents?(ref("plans#2"))
+    derived.fetch(ref("plans#3")).state == State::Blocked
+    derived.fetch(ref("plans#3")).reason(from: "d3mlabs/plans") ==
+      "blocked by plans#2 (built, d3mlabs/dev#11: built, PR conflicting — https://github.com/d3mlabs/dev/pull/12)"
+  end
+
+  test "satisfies_dependents? holds for a finished node and never for one still open without a PR" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#1", title: "Done", parent: "plans#1", closure: Dev::Plan::Closure::Completed)
+      .add("dev#2", title: "Not planned", parent: "plans#1", closure: Dev::Plan::Closure::NotPlanned)
+      .add("dev#3", title: "Ready", parent: "plans#1")
+      .add("dev#4", title: "Held", parent: "plans#1", labels: ["held"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+    derivation = Dev::Plan::Derivation.new(reach: reach)
+
+    Expect
+    %w[dev#1 dev#2 dev#3 dev#4].map { |node| derivation.satisfies_dependents?(ref(node)) } == [true, true, false, false]
   end
 end

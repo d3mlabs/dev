@@ -27,6 +27,13 @@ module Dev
     # are finished, else the hold, its blockers, then what its nodes are
     # doing — running, queued, failed, busy, built (every node built or
     # finished), else ready for its driver.
+    #
+    # Whether a blocker lets its dependents proceed is this derivation's
+    # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
+    # does; a `built` one only through a PR that is a base — mergeable,
+    # checks green — and a built sub-plan through every node's. A built
+    # node whose PR conflicts or is red stays `built`: the PR is the
+    # dependent's wait, named in its reason, never a state of the node.
     class Derivation
       extend T::Sig
 
@@ -128,6 +135,27 @@ module Dev
         end
       end
 
+      # Whether a node lets its dependents proceed: finished work, or a
+      # `built` node whose open PR is a base to stack on — and for a built
+      # sub-plan, every node's (plans#104, *the driver is readiness-driven*;
+      # dev#1180, *a conflicting or red PR is no base*).
+      #
+      # @param ref [IssueRef] a loaded node
+      # @return [Boolean]
+      sig { params(ref: IssueRef).returns(T::Boolean) }
+      def satisfies_dependents?(ref)
+        state = of(ref).state
+        return true if state.finished?
+        return false unless state == State::Built
+
+        node = @reach.node(ref)
+        plan = @reach.plans[ref]
+        return plan.nodes.all? { |child| satisfies_dependents?(child.ref) } if node.sub_plan? && plan
+
+        pull_request = node.pull_request
+        pull_request ? pull_request.base? : false
+      end
+
       private
 
       sig { params(node: Node).returns(Derived) }
@@ -196,7 +224,7 @@ module Dev
         return State::Queued if states.include?(State::Queued)
         return State::Failed if states.include?(State::Failed)
         return State::Busy if states.include?(State::Busy)
-        return State::Built if states.all?(&:satisfies_dependents?)
+        return State::Built if states.all? { |state| state.finished? || state == State::Built }
 
         State::Ready
       end
@@ -221,9 +249,31 @@ module Dev
           elsif @visiting.include?(blocker)
             Wait.new(ref: blocker, why: Derived::CYCLE)
           else
-            derived = of(blocker)
-            Wait.new(ref: blocker, why: derived.hold || derived.state.serialize) unless derived.state.satisfies_dependents?
+            Wait.new(ref: blocker, why: holdup_of(blocker)) unless satisfies_dependents?(blocker)
           end
+        end
+      end
+
+      # Why a loaded blocker is not yet a base: its hold, its state, or —
+      # built — what its PR waits on with the PR's page, so the reason
+      # names the PR a hand must mend (dev#1180). A built sub-plan's is
+      # the first node's that is not a base.
+      #
+      # @param ref [IssueRef] a loaded blocker that does not satisfy its dependents
+      # @return [String]
+      sig { params(ref: IssueRef).returns(String) }
+      def holdup_of(ref)
+        derived = of(ref)
+        return derived.hold || derived.state.serialize unless derived.state == State::Built
+
+        node = @reach.node(ref)
+        plan = @reach.plans[ref]
+        if node.sub_plan? && plan
+          child = T.must(plan.nodes.find { |candidate| !satisfies_dependents?(candidate.ref) })
+          "built, #{child.ref}: #{holdup_of(child.ref)}"
+        else
+          pull_request = T.must(node.pull_request)
+          "built, PR #{pull_request.holdups.join(" and ")} — #{pull_request.url}"
         end
       end
     end

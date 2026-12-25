@@ -29,11 +29,22 @@ class Dev::Plan::BoardTest < Minitest::Test
     Dev::Plan::IssueRef.parse(text, default_repo: REPO, default_org: "d3mlabs")
   end
 
-  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: 0, external: false, reason: nil, pr: nil, run: nil)
+  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: 0, external: false, reason: nil, pr: nil, pull_request: nil, run: nil)
     {
       "schema" => "dev-plan-build/1", "event" => "state", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "title" => title,
-      "state" => state, "glyph" => Dev::Plan::State.deserialize(state).glyph, "reason" => reason, "pr" => pr, "run" => run,
-      "external" => external, "sub_plan" => sub_plan, "nodes" => nodes,
+      "state" => state, "glyph" => Dev::Plan::State.deserialize(state).glyph, "reason" => reason, "pr" => pr || pull_request&.fetch("url"),
+      "pull_request" => pull_request, "run" => run, "external" => external, "sub_plan" => sub_plan, "nodes" => nodes,
+    }
+  end
+
+  # A built node's open PR as the stream's `state` event carries it
+  # (dev#1180): `number` is the PR's own, in the repo's one sequence of
+  # issues and PRs; the standing and its glyph are spelled by the test,
+  # since that is what the board prints.
+  def pull_request(number, title:, mergeable: "mergeable", checks: "success", standing: "mergeable", glyph: "✋")
+    {
+      "ref" => "#{REPO}##{number}", "url" => "https://github.com/#{REPO}/pull/#{number}", "head" => "ai/#{number}-x", "title" => title,
+      "mergeable" => mergeable, "checks" => checks, "standing" => standing, "glyph" => glyph,
     }
   end
 
@@ -53,22 +64,23 @@ class Dev::Plan::BoardTest < Minitest::Test
   end
 
   # The parent driver's stream: a plan with a leaf, a sub-plan and an
-  # upstream blocker, as the orchestrator speaks it over two passes.
+  # upstream blocker, as the orchestrator speaks it over two passes. A
+  # built node carries its PR, numbered after the repo's issues.
   def parent_stream
     [
       state("demo#10", "running", plan: "plans#1", title: "Base", run: "local:20261223T100000Z-0010"),
       state("plans#2", "running", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 3, run: "local:20261223T100000Z-0002"),
-      state("demo#30", "built", plan: "plans#3", title: "Prereq elsewhere", external: true, pr: "https://github.com/d3mlabs/demo/pull/30"),
+      state("demo#30", "built", plan: "plans#3", title: "Prereq elsewhere", external: true, pull_request: pull_request(130, title: "Prereq: the PR")),
       dispatch("demo#10", plan: "plans#1", id: "20261223T100000Z-0010"),
       dispatch("plans#2", plan: "plans#1", id: "20261223T100000Z-0002", sub_plan: true),
-      state("demo#10", "built", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/10"),
+      state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: pull_request(110, title: "Base: the PR")),
     ]
   end
 
   # The sub-plan driver's own stream: its two nodes, one built, one running.
   def child_stream
     [
-      state("demo#21", "built", plan: "plans#2", title: "First of sub", pr: "https://github.com/d3mlabs/demo/pull/21"),
+      state("demo#21", "built", plan: "plans#2", title: "First of sub", pull_request: pull_request(121, title: "First: the PR")),
       state("demo#22", "running", plan: "plans#2", title: "Second of sub", run: "local:20261223T100100Z-0022"),
     ]
   end
@@ -104,8 +116,11 @@ class Dev::Plan::BoardTest < Minitest::Test
     tree.children(ref("plans#2")).map { |row| row.ref.to_s } == ["#{REPO}#21", "#{REPO}#22"]
     tree.progress(ref("plans#2")) == [1, 2]
     tree.sub_plan_dispatches == { ref("plans#2") => "20261223T100000Z-0002" }
-    tree.row(ref("demo#10")).page == "https://github.com/d3mlabs/demo/pull/10"
-    tree.row(ref("demo#22")).page.nil?
+    tree.row(ref("demo#10")).page == "https://github.com/d3mlabs/demo/issues/10"
+    tree.row(ref("demo#22")).page == "https://github.com/d3mlabs/demo/issues/22"
+    tree.row(ref("demo#10")).pull_request.ref == ref("demo#110")
+    tree.row(ref("demo#10")).pr == "https://github.com/d3mlabs/demo/pull/110"
+    tree.row(ref("demo#22")).pull_request.nil?
     before.nil?
     tree.tally.fetch("built") == ["#{REPO}#10"]
   end
@@ -137,14 +152,14 @@ class Dev::Plan::BoardTest < Minitest::Test
     When
     drawn = lines(tree, Dev::Plan::Board.new)
 
-    Then
+    Then "a built node's PR is a row of its own under it, one level in, the PR's page on that row (dev#1180)"
     drawn == [
       "plans#1 · running · 20261223T100000Z-0001",
-      "❯   🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
-      "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
-      "    🛠️ built       demo#30  Prereq elsewhere (plans#3) — https://github.com/d3mlabs/demo/pull/30",
-      "",
-      "",
+      "❯   🛠️ built       demo#10   Base",
+      "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "    🛠️ built       demo#30   Prereq elsewhere (plans#3)",
+      "      ✋ mergeable   demo#130  Prereq: the PR — https://github.com/d3mlabs/demo/pull/130",
       "",
       "",
       "building…",
@@ -152,7 +167,78 @@ class Dev::Plan::BoardTest < Minitest::Test
     ]
     drawn.size == 10
     lines(tree, Dev::Plan::Board.new, width: 30).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 30 }
-    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       demo#10  B…"
+    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       demo#10   …"
+  end
+
+  # dev#1180's table: ⏳ while checks run or GitHub has yet to compute
+  # mergeability, ❌ conflicting or a check failed, ✋ mergeable and green;
+  # a merged PR is the node's `done` and has no row. The board prints the
+  # glyph and standing the stream carries.
+  test "a built node's PR row reads #{glyph} #{standing} — #{label}" do
+    Given
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base",
+        pull_request: pull_request(110, title: "Base: the PR", mergeable: mergeable, checks: checks, standing: standing, glyph: glyph)),
+      state("demo#11", "ready", plan: "plans#1", title: "Next"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new)[1..3] == [
+      "❯   🛠️ built       demo#10   Base",
+      "      #{glyph} #{standing.ljust(11)} demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       demo#11   Next",
+    ]
+
+    Where
+    label                  | mergeable     | checks    | standing    | glyph
+    "checks running"       | "mergeable"   | "pending" | "pending"   | "⏳"
+    "mergeability unknown" | "unknown"     | "success" | "pending"   | "⏳"
+    "conflicting"          | "conflicting" | "success" | "red"       | "❌"
+    "a check failed"       | "mergeable"   | "failure" | "red"       | "❌"
+    "mergeable and green"  | "mergeable"   | "success" | "mergeable" | "✋"
+  end
+
+  test "a done node has no PR row: its merged PR is the node's line's link, as a stream without the object draws it" do
+    Given
+    stream = [
+      state("demo#10", "done", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/110"),
+      state("demo#11", "ready", plan: "plans#1", title: "Next"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new)[1..3] == [
+      "❯   ✅ done        demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       demo#11  Next",
+      "",
+    ]
+    Dev::Plan::Board.new.entries(tree).size == 2
+  end
+
+  test "a built sub-plan counts as progress only when every node's PR is a base: a red PR among them holds the count" do
+    Given
+    parent = [state("plans#2", "built", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 2)]
+    child = [
+      state("demo#21", "built", plan: "plans#2", title: "Green", pull_request: pull_request(121, title: "Green PR")),
+      state("demo#22", "built", plan: "plans#2", title: "Red", pull_request: pull_request(122, title: "Red PR", checks: "failure", standing: "red", glyph: "❌")),
+    ]
+    tree = board_state(parent: parent, child: child)
+
+    Expect
+    tree.progress(ref("plans#2")) == [1, 2]
+    # The built sub-plan is judged through its children: the red PR holds it back from its own plan's count.
+    tree.progress(ref("plans#1")) == [0, 1]
+  end
+
+  test "a built sub-plan whose every PR is a base counts as progress for its plan" do
+    Given
+    parent = [state("plans#2", "built", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 1)]
+    child = [state("demo#21", "built", plan: "plans#2", title: "Green", pull_request: pull_request(121, title: "Green PR"))]
+    tree = board_state(parent: parent, child: child)
+
+    Expect
+    tree.progress(ref("plans#1")) == [1, 1]
   end
 
   test "keys: ↓ moves, → expands the sub-plan under the cursor (its nodes indented, in stream order), ← collapses, Space and Enter toggle, ← on a child goes to its plan; state keyed by ref" do
@@ -161,19 +247,21 @@ class Dev::Plan::BoardTest < Minitest::Test
     fresh = Dev::Plan::Board.new
 
     When
-    board = [Key::Down, Key::Right].reduce(fresh) { |current, key| current.press(key, tree) }
+    board = [Key::Down, Key::Down, Key::Right].reduce(fresh) { |current, key| current.press(key, tree) }
     expanded = lines(tree, board)
     down_into = board.press(Key::Down, tree)
     back_up = down_into.press(Key::Left, tree)
     collapsed = back_up.press(Key::Left, tree)
     toggled = collapsed.press(Key::Space, tree).press(Key::Enter, tree)
 
-    Then
-    expanded[1..4] == [
-      "    🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
-      "❯ ▾ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
-      "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21",
-      "      ⏳ running     demo#22  Second of sub — local:20261223T100100Z-0022",
+    Then "a PR row sits one level under its node, before a sub-plan's children; ← on it goes to its node, → and Space leave it"
+    expanded[1..6] == [
+      "    🛠️ built       demo#10   Base",
+      "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "      🛠️ built       demo#21   First of sub",
+      "        ✋ mergeable   demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121",
+      "      ⏳ running     demo#22   Second of sub — local:20261223T100100Z-0022",
     ]
     board.expanded == Set[ref("plans#2")]
     board.focus == ref("plans#2")
@@ -181,10 +269,16 @@ class Dev::Plan::BoardTest < Minitest::Test
     back_up.focus == ref("plans#2")
     back_up.expanded == Set[ref("plans#2")]
     collapsed.expanded == Set.new
-    collapsed.entries(tree).size == 3
+    collapsed.entries(tree).size == 5
     toggled.expanded == Set.new
+    board.press(Key::Up, tree).focus == ref("demo#110")
     board.press(Key::Up, tree).press(Key::Up, tree).focus == ref("demo#10")
-    board.press(Key::Down, tree).press(Key::Down, tree).press(Key::Down, tree).focus == ref("demo#30")
+    board.press(Key::Up, tree).press(Key::Left, tree).focus == ref("demo#10")
+    board.press(Key::Up, tree).press(Key::Right, tree).focus == ref("demo#110")
+    board.press(Key::Up, tree).press(Key::Space, tree).expanded == Set[ref("plans#2")]
+    down_into.press(Key::Down, tree).focus == ref("demo#121")
+    down_into.press(Key::Down, tree).press(Key::Down, tree).focus == ref("demo#22")
+    (1..4).reduce(board) { |current, _| current.press(Key::Down, tree) }.focus == ref("demo#30")
     fresh.press(Key::Right, tree).equal?(fresh)
     fresh.press(Key::Open, tree).equal?(fresh)
   end
@@ -265,7 +359,7 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Expect
     lines(tree, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 · failed: demo#22"
-    lines(tree, Dev::Plan::Board.new).fetch(2).include?("Sub-plan — 0 of 3 —")
+    lines(tree, Dev::Plan::Board.new).fetch(3).include?("Sub-plan — 0 of 3 —")
     lines(abandoned, Dev::Plan::Board.new, status: Status::Abandoned).fetch(-2) == "abandoned — the driver died without a tally"
     renderer.log_lines(title: "demo#10  Base — /tmp/10.log", text: "", width: 40, height: 5) ==
       ["demo#10  Base — /tmp/10.log", "(no output yet)", "", "", "esc back to the board · q detach"]
@@ -318,30 +412,53 @@ class Dev::Plan::BoardTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir)
     ui = RecordingUi.new
-    keys = [Key::Down, Key::Right, Key::Down, Key::Down, Key::Enter, nil, Key::Escape, Key::Up, Key::Up, Key::Up, Key::Open, Key::Quit]
+    keys = [
+      Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, nil, Key::Escape,
+      Key::Up, Key::Open, Key::Up, Key::Open, Key::Quit,
+    ]
     screen = FakeScreen.new(keys: keys, size: [12, 120])
     session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01)
 
     When
     outcome = session.run
 
-    Then "the frames: the collapsed board, the expanded one with the child's rows, the log view following demo#22's log, the board again; the screen restored"
+    Then "the frames: the collapsed board, the expanded one with the child's rows, the log view following demo#22's log, the board again; " \
+         "`o` on a PR row opens the PR, on a node row the issue (dev#1180); the screen restored"
     outcome == Dev::Plan::BoardSession::Outcome::Detached
     screen.opened == 1
     !screen.open?
     screen.frames.size == keys.size
-    screen.frames.fetch(0).fetch(2) == "  ▸ ⏳ running     plans#2  Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
-    screen.frames.fetch(2).fetch(3) == "      🛠️ built       demo#21  First of sub — https://github.com/d3mlabs/demo/pull/21"
-    screen.frames.fetch(5).size == 12
-    screen.frames.fetch(5).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
-    screen.frames.fetch(5)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]
-    screen.frames.fetch(5).fetch(-1) == "esc back to the board · q detach"
-    screen.frames.fetch(6) == screen.frames.fetch(5)
-    screen.frames.fetch(7).fetch(4).start_with?("❯     ⏳ running     demo#22")
-    screen.frames.fetch(10).fetch(1).start_with?("❯")
-    screen.frames.fetch(11).fetch(1).start_with?("❯")
-    screen.urls == ["https://github.com/d3mlabs/demo/pull/10"]
+    screen.frames.fetch(0).fetch(2) == "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110"
+    screen.frames.fetch(0).fetch(3) == "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
+    screen.frames.fetch(3).fetch(4) == "      🛠️ built       demo#21   First of sub"
+    screen.frames.fetch(3).fetch(5) == "        ✋ mergeable   demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121"
+    screen.frames.fetch(7).size == 12
+    screen.frames.fetch(7).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
+    screen.frames.fetch(7)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]
+    screen.frames.fetch(7).fetch(-1) == "esc back to the board · q detach"
+    screen.frames.fetch(8) == screen.frames.fetch(7)
+    screen.frames.fetch(9).fetch(6).start_with?("❯     ⏳ running     demo#22")
+    screen.frames.fetch(10).fetch(5).start_with?("❯       ✋ mergeable   demo#121")
+    screen.frames.fetch(12).fetch(4).start_with?("❯     🛠️ built       demo#21")
+    screen.urls == ["https://github.com/d3mlabs/demo/pull/121", "https://github.com/d3mlabs/demo/issues/21"]
     ui.rows == [[:note, "{{i}} detached — the driver keeps building; `dev plan watch #{PLANS}#1` re-attaches, `dev plan watch` lists this machine's builds.", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "Enter on a PR row opens no log: the board stays, the PR row focused" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, child: nil)
+    screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
+    screen.last_frame.fetch(2).start_with?("❯     ✋ mergeable   demo#110")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -352,7 +469,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir, parent: parent_stream + [tally(built: ["demo#10"])], child: nil)
     ui = RecordingUi.new
-    screen = FakeScreen.new(keys: [Key::Down, Key::Right, Key::Quit])
+    screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Quit])
 
     When
     Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run
@@ -360,7 +477,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     Then
     screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
     screen.last_frame.fetch(-2) == "tally — built: demo#10"
-    screen.last_frame.fetch(2) == "❯ ▸ ⏳ running     plans#2  Sub-plan — 0 of 3 — local:20261223T100000Z-0002"
+    screen.last_frame.fetch(3) == "❯ ▸ ⏳ running     plans#2   Sub-plan — 0 of 3 — local:20261223T100000Z-0002"
     screen.last_frame.none? { |line| line.include?("demo#21") || line.include?("demo#22") }
     ui.rows == []
 
@@ -391,7 +508,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir)
     ui = RecordingUi.new
-    screen = FakeScreen.new(keys: [Key::Down, Key::Right, Key::Down, Key::Down, Key::Enter, Key::Quit], size: [12, 120])
+    screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Quit], size: [12, 120])
 
     When
     outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run

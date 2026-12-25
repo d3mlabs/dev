@@ -10,6 +10,7 @@ require "pathname"
 require "stringio"
 require "support/fake_plan_actions"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 require "support/fake_plan_runs"
 require "support/recording_ui"
 require "support/fake_plan_executor"
@@ -236,9 +237,8 @@ class MarkedPlanStore < FakePlanStore
     @issues.each do |issue_ref, facts|
       next if facts[:pull_request] || !(@marks_dir / issue_ref.number.to_s).exist?
 
-      facts[:pull_request] = Dev::Plan::PullRequest.new(
-        url: "https://github.com/#{issue_ref.owner_repo}/pull/#{issue_ref.number + 100}",
-        head: "ai/#{issue_ref.number}-built", merged: false,
+      facts[:pull_request] = PlanPullRequests.pull_request(
+        url: "https://github.com/#{issue_ref.owner_repo}/pull/#{issue_ref.number + 100}", head: "ai/#{issue_ref.number}-built",
       )
     end
     super
@@ -2713,7 +2713,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui = RecordingUi.new
     store = linear_plan_store
     accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
-    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: false)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base")
     executor
       .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request) }
       .finish(demo_ref(11)) do
@@ -2751,7 +2751,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor
       .tick
       .finish(demo_ref(10)) do
-        store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: true))
+        store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1",
+          pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: true))
       end
       .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
 
@@ -3212,7 +3213,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       world.start(run)
       world.finish(run)
       number = Integer(run.inputs.fetch("node").split("#").last)
-      pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/#{number + 100}", head: "ai/#{number}-built", merged: false)
+      pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/#{number + 100}", head: "ai/#{number}-built")
       facts = { title: number == 10 ? "Base" : "Dependent", parent: "#{REPO}#1", pull_request: pull_request }
       facts[:blocked_by] = ["#{REPO}#10"] if number == 11
       store.add("#{REPO}##{number}", **facts)

@@ -9,6 +9,7 @@ require "pathname"
 require "stringio"
 require "tmpdir"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 require "support/recording_ui"
 
 # The GitHub Issues API as the split writes it, mirrored into a
@@ -413,7 +414,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     ui = RecordingUi.new
     accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
     gone = "Rests on [Rollout](https://github.com/#{REPO}/issues/1#rollout)."
-    pull_request = Dev::Plan::PullRequest.new(url: "https://github.com/#{REPO}/pull/3", head: "ai/10-base", merged: false)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/3", head: "ai/10-base")
     issues.seed("#{REPO}#10", title: "Base", parent: PLAN, pull_request: pull_request,
       body: FakePlanStore.templated_body(title: "Base", extra: gone))
     issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed,
