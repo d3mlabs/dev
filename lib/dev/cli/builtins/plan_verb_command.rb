@@ -5,6 +5,7 @@ require "dev/cli/command"
 require "dev/plan"
 require "dev/ui"
 require "dev/cli/workspace_root"
+require "dev/host_probe_guard"
 
 module Dev
   module Cli
@@ -24,6 +25,11 @@ module Dev
 
         # Builds the accessor over the Ui the verb speaks through.
         AccessorFactory = T.type_alias { T.proc.params(ui: Dev::Ui).returns(Dev::Plan::Accessor) }
+        # Answers the terminal a drawing verb measures its glyphs on; nil off a terminal.
+        GlyphProbeFactory = T.type_alias { T.proc.returns(T.nilable(Dev::Plan::GlyphProbe)) }
+        # The glyph a terminal is measured by: a symbol the selector makes
+        # an emoji of, as every such state glyph is.
+        PROBE_GLYPH = T.let(Dev::Plan::State::Held.glyph, String)
 
         # Target the org plans repo instead of the enclosing project's. Shared
         # by every verb that resolves a repo, as the one flag they all list.
@@ -50,10 +56,22 @@ module Dev
           AccessorFactory,
         )
 
-        sig { params(accessor_factory: AccessorFactory).void }
-        def initialize(accessor_factory: DEFAULT_ACCESSOR_FACTORY)
+        # The production probe: the process's own streams when both are a
+        # terminal — not the Ui's wrapped stdout, which draws frame bars.
+        DEFAULT_GLYPH_PROBE = T.let(
+          lambda do
+            HostProbeGuard.probe("the terminal (GlyphProbe)", inject: "glyph_probe:") do
+              STDIN.tty? && STDOUT.tty? ? Dev::Plan::GlyphProbe.new(input: STDIN, output: STDOUT) : nil
+            end
+          end,
+          GlyphProbeFactory,
+        )
+
+        sig { params(accessor_factory: AccessorFactory, glyph_probe: GlyphProbeFactory).void }
+        def initialize(accessor_factory: DEFAULT_ACCESSOR_FACTORY, glyph_probe: DEFAULT_GLYPH_PROBE)
           super()
           @accessor_factory = accessor_factory
+          @glyph_probe = glyph_probe
         end
 
         sig { override.returns(Command::Category) }
@@ -70,12 +88,35 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
+          calibrate_glyphs if draws?
           accessor = @accessor_factory.call(context.ui)
           accessor.refresh_host
           perform(accessor, args)
         end
 
         private
+
+        # Whether the verb draws state glyphs — a graph, a board, a build's
+        # frame — and so measures the terminal first. Off by default.
+        sig { overridable.returns(T::Boolean) }
+        def draws?
+          false
+        end
+
+        # @return [Dev::Plan::GlyphProbe, nil] the terminal to measure on
+        sig { returns(T.nilable(Dev::Plan::GlyphProbe)) }
+        def glyph_probe
+          @glyph_probe.call
+        end
+
+        # The terminal's advance over a selector glyph, taken as the measure
+        # for the run; unknown (no terminal, no answer, an answer no
+        # terminal gives) leaves the default.
+        sig { void }
+        def calibrate_glyphs
+          advance = glyph_probe&.advance(PROBE_GLYPH)
+          Dev::Plan::DisplayWidth.calibrate(advance) if advance && (1..Dev::Plan::DisplayWidth::SELECTOR_DRAWN).cover?(advance)
+        end
 
         # The verb itself, after the host refresh.
         #

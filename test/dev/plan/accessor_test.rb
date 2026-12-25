@@ -2507,7 +2507,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.dispatches.empty?
     notes(ui).include?("⛔ blocked     demo#10  Base")
     notes(ui).include?("                        ↳ blocked by demo#20 (held by its plan)")
-    notes(ui).include?("⏸️  held        demo#20  Prereq (demo#2)")
+    notes(ui).include?("⏸️ held        demo#20  Prereq (demo#2)")
     notes(ui).include?("                        ↳ held by its plan")
     notes(ui).last == "tally — held: demo#20"
 
@@ -2642,7 +2642,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "this repo's node would run; the node in a repo with no checkout here is a placeholder; a dry local driver leaves a record too, its command saying so"
     notes(ui).include?("would dispatch demo#10 of demo#1")
-    notes(ui).include?("⚠️  placeholder elsewhere#5  Far")
+    notes(ui).include?("⚠️ placeholder elsewhere#5  Far")
     build_records(dir).all.map { |record| record.driver.command } == ["dev plan build #{REPO}#1 --local --dry"]
 
     Cleanup
@@ -2671,7 +2671,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then "the stub's presence was asked of GitHub per repo; nothing was dispatched"
     notes(ui).include?("would dispatch demo#10 of demo#1")
-    notes(ui).include?("⚠️  placeholder elsewhere#5  Far")
+    notes(ui).include?("⚠️ placeholder elsewhere#5  Far")
     actions.calls.include?(["api", "repos/#{REPO}/actions/workflows/dev-plan.yml"])
     actions.calls.include?(["api", "repos/d3mlabs/elsewhere/actions/workflows/dev-plan.yml"])
     actions.dispatched.empty?
