@@ -23,6 +23,13 @@ module Dev
       SAME_OWNER = %r{\A(?<repo>[^/\s#]+)#(?<number>\d+)\z}
       QUALIFIED = %r{\A(?<owner_repo>[^/\s#]+/[^/\s#]+)#(?<number>\d+)\z}
       URL = %r{\Ahttps://github\.com/(?<owner_repo>[^/\s#]+/[^/\s#]+)/issues/(?<number>\d+)(?:[#?].*)?\z}
+      ISSUE_FORMS = T.let([BARE, SAME_OWNER, QUALIFIED, URL].freeze, T::Array[Regexp])
+
+      # The repo half of the grammar on its own — what a verb creating an
+      # issue takes as `--repo`: the `repo` of `repo#n`, or `owner/repo`.
+      REPO_FORMS = "repo or owner/repo"
+      REPO = %r{\A[^/\s#]+\z}
+      OWNER_REPO = %r{\A[^/\s#]+/[^/\s#]+\z}
 
       # @return [String] "owner/repo"
       sig { returns(String) }
@@ -60,13 +67,49 @@ module Dev
           if (match = BARE.match(text))
             new(owner_repo: default_repo, number: Integer(T.must(match[:number])))
           elsif (match = SAME_OWNER.match(text))
-            owner = default_org || T.must(default_repo.split("/").first)
-            new(owner_repo: "#{owner}/#{T.must(match[:repo])}", number: Integer(T.must(match[:number])))
+            new(owner_repo: "#{owner_of(default_repo, default_org)}/#{T.must(match[:repo])}", number: Integer(T.must(match[:number])))
           elsif (match = QUALIFIED.match(text) || URL.match(text))
             new(owner_repo: T.must(match[:owner_repo]), number: Integer(T.must(match[:number])))
           else
             raise MalformedError, "#{text.inspect} is not an issue reference (#{FORMS})"
           end
+        end
+
+        # Whether the text is in one of the forms `parse` reads — how a verb
+        # whose positional is a ref or a file path tells the two apart.
+        #
+        # @param text [String] what was typed
+        # @return [Boolean]
+        sig { params(text: String).returns(T::Boolean) }
+        def ref?(text)
+          ISSUE_FORMS.any? { |form| form.match?(text) }
+        end
+
+        # Read a repo as typed: `owner/repo` as given, or a bare `repo`
+        # expanded under the owner `repo#n` expands under — `default_org`,
+        # else `default_repo`'s owner.
+        #
+        # @param text [String] what was typed
+        # @param default_repo [String] "owner/repo" whose owner a bare repo falls under without an org
+        # @param default_org [String, nil] the owner a bare repo expands under
+        # @return [String] "owner/repo"
+        # @raise [MalformedError] when the text is in neither form
+        sig { params(text: String, default_repo: String, default_org: T.nilable(String)).returns(String) }
+        def parse_repo(text, default_repo:, default_org: nil)
+          return text if OWNER_REPO.match?(text)
+          return "#{owner_of(default_repo, default_org)}/#{text}" if REPO.match?(text)
+
+          raise MalformedError, "#{text.inspect} is not a repository (#{REPO_FORMS})"
+        end
+
+        private
+
+        # @param default_repo [String] "owner/repo"
+        # @param default_org [String, nil]
+        # @return [String] the owner a bare repo name expands under
+        sig { params(default_repo: String, default_org: T.nilable(String)).returns(String) }
+        def owner_of(default_repo, default_org)
+          default_org || T.must(default_repo.split("/").first)
         end
       end
 

@@ -6,18 +6,26 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan push [<file>|<n>] [--org] [--force]`: update the issue body
-      # from the local plan (guarded against clobbering newer remote edits,
-      # and against editing a section under a node's running pass).
+      # `dev plan push [<file>|<ref>] [--org] [--force]`: update the issue
+      # body from the local plan (guarded against clobbering newer remote
+      # edits, and against editing a section under a node's running pass).
+      # The ref is any form `IssueRef` reads: the linked plan of that repo
+      # and number; `--org` makes a bare number the org plans repo's.
       class PlanPushCommand < PlanVerbCommand
         extend T::Sig
 
         FORCE_FLAG = "--force"
-        USAGE = T.let("usage: dev plan push [<file>|<n>] [#{ORG_FLAG}] [#{FORCE_FLAG}]".freeze, String)
+        USAGE = T.let("usage: dev plan push [<file>|<ref>] [#{ORG_FLAG}] [#{FORCE_FLAG}]".freeze, String)
 
         sig { override.returns(String) }
         def desc
           "Update the issue body from the local plan, refusing when the issue moved since the last sync"
+        end
+
+        # A file, or the ref of the issue it is linked to.
+        sig { override.returns(T.nilable(String)) }
+        def synopsis
+          "[<file>|<ref>]"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
@@ -25,7 +33,8 @@ module Dev
           [
             Cli::Positional.new(
               "plan", optional: true,
-              desc: "the plan file, or the number of the issue it is linked to (default: the workspace's sole linked plan)",
+              desc: "the plan file, or the issue it is linked to as n, #n, repo#n, owner/repo#n or URL " \
+                "(default: the workspace's sole linked plan)",
             ),
           ]
         end
@@ -33,7 +42,7 @@ module Dev
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
           [
-            Cli::Flag.new(ORG_FLAG, desc: "resolve an issue number against the org plans repo (a file names its repo itself)"),
+            Cli::Flag.new(ORG_FLAG, desc: "a bare number is the org plans repo's instead of this project's (a file names its repo itself)"),
             Cli::Flag.new(FORCE_FLAG, desc: "push even when a node the edit reaches is dispatched or running"),
           ]
         end

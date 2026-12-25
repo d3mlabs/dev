@@ -334,15 +334,19 @@ module Dev
         @host_service.sync_learnings(project_root: @project_root)
       end
 
-      # `dev plan new "<title>" [--blank] [--org]` — create the issue first
-      # (it is canonical from birth), then materialize the linked local
-      # working copy. The body is templated by default (the target repo's
-      # committed plan template, else dev's bundle) so every project plan is
-      # born at brief stage with the Tech design skeleton; `blank` scaffolds
-      # just the H1 for lightweight/freeform plans. Org plans are scaffolded
-      # with a `Target repos:` line: they usually span repos, and the line
-      # narrows /split's routing menu (see ai-flow's docs/plan-lifecycle.md).
-      # Left blank it is inert — the menu falls back to every org repo.
+      # `dev plan new "<title>" [--blank] [--org | --repo <owner/repo>]` —
+      # create the issue first (it is canonical from birth), then
+      # materialize the linked local working copy. The issue lands in this
+      # checkout's repo, the org plans repo under `org`, or the repo `repo`
+      # names — a node of a plan whose work lands elsewhere, filed without
+      # leaving the checkout (dev#1183). The body is templated by default
+      # (the target repo's committed plan template, else dev's bundle) so
+      # every project plan is born at brief stage with the Tech design
+      # skeleton; `blank` scaffolds just the H1 for lightweight/freeform
+      # plans. Org plans are scaffolded with a `Target repos:` line: they
+      # usually span repos, and the line narrows /split's routing menu (see
+      # ai-flow's docs/plan-lifecycle.md). Left blank it is inert — the menu
+      # falls back to every org repo.
       #
       # An issue filed while a plan is being built is placed as it is born:
       # `parent` makes it a native sub-issue of that plan and each `blocked_by`
@@ -357,18 +361,20 @@ module Dev
       # @param title [String] the issue title (and the plan's H1)
       # @param blank [Boolean] scaffold only the H1
       # @param org [Boolean] target the org plans repo
+      # @param repo [String, nil] the repo to create in, as typed: `owner/repo`, or a bare `repo` under `default_org`
       # @param parent [String, nil] the plan to place it under, as typed
       # @param blocked_by [Array<String>] the issues it waits on, as typed
       # @return [void]
-      # @raise [UsageError] on a malformed ref
+      # @raise [UsageError] on a malformed ref or repo, or `org` beside `repo`
       # @raise [PlacementError] when a placement write is refused after the issue exists
       sig do
         params(
-          title: String, blank: T::Boolean, org: T::Boolean, parent: T.nilable(String), blocked_by: T::Array[String],
+          title: String, blank: T::Boolean, org: T::Boolean, repo: T.nilable(String), parent: T.nilable(String),
+          blocked_by: T::Array[String],
         ).void
       end
-      def new_plan(title, blank:, org:, parent: nil, blocked_by: [])
-        owner_repo = target_repo(org:)
+      def new_plan(title, blank:, org:, repo: nil, parent: nil, blocked_by: [])
+        owner_repo = target_repo(org:, repo:)
         placement = Placement.parse(parent, blocked_by, default_repo: owner_repo, default_org: @settings.default_org)
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
@@ -387,9 +393,10 @@ module Dev
       # Resolve the template body for a new plan: the target repo's committed
       # `.github/ISSUE_TEMPLATE/plan.md` when present (the gate admitted it,
       # so it is authoritative even when stale — the warning points at the
-      # update path), else dev's bundle. Repo-tier plans read the local
-      # checkout; org plans fetch from the plans repo, falling back to the
-      # bundle when unreachable so templating never blocks on the network.
+      # update path), else dev's bundle. A plan of this checkout's repo
+      # reads the local mirror; the plans repo and any other repo (`--repo`)
+      # fetch theirs from GitHub, falling back to the bundle when
+      # unreachable so templating never blocks on the network.
       #
       # @param owner_repo [String] "owner/repo" the plan targets
       # @param org [Boolean] true when targeting the org plans repo
@@ -397,11 +404,11 @@ module Dev
       sig { params(owner_repo: String, org: T::Boolean).returns(String) }
       def template_body(owner_repo, org:)
         content =
-          if org
-            @ui.spin("Fetching #{owner_repo}'s plan template") { @issues.repo_file(owner_repo, Templates::MIRROR_RELATIVE_PATH) }
-          else
+          if !org && owner_repo == @workspace.origin_repo
             path = Templates.mirror_path(@project_root)
             path.read if path.file?
+          else
+            @ui.spin("Fetching #{owner_repo}'s plan template") { @issues.repo_file(owner_repo, Templates::MIRROR_RELATIVE_PATH) }
           end
         return Templates.bundle_body if content.nil?
 
@@ -484,41 +491,53 @@ module Dev
         )
       end
 
-      # `dev plan link <n> [<file>] [--org]` attaches a plan file to an
-      # existing issue (local content stays; `push` publishes it), while
-      # `dev plan link <file> [--org]` creates the issue from the file.
+      # `dev plan link <ref> [<file>] [--org]` attaches a plan file to an
+      # existing issue in any repo (local content stays; `push` publishes
+      # it), while `dev plan link <file> [--org | --repo <owner/repo>]`
+      # creates the issue from the file, where `new` would. A target in one
+      # of `IssueRef`'s forms is the issue; anything else is the file. The
+      # ref names its repo, so `repo` beside one is refused as a second way
+      # to say it; a bare `--parent`/`--blocked-by` ref is read in the repo
+      # the issue lives in.
       #
-      # @param target [String] an issue number, or the plan file to create from
+      # @param target [String] an issue ref, or the plan file to create from
       # @param file [String, nil] the plan file to attach to issue `target`
-      # @param org [Boolean] target the org plans repo
+      # @param org [Boolean] a bare number is the org plans repo's; the file creates there
+      # @param repo [String, nil] the repo to create the issue in, as typed (see #new_plan)
       # @param parent [String, nil] the plan to place the issue under, as typed (see #new_plan)
       # @param blocked_by [Array<String>] the issues it waits on, as typed
       # @return [void]
-      # @raise [UsageError] on a malformed ref
+      # @raise [UsageError] on a malformed ref or repo, `org` beside `repo`, or `repo` beside a ref
       # @raise [PlacementError] when a placement write is refused
       sig do
         params(
-          target: String, file: T.nilable(String), org: T::Boolean, parent: T.nilable(String), blocked_by: T::Array[String],
+          target: String, file: T.nilable(String), org: T::Boolean, repo: T.nilable(String), parent: T.nilable(String),
+          blocked_by: T::Array[String],
         ).void
       end
-      def link(target, file:, org:, parent: nil, blocked_by: [])
-        placement = Placement.parse(parent, blocked_by, default_repo: target_repo(org:), default_org: @settings.default_org)
-        if target.match?(/\A\d+\z/)
-          link_to_existing(Integer(target), file, org:, placement:)
+      def link(target, file:, org:, repo: nil, parent: nil, blocked_by: [])
+        if IssueRef.ref?(target)
+          raise UsageError, "`dev plan link <ref>` takes no --repo — the ref names its repo (#{IssueRef::FORMS})" if repo
+
+          ref = parse_ref(target, org:)
+          placement = Placement.parse(parent, blocked_by, default_repo: ref.owner_repo, default_org: @settings.default_org)
+          link_to_existing(ref, file, placement:)
         else
-          create_from_file(target, org:, placement:)
+          owner_repo = target_repo(org:, repo:)
+          placement = Placement.parse(parent, blocked_by, default_repo: owner_repo, default_org: @settings.default_org)
+          create_from_file(target, owner_repo, placement:)
         end
       end
 
-      sig { params(number: Integer, file: T.nilable(String), org: T::Boolean, placement: Placement).void }
-      def link_to_existing(number, file, org:, placement:)
+      sig { params(ref: IssueRef, file: T.nilable(String), placement: Placement).void }
+      def link_to_existing(ref, file, placement:)
         path = file ? Pathname.new(file) : sole_unlinked_plan
         plan = Content.parse(path.read)
         raise UsageError, "#{path} is already linked to #{T.must(plan.header).issue_ref}" if plan.header
 
-        owner_repo = target_repo(org:)
-        @ui.frame("Linking #{path} to #{owner_repo}##{number}") do
-          issue = @ui.spin("Fetching #{owner_repo}##{number}") { @issues.get(owner_repo, number) }
+        owner_repo = ref.owner_repo
+        @ui.frame("Linking #{path} to #{ref}") do
+          issue = @ui.spin("Fetching #{ref}") { @issues.get(owner_repo, ref.number) }
           # Record the remote as the sync point but keep the local content: the
           # file is a draft ahead of the issue until `dev plan push` publishes it.
           new_header = Header.new(owner_repo: owner_repo, number: issue.number, synced_at: issue.updated_at)
@@ -526,20 +545,19 @@ module Dev
           target.write(plan.with_header(new_header).render)
           @merge_base.write(owner_repo, issue.number, Dev::Plan.from_issue_body(issue.body), synced_at: issue.updated_at)
           placed = place(owner_repo, issue, placement)
-          @ui.note("{{v}} linked #{target} to #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
+          @ui.note("{{v}} linked #{target} to #{ref} (#{issue.html_url})#{placed}")
           @ui.note("local content kept — run `dev plan push` to publish it.")
         end
       end
 
-      sig { params(file: String, org: T::Boolean, placement: Placement).void }
-      def create_from_file(file, org:, placement:)
+      sig { params(file: String, owner_repo: String, placement: Placement).void }
+      def create_from_file(file, owner_repo, placement:)
         path = Pathname.new(file)
         raise UsageError, "no such plan file: #{path}" unless path.exist?
 
         plan = Content.parse(path.read)
         raise UsageError, "#{path} is already linked to #{T.must(plan.header).issue_ref}" if plan.header
 
-        owner_repo = target_repo(org:)
         @ui.frame("Creating an issue from #{path} at #{owner_repo}") do
           title = extract_title(plan.body) || path.basename(".plan.md").to_s
           issue = @ui.spin("Creating the issue at #{owner_repo}") do
@@ -556,29 +574,35 @@ module Dev
         end
       end
 
-      # `dev plan pull <n> [--merge] [--org]` — fetch the issue into the local
-      # plan. A clean local copy is overwritten; a diverged one needs `merge`
-      # (3-way against the recorded base) so local work is never discarded.
+      # `dev plan pull <ref> [--merge] [--org]` — fetch the issue into the
+      # local plan. The ref is any `IssueRef` form, so a node of another
+      # target repo is pulled from this checkout (`pull ai-flow#268` from
+      # dev's); the file is named by the ref's repo (`Workspace#plan_path`),
+      # so the same number in two repos never collides. A clean local copy
+      # is overwritten; a diverged one needs `merge` (3-way against the
+      # recorded base) so local work is never discarded.
       #
-      # @param number [Integer] the issue number
+      # @param ref [String] the issue as typed; a bare number is this repo's, or the org plans repo's under `org`
       # @param merge [Boolean] 3-way merge a diverged local copy
-      # @param org [Boolean] target the org plans repo
+      # @param org [Boolean] a bare number is the org plans repo's
       # @return [void]
-      sig { params(number: Integer, merge: T::Boolean, org: T::Boolean).void }
-      def pull(number, merge:, org:)
-        owner_repo = target_repo(org:)
-        @ui.frame("Pulling #{owner_repo}##{number}") do
-          issue, sub_issues = @ui.spin("Fetching #{owner_repo}##{number}") do
-            [@issues.get(owner_repo, number), SubIssues.render(@issues.sub_issues(owner_repo, number))]
+      # @raise [UsageError] a malformed ref
+      sig { params(ref: String, merge: T::Boolean, org: T::Boolean).void }
+      def pull(ref, merge:, org:)
+        issue_ref = parse_ref(ref, org:)
+        owner_repo = issue_ref.owner_repo
+        @ui.frame("Pulling #{issue_ref}") do
+          issue, sub_issues = @ui.spin("Fetching #{issue_ref}") do
+            [@issues.get(owner_repo, issue_ref.number), SubIssues.render(@issues.sub_issues(owner_repo, issue_ref.number))]
           end
           remote_body = Dev::Plan.from_issue_body(issue.body)
-          path = find_linked_plan(owner_repo, number) || @workspace.plan_path(owner_repo, number, issue.title)
+          path = find_linked_plan(issue_ref) || @workspace.plan_path(owner_repo, issue_ref.number, issue.title)
 
           if path.exist?
-            pull_into(path, issue, owner_repo, number, remote_body, sub_issues, merge:)
+            pull_into(path, issue, issue_ref, remote_body, sub_issues, merge:)
           else
             write_linked_plan(owner_repo, issue, remote_body, path: path, sub_issues: sub_issues)
-            @ui.note("{{v}} pulled #{owner_repo}##{number} into #{path}")
+            @ui.note("{{v}} pulled #{issue_ref} into #{path}")
           end
         end
       end
@@ -590,8 +614,7 @@ module Dev
       #
       # @param path [Pathname] the linked plan on disk
       # @param issue [Dev::Plan::GithubIssues::Issue]
-      # @param owner_repo [String]
-      # @param number [Integer]
+      # @param ref [IssueRef] the issue pulled
       # @param remote_body [String] the issue's markdown body
       # @param sub_issues [String, nil] the sub-issues render, as fetched
       # @param merge [Boolean] 3-way merge a diverged local copy
@@ -600,35 +623,34 @@ module Dev
         params(
           path: Pathname,
           issue: GithubIssues::Issue,
-          owner_repo: String,
-          number: Integer,
+          ref: IssueRef,
           remote_body: String,
           sub_issues: T.nilable(String),
           merge: T::Boolean,
         ).void
       end
-      def pull_into(path, issue, owner_repo, number, remote_body, sub_issues, merge:)
+      def pull_into(path, issue, ref, remote_body, sub_issues, merge:)
         plan = Content.parse(path.read)
         header = plan.header
-        base = header.nil? ? nil : @merge_base.read(owner_repo, number, synced_at: header.synced_at)
-        return pull_without_record(path, issue, owner_repo, number, plan, remote_body, sub_issues, merge:) if base.nil?
+        base = header.nil? ? nil : @merge_base.read(ref.owner_repo, ref.number, synced_at: header.synced_at)
+        return pull_without_record(path, issue, ref, plan, remote_body, sub_issues, merge:) if base.nil?
 
         local_dirty = plan.body != base
         remote_dirty = remote_body != base
 
         if !local_dirty
           write_linked_plan(
-            owner_repo, issue, remote_body,
+            ref.owner_repo, issue, remote_body,
             path: path, frontmatter: plan.frontmatter, session_comment: plan.session_comment, sub_issues: sub_issues
           )
-          @ui.note(remote_dirty ? "{{v}} pulled #{owner_repo}##{number} into #{path}" : "{{v}} #{path} is already up to date.")
+          @ui.note(remote_dirty ? "{{v}} pulled #{ref} into #{path}" : "{{v}} #{path} is already up to date.")
         elsif !remote_dirty
-          @ui.note("local plan is ahead of #{owner_repo}##{number} — nothing to pull. Run `dev plan push`.")
+          @ui.note("local plan is ahead of #{ref} — nothing to pull. Run `dev plan push`.")
         elsif merge
-          merge_pull(path, issue, owner_repo, number, plan.with_sub_issues(sub_issues), base, remote_body)
+          merge_pull(path, issue, ref, plan.with_sub_issues(sub_issues), base, remote_body)
         else
-          raise "both #{path} and #{owner_repo}##{number} changed since the last sync — " \
-                "run `dev plan pull #{number} --merge`."
+          raise "both #{path} and #{ref} changed since the last sync — " \
+                "run `dev plan pull #{ref} --merge`."
         end
       end
 
@@ -641,8 +663,7 @@ module Dev
       #
       # @param path [Pathname] the linked plan on disk
       # @param issue [Dev::Plan::GithubIssues::Issue]
-      # @param owner_repo [String]
-      # @param number [Integer]
+      # @param ref [IssueRef] the issue pulled
       # @param plan [Content] the local file as parsed
       # @param remote_body [String] the issue's markdown body
       # @param sub_issues [String, nil] the sub-issues render, as fetched
@@ -652,26 +673,25 @@ module Dev
         params(
           path: Pathname,
           issue: GithubIssues::Issue,
-          owner_repo: String,
-          number: Integer,
+          ref: IssueRef,
           plan: Content,
           remote_body: String,
           sub_issues: T.nilable(String),
           merge: T::Boolean,
         ).void
       end
-      def pull_without_record(path, issue, owner_repo, number, plan, remote_body, sub_issues, merge:)
+      def pull_without_record(path, issue, ref, plan, remote_body, sub_issues, merge:)
         if plan.body == remote_body
           write_linked_plan(
-            owner_repo, issue, remote_body,
+            ref.owner_repo, issue, remote_body,
             path: path, frontmatter: plan.frontmatter, session_comment: plan.session_comment, sub_issues: sub_issues
           )
           @ui.note("{{v}} #{path} is already up to date.")
         elsif merge
-          merge_pull(path, issue, owner_repo, number, plan.with_sub_issues(sub_issues), remote_body, remote_body)
+          merge_pull(path, issue, ref, plan.with_sub_issues(sub_issues), remote_body, remote_body)
         else
-          raise "no record of #{path}'s last sync, and its body differs from #{owner_repo}##{number} — " \
-                "`dev plan pull #{number} --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
+          raise "no record of #{path}'s last sync, and its body differs from #{ref} — " \
+                "`dev plan pull #{ref} --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
                 "or delete the file to take the issue's body."
         end
       end
@@ -680,37 +700,37 @@ module Dev
         params(
           path: Pathname,
           issue: GithubIssues::Issue,
-          owner_repo: String,
-          number: Integer,
+          ref: IssueRef,
           plan: Content,
           base: String,
           remote_body: String,
         ).void
       end
-      def merge_pull(path, issue, owner_repo, number, plan, base, remote_body)
-        result = @ui.spin("Merging #{owner_repo}##{number} into #{path}") do
+      def merge_pull(path, issue, ref, plan, base, remote_body)
+        result = @ui.spin("Merging #{ref} into #{path}") do
           Merge.three_way(local: plan.body, base: base, remote: remote_body, executor: @command_line)
         end
         # The remote becomes the new base either way: the merged local copy is
         # now "ahead" of the issue, and `push` publishes it. Frontmatter is
         # carried through from the local side untouched; the sub-issues
         # render the caller set is the fresh one.
-        header = Header.new(owner_repo: owner_repo, number: number, synced_at: issue.updated_at)
+        header = Header.new(owner_repo: ref.owner_repo, number: ref.number, synced_at: issue.updated_at)
         path.write(plan.with_header(header).with_body(result.content).render)
-        @merge_base.write(owner_repo, number, remote_body, synced_at: issue.updated_at)
+        @merge_base.write(ref.owner_repo, ref.number, remote_body, synced_at: issue.updated_at)
         if result.conflicts?
           @ui.note("{{x}} merged with conflicts — resolve the markers in #{path}, then run `dev plan push`.")
         else
-          @ui.note("{{v}} merged #{owner_repo}##{number} into #{path} — run `dev plan push` to publish.")
+          @ui.note("{{v}} merged #{ref} into #{path} — run `dev plan push` to publish.")
         end
       end
 
-      # `dev plan push [<file>|<n>] [--org]` — PATCH the issue body iff the
+      # `dev plan push [<file>|<ref>] [--org]` — PATCH the issue body iff the
       # remote hasn't changed since the recorded base; otherwise fail with
-      # instructions. A number resolves through the same workspace lookup
-      # `pull` uses (`--org` picks the org plans repo, symmetric with pull);
-      # a file path never needs `--org` — the target repo comes from the
-      # file's header, so org-wide plans push transparently.
+      # instructions. A ref, in any `IssueRef` form, resolves through the
+      # same workspace lookup `pull` uses (`--org` makes a bare number the
+      # org plans repo's, symmetric with pull); a file path never needs
+      # either — the target repo comes from the file's header, so plans of
+      # any repo push transparently.
       #
       # A plan with nodes is pushed through the drift report (dev#1079): the
       # sections whose anchors nodes link, compared against the body on
@@ -720,11 +740,12 @@ module Dev
       # `--force` pushes anyway and the report says so; a `held` plan is
       # exempt, its nodes being paused by hand.
       #
-      # @param target [String, nil] a plan file or issue number; nil for the
-      #   workspace's sole linked plan
-      # @param org [Boolean] resolve a number against the org plans repo
+      # @param target [String, nil] a plan file or an issue ref as typed; nil
+      #   for the workspace's sole linked plan
+      # @param org [Boolean] a bare number is the org plans repo's
       # @param force [Boolean] push under an affected node's pass
       # @return [void]
+      # @raise [UsageError] a malformed ref, or a ref with no linked plan here
       # @raise [AffectedNodeInFlightError] without `--force`, when the edit
       #   reaches a node whose pass is dispatched or running
       sig { params(target: T.nilable(String), org: T::Boolean, force: T::Boolean).void }
@@ -746,7 +767,7 @@ module Dev
           remote_changed = base ? remote_body != base : issue.updated_at != header.synced_at
           if remote_changed
             raise "#{header.issue_ref} changed since the last sync — " \
-                  "run `dev plan pull #{header.number} --merge`, then push again."
+                  "run `dev plan pull #{header.issue_ref} --merge`, then push again."
           end
 
           if plan.body == remote_body
@@ -1854,7 +1875,7 @@ module Dev
 
         body = draft.issue_body(refs, pending: true)
         updated = @ui.spin("Rewriting #{node}") { @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body)) }
-        write_linked_plan(node.owner_repo, updated, body, path: find_linked_plan(node.owner_repo, node.number))
+        write_linked_plan(node.owner_repo, updated, body, path: find_linked_plan(node))
         @ui.note("{{v}} rewrote #{node} — #{draft.title}")
         updated
       end
@@ -1867,7 +1888,7 @@ module Dev
         updated = @ui.spin("Resolving the sibling refs in #{draft.repo}##{issue.number}") do
           @issues.update(draft.repo, issue.number, body: Dev::Plan.to_issue_body(body))
         end
-        write_linked_plan(draft.repo, updated, body, path: find_linked_plan(draft.repo, issue.number))
+        write_linked_plan(draft.repo, updated, body, path: find_linked_plan(IssueRef.new(owner_repo: draft.repo, number: issue.number)))
       end
 
       # The plan read back, its nodes ordered by depth then title, the
@@ -1891,12 +1912,17 @@ module Dev
         raise ChecksFailedError, "#{plan_ref}: #{failures} check failure#{"s" unless failures == 1} after the split — fix the nodes by hand"
       end
 
-      # @param text [String] an issue ref as typed, read against this repo
+      # The one reading of a ref typed at a verb: a bare number is this
+      # repo's — the org plans repo's under `org`, the sugar `--org` keeps —
+      # and every other form names its own repo.
+      #
+      # @param text [String] an issue ref as typed
+      # @param org [Boolean] a bare number is the org plans repo's
       # @return [IssueRef]
       # @raise [UsageError]
-      sig { params(text: String).returns(IssueRef) }
-      def parse_ref(text)
-        IssueRef.parse(text, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
+      sig { params(text: String, org: T::Boolean).returns(IssueRef) }
+      def parse_ref(text, org: false)
+        IssueRef.parse(text, default_repo: target_repo(org:), default_org: @settings.default_org)
       rescue IssueRef::MalformedError => e
         raise UsageError, e.message
       end
@@ -2137,11 +2163,25 @@ module Dev
         issue.id || raise(GithubIssues::Error, "unexpected gh api response: #{ref} has no id")
       end
 
-      # @param org [Boolean] true targets the configured org plans repo
+      # The repo a verb acts in: this checkout's, the configured org plans
+      # repo under `org`, or the one `repo` names — `owner/repo` as given,
+      # or a bare `repo` under the owner `repo#n` expands under. `org` is
+      # `--repo <plans repo>` spelled short, so the two together are one
+      # choice made twice and refused.
+      #
+      # @param org [Boolean] the org plans repo
+      # @param repo [String, nil] a repo as typed
       # @return [String] "owner/repo"
-      sig { params(org: T::Boolean).returns(String) }
-      def target_repo(org:)
-        org ? @settings.plans_repo : @workspace.origin_repo
+      # @raise [UsageError] a malformed repo, or `org` beside `repo`
+      sig { params(org: T::Boolean, repo: T.nilable(String)).returns(String) }
+      def target_repo(org:, repo: nil)
+        raise UsageError, "--org and --repo are one choice — --org is --repo <the org plans repo>; give one" if org && repo
+        return @settings.plans_repo if org
+        return @workspace.origin_repo if repo.nil?
+
+        IssueRef.parse_repo(repo, default_repo: @workspace.origin_repo, default_org: @settings.default_org)
+      rescue IssueRef::MalformedError => e
+        raise UsageError, e.message
       end
 
       # Write the plan file (header + optional Cursor local layers + markdown
@@ -2212,28 +2252,30 @@ module Dev
       end
 
       # Resolve push's optional argument: nothing (the sole linked plan), an
-      # issue number (workspace lookup, like pull), or a file path.
+      # issue ref (the linked plan of that repo and number, like pull), or a
+      # file path. The hint names the full ref: the bare number alone is
+      # this repo's, and the plan not found may be another's.
       #
       # @param target [String, nil]
-      # @param org [Boolean]
+      # @param org [Boolean] a bare number is the org plans repo's
       # @return [Pathname]
+      # @raise [UsageError] a malformed ref, or one with no linked plan here
       sig { params(target: T.nilable(String), org: T::Boolean).returns(Pathname) }
       def push_path(target, org:)
         return sole_linked_plan if target.nil?
-        return Pathname.new(target) unless target.match?(/\A\d+\z/)
+        return Pathname.new(target) unless IssueRef.ref?(target)
 
-        owner_repo = target_repo(org:)
-        number = Integer(target)
-        find_linked_plan(owner_repo, number) ||
-          raise(UsageError, "no linked plan for #{owner_repo}##{number} — run `dev plan pull #{number}` first.")
+        ref = parse_ref(target, org:)
+        find_linked_plan(ref) || raise(UsageError, "no linked plan for #{ref} — run `dev plan pull #{ref}` first.")
       end
 
-      # @return [Pathname, nil]
-      sig { params(owner_repo: String, number: Integer).returns(T.nilable(Pathname)) }
-      def find_linked_plan(owner_repo, number)
+      # @param ref [IssueRef]
+      # @return [Pathname, nil] the workspace's plan file linked to the issue
+      sig { params(ref: IssueRef).returns(T.nilable(Pathname)) }
+      def find_linked_plan(ref)
         @workspace.linked_plan_files.find do |path|
           header = T.must(Content.parse(path.read).header)
-          header.owner_repo == owner_repo && header.number == number
+          header.owner_repo == ref.owner_repo && header.number == ref.number
         end
       end
 
@@ -2258,7 +2300,7 @@ module Dev
           end
         return files.fetch(0) if files.size == 1
 
-        raise UsageError, "specify the plan file: dev plan link <n> <file>"
+        raise UsageError, "specify the plan file: dev plan link <ref> <file>"
       end
     end
   end
