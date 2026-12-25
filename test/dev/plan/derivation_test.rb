@@ -252,6 +252,48 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "of unknown mergeability" | PullRequest::Mergeability::Unknown    | PullRequest::Checks::Success | false     | "blocked by dev#1 (built, PR mergeability not yet computed — #{PR_URL})"
   end
 
+  # dev#1181: a PR under `workflows-patch` holds a workflow diff an
+  # operator has yet to push — no base, however green its head.
+  test "a built blocker whose mergeable green PR carries `workflows-patch` blocks its dependent, the patch named" do
+    Given
+    pull_request = PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", labels: [PullRequest::WORKFLOWS_PATCH_LABEL])
+    store = FakePlanStore.new
+      .add("dev#1", title: "Base", pull_request: pull_request)
+      .add("dev#2", title: "Dependent", blocked_by: ["dev#1"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#2"))
+    derivation = Dev::Plan::Derivation.new(reach: reach)
+
+    When
+    derived = derivation.call
+
+    Then
+    derived.fetch(ref("dev#1")).state == State::Built
+    !derivation.satisfies_dependents?(ref("dev#1"))
+    derived.fetch(ref("dev#2")).state == State::Blocked
+    derived.fetch(ref("dev#2")).reason(from: "d3mlabs/dev") == "blocked by dev#1 (built, PR workflow patch awaits an operator push — #{PR_URL})"
+  end
+
+  test "a node whose PR merged with `workflows-patch` still on it is done, with the caveat as its reason" do
+    Given
+    merged = PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", merged: true, labels: [PullRequest::WORKFLOWS_PATCH_LABEL])
+    store = FakePlanStore.new
+      .add("dev#1", title: "Base", pull_request: merged)
+      .add("dev#2", title: "Dependent", blocked_by: ["dev#1"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#2"))
+    derivation = Dev::Plan::Derivation.new(reach: reach)
+
+    When
+    derived = derivation.call
+
+    Then "done satisfies the dependent — the merge happened — and the row says what did not"
+    derived.fetch(ref("dev#1")).state == State::Done
+    derived.fetch(ref("dev#1")).caveat == "merged with its workflow patch unapplied"
+    derived.fetch(ref("dev#1")).reason == "merged with its workflow patch unapplied"
+    derivation.satisfies_dependents?(ref("dev#1"))
+    derived.fetch(ref("dev#2")).state == State::Ready
+    derive(FakePlanStore.new.add("dev#1", title: "Base", pull_request: MERGED_PR), "dev#1").fetch(ref("dev#1")).reason.nil?
+  end
+
   test "a built sub-plan is a base through every node's PR: one conflicting PR among them blocks a dependent, the node and its PR named" do
     Given
     red = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/12", head: "ai/11-x", mergeable: PullRequest::Mergeability::Conflicting)

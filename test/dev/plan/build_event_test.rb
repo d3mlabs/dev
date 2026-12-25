@@ -119,7 +119,8 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     event.line(from: DEV) == "🛠️ built       dev#7  Node\n#{pr_line}"
     JSON.parse(event.json).fetch("pull_request") == {
       "ref" => "d3mlabs/dev#30", "url" => "https://github.com/d3mlabs/dev/pull/30", "head" => "ai/7-node", "title" => "Node: the PR",
-      "mergeable" => mergeable.serialize, "checks" => checks.serialize, "standing" => standing, "glyph" => glyph,
+      "mergeable" => mergeable.serialize, "checks" => checks.serialize, "workflows_patch" => false, "patch_comment" => nil,
+      "standing" => standing, "glyph" => glyph,
     }
     JSON.parse(event.json).fetch("pr") == "https://github.com/d3mlabs/dev/pull/30"
 

@@ -72,6 +72,13 @@ class Dev::Plan::NodeJobTest < Minitest::Test
     Dev::Plan::NodeJob.from_environment(plan: PLAN, node: NODE, env: job_env("GITHUB_ACTIONS" => nil)).run_url.nil?
   end
 
+  test "a job with a run pushes as the App, which cannot push `.github/workflows/**`; a local one pushes as the operator (dev#1181)" do
+    Expect
+    Dev::Plan::NodeJob.from_environment(plan: PLAN, node: NODE, env: job_env).app_identity?
+    !Dev::Plan::NodeJob.from_environment(plan: PLAN, node: NODE, env: job_env("GITHUB_ACTIONS" => nil)).app_identity?
+    !Dev::Plan::NodeJob.local(plan: PLAN, node: NODE, requester: "me", driver_ref: "1075").app_identity?
+  end
+
   test "local mints a job for the operator: they are the requester, the id is fresh, the bases are left to derive, no run, and the driver's command names the ref they typed with --local" do
     When
     job = Dev::Plan::NodeJob.local(plan: PLAN, node: NODE, requester: "me", driver_ref: "dev#1075", model: nil, dispatch_id: "20261219T091502Z-0001")

@@ -25,6 +25,10 @@ module Dev
       # A gitlink (a nested checkout such as `.ai-flow`) in the sweep's raw
       # diff: `:000000 160000 …` for an added one.
       GITLINK_MODE = "160000"
+      # The paths the App identity may not push (its token carries no
+      # `workflows` permission): a pass under it withholds their diff
+      # from the commit and leaves it as a patch for an operator (dev#1181).
+      WORKFLOWS_DIR = ".github/workflows"
 
       # Where the pass stood the worktree, read back once it is there.
       class Base < T::Struct
@@ -88,11 +92,44 @@ module Dev
         !@git.succeeds?(%w[diff --cached --quiet])
       end
 
+      # Take the staged changes under `.github/workflows` out of the index
+      # and hand them back as a patch (`git diff --cached --binary`, what
+      # `git apply --index` reads). The working tree keeps the agent's
+      # files: the commit records the index alone, and a kept worktree
+      # still shows what was withheld.
+      #
+      # @return [String, nil] the patch; nil when nothing staged touches a workflow
+      sig { returns(T.nilable(String)) }
+      def withhold_workflows
+        patch = @git.capture(["diff", "--cached", "--binary", "--", WORKFLOWS_DIR])
+        return nil if patch.empty?
+
+        @git.capture(["reset", "-q", "--", WORKFLOWS_DIR])
+        patch
+      end
+
+      # Apply a patch to the index and the tree (`git apply --index`): what
+      # `apply-workflows` lands on a PR's head (dev#1181).
+      #
+      # @param patch [String] a unified diff
+      # @return [void]
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a patch that does not apply, git's account in the message
+      sig { params(patch: String).void }
+      def apply(patch)
+        @git.capture(%w[apply --index -], stdin: patch)
+      end
+
       # @param message [String]
+      # @param allow_empty [Boolean] commit an empty index too — a pass whose
+      #   every change was withheld still needs a head for its PR
+      # @param identity [Hash{String => String}] the author and committer:
+      #   dev's own unless told; `{}` commits as the operator, by their git config
       # @return [String] the commit's sha, read back
-      sig { params(message: String).returns(String) }
-      def commit(message)
-        @git.capture(["commit", "-q", "-m", message], env: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
+      sig { params(message: String, allow_empty: T::Boolean, identity: T::Hash[String, String]).returns(String) }
+      def commit(message, allow_empty: false, identity: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
+        argv = ["commit", "-q", "-m", message]
+        argv << "--allow-empty" if allow_empty
+        @git.capture(argv, env: identity)
         @git.capture(%w[rev-parse HEAD]).strip
       end
 
@@ -118,6 +155,17 @@ module Dev
       sig { returns(String) }
       def pull_request_base
         base.branch == base.default_branch || on_origin?(base.branch) ? base.branch : base.default_branch
+      end
+
+      # Push the branch onto another branch of the remote, fast-forward
+      # only: a remote head that moved meanwhile refuses the push.
+      #
+      # @param remote_branch [String] the remote branch to advance
+      # @return [void]
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a refused push
+      sig { params(remote_branch: String).void }
+      def push_onto(remote_branch)
+        @git.capture(["push", REMOTE, "#{branch}:refs/heads/#{remote_branch}"])
       end
 
       private

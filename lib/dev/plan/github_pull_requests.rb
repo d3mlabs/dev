@@ -25,13 +25,15 @@ module Dev
       DIFF_ACCEPT = "Accept: application/vnd.github.diff"
 
       # A pull request as the pass sees it: its number and page, its head,
-      # the title and body a dependency's summary is read from.
+      # the title and body a dependency's summary is read from, and
+      # whether it merged — what `apply-workflows` refuses on (dev#1181).
       class Detail < T::Struct
         const :number, Integer
         const :html_url, String
         const :head, String
         const :title, String
         const :body, String
+        const :merged, T::Boolean
       end
 
       # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
@@ -152,6 +154,8 @@ module Dev
           head: data.fetch("head").fetch("ref").to_s,
           title: data.fetch("title").to_s,
           body: data["body"].to_s,
+          # `merged_at` is on the list objects too, where `merged` is not.
+          merged: !data["merged_at"].nil?,
         )
       end
 

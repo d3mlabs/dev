@@ -43,6 +43,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     build_driver: Dev::Cli::Builtins::PlanBuildDriverCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
+    apply_workflows: Dev::Cli::Builtins::PlanApplyWorkflowsCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     watch: Dev::Cli::Builtins::PlanWatchCommand,
     stop: Dev::Cli::Builtins::PlanStopCommand,
@@ -74,6 +75,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_driver] | true
     LEAVES[:hold] | false
     LEAVES[:resume] | false
+    LEAVES[:apply_workflows] | false
     LEAVES[:init]  | false
     LEAVES[:watch] | false
     LEAVES[:stop]  | false
@@ -146,6 +148,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini"] | ["plans#104"] | { record: "20261223T100000Z-ab12", reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini" }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
+    LEAVES[:apply_workflows] | :apply_workflows | ["1187"] | ["1187"] | { dry: false }
+    LEAVES[:apply_workflows] | :apply_workflows | ["https://github.com/d3mlabs/dev/pull/1187", "--dry"] | ["https://github.com/d3mlabs/dev/pull/1187"] | { dry: true }
     LEAVES[:init] | :init | [] | [] | {}
     LEAVES[:watch] | :watch | [] | [nil] | {}
     LEAVES[:watch] | :watch | ["104"] | ["104"] | {}
@@ -193,6 +197,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:hold] | ["1", "2"]             | "one ref only"
     LEAVES[:resume] | []                   | "a ref is required"
     LEAVES[:resume] | ["1", "2"]           | "one ref only"
+    LEAVES[:apply_workflows] | []          | "a PR is required"
+    LEAVES[:apply_workflows] | ["1", "2"]  | "one PR only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"
     LEAVES[:watch] | ["1", "2"] | "one ref or id at most"
     LEAVES[:stop] | []          | "a ref or id is required"

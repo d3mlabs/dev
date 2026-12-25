@@ -23,14 +23,18 @@ class RecordingNodeIssues
   #   GitHub refuses them; nil for all
   # @param editable [Boolean] whether an edit finds its comment; false
   #   answers every edit as GitHub answers one for a deleted comment
-  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true)
+  # @param labels_stick [Boolean] whether a label write changes nothing,
+  #   as one GitHub swallowed would: the readback is the verdict
+  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true, labels_stick: false)
     @permissions = permissions
     @default_branch = default_branch
     @viewer = viewer
     @comments_allowed = comments_allowed
     @editable = editable
+    @labels_stick = labels_stick
     @writes = []
     @bodies = {}
+    @label_sets = {}
   end
 
   def comment(ref, body)
@@ -39,7 +43,31 @@ class RecordingNodeIssues
     @writes << [:comment, ref.to_s, body]
     id = @bodies.size + 1
     @bodies[id] = body
-    Dev::Plan::GithubIssues::Comment.new(id: id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{id}")
+    Dev::Plan::GithubIssues::Comment.new(id: id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{id}", body: body)
+  end
+
+  # Labels as GitHub holds them, by `owner/repo#n` — a PR's under its own number.
+  def labels(ref)
+    @label_sets.fetch(ref.to_s, []).dup
+  end
+
+  def add_labels(ref, names)
+    @writes << [:add_labels, ref.to_s, names]
+    @label_sets[ref.to_s] = (labels(ref) + names).uniq unless @labels_stick
+    labels(ref)
+  end
+
+  def remove_label(ref, name)
+    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{name} failed: HTTP 404" unless labels(ref).include?(name)
+
+    @writes << [:remove_label, ref.to_s, name]
+    @label_sets[ref.to_s] = labels(ref) - [name] unless @labels_stick
+    labels(ref)
+  end
+
+  # A label as set before the pass (a previous pass's `workflows-patch`).
+  def seed_label(ref, name)
+    @label_sets[ref.to_s] = (labels(ref) + [name]).uniq
   end
 
   def edit_comment(ref, id, body)
@@ -124,7 +152,7 @@ class RecordingNodePullRequests
 
   def detail(owner_repo, number, head, body: "")
     Dev::Plan::GithubPullRequests::Detail.new(
-      number: number, html_url: "https://github.com/#{owner_repo}/pull/#{number}", head: head, title: "PR", body: body,
+      number: number, html_url: "https://github.com/#{owner_repo}/pull/#{number}", head: head, title: "PR", body: body, merged: false,
     )
   end
 end
@@ -157,7 +185,11 @@ class ScriptedAgent < Dev::Agent::Accessor
     call[:suite_passed] = system(*@suite, chdir: cwd, out: File::NULL, err: File::NULL) if @suite
     @calls << call
     @during&.call
-    @write.each { |path, content| (Pathname(cwd) / path).write(content) }
+    @write.each do |path, content|
+      file = Pathname(cwd) / path
+      file.dirname.mkpath
+      file.write(content)
+    end
     Dev::Agent::RunResult.new(session_id: "s", stop_reason: @stop, text: @text, model: @model, resumes: [], usage: @usage)
   end
 end
@@ -205,13 +237,14 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   # The pass over the clone, its `dev up` the fake dev under `dir`, its
   # containers on `engine`.
-  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new, dev: fake_dev(clone.dirname), engine: FakeContainerEngine.new)
+  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new, dev: fake_dev(clone.dirname), engine: FakeContainerEngine.new,
+    err: StringIO.new)
     Dev::Plan::NodePass.new(
       ui: ui, graph_reader: Dev::Plan::GraphReader.new(store: store), store: store, issues: issues, pull_requests: pull_requests,
       provenance: Dev::Plan::Provenance.new(issues: issues),
       checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
       toolchain: Dev::Plan::WorktreeToolchain.new(dev: [dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: engine, ui: ui)),
-      agent: agent, err: StringIO.new,
+      agent: agent, err: err,
     )
   end
 
@@ -432,6 +465,161 @@ class Dev::Plan::NodePassTest < Minitest::Test
     pull_requests.writes.map(&:first) == [:update_body, :request_reviewers]
     pull_requests.writes.fetch(0)[1] == 39
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/39"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # dev#1181: a dispatched pass pushes as the App, which holds no
+  # `workflows` permission. Its workflow changes travel as a patch in the
+  # built comment, the PR labelled, and never in the pushed tree.
+  test "under the App identity a pass that touches .github/workflows/** pushes the rest and leaves the workflow diff as a labelled patch: the commit holds the lib change alone, the comment the patch under its marker, the PR body the pointer, the label on the PR, the patch in the log" do
+    Given "an agent that changes a workflow and a lib file"
+    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n", "second.txt" => "second\n" })
+    err = StringIO.new
+
+    When
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, err: err).call(job)
+
+    Then "the tree the App pushed has no path under .github/workflows — the wall"
+    tree = git(origin, "ls-tree", "-r", "--name-only", "ai/12-second-thing").lines.map(&:strip)
+    tree.none? { |path| path.start_with?(".github/workflows/") }
+    tree.include?("second.txt")
+
+    # the built comment: the 🧩 line naming the verb, the marker, the patch, which reads back as the diff
+    comment = issues.comments.fetch(0)
+    comment.lines.fetch(0).start_with?("> ✅ Built – ")
+    comment.lines.fetch(1) == "> https://github.com/d3mlabs/demo/pull/41\n"
+    comment.lines.fetch(2) == "> 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows https://github.com/d3mlabs/demo/pull/41`\n"
+    comment.include?("\n\n<!-- dev-plan:workflows-patch -->\n<details><summary>the patch</summary>\n\n```diff\ndiff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n")
+    comment.include?("+on: push\n```\n\n</details>")
+    Dev::Plan::WorkflowsPatch.in_comment(comment) == result.workflows_patch
+    result.workflows_patch.files == [".github/workflows/ci.yml"]
+
+    # the label on the PR, by the PR's own number; the body points at the comment
+    issues.writes.map(&:first) == [:comment, :add_labels, :edit_comment]
+    issues.writes.fetch(1) == [:add_labels, "d3mlabs/demo#41", ["workflows-patch"]]
+    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
+    body = pull_requests.writes.fetch(0)[4]
+    body.include?("🧩 The changes under `.github/workflows/` await an operator's push — `dev plan apply-workflows` on this PR; the patch is in https://github.com/d3mlabs/demo/issues/12#issuecomment-1.\n")
+    Dev::Plan::WorkflowsPatch.pointed_comment(body) == "https://github.com/d3mlabs/demo/issues/12#issuecomment-1"
+    Dev::Plan::BuildStamp.parse(body).node == ref(NODE)
+
+    # the result line says what waits; the log holds the patch too
+    result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported; 🧩 workflow patch awaits `dev plan apply-workflows https://github.com/d3mlabs/demo/pull/41`"
+    err.string.include?("--- workflow patch withheld from the commit ---\ndiff --git a/.github/workflows/ci.yml")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the same pass under --local commits the workflow change with the rest and sets no label: the operator pushes as themselves" do
+    Given
+    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n", "second.txt" => "second\n" })
+
+    When
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(run_url: nil))
+
+    Then
+    tree = git(origin, "ls-tree", "-r", "--name-only", "ai/12-second-thing").lines.map(&:strip)
+    tree.include?(".github/workflows/ci.yml")
+    tree.include?("second.txt")
+    issues.writes.map(&:first) == [:comment, :edit_comment]
+    issues.labels(ref("d3mlabs/demo#41")) == []
+    issues.comments.fetch(0) == "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
+    Dev::Plan::WorkflowsPatch.pointed_comment(pull_requests.writes.fetch(0)[4]).nil?
+    result.workflows_patch.nil?
+    result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an App-identity pass whose only change is a workflow still opens its PR, on an empty commit, so the label and the patch have a PR to ride" do
+    Given
+    dir, origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n" })
+
+    When
+    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
+
+    Then
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    git(origin, "diff", "--stat", "main", "ai/12-second-thing") == ""
+    git(origin, "log", "-1", "--format=%s", "ai/12-second-thing") == "dev plan build-node: Second thing"
+    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
+    result.workflows_patch.files == [".github/workflows/ci.yml"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a refresh pass that withholds no patch lifts a stale `workflows-patch` off the PR: this pass's head replaced the one the label was for" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    issues.seed_label(ref("d3mlabs/demo#39"), "workflows-patch")
+    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
+      .call(job(bases: []))
+
+    Then
+    issues.writes.include?([:remove_label, "d3mlabs/demo#39", "workflows-patch"])
+    issues.labels(ref("d3mlabs/demo#39")) == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a label write whose readback disagrees is the typed error — #{label}: the label is the fact dependents derive from" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: true)
+    issues.seed_label(ref("d3mlabs/demo#39"), "workflows-patch") if seeded
+    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+
+    When
+    error = assert_raises(Dev::Plan::NodePass::LabelError) do
+      node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: write), clone: clone)
+        .call(job(bases: []))
+    end
+
+    Then
+    error.message == "https://github.com/d3mlabs/demo/pull/39 #{message}"
+
+    Where
+    label | write | seeded | message
+    "not added" | { ".github/workflows/ci.yml" => "on: push\n" } | false | "does not carry `workflows-patch` after the write"
+    "not removed" | { "x" => "x\n" } | true | "still carries `workflows-patch` after the write"
+  end
+
+  test "a patch the comment cannot hold — past GitHub's 65,536 characters — is said to be in the job log, never truncated; the label is still set" do
+    Given "a workflow larger than a comment"
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    huge = (1..3000).map { |i| "  - run: echo step-#{i}\n" }.join
+    agent = ScriptedAgent.new(write: { ".github/workflows/big.yml" => "on: push\njobs:\n  big:\n    steps:\n#{huge}" })
+
+    When
+    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
+
+    Then
+    comment = issues.comments.fetch(0)
+    comment.size < 65_536
+    comment.lines.size == 3
+    comment.lines.fetch(2).start_with?("> 🧩 Workflow patch – the changes under `.github/workflows/` (#{result.workflows_patch.diff.size} characters) exceed what a comment holds; the patch is in the job log")
+    !comment.include?("<!-- dev-plan:workflows-patch -->")
+    Dev::Plan::WorkflowsPatch.in_comment(comment).nil?
+    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
 
     Cleanup
     FileUtils.rm_rf(dir)

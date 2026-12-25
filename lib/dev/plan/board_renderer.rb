@@ -151,10 +151,12 @@ module Dev
       end
 
       # The PR row under a built node (dev#1180): one level in from the
-      # node, the PR's standing in the state column — ⏳ while checks run
-      # or GitHub has yet to say whether it merges, ❌ conflicting or a
-      # check failed, ✋ mergeable and green — then the PR's ref, title
-      # and page. The line carries the PR's page in the node's stead.
+      # node, the PR's standing in the state column — 🧩 a workflow patch
+      # awaiting an operator's push (dev#1181), ⏳ while checks run or
+      # GitHub has yet to say whether it merges, ❌ conflicting or a check
+      # failed, ✋ mergeable and green — then the PR's ref and caption:
+      # title, the patch's notice when one waits, page. The line carries
+      # the PR's page in the node's stead.
       #
       # @param entry [Board::Entry] a PR row
       # @param from [String]
@@ -166,7 +168,7 @@ module Dev
         pull_request = T.must(entry.pull_request)
         lead = "#{focused ? FOCUSED : UNFOCUSED}#{INDENT * entry.depth}#{LEAF}"
         cell = @state_column.standing_cell(pull_request.standing)
-        ["#{lead}#{cell} #{pull_request.ref.relative_to(from).ljust(ref_width)}  #{pull_request.title} — #{pull_request.url}"]
+        ["#{lead}#{cell} #{pull_request.ref.relative_to(from).ljust(ref_width)}  #{pull_request.caption}"]
       end
 
       # @param row [BoardState::Row]

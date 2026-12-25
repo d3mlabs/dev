@@ -54,12 +54,13 @@ module Dev
       #
       # @param argv [Array<String>] git's arguments, after `-C <root>`
       # @param env [Hash{String => String}] variables added to dev's own
+      # @param stdin [String, nil] what git reads on its stdin (a patch for `apply`)
       # @return [String] stdout, as printed (callers strip)
       # @raise [CommandFailedError]
       # @raise [GitMissingError]
-      sig { params(argv: Argv, env: T::Hash[String, String]).returns(String) }
-      def capture(argv, env: {})
-        out, err, status = T.unsafe(Open3).capture3(NO_PROMPT_ENV.merge(env), "git", "-C", @root.to_s, *argv)
+      sig { params(argv: Argv, env: T::Hash[String, String], stdin: T.nilable(String)).returns(String) }
+      def capture(argv, env: {}, stdin: nil)
+        out, err, status = T.unsafe(Open3).capture3(NO_PROMPT_ENV.merge(env), "git", "-C", @root.to_s, *argv, stdin_data: stdin)
         raise CommandFailedError, "git #{argv.join(" ")} failed in #{@root}: #{err.strip}" unless status.success?
 
         out

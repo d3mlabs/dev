@@ -17,6 +17,7 @@ require "dev/cli/builtins/learnings_init_command"
 require "dev/cli/builtins/learnings_invariants_command"
 require "dev/cli/builtins/learnings_status_command"
 require "dev/cli/builtins/learnings_sync_command"
+require "dev/cli/builtins/plan_apply_workflows_command"
 require "dev/cli/builtins/plan_build_command"
 require "dev/cli/builtins/plan_build_driver_command"
 require "dev/cli/builtins/plan_build_node_command"
@@ -192,6 +193,7 @@ module Dev
               "stop" => Builtins::PlanStopCommand.new,
               "hold" => Builtins::PlanHoldCommand.new,
               "resume" => Builtins::PlanResumeCommand.new,
+              "apply-workflows" => Builtins::PlanApplyWorkflowsCommand.new,
               "init" => Builtins::PlanInitCommand.new,
               "hook-after-edit" => Builtins::PlanHookAfterEditCommand.new,
             },

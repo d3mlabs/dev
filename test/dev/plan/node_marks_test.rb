@@ -108,6 +108,65 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
   # head falls below the dependency's commits once that dependency was
   # rebased: the squash then folds the dependency into the branch and
   # takes its message (dev#1189). The pass writes that marker too.
+  test "a built mark with a workflow patch names `apply-workflows` on its third line and carries the patch's section under the blockquote (dev#1181)" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+    patch = Dev::Plan::WorkflowsPatch.new(diff: "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n+on: push\n")
+
+    Expect
+    marks.built_comment("https://github.com/d3mlabs/dev/pull/1117", patch: patch) == <<~TEXT.strip
+      > ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > https://github.com/d3mlabs/dev/pull/1117
+      > 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows https://github.com/d3mlabs/dev/pull/1117`
+
+      #{patch.section}
+    TEXT
+  end
+
+  test "a patch past the comment's 65,536 characters leaves a mark saying so, its size named, and no truncated patch" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+    patch = Dev::Plan::WorkflowsPatch.new(diff: "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n#{"+x\n" * 22_000}")
+
+    When
+    comment = marks.built_comment("https://github.com/d3mlabs/dev/pull/1117", patch: patch)
+
+    Then
+    comment == <<~TEXT.strip
+      > ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > https://github.com/d3mlabs/dev/pull/1117
+      > 🧩 Workflow patch – the changes under `.github/workflows/` (66065 characters) exceed what a comment holds; the patch is in the job log — rebuild the node with `dev plan build-node … --local`, or apply it by hand
+    TEXT
+    Dev::Plan::WorkflowsPatch.in_comment(comment).nil?
+  end
+
+  test "a PR body for a pass that withheld a workflow patch says so and points at the comment, above the `Closes`; the stamp still parses" do
+    Given
+    stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: "acme-mini", parent_synced_at: "2026-12-19T09:15:02Z")
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+    comment_url = "https://github.com/d3mlabs/dev/issues/1075#issuecomment-9"
+
+    When
+    body = marks.pull_request_body(stamp, patch_comment_url: comment_url)
+
+    Then
+    body == <<~BODY
+      Implements https://github.com/d3mlabs/dev/issues/1075.
+
+      Requested by @JPDuchesne.
+
+      🧩 The changes under `.github/workflows/` await an operator's push — `dev plan apply-workflows` on this PR; the patch is in #{comment_url}.
+      <!-- dev-plan:workflows-patch #{comment_url} -->
+
+      Closes d3mlabs/dev#1075
+
+      #{stamp}
+      <!-- ai-flow:build #1075 base:abc1234 -->
+    BODY
+    Dev::Plan::BuildStamp.parse(body) == stamp
+    Dev::Plan::WorkflowsPatch.pointed_comment(body) == comment_url
+  end
+
   test "the PR body implements the node, names the requester, closes the node and ends in the stamp and ai-flow's fork-point marker" do
     Given
     stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: "acme-mini", parent_synced_at: "2026-12-19T09:15:02Z")

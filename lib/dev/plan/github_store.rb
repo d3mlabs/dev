@@ -10,6 +10,7 @@ require_relative "node"
 require_relative "plan"
 require_relative "pull_request"
 require_relative "store"
+require_relative "workflows_patch"
 
 module Dev
   module Plan
@@ -49,8 +50,9 @@ module Dev
           blockedBy(first: #{PAGE}) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
           closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
             nodes {
-              number title url merged state headRefName mergeable
+              number title url body merged state headRefName mergeable
               repository { nameWithOwner }
+              labels(first: 20) { nodes { name } }
               commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
             }
           }
@@ -266,6 +268,8 @@ module Dev
             merged: merged,
             mergeable: MERGEABILITY.fetch(data.fetch("mergeable").to_s),
             checks: checks_of(data),
+            labels: data.dig("labels", "nodes").map { |label| label.fetch("name").to_s },
+            patch_comment: WorkflowsPatch.pointed_comment(data["body"].to_s),
           )
         end
         candidates.find { |pr| pr.head.start_with?("#{Node::BRANCH_PREFIX}#{ref.number}-") } ||

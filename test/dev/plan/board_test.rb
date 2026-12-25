@@ -41,11 +41,22 @@ class Dev::Plan::BoardTest < Minitest::Test
   # (dev#1180): `number` is the PR's own, in the repo's one sequence of
   # issues and PRs; the standing and its glyph are spelled by the test,
   # since that is what the board prints.
-  def pull_request(number, title:, mergeable: "mergeable", checks: "success", standing: "mergeable", glyph: "✋")
+  def pull_request(number, title:, mergeable: "mergeable", checks: "success", standing: "mergeable", glyph: "✋",
+    workflows_patch: false, patch_comment: nil)
     {
       "ref" => "#{REPO}##{number}", "url" => "https://github.com/#{REPO}/pull/#{number}", "head" => "ai/#{number}-x", "title" => title,
-      "mergeable" => mergeable, "checks" => checks, "standing" => standing, "glyph" => glyph,
+      "mergeable" => mergeable, "checks" => checks, "workflows_patch" => workflows_patch, "patch_comment" => patch_comment,
+      "standing" => standing, "glyph" => glyph,
     }
+  end
+
+  # A built node whose PR carries `workflows-patch` (dev#1181): 🧩, the
+  # patch in the node's comment the PR body points at.
+  def patched_pull_request(number, title:)
+    pull_request(
+      number, title: title, standing: "patch", glyph: "🧩", workflows_patch: true,
+      patch_comment: "https://github.com/#{REPO}/issues/10#issuecomment-77",
+    )
   end
 
   def dispatch(ref_text, plan:, id:, sub_plan: false)
@@ -197,6 +208,37 @@ class Dev::Plan::BoardTest < Minitest::Test
     "conflicting"          | "conflicting" | "success" | "red"       | "❌"
     "a check failed"       | "mergeable"   | "failure" | "red"       | "❌"
     "mergeable and green"  | "mergeable"   | "success" | "mergeable" | "✋"
+  end
+
+  test "a built node whose PR carries `workflows-patch` reads 🧩 patch with the notice, as the stream's caption carries it (dev#1181)" do
+    Given
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: patched_pull_request(110, title: "Base: the PR")),
+      state("demo#11", "ready", plan: "plans#1", title: "Next"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new, width: 130)[1..3] == [
+      "❯   🛠️ built       demo#10   Base",
+      "      🧩 patch       demo#110  Base: the PR — workflow patch awaits an operator push — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       demo#11   Next",
+    ]
+  end
+
+  test "a node done with its workflow patch unapplied says so on its row: the stream's reason is the derivation's caveat (dev#1181)" do
+    Given
+    stream = [
+      state("demo#10", "done", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/110",
+        reason: "merged with its workflow patch unapplied"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new)[1..2] == [
+      "❯   ✅ done        demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
+      "                            ↳ merged with its workflow patch unapplied",
+    ]
   end
 
   test "a done node has no PR row: its merged PR is the node's line's link, as a stream without the object draws it" do
@@ -447,7 +489,26 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "Enter on a PR row opens no log: the board stays, the PR row focused" do
+  test "Enter on a sub-plan row folds it, opening nothing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir)
+    screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.frames.fetch(3).fetch(3) == "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
+    screen.frames.fetch(3).fetch(4) == "      🛠️ built       demo#21   First of sub"
+    screen.frames.fetch(4).fetch(3) == "❯ ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
+    screen.urls == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "Enter on a PR row opens no log: the board stays, the PR row focused, the PR's page opened" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir, child: nil)
@@ -459,6 +520,25 @@ class Dev::Plan::BoardTest < Minitest::Test
     Then
     screen.last_frame.fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
     screen.last_frame.fetch(2).start_with?("❯     ✋ mergeable   demo#110")
+    screen.urls == ["https://github.com/d3mlabs/demo/pull/110"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "on a 🧩 row, Enter opens the comment holding the patch and o the PR (dev#1181)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    stream = [state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: patched_pull_request(110, title: "Base: the PR"))]
+    records, record = records_of(dir, parent: stream, child: nil)
+    screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Open, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.last_frame.fetch(2).start_with?("❯     🧩 patch       demo#110")
+    screen.urls == ["https://github.com/d3mlabs/demo/issues/10#issuecomment-77", "https://github.com/d3mlabs/demo/pull/110"]
 
     Cleanup
     FileUtils.rm_rf(dir)

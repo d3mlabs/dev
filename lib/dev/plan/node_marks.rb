@@ -6,6 +6,7 @@ require_relative "build_stamp"
 require_relative "fork_point_marker"
 require_relative "node"
 require_relative "node_job"
+require_relative "workflows_patch"
 
 module Dev
   module Plan
@@ -16,8 +17,9 @@ module Dev
     # terminal form in the same shape (✅ Built with the PR, ✅ Closed as
     # not planned, ❌ Failed naming the worktree it kept) — the
     # not-planned closure's reason, and the PR's title and body with its
-    # stamp. Pure text over the job's facts; nothing here is ever read
-    # back by dev.
+    # stamp. Pure text over the job's facts; of it all, only the workflow
+    # patch under the built comment's marker is ever read back by dev
+    # (`apply-workflows`, dev#1181).
     class NodeMarks
       extend T::Sig
 
@@ -28,6 +30,18 @@ module Dev
       NO_CHANGES = "➖ No changes"
       WORKTREE_LINE = "worktree: %<path>s"
       RUN_LINK = "⚙️ [workflow run](%<url>s)"
+      # The built comment's third line when the pass withheld a workflow
+      # patch: what waits, and the verb that pushes it.
+      PATCH_LINE = "🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows %<url>s`"
+      # The same line when the patch does not fit the comment: where it
+      # went instead of a truncated patch.
+      PATCH_TOO_LARGE = "🧩 Workflow patch – the changes under `.github/workflows/` (%<size>d characters) exceed what a comment " \
+        "holds; the patch is in the job log — rebuild the node with `dev plan build-node … --local`, or apply it by hand"
+      # The PR body's line under the same condition, pointing at the comment.
+      PATCH_BODY_LINE = "🧩 The changes under `.github/workflows/` await an operator's push — `dev plan apply-workflows` on this PR; " \
+        "the patch is in %<comment_url>s."
+      # GitHub's cap on a comment body, in characters.
+      COMMENT_LIMIT = 65_536
 
       # @param job [NodeJob]
       # @param node [Node]
@@ -54,13 +68,24 @@ module Dev
 
       # The built mark the start comment is edited into: the run, and the
       # PR on the second line — a bare URL, which GitHub renders as the
-      # PR's reference.
+      # PR's reference. A pass that withheld a workflow patch (dev#1181)
+      # adds a 🧩 line naming the verb that pushes it, and the patch under
+      # the marker below the blockquote; a patch the comment cannot hold
+      # (GitHub's 65,536 characters) is said to be in the job log instead
+      # — never truncated.
       #
       # @param pull_request_url [String]
+      # @param patch [WorkflowsPatch, nil] the workflow diff the pass withheld
       # @return [String]
-      sig { params(pull_request_url: String).returns(String) }
-      def built_comment(pull_request_url)
-        blockquote([headline(BUILT), pull_request_url])
+      sig { params(pull_request_url: String, patch: T.nilable(WorkflowsPatch)).returns(String) }
+      def built_comment(pull_request_url, patch: nil)
+        return blockquote([headline(BUILT), pull_request_url]) if patch.nil?
+
+        head = blockquote([headline(BUILT), pull_request_url, format(PATCH_LINE, url: pull_request_url)])
+        full = "#{head}\n\n#{patch.section}"
+        return full if full.size <= COMMENT_LIMIT
+
+        blockquote([headline(BUILT), pull_request_url, format(PATCH_TOO_LARGE, size: patch.diff.size)])
       end
 
       # The not-planned mark the start comment is edited into; the agent's
@@ -108,22 +133,28 @@ module Dev
 
       # The PR body: what it implements, who asked, the closing keyword,
       # the stamp (which carries the parent's `synced_at`) and ai-flow's
-      # fork-point marker, which its `/build` rebases the PR from.
+      # fork-point marker, which its `/build` rebases the PR from. When a
+      # workflow patch waits (dev#1181), a line says so and points at the
+      # comment holding it, with a pointer the board's Enter opens.
       #
       # @param stamp [BuildStamp]
+      # @param patch_comment_url [String, nil] the pass's comment, when it holds a workflow patch
       # @return [String]
-      sig { params(stamp: BuildStamp).returns(String) }
-      def pull_request_body(stamp)
-        <<~BODY
-          Implements #{issue_url(@node.ref)}.
-
-          Requested by @#{@job.requester}.
-
-          Closes #{@node.ref}
-
-          #{stamp}
-          #{ForkPointMarker.of(stamp)}
-        BODY
+      sig { params(stamp: BuildStamp, patch_comment_url: T.nilable(String)).returns(String) }
+      def pull_request_body(stamp, patch_comment_url: nil)
+        patch_lines = patch_comment_url.nil? ? [] : [format(PATCH_BODY_LINE, comment_url: patch_comment_url), WorkflowsPatch.pointer(patch_comment_url), ""]
+        lines = [
+          "Implements #{issue_url(@node.ref)}.",
+          "",
+          "Requested by @#{@job.requester}.",
+          "",
+          *patch_lines,
+          "Closes #{@node.ref}",
+          "",
+          stamp.to_s,
+          ForkPointMarker.of(stamp).to_s,
+        ]
+        "#{lines.join("\n")}\n"
       end
 
       # The job summary's markdown: the facts the summary page keeps once

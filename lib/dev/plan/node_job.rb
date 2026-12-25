@@ -123,6 +123,17 @@ module Dev
         run_url.nil?
       end
 
+      # Whether the pass pushes as the App: a job's identity step minted
+      # its `GH_TOKEN`, and the App holds no `workflows` permission, so a
+      # push touching `.github/workflows/**` is refused (dev#1181). A
+      # `--local` pass pushes as the operator, who may.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def app_identity?
+        !local?
+      end
+
       # The driver's command as run — the start comment's second line: the
       # ref as the operator typed it with `--local` for a local job, the
       # plan's number reconstructed from the inputs for a dispatched one.

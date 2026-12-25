@@ -31,9 +31,12 @@ module Dev
     # Whether a blocker lets its dependents proceed is this derivation's
     # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
     # does; a `built` one only through a PR that is a base — mergeable,
-    # checks green — and a built sub-plan through every node's. A built
-    # node whose PR conflicts or is red stays `built`: the PR is the
-    # dependent's wait, named in its reason, never a state of the node.
+    # checks green, no workflow patch awaiting its push (dev#1181) — and
+    # a built sub-plan through every node's. A built node whose PR
+    # conflicts, is red or carries `workflows-patch` stays `built`: the
+    # PR is the dependent's wait, named in its reason, never a state of
+    # the node. A PR merged with the label still on is `done` with a
+    # caveat on its row: the patch never reached the tree.
     class Derivation
       extend T::Sig
 
@@ -56,7 +59,8 @@ module Dev
       end
 
       # A node's derived state with what explains it: the hold's source
-      # for `held`, the blockers for `blocked`.
+      # for `held`, the blockers for `blocked`, the caveat for a `done`
+      # that merged with its workflow patch unapplied.
       class Derived
         extend T::Sig
 
@@ -68,6 +72,10 @@ module Dev
         UNREADABLE = "cannot be read"
         # A blocker that, through its own blockers, waits on this node.
         CYCLE = "in a blocked_by cycle"
+        # The PR merged while `workflows-patch` was still on it: the
+        # workflow diff in the pass's comment never reached the tree
+        # (dev#1181). The wall held; the work is not whole.
+        PATCH_UNAPPLIED = "merged with its workflow patch unapplied"
 
         sig { returns(State) }
         attr_reader :state
@@ -80,22 +88,28 @@ module Dev
         sig { returns(T::Array[Wait]) }
         attr_reader :waits_on
 
-        sig { params(state: State, hold: T.nilable(String), waits_on: T::Array[Wait]).void }
-        def initialize(state:, hold: nil, waits_on: [])
+        # @return [String, nil] PATCH_UNAPPLIED for a done node whose merged PR still carries the label
+        sig { returns(T.nilable(String)) }
+        attr_reader :caveat
+
+        sig { params(state: State, hold: T.nilable(String), waits_on: T::Array[Wait], caveat: T.nilable(String)).void }
+        def initialize(state:, hold: nil, waits_on: [], caveat: nil)
           @state = state
           @hold = hold
           @waits_on = waits_on
+          @caveat = caveat
         end
 
-        # The reason in words: `held by its plan`, or `blocked by a (held
-        # by its plan), b (ready)` — refs spelled from `from` when given.
+        # The reason in words: `held by its plan`, `blocked by a (held by
+        # its plan), b (ready)` — refs spelled from `from` when given — or
+        # the done node's caveat.
         #
         # @param from [String, nil] "owner/repo" to shorten refs against
         # @return [String, nil] nil when the state needs no reason
         sig { params(from: T.nilable(String)).returns(T.nilable(String)) }
         def reason(from: nil)
           return hold if hold
-          return nil if waits_on.empty?
+          return caveat if waits_on.empty?
 
           "blocked by " + waits_on.map { |wait| "#{from ? wait.ref.relative_to(from) : wait.ref} (#{wait.why})" }.join(", ")
         end
@@ -205,10 +219,15 @@ module Dev
       end
 
       # @param node [Node]
-      # @return [Derived, nil] done or no changes, by closure or merge
+      # @return [Derived, nil] done or no changes, by closure or merge — a
+      #   merge under `workflows-patch` is done with the caveat on the row
       sig { params(node: Node).returns(T.nilable(Derived)) }
       def finished_state(node)
-        return Derived.new(state: State::Done) if node.closure == Closure::Completed || node.pull_request&.merged?
+        pull_request = node.pull_request
+        if node.closure == Closure::Completed || pull_request&.merged?
+          caveat = pull_request&.merged? && pull_request.workflows_patch? ? Derived::PATCH_UNAPPLIED : nil
+          return Derived.new(state: State::Done, caveat: caveat)
+        end
         return Derived.new(state: State::NoChanges) if node.closure == Closure::NotPlanned
 
         nil

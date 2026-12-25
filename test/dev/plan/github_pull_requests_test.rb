@@ -24,9 +24,10 @@ transform!(RSpock::AST::Transformation)
 class Dev::Plan::GithubPullRequestsTest < Minitest::Test
   URL = "https://github.com/d3mlabs/demo/pull/12"
 
-  def pr_json(number: 12, head: "ai/5-thing", body: "Implements it.")
+  def pr_json(number: 12, head: "ai/5-thing", body: "Implements it.", merged_at: nil)
     JSON.generate(
       number: number, html_url: "https://github.com/d3mlabs/demo/pull/#{number}", head: { ref: head }, title: "Thing", body: body,
+      merged_at: merged_at,
     )
   end
 
@@ -89,9 +90,18 @@ class Dev::Plan::GithubPullRequestsTest < Minitest::Test
 
     Then
     detail.body == "Summary here."
+    !detail.merged
     diff == "diff --git a/x b/x\n"
     executor.calls.fetch(0)[:argv] == ["gh", "api", "repos/d3mlabs/demo/pulls/12"]
     executor.calls.fetch(1)[:argv] == ["gh", "api", "-H", "Accept: application/vnd.github.diff", "repos/d3mlabs/demo/pulls/12"]
+  end
+
+  test "a PR with a merged_at reads as merged — the fact apply-workflows refuses on (dev#1181)" do
+    Given
+    executor = RecordingPlanExecutor.new([[pr_json(merged_at: "2026-12-25T10:00:00Z"), "", true]])
+
+    Expect
+    Dev::Plan::GithubPullRequests.new(executor: executor).fetch(URL).merged
   end
 
   test "a URL that is not a PR page raises MalformedUrlError before any call" do
