@@ -3,6 +3,7 @@
 
 require "pathname"
 require "set"
+require_relative "../cache_ttl"
 require_relative "build_record"
 require_relative "dispatch"
 require_relative "issue_ref"
@@ -17,8 +18,9 @@ module Dev
     # them newest first and finds one by ref (its newest build) or by id;
     # a board finds a sub-plan's record by the dispatch id the parent's
     # stream names; the local executor and `graph` read every record's
-    # run records for a node's latest local run (dev#1179). A directory
-    # without a readable `driver.json` is not a record and is passed over.
+    # run records for a node's latest local run (dev#1179); a driver
+    # that starts prunes the stale ones (dev#1196). A directory without
+    # a readable `driver.json` is not a record and is passed over.
     class BuildRecords
       extend T::Sig
 
@@ -112,6 +114,24 @@ module Dev
       sig { params(ref: IssueRef).returns(T.nilable(BuildRecord)) }
       def newest(ref)
         all.find { |record| record.driver.ref == ref }
+      end
+
+      # Remove every stale record (dev#1196): one whose driver finished
+      # or is abandoned and whose newest file is older than the TTL. A
+      # running record is kept whatever its age, so the machine's memory
+      # of its builds is bounded by the TTL and nothing still being
+      # written is lost. The verdict is the readback: a record counts as
+      # removed once its directory is gone.
+      #
+      # @param ttl [Dev::CacheTtl] how long a finished or abandoned record is kept after its last write
+      # @param now [Time]
+      # @return [Array<BuildRecord>] the records removed, newest first
+      sig { params(ttl: Dev::CacheTtl, now: Time).returns(T::Array[BuildRecord]) }
+      def prune(ttl:, now:)
+        all.select { |record| record.stale?(ttl:, now:) }.select do |record|
+          record.remove
+          !record.dir.exist?
+        end
       end
 
       # The latest local run of each ref asked, read off every record on

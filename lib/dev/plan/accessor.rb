@@ -6,6 +6,8 @@ require "json"
 require "pathname"
 require "stringio"
 require_relative "../agent/accessor"
+require_relative "../cache_ttl"
+require_relative "../elapsed_time"
 require_relative "../footprint"
 require_relative "../host_probe_guard"
 require_relative "../lifecycle/gh"
@@ -31,6 +33,7 @@ require_relative "in_process_executor"
 require_relative "jobs_cap"
 require_relative "node_checkout"
 require_relative "node_job"
+require_relative "node_locks"
 require_relative "node_pass"
 require_relative "node_draft"
 require_relative "orchestrator"
@@ -149,6 +152,12 @@ module Dev
       LISTING_TIME_FORMAT = "%Y-%m-%d %H:%M"
       # How often `stop` looks for the stopped driver's tally, in seconds.
       STOP_POLL_INTERVAL = 0.2
+      # How long a finished or abandoned build record is kept after its
+      # last write before a starting driver removes it (dev#1196): the
+      # one TTL across dev, what `dev cache gc` keeps an unused tree for.
+      RECORD_TTL = Dev::CacheTtl::DEFAULT
+      # What the listing says of a record the next driver start removes.
+      NEXT_BUILD_REMOVES = "next build removes it"
       # How `watch`'s listing counts a build's passes (dev#1179): an ended
       # one by its outcome, one still to end by its status.
       RUN_OUTCOME_WORDS = T.let(
@@ -239,6 +248,9 @@ module Dev
       # @param build_records [Dev::Plan::BuildRecords, nil] this machine's local
       #   drivers' records, under the state home by default — resolved on first
       #   use, through the host-probe guard, since the state home is this machine's
+      # @param node_locks [Dev::Plan::NodeLocks, nil] the per-node locks local
+      #   drivers converge on, under the state home by default — resolved on
+      #   first use, through the guard, as the records are
       # @param screen_factory [Proc, nil] answers the terminal a board draws
       #   on, nil without one; by default the process's own stdin and stdout
       #   when both are terminals — asked on first use, through the guard
@@ -262,17 +274,19 @@ module Dev
           runs: T.untyped,
           workflow_runs: T.nilable(Dev::Lifecycle::WorkflowRuns),
           build_records: T.nilable(BuildRecords),
+          node_locks: T.nilable(NodeLocks),
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
-                     node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, screen_factory: nil,
-                     dev: ChildDev::OWN_DEV)
+                     node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
+                     screen_factory: nil, dev: ChildDev::OWN_DEV)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
+        @node_locks = node_locks
         @dev = dev
         @screen_factory = T.let(
           screen_factory || lambda do
@@ -1078,7 +1092,9 @@ module Dev
       # implied, and said to be unless given. Stopped — Ctrl-C forwarded
       # by its watcher, `dev plan stop` — the orchestrator ends the
       # passes and writes the tally as the last pass left it, and the
-      # driver ends on it as on any tally.
+      # driver ends on it as on any tally. Before any of it, the stale
+      # records and the released locks on this machine are swept
+      # (dev#1196).
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
@@ -1108,6 +1124,7 @@ module Dev
         driver = DriverJob.from_environment(environment)
         policy = ProjectPolicy.load(@project_root)
         cap = jobs_cap(jobs)
+        sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, reach:, dry:, jobs:, model:), started_at: Time.now,
           checkout: @project_root,
@@ -1178,7 +1195,9 @@ module Dev
       # first — the ref, when it started, whether it is running (its
       # passes counted as their run records stand, dev#1179), finished
       # (with the tally's counts) or abandoned (the driver died without a
-      # tally; its last event's time, then its passes), and its id. With a ref, the board
+      # tally; its last event's time, then its passes), its id, and its
+      # age since its last write — with *next build removes it* on a
+      # finished or abandoned record past the cache TTL (dev#1196). With a ref, the board
       # of the newest build of that ref; with an id, that build's —
       # following while the driver runs, frozen at its tally after, `q`
       # to leave. The board needs a terminal.
@@ -1380,6 +1399,7 @@ module Dev
       def in_process_executor(jobs, ui, record)
         InProcessExecutor.new(
           checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs, record: record,
+          locks: node_locks,
         )
       end
 
@@ -1392,6 +1412,32 @@ module Dev
         @build_records ||= HostProbeGuard.probe("the state home (BuildRecords.default_root)", inject: "build_records:") do
           BuildRecords.new(root: BuildRecords.default_root(env: ENV.to_h))
         end
+      end
+
+      # This machine's per-node locks, resolved on first use as the
+      # records are: the one dir the local executor takes them under and
+      # a starting driver sweeps.
+      #
+      # @return [NodeLocks]
+      sig { returns(NodeLocks) }
+      def node_locks
+        @node_locks ||= HostProbeGuard.probe("the state home (NodeLocks.default_dir)", inject: "node_locks:") do
+          NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h))
+        end
+      end
+
+      # What a driver does first (dev#1196): the machine's memory of its
+      # builds is bounded here, the one moment something already runs
+      # for every build. Finished and abandoned records older than the
+      # cache TTL go — a running one stays whatever its age — and so does
+      # every node lock no process holds; nothing is said, since `dev
+      # plan watch` names what the next start removes before it does.
+      #
+      # @return [void]
+      sig { void }
+      def sweep_records
+        build_records.prune(ttl: RECORD_TTL, now: Time.now)
+        node_locks.prune
       end
 
       # `build --local`: the driver started as a process of its own and
@@ -1519,19 +1565,23 @@ module Dev
         @ui.frame("Builds on this machine") do
           records = build_records.all
           @ui.note("no local builds under #{build_records.root} — `dev plan build <ref> --local` leaves one") if records.empty?
-          records.each { |record| @ui.note(build_row(record)) }
+          now = Time.now
+          records.each { |record| @ui.note(build_row(record, now:)) }
         end
       end
 
       # One row of the listing: the ref, when it started, where it is —
       # a finished build's tally counts; a running or abandoned one's
       # passes as its run records say them (dev#1179), an abandoned
-      # one's last event first — and its id.
+      # one's last event first — its id, and its age: how long since its
+      # last write, and whether the next driver to start removes it
+      # (dev#1196).
       #
       # @param record [BuildRecord]
+      # @param now [Time] what the age is measured to
       # @return [String]
-      sig { params(record: BuildRecord).returns(String) }
-      def build_row(record)
+      sig { params(record: BuildRecord, now: Time).returns(String) }
+      def build_row(record, now:)
         status = record.status
         detail = case status
         when BuildRecord::Status::Finished then tally_counts(T.must(record.tally))
@@ -1540,7 +1590,16 @@ module Dev
         else run_counts(record)
         end
         started = record.driver.started_at.localtime.strftime(LISTING_TIME_FORMAT)
-        "#{record.driver.ref}  #{started}  #{status.serialize}#{detail ? " (#{detail})" : ""}  — #{record.id}"
+        "#{record.driver.ref}  #{started}  #{status.serialize}#{detail ? " (#{detail})" : ""}  — #{record.id}  #{record_age(record, now:)}"
+      end
+
+      # @param record [BuildRecord]
+      # @param now [Time]
+      # @return [String] `8d ago`, since the record's last write; `8d ago — next build removes it` on a stale one
+      sig { params(record: BuildRecord, now: Time).returns(String) }
+      def record_age(record, now:)
+        age = "#{Dev::ElapsedTime.format(now - record.last_write_at)} ago"
+        record.stale?(ttl: RECORD_TTL, now:) ? "#{age} — #{NEXT_BUILD_REMOVES}" : age
       end
 
       # @param record [BuildRecord]

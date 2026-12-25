@@ -69,7 +69,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     dev.chmod(0o755)
     checkouts = Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
     executor = Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: POLL,
+      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks"), poll_interval: POLL,
       record: build_record(dir),
     )
     [executor, fake]
@@ -911,8 +911,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   test "the locks live under $XDG_STATE_HOME when set, else ~/.local/state" do
     Expect
-    Dev::Plan::InProcessExecutor.default_locks_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
-    Dev::Plan::InProcessExecutor.default_locks_dir(env: { "XDG_STATE_HOME" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
-    Dev::Plan::InProcessExecutor.default_locks_dir(env: {}) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
+    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
+    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
+    Dev::Plan::NodeLocks.default_dir(env: {}) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
   end
 end

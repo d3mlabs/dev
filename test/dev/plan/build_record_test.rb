@@ -45,7 +45,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     Dev::Plan::BuildRecords.default_root(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-builds")
     Dev::Plan::BuildRecords.default_root(env: { "XDG_STATE_HOME" => "/var/tmp/state", "DEV_PLAN_BUILDS_DIR" => "/parent/builds" }) == Pathname("/parent/builds")
     Dev::Plan::BuildRecords.default_root(env: { "DEV_PLAN_BUILDS_DIR" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-builds"
-    Dev::Plan::InProcessExecutor.default_locks_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
+    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
   end
 
   test "create writes driver.json whole — nothing staged left beside it — and an empty stream; open reads the facts back; the id is the directory's name" do
@@ -116,6 +116,77 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     alive.status == Dev::Plan::BuildRecord::Status::Finished
     alive.tally.fetch("built") == ["#{REPO}#10"]
     dead.last_event_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # Every file of the record, and the directory, dated `at`: a record whose last write was then.
+  def age(record, at:)
+    File.utime(at, at, *record.dir.children.map(&:to_s), record.dir.to_s)
+  end
+
+  test "last_write_at is the newest mtime among the record's files, whatever started_at says; the directory's own when it holds none" do
+    Given "a record started a month ago by its facts, its stream written a day ago and a pass's log written now"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    now = Time.now
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver(started_at: now - 30 * 86_400))
+    age(record, at: now - 86_400)
+    record.log_path(10).write("pass of demo#10 begins\n")
+    bare = Pathname(dir) / "bare"
+    FileUtils.mkdir_p(bare)
+    File.utime(now - 3600, now - 3600, bare.to_s)
+
+    Expect
+    (record.last_write_at - record.log_path(10).mtime).abs < 1
+    record.last_write_at > now - 60
+    (Dev::Plan::BuildRecord.new(dir: bare, driver: driver).last_write_at - (now - 3600)).abs < 1
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "stale? and prune: #{label} (dev#1196)" do
+    Given "a record of that status whose last write is that old, beside a young running one"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    now = Time.utc(2026, 12, 31, 12)
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    record = records.create(id: ID, driver: driver(pid: alive ? Process.pid : dead_pid))
+    record.append(tally_event(built: ["demo#10"])) if tally
+    age(record, at: now - age_seconds)
+    young = records.create(id: "20261223T110000Z-0002", driver: driver)
+    age(young, at: now - 60)
+
+    When
+    stale = record.stale?(ttl: Dev::CacheTtl::DEFAULT, now: now)
+    pruned = records.prune(ttl: Dev::CacheTtl::DEFAULT, now: now)
+
+    Then "the verdict is the same one both ways; what prune answers is what is gone, and the young record stands"
+    stale == removed
+    pruned.map(&:id) == (removed ? [ID] : [])
+    record.dir.exist? == !removed
+    young.dir.directory?
+    records.all.map(&:id) == (removed ? [young.id] : [young.id, ID])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                          | tally | alive | age_seconds         | removed
+    "a finished record older than the TTL goes"    | true  | true  | 7 * 86_400 + 1      | true
+    "an abandoned record older than the TTL goes"  | false | false | 7 * 86_400 + 1      | true
+    "a finished record within the TTL stays"       | true  | true  | 7 * 86_400 - 1      | false
+    "an abandoned record within the TTL stays"     | false | false | 3600                | false
+    "a running record stays whatever its age"      | false | true  | 400 * 86_400        | false
+  end
+
+  test "prune over no records dir removes nothing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+
+    Expect
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "absent").prune(ttl: Dev::CacheTtl::DEFAULT, now: Time.now) == []
 
     Cleanup
     FileUtils.rm_rf(dir)

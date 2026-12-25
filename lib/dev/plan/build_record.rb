@@ -5,6 +5,7 @@ require "fileutils"
 require "json"
 require "pathname"
 require "time"
+require_relative "../cache_ttl"
 require_relative "build_event"
 require_relative "issue_ref"
 require_relative "run"
@@ -25,7 +26,9 @@ module Dev
     # — the log it would have printed on a terminal — opened by the
     # watcher that started it (dev#1161). The board renders the stream
     # and nothing else; `dev plan watch` lists and re-attaches from
-    # these. A record may be deleted any time after its tally.
+    # these. A record may be deleted any time after its tally; a driver
+    # that starts removes the finished and abandoned ones whose newest
+    # file is older than the cache TTL (dev#1196).
     class BuildRecord
       extend T::Sig
 
@@ -402,6 +405,36 @@ module Dev
       sig { returns(Time) }
       def last_event_at
         stream_path.file? ? stream_path.mtime : @driver.started_at
+      end
+
+      # When the record was last written to: the newest mtime among its
+      # files — a driver that writes is young, one that stopped writing
+      # is as old as its last write, whatever its `started_at` says.
+      #
+      # @return [Time] the directory's own mtime when it holds no file
+      sig { returns(Time) }
+      def last_write_at
+        @dir.children.map(&:mtime).max || @dir.mtime
+      end
+
+      # Whether the next driver to start removes this record (dev#1196):
+      # its driver has finished or is abandoned — a running one is kept
+      # whatever its age — and its last write is older than the TTL.
+      #
+      # @param ttl [Dev::CacheTtl] how long a record is kept after its last write
+      # @param now [Time]
+      # @return [Boolean]
+      sig { params(ttl: Dev::CacheTtl, now: Time).returns(T::Boolean) }
+      def stale?(ttl:, now:)
+        status != Status::Running && ttl.expired?(last_write_at, now:)
+      end
+
+      # Remove the record: its directory and everything in it.
+      #
+      # @return [void]
+      sig { void }
+      def remove
+        FileUtils.rm_rf(@dir)
       end
     end
   end

@@ -781,7 +781,19 @@ GitHub writes nothing. The record is not the build: delete any record
 freely once its tally is in (the last line of its stream) — nothing
 reads it back but `dev plan watch`, `dev plan stop`, the board and the
 run-record read below; a record deleted while its driver runs costs
-that board and those reads, nothing else.
+that board and those reads, nothing else. Records are pruned for you:
+every local driver, as it starts, removes each record whose driver has
+finished (its tally is in) or is abandoned (its pid is gone) and whose
+newest file is older than the cache TTL — `Dev::CacheTtl::DEFAULT`,
+seven days, the span `dev cache gc` judges an unused tree by; there is
+no setting and no verb for it. A running record is never removed,
+whatever its age. The same start removes every node lock file under
+`$XDG_STATE_HOME/dev/plan-locks` no process holds: each is taken
+non-blocking and removed only under the lock the sweep got, so a lock
+a driver holds stays. `dev plan watch` shows each record's age — since
+its last write — and says *next build removes it* on the ones the next
+start sweeps, so a failed pass's log is announced before it goes; the
+kept worktree, not the record, is the durable trace of a failure.
 
 **The run record.** The driver — never the `build-node` child — writes
 `<node number>.json` (schema `dev-plan-run/1`) when it dispatches a
@@ -830,12 +842,13 @@ dev plan stop 20261223T101502Z-1f3a  # stop one build, by its dispatch id
 ```
 
 ```
-┏━━ Builds on this machine ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-┃ plans#105  2026-12-23 11:15  running (succeeded 1)  — 20261223T101502Z-1f3a
-┃ plans#106  2026-12-23 11:15  running (succeeded 1 · running 1)  — 20261223T101502Z-7c21
-┃ plans#104  2026-12-22 17:40  finished (built 4 · failed 1)  — 20261222T164002Z-3e9d
-┃ plans#95   2026-12-22 09:03  abandoned (last event 2026-12-22 09:41 · failed 1 · abandoned 1)  — 20261222T080311Z-c1f0
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┏━━ Builds on this machine ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ plans#105  2026-12-23 11:15  running (succeeded 1)  — 20261223T101502Z-1f3a  2m ago
+┃ plans#106  2026-12-23 11:15  running (succeeded 1 · running 1)  — 20261223T101502Z-7c21  0m ago
+┃ plans#104  2026-12-22 17:40  finished (built 4 · failed 1)  — 20261222T164002Z-3e9d  17h ago
+┃ plans#95   2026-12-22 09:03  abandoned (last event 2026-12-22 09:41 · failed 1 · abandoned 1)  — 20261222T080311Z-c1f0  1d ago
+┃ plans#93   2026-12-14 15:12  finished (built 3)  — 20261214T141200Z-9e0b  8d ago — next build removes it
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
 A build is `running` while its driver's pid is alive and no tally has
@@ -845,7 +858,10 @@ time of its last event. A running or abandoned build also counts its
 passes as their run records stand, in dispatch order (`succeeded`,
 `failed`, `busy`, `queued`, `running`; a pass an abandoned driver left
 in flight is `abandoned`); a build that dispatched nothing yet shows
-its status alone. `watch <ref>` opens the board of the ref's
+its status alone. The row ends with the record's age — how long since
+its newest file was written — and, on a finished or abandoned record
+older than the cache TTL, *next build removes it*: the next local
+driver to start sweeps it (see *The record*). `watch <ref>` opens the board of the ref's
 newest record (a detached driver's board re-attached, or a finished
 one's, tally as footer); `watch <id>` a build by id; both need a
 terminal, `q` leaves either — the driver, if running, builds on — and
