@@ -1088,8 +1088,8 @@ A declaration:
 | key | type | required | default | conflicts / requires | meaning |
 |---|---|---|---|---|---|
 | `labels` | list of strings | yes | — | — | The labels a slot of this role advertises; `runs-on` matches them. |
-| `group` | string, or `{ name: <group>, visibility: selected \| all }` | no | none | requires `workflows` | The org runner group the role's slots join: a grouped role registers at its project's org, in this group, without any flag; `selected` unless said. |
-| `workflows` | list of paths under `.github/workflows/` | no | none | requires `group` | This project's own workflows the group is pinned to, at `v<major>` of `VERSION` — the ref is derived, never typed. |
+| `group` | string, or `{ name: <group>, visibility: selected \| all }` | no | none | requires `workflows` | The org runner group the role's slots join: a grouped role registers at its project's org, in this group, without any flag; `selected` unless said. Read for one release, with a notice: where a role's slots go is the fleet owner's, declared in the fleet repo's pools file ([plans#105](https://github.com/d3mlabs/plans/issues/105)). |
+| `workflows` | list of paths under `.github/workflows/` | no | none | — | This project's own workflows the group placing the role's slots is pinned to, at `v<major>` of `VERSION` — the ref is derived, never typed. Stands without `group:`: a pool supplies the group. |
 | `confined` | `true` \| `false` | no | `false` | — | Whether the role's work step runs as a separate non-admin identity rather than the enrolling user. That identity is `ai-agent` on every host; `register` converges it. See [Confined identities](runners.md#confined-identities). |
 
 `job_identity:` is a retired key and is refused whatever its value,
@@ -1106,6 +1106,12 @@ A reference:
 naming the key: a referenced role borrows its shape as declared, so a key
 beside `from:` would retype part of it. Drop `from:` to declare the role
 here, or the key to reference it.
+
+A project that publishes its roles as a **roles archive** (one `gh`
+asset its fleet pins) writes one `<name>.yml` per declaration at the
+archive's root, each holding the role's mapping exactly as it stands
+under `runner_roles.<name>` here; a reference is not publishable. The
+same grammar reads both ([Runners — the pinned form](runners.md#the-pinned-form)).
 
 ## dev.yml is read by older devs
 

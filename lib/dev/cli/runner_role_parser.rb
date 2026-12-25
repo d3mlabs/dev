@@ -24,11 +24,19 @@ module Dev
     # name or a `{ name:, visibility: }` mapping, the workflows paths under
     # `.github/workflows/`, `confined:` a boolean (RunnerRole::Confinement;
     # the retired `job_identity:` is refused naming it), `from:` an
-    # owner/repo. A group without workflows, or workflows
-    # without a group, is refused here — only a group carries a pin, and a
-    # declared role's group is pinned. `from:` stands alone: a reference
-    # borrows the shape as the declaring project states it, so `from:`
-    # beside `labels:`, `group:` or any other key is refused naming the key.
+    # owner/repo. A group without workflows is refused here — a declared role's group is pinned, and
+    # an unpinned group is a human's. Workflows without a group are a
+    # role as plans#105 shapes it: the workflows are the role's (what its
+    # jobs call), the group the fleet owner's pool supplies; such a role
+    # binds with no group of its own (RunnerRole::Declaration#bind) and
+    # registers at a repo until a pool places it. `from:` stands alone: a
+    # reference borrows the shape as the declaring project states it, so
+    # `from:` beside `labels:`, `group:` or any other key is refused
+    # naming the key.
+    #
+    # The same grammar reads one role's file in a roles archive
+    # (RoleArchiveLoader): the file's document is the entry's mapping, the
+    # file's stem its key.
     #
     # The pins' repo and series are the project's, bound at register
     # (RunnerRole::Declaration#bind); the declaration itself is checked
@@ -214,17 +222,13 @@ module Dev
 
       # The rules a declaration must satisfy regardless of the project it
       # binds to: its name and labels (RunnerRole.declared), and that a
-      # group and its pins come together.
+      # group comes with its pins.
       #
       # @param declaration [Dev::RunnerRole::Declaration]
       # @return [void]
       # @raise [RunnerRoleError]
       sig { params(declaration: Dev::RunnerRole::Declaration).void }
       def validate_declaration!(declaration)
-        if declaration.group.nil? && !declaration.workflows.empty?
-          raise RunnerRoleError,
-            "dev.yml runner_roles: `#{declaration.name}` pins workflows but names no `group:` — only a runner group carries a pin"
-        end
         if declaration.group && declaration.workflows.empty?
           raise RunnerRoleError,
             "dev.yml runner_roles: `#{declaration.name}` names group '#{declaration.group}' but pins no `workflows:` — a declared " \

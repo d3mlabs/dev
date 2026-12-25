@@ -98,14 +98,14 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
     name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
   BUILDER_REFERENCE = Dev::RunnerRole::Reference.new(name: "builder", declaring_repo: "d3mlabs/forge")
   PINS = ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"].freeze
   # A role with no group: a repo's own fleet.
   FARM_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/unreal-engine:ue-farm")
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
-  ADDRESSED_FARM = Dev::RunnerRole::AddressedDeclaration.new(address: FARM_ADDRESS, ref: "v1", version: "1.2.0", declaration: FARM)
+  ADDRESSED_FARM = Dev::RunnerRole::AddressedDeclaration.new(address: FARM_ADDRESS, repo: FARM_ADDRESS.repo, ref: "v1", version: "1.2.0", declaration: FARM)
 
   # A human's pool: made in the org's settings, which no dev.yml declares
   # and dev never pins — unpinned unless the human pinned it there.
@@ -577,7 +577,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
   test "a grouped role declared by a user account's project is refused: no org holds the group" do
     Given
     address = Dev::RunnerRole::Address.parse("JPDuchesne/snappy:agent")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: "v1", version: "1.0.0", declaration: AGENT_DECLARATION)
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "v1", version: "1.0.0", declaration: AGENT_DECLARATION)
     registry = GroupRegistry.new(
       repositories: { "JPDuchesne/snappy" => Dev::RunnerRegistry::Repository.new(id: 3, full_name: "JPDuchesne/snappy", visibility: "private", owner_type: "User") },
     )

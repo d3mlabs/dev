@@ -275,7 +275,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
       @loads << address
       raise Dev::Cli::RoleAddressLoader::NotDeclaredError, "#{address} is not declared" unless address.without_ref == AGENT_ADDRESS
 
-      Dev::RunnerRole::AddressedDeclaration.new(address: address, ref: address.ref || "v2", version: AI_FLOW_VERSION, declaration: AI_FLOW_AGENT)
+      Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: address.ref || "v2", version: AI_FLOW_VERSION, declaration: AI_FLOW_AGENT)
     end
   end
 

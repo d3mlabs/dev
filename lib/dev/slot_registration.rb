@@ -303,7 +303,9 @@ module Dev
 
     # Whether the run names its repo: `--repo` as typed, or a lane at a
     # repo other than the one the address declares the role in — a bare
-    # `--role <address>` registers the declaring project's own pool.
+    # `--role <address>` registers the declaring project's own pool. A
+    # pinned address names a project's pin, not a repo: the pool placing
+    # the role says where it lands.
     #
     # @return [Boolean]
     sig { returns(T::Boolean) }
@@ -312,7 +314,7 @@ module Dev
       return true if repo_given
 
       address = role_address
-      !address.nil? && !address.repo.casecmp?(repo)
+      address.is_a?(RunnerRole::Address::AtRepo) && !address.repo.casecmp?(repo)
     end
   end
 end

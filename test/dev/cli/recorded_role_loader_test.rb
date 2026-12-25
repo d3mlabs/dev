@@ -34,7 +34,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
+  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   # ai-flow's own agent role, as the address reads it: the group contract
   # at its series, the address on it.
   AI_FLOW_AGENT = ADDRESSED_AGENT.bind
@@ -125,6 +125,24 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     "from no checkout, at the series"    | nil                                 | "v2" | "d3mlabs/ai-flow:agent@v2"
     "from no checkout, from the tree"    | nil                                 | nil  | "d3mlabs/ai-flow:agent"
     "from a checkout declaring no roles" | checkout("name: x\n", version: nil).to_s | "v2" | "d3mlabs/ai-flow:agent@v2"
+  end
+
+  # plans#105: a slot a fleet deploy enrolls names its role in the fleet's
+  # pinned archive — an archive this host has no lock to find.
+  test "a record naming a pinned role address declares no role here: nothing is read, and the slot is known by its pool" do
+    Given
+    references = CannedAddresses.new({})
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent", repo_given: false, confined_as: "ai-agent",
+      dev_version: "1.0.0", role_address: Dev::RunnerRole::Address.parse("ai-flow:agent"), role_ref: "1.3.0",
+    )
+
+    When
+    roles = Dev::Cli::RecordedRoleLoader.new(role_address_loader: references).roles_of(registration, remote: true)
+
+    Then
+    roles == {}
+    references.asked == []
   end
 
   test "a recorded checkout speaks first for a name its record's address also names: the address is not read" do
