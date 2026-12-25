@@ -93,8 +93,8 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1", check: true))
 
     Expect
-    lines[0] == "🛠️  built       dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
-    lines[1] == "⏸️  held        ai-flow#4  Elsewhere (plans#9)"
+    lines[0] == "🛠️ built       dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
+    lines[1] == "⏸️ held        ai-flow#4  Elsewhere (plans#9)"
     lines[2] == "                          ↳ held by its plan"
     lines[3] == "✋ manual      dev#2      Mid"
     lines[4] == "⛔ blocked     dev#3      Top"
@@ -129,9 +129,9 @@ class Dev::Plan::SnapshotTest < Minitest::Test
 
     Then
     lines.first(8) == [
-      "🛠️  built       dev#1      Base —",
+      "🛠️ built       dev#1      Base —",
       "                          https://github.com/d3mlabs/dev/pull/9",
-      "⏸️  held        ai-flow#4  Elsewhere (plans#9)",
+      "⏸️ held        ai-flow#4  Elsewhere (plans#9)",
       "                          ↳ held by its plan",
       "✋ manual      dev#2      Mid",
       "⛔ blocked     dev#3      Top",
@@ -186,6 +186,6 @@ class Dev::Plan::SnapshotTest < Minitest::Test
       ["d3mlabs/plans#9", "held", nil, true],
       ["d3mlabs/plans#1", "ready", nil, true],
     ]
-    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️  held        plans#9  Other — sub-plan of 1", "                        ↳ held"]
+    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️ held        plans#9  Other — sub-plan of 1", "                        ↳ held"]
   end
 end

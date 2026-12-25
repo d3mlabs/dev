@@ -70,6 +70,11 @@ module Dev
 
         private
 
+        sig { override.returns(T::Boolean) }
+        def draws?
+          true
+        end
+
         sig { override.params(accessor: Dev::Plan::Accessor, args: Cli::ParsedArgs).void }
         def perform(accessor, args)
           raise Dev::Plan::Accessor::UsageError, USAGE if args.positionals.size > 1

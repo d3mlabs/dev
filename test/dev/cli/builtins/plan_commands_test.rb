@@ -105,7 +105,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     command = klass.new(accessor_factory: lambda { |factory_ui|
       factory_uis << factory_ui
       accessor
-    })
+    }, glyph_probe: -> { nil })
 
     When "calling the leaf in a projectless context"
     command.call(args: parsed_args(command, args), context: build_context(ui))
@@ -151,7 +151,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
   test "#{klass} rejects #{args.inspect} with the accessor's usage error: #{reason}" do
     Given "a leaf over an accessor that only expects the host refresh"
     accessor = typed_mock(Dev::Plan::Accessor)
-    command = klass.new(accessor_factory: ->(_ui) { accessor })
+    command = klass.new(accessor_factory: ->(_ui) { accessor }, glyph_probe: -> { nil })
 
     When "calling it with a malformed argv"
     command.call(args: parsed_args(command, args), context: build_context)
@@ -211,6 +211,63 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
     LEAVES[:build]  | "--yes"     | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
     LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
+  end
+
+  test "#{klass} #{probed ? "asks the terminal how far a selector glyph advances before drawing, and draws by the answer" : "never asks the terminal about glyphs"}" do
+    Given "a leaf over an accepting accessor, and a probe that answers one cell"
+    accessor = typed_mock(Dev::Plan::Accessor)
+    accessor.stubs(:refresh_host)
+    accessor.stubs(verb)
+    probe = typed_mock(Dev::Plan::GlyphProbe)
+    probe.stubs(:advance).with("⏸️").returns(1)
+    asked = 0
+    command = klass.new(accessor_factory: ->(_ui) { accessor }, glyph_probe: lambda {
+      asked += 1
+      probe
+    })
+
+    When "the leaf runs"
+    command.call(args: parsed_args(command, args), context: build_context)
+
+    Then "the probe was consulted once for a drawing leaf and never otherwise; the measure follows the answer"
+    asked == (probed ? 1 : 0)
+    Dev::Plan::DisplayWidth.cells("⏸️") == (probed ? 1 : 2)
+
+    Cleanup
+    Dev::Plan::DisplayWidth.calibrate(Dev::Plan::DisplayWidth::DEFAULT_SELECTOR_ADVANCE)
+
+    Where
+    klass           | verb    | args    | probed
+    LEAVES[:graph]  | :graph  | ["106"] | true
+    LEAVES[:build]  | :build  | ["106"] | true
+    LEAVES[:watch]  | :watch  | []      | true
+    LEAVES[:pull]   | :pull   | ["12"]  | false
+    LEAVES[:status] | :status | []      | false
+  end
+
+  test "a drawing leaf off a terminal — the probe answers nothing — draws by the default measure" do
+    Given "graph over a probe factory that finds no terminal"
+    accessor = typed_mock(Dev::Plan::Accessor)
+    accessor.stubs(:refresh_host)
+    accessor.stubs(:graph)
+    command = LEAVES[:graph].new(accessor_factory: ->(_ui) { accessor }, glyph_probe: -> { nil })
+
+    When
+    command.call(args: parsed_args(command, ["106"]), context: build_context)
+
+    Then
+    Dev::Plan::DisplayWidth.cells("⏸️") == Dev::Plan::DisplayWidth::DEFAULT_SELECTOR_ADVANCE
+  end
+
+  test "the default probe factory is a host seam: refused under the guard, naming glyph_probe:" do
+    Given "the guard armed, as the harness leaves it"
+    command = LEAVES[:graph].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+
+    When
+    error = assert_raises(Dev::HostProbeGuard::ProbedError) { command.send(:glyph_probe) }
+
+    Then
+    error.message.include?("glyph_probe:")
   end
 
   test "hook-after-edit refreshes the host, then hands the injected stdin payload to the accessor" do

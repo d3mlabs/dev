@@ -20,7 +20,7 @@ class Dev::Plan::StateColumnTest < Minitest::Test
     column.width == 14
     cells.values.all? { |cell| Dev::Plan::DisplayWidth.cells(cell) == column.width }
     cells.all? { |state, cell| cell.start_with?("#{state.glyph}#{Dev::Plan::DisplayWidth.gap(state.glyph)}#{state.serialize}") }
-    cells.fetch(State::Placeholder) == "⚠️  placeholder"
+    cells.fetch(State::Placeholder) == "⚠️ placeholder"
     cells.fetch(State::Ready) == "🟢 ready      "
   end
 
@@ -30,6 +30,6 @@ class Dev::Plan::StateColumnTest < Minitest::Test
   # cell still measures the column's width.
   test "a held cell leaves a blank cell between the glyph and the word" do
     Expect
-    Dev::Plan::StateColumn.new.cell(State::Held) == "⏸️  held       "
+    Dev::Plan::StateColumn.new.cell(State::Held) == "⏸️ held       "
   end
 end

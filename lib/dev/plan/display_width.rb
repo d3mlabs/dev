@@ -11,11 +11,13 @@ module Dev
     # cell short. The state column pads by it and a row wraps by it
     # (dev#1152).
     #
-    # The terminal advances by a code point's own width and ignores the
-    # selector: ⏸ + U+FE0F advances one cell, as ⏸ alone does, while the
-    # font draws the emoji two cells wide — over the cell after it. A
-    # glyph that draws wider than it advances is followed by a gap of
-    # two spaces (`gap`), so one blank cell shows before what follows.
+    # A symbol the selector makes an emoji of is drawn two cells wide,
+    # but how far the terminal advances over it is the terminal's choice:
+    # one cell in some, two in others. The measure assumes two until
+    # `calibrate` is told otherwise from the terminal's own answer
+    # (GlyphProbe). Under an advance of one, such a glyph draws over the
+    # cell after it, and `gap` answers two spaces so one blank cell still
+    # shows before what follows.
     module DisplayWidth
       extend T::Sig
 
@@ -26,14 +28,35 @@ module Dev
       # presentation by default (⏳, ❌, 🟢 …).
       EMOJI_PRESENTATION = /\A\p{Emoji_Presentation}\z/
       # The selector that asks for emoji presentation of a code point that
-      # has none by default (⏸, 🛠, ⚠): the font draws two cells, the
-      # terminal advances one.
+      # has none by default (⏸, 🛠, ⚠).
       EMOJI_SELECTOR = "\u{FE0F}"
+      # How many cells every font draws a selector glyph over.
+      SELECTOR_DRAWN = 2
+      # The advance assumed for a selector glyph until the terminal says.
+      DEFAULT_SELECTOR_ADVANCE = 2
       # What ends a string cut to fit: one cell.
       ELLIPSIS = "…"
 
+      @selector_advance = T.let(DEFAULT_SELECTOR_ADVANCE, Integer)
+
       class << self
         extend T::Sig
+
+        # @return [Integer] the cells a selector glyph advances: one or two
+        sig { returns(Integer) }
+        attr_reader :selector_advance
+
+        # Set the advance of a selector glyph from the terminal's answer.
+        #
+        # @param advance [Integer] one or two
+        # @return [void]
+        # @raise [ArgumentError] anything else
+        sig { params(advance: Integer).void }
+        def calibrate(advance)
+          raise ArgumentError, "a selector glyph advances one cell or two, not #{advance}" unless [1, SELECTOR_DRAWN].include?(advance)
+
+          @selector_advance = advance
+        end
 
         # @param string [String]
         # @return [Integer] two per emoji, none for a selector or joiner, one for anything else
@@ -43,8 +66,8 @@ module Dev
         end
 
         # The spaces to set after a glyph so that one blank cell shows
-        # before what follows: two after a glyph the font draws over the
-        # cell after it, one otherwise.
+        # before what follows: one, plus one for each cell the glyph draws
+        # beyond what it advances.
         #
         # @param glyph [String]
         # @return [String]
@@ -84,23 +107,32 @@ module Dev
         # @return [Array<Integer>] the cells the terminal advances for each character, in order
         sig { params(string: String).returns(T::Array[Integer]) }
         def widths(string)
-          string.chars.map do |character|
+          characters = string.chars
+          characters.each_with_index.map do |character, index|
             if ZERO_WIDTH.include?(character) then 0
             elsif character.match?(EMOJI_PRESENTATION) then 2
+            elsif selector_glyph?(characters, index) then @selector_advance
             else 1
             end
           end
         end
 
+        # @param characters [Array<String>]
+        # @param index [Integer]
+        # @return [Boolean] whether the character at index is made an emoji by the selector after it
+        sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+        def selector_glyph?(characters, index)
+          characters[index + 1] == EMOJI_SELECTOR && !T.must(characters[index]).match?(EMOJI_PRESENTATION)
+        end
+
         # @param string [String]
         # @return [Integer] the cells the string's glyphs draw beyond what
-        #   they advance: one per code point the selector makes an emoji of
+        #   they advance: per selector glyph, what it draws less what it advances
         sig { params(string: String).returns(Integer) }
         def overdraw(string)
           characters = string.chars
-          characters.each_with_index.count do |character, index|
-            characters[index + 1] == EMOJI_SELECTOR && !character.match?(EMOJI_PRESENTATION)
-          end
+          selector_glyphs = characters.each_index.count { |index| selector_glyph?(characters, index) }
+          selector_glyphs * (SELECTOR_DRAWN - @selector_advance)
         end
       end
     end

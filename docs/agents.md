@@ -193,6 +193,12 @@ wraps at the terminal's width with a hanging indent at the title column
 would not fit moves whole to its own continuation line (the `ready:`
 line and a check finding hang under their own prefix); a reason line
 wraps under its own words, the `↳` once. `--json` rows never wrap.
+Columns are measured in terminal cells. Terminals disagree on how far
+they advance over a glyph made an emoji by a variation selector (⏸️,
+🛠️, ⚠️): before drawing, `graph`, `build` and `watch` write one such
+glyph and read the column back from the terminal, and the columns that
+follow are set by its answer, so every row lines up whichever terminal
+it is drawn in. Off a terminal nothing is asked.
 The selection narrows what is shown, not what is read: bare, the
 external blocker is still loaded, and the node waiting on it reads
 `blocked by ai-flow#252 (ready)`. A sub-plan (an issue with sub-issues)
