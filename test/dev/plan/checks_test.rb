@@ -97,6 +97,21 @@ class Dev::Plan::ChecksTest < Minitest::Test
     "a node closed as completed with no PR" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", closure: Dev::Plan::Closure::Completed, body: BODY.call("Port", provides: ["`port` — p"])) } | "notice d3mlabs/dev#1: was closed as completed with no PR — a human did it"
   end
 
+  test "a node closed as not planned is out of the split: its Provides realizes nothing and it is no sink" do
+    Given "an extra sink closed as not planned, and the adapter's only realizer closed as not planned"
+    store = valid_store
+      .add("dev#3", title: "Extra", parent: "plans#1", closure: Dev::Plan::Closure::NotPlanned, body: BODY.call("Extra", provides: ["`extra` — e"]))
+      .add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1"], closure: Dev::Plan::Closure::NotPlanned,
+        body: BODY.call("Adapter", provides: ["`adapter` — the adapter"], consumes: ["`port` — dev#1"]))
+
+    When
+    found = findings(store, "plans#1")
+
+    Then
+    found.none? { |finding| finding.start_with?("failure d3mlabs/dev#3") }
+    found.include?("failure d3mlabs/plans#1: Provides `adapter` is realized by no child")
+  end
+
   test "an issue the caller cannot read is a failure naming it; the root's hidden sub-issue count is a failure too" do
     Given
     store = valid_store.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1", "other/private#3"],

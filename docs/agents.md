@@ -269,7 +269,8 @@ matching Provides on a `blocked_by` target, or naming an opaque issue; a
 templated node with an empty goal, Success criteria or Provides; a manual
 node naming neither a command nor an observable end state; a root
 Provides entry no child realizes; a sink (a node no sibling waits on)
-whose Provides realizes no root entry; a child routed outside
+whose Provides realizes no root entry — a node closed as not planned is
+out of both rules, realizing nothing; a child routed outside
 `Target repos:`; an `### Amends` entry without its *(done <date>)* mark;
 an issue the caller cannot read. Notices: an opaque node; a node whose
 title or In reads as editing a plan body; a templated leaf with several
