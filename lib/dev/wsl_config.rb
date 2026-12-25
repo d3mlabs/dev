@@ -33,13 +33,34 @@ module Dev
       def parse(text)
         new(IniFile.parse(text))
       end
+
+      # A memory size as WSL spells it (`48GB`, `512MB`, `1TB`), in whole
+      # GiB rounded up — the one grammar for `.wslconfig`'s `memory=` and
+      # for the same fact declared elsewhere (a fleet host's `wsl_memory:`).
+      #
+      # @param value [String] the size as written
+      # @return [Integer] whole GiB, rounded up
+      # @raise [MalformedValueError] when the size is not one WSL accepts
+      sig { params(value: String).returns(Integer) }
+      def parse_memory(value)
+        match = MEMORY_PATTERN.match(value.strip)
+        raise MalformedValueError, "`#{value}` is not a memory size WSL accepts — a size like 8GB or 512MB" if match.nil?
+
+        amount = Integer(T.must(match[1]))
+        case T.must(match[2]).upcase
+        when "GB" then amount
+        when "TB" then amount * 1024
+        else (amount.to_f / MIB_PER_GIB).ceil
+        end
+      end
     end
 
     # @param ini [IniFile]
+    # @raise [MalformedValueError] when `memory=` is not a size WSL accepts
     sig { params(ini: IniFile).void }
     def initialize(ini)
       @ini = ini
-      @memory_gib = T.let(parse_memory(ini.value(SECTION, "memory")), T.nilable(Integer))
+      @memory_gib = T.let(memory_of(ini.value(SECTION, "memory")), T.nilable(Integer))
     end
 
     # @return [Integer, nil] `[wsl2] processors`
@@ -90,22 +111,16 @@ module Dev
 
     private
 
-    # @param value [String, nil] raw `memory=` value
+    # @param value [String, nil] raw `memory=` value; nil when the file sets none
     # @return [Integer, nil] whole GiB, rounded up
     # @raise [MalformedValueError]
     sig { params(value: T.nilable(String)).returns(T.nilable(Integer)) }
-    def parse_memory(value)
+    def memory_of(value)
       return nil if value.nil?
 
-      match = MEMORY_PATTERN.match(value.strip)
-      raise MalformedValueError, ".wslconfig has `memory=#{value}`; WSL wants a size like 8GB or 512MB" if match.nil?
-
-      amount = Integer(T.must(match[1]))
-      case T.must(match[2]).upcase
-      when "GB" then amount
-      when "TB" then amount * 1024
-      else (amount.to_f / MIB_PER_GIB).ceil
-      end
+      self.class.parse_memory(value)
+    rescue MalformedValueError
+      raise MalformedValueError, ".wslconfig has `memory=#{value}`; WSL wants a size like 8GB or 512MB"
     end
   end
 end

@@ -1,0 +1,122 @@
+# typed: false
+# frozen_string_literal: true
+
+require "test_helper"
+require "dev/fleet/host"
+require "dev/fleet/pool"
+require "dev/fleet/pools_file"
+require "dev/fleet/pools_parser"
+require "dev/runner_family/id"
+require "dev/runner_role"
+
+transform!(RSpock::AST::Transformation)
+class Dev::Fleet::PoolsParserTest < Minitest::Test
+  # The pools file of a fleet running ai-flow's agent in a group, a
+  # human-made UE build-host group, and one repo's own build host.
+  FLEET = <<~YAML
+    d3mlabs:
+      ai-flow:
+        agent:
+          role: ai-flow:agent
+          repos: [d3mlabs/dev, d3mlabs/plans]
+          hosts: { JPSFF: 3, mac1: 1 }
+        reviewer:
+          role: ai-flow:reviewer
+          hosts: { mac1: 1 }
+      ue-hosted:
+        build-host:
+          labels: [ue-hosted, win64]
+          visibility: all
+          hosts: { JPSFF: 1 }
+    d3mlabs/cellbound-3d:
+      build-host:
+        labels: [cellbound-3d]
+        hosts: { JPSFF: 1 }
+    hosts:
+      JPSFF: { wsl_memory: 48GB }
+      mac1: {}
+  YAML
+
+  def parse(text)
+    Dev::Fleet::PoolsParser.new.parse(text)
+  end
+
+  def id(text)
+    Dev::RunnerFamily::Id.parse(text)
+  end
+
+  def pinned(text)
+    Dev::Fleet::Pool::Role::Pinned.new(address: Dev::RunnerRole::Address.parse(text))
+  end
+
+  test "a pools file parses to its pools by id path and its hosts with their facts" do
+    When
+    file = parse(FLEET)
+
+    Then
+    file.pools == [
+      Dev::Fleet::Pool.new(
+        id: id("d3mlabs:ai-flow:agent"), role: pinned("ai-flow:agent"), repos: ["d3mlabs/dev", "d3mlabs/plans"], hosts: { "JPSFF" => 3, "mac1" => 1 },
+      ),
+      Dev::Fleet::Pool.new(id: id("d3mlabs:ai-flow:reviewer"), role: pinned("ai-flow:reviewer"), hosts: { "mac1" => 1 }),
+      Dev::Fleet::Pool.new(
+        id: id("d3mlabs:ue-hosted:build-host"), role: Dev::Fleet::Pool::Role::Inline.new(labels: ["ue-hosted", "win64"]), visibility: "all",
+        hosts: { "JPSFF" => 1 },
+      ),
+      Dev::Fleet::Pool.new(
+        id: id("d3mlabs/cellbound-3d:build-host"), role: Dev::Fleet::Pool::Role::Inline.new(labels: ["cellbound-3d"]), hosts: { "JPSFF" => 1 },
+      ),
+    ]
+    file.hosts == { "JPSFF" => Dev::Fleet::Host.new(name: "JPSFF", wsl_memory_gib: 48), "mac1" => Dev::Fleet::Host.new(name: "mac1") }
+  end
+
+  test "a file with no pools and no hosts is an empty fleet; a file with no hosts block declares no host" do
+    Expect
+    parse("{}") == Dev::Fleet::PoolsFile.new(pools: [], hosts: [])
+    parse("hosts: { mac1: {} }") == Dev::Fleet::PoolsFile.new(pools: [], hosts: [Dev::Fleet::Host.new(name: "mac1")])
+  end
+
+  test "the parser keeps no state: two are one" do
+    Expect
+    Dev::Fleet::PoolsParser.new == Dev::Fleet::PoolsParser.new
+  end
+
+  test "#{said}" do
+    When
+    parse(text)
+
+    Then
+    e = raises(error)
+    e.message.include?(said)
+
+    Where
+    text                                                                               | error | said
+    "- a"                                                                              | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "the pools file is a mapping of scopes to pools (`<org>: <group>: <role>:`, `<owner/repo>: <role>:`) and a `hosts:` block, got [\"a\"]"
+    "d3mlabs: [agent]"                                                                 | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs: is a mapping of its runner groups (`<group>: <role>: { … }`), got [\"agent\"]"
+    "d3mlabs: { ai-flow: agent }"                                                      | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs: ai-flow: is a mapping of the group's roles (`<role>: { … }`), got \"agent\""
+    "d3mlabs/dev: [build-host]"                                                        | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs/dev: is a mapping of its roles (`<role>: { … }`), got [\"build-host\"]"
+    "d3mlabs: { ai-flow: { agent: 3 } }"                                               | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs:ai-flow:agent: is a mapping of the pool (`role:` or `labels:`, `repos:`, `visibility:`, `hosts:`), got 3"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, slots: 3, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError      | "pool d3mlabs:ai-flow:agent: takes role, labels, repos, visibility, hosts, not slots"
+    "d3mlabs: { ai-flow: { agent: { hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive) or `labels: […]` (inline, a human-made pool) — one is needed"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, labels: [a], hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError   | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive) or `labels: […]` (inline, a human-made pool) — not both"
+    "d3mlabs: { ai-flow: { agent: { role: 3, hosts: { a: 1 } } } }"                    | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `role:` is a role in a pinned roles archive (`role: ai-flow:agent`), got 3"
+    "d3mlabs: { ai-flow: { agent: { role: agent, hosts: { a: 1 } } } }"                | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `role:` \"agent\" is not a role address"
+    "d3mlabs: { ai-flow: { agent: { role: d3mlabs/ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError        | "pool d3mlabs:ai-flow:agent: `role: d3mlabs/ai-flow:agent` addresses a repo — a pool's role is read from the roles archive the lock pins, named by the pin (`role: ai-flow:agent`), never from GitHub"
+    "d3mlabs: { ue: { build-host: { labels: ue, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ue:build-host: `labels:` is a list of labels (`labels: [ue-hosted]`), got \"ue\""
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, repos: d3mlabs/dev, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ai-flow:agent: `repos:` is a list of owner/repo (`repos: [d3mlabs/dev]`), got \"d3mlabs/dev\""
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, visibility: true, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError   | "pool d3mlabs:ai-flow:agent: `visibility:` is one of selected | all, got true"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: [a] } } }"             | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `hosts:` is a mapping of host to slots (`hosts: { JPSFF: 3 }`), got [\"a\"]"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: many } } } }"     | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `hosts: { a: \"many\" }` — slots are a whole number"
+    "hosts: [JPSFF]"                                                                   | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "hosts: is a mapping of each host's facts (`<name>: { wsl_memory: 48GB }`, `<name>: {}` for none), got [\"JPSFF\"]"
+    "hosts: { JPSFF: 48GB }"                                                           | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "hosts: JPSFF: is a mapping of the host's facts (`{ wsl_memory: 48GB }`, `{}` for none), got \"48GB\""
+    "hosts: { JPSFF: { cores: 8 } }"                                                   | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "host JPSFF: takes wsl_memory, not cores"
+    "hosts: { JPSFF: { wsl_memory: 48 } }"                                             | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "host JPSFF: `wsl_memory:` is a size as WSL spells it (`48GB`), got 48"
+    "hosts: { JPSFF: { wsl_memory: lots } }"                                           | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "host JPSFF: `wsl_memory:` `lots` is not a memory size WSL accepts — a size like 8GB or 512MB"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }"        | Dev::Fleet::PoolsFile::UndeclaredHostError               | "pool d3mlabs:ai-flow:agent: `hosts:` names a, which has no line under the file's `hosts:`"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:reviewer, hosts: { a: 1 } } } }"     | Dev::Fleet::Pool::RoleNameError                          | "pool d3mlabs:ai-flow:agent: `role: ai-flow:reviewer` is the role 'reviewer', but the pool is keyed 'agent'"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } }, reviewer: { role: ai-flow:reviewer, visibility: all, hosts: { a: 1 } } } }\nhosts: { a: {} }" | Dev::Fleet::PoolsFile::GroupVisibilityConflictError | "group d3mlabs:ai-flow: its pools disagree on `visibility:`"
+    "d3mlabs: { ai flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::RunnerFamily::Id::MalformedIdError | "\"ai flow\" cannot be a family id's group"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { 'a b': {} }" | Dev::Fleet::Host::InvalidHostError | "\"a b\" cannot be a host's name"
+    "d3mlabs: {{" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "the pools file is not YAML"
+  end
+end

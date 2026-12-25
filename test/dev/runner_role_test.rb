@@ -113,6 +113,37 @@ class Dev::RunnerRoleTest < Minitest::Test
     role.group.visibility == "selected"
   end
 
+  test "place binds the role where a pool puts it: the pool's group and visibility over the declaration's own, its pins at the project's series (dev#1082)" do
+    Given "a declaration leaving its group, placed by a fleet in another"
+    declaration = Dev::RunnerRole::Declaration.new(
+      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
+      confinement: CONFINED,
+    )
+
+    When
+    placed = declaration.place(group: "agents", visibility: "all", repo: "d3mlabs/ai-flow", version: "2.4.1")
+    at_repo = declaration.place(group: nil, visibility: "selected", repo: "d3mlabs/ai-flow", version: "2.4.1")
+
+    Then
+    placed.group.name == "agents"
+    placed.group.visibility == "all"
+    placed.group.workflows == PINS
+    placed.address == AGENT_ADDRESS
+    placed.version == "2.4.1"
+    at_repo.group.nil?
+    at_repo.labels == AGENT_LABELS
+    at_repo.confined?
+  end
+
+  test "place refuses a group for a declaration pinning no workflow: a declared role's group is pinned" do
+    When
+    Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]).place(group: "ue", visibility: "selected", repo: "d3mlabs/cellbound-3d", version: nil)
+
+    Then
+    error = raises(Dev::RunnerRole::DeclarationError)
+    error.message.include?("runner role 'ue-farm' names group 'ue' but pins no workflows")
+  end
+
   test "a declaration's group visibility is carried into the bound group" do
     Given
     declaration = Dev::RunnerRole::Declaration.new(

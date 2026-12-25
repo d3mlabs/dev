@@ -26,6 +26,19 @@ class Dev::Lifecycle::PortsTest < Minitest::Test
     ports.builder_for(unscripted).name == "checkout"
   end
 
+  test "builder: fleet becomes the fleet builder over the pools file the target names (dev#1082)" do
+    Given
+    ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))
+    bare = Dev::Lifecycle::TargetDeclaration.new(name: "fleet", builder: BUILDER::Fleet.new)
+    placed = Dev::Lifecycle::TargetDeclaration.new(name: "fleet", builder: BUILDER::Fleet.new(pools: Pathname("fleet/pools.yml")))
+
+    Expect
+    ports.builder_for(bare).is_a?(Dev::Fleet::Builder)
+    ports.builder_for(bare).name == "fleet"
+    ports.builder_for(bare).target_options_schema == ["pools"]
+    ports.builder_for(placed).is_a?(Dev::Fleet::Builder)
+  end
+
   test "a target's run: line becomes a ScriptLauncher at the project root; a target with none has no launcher to ask for (dev#754)" do
     Given
     ports = Dev::Lifecycle::Ports.new(project_root: Pathname("/project"))

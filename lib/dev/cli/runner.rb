@@ -35,6 +35,7 @@ require "dev/deps/resolver"
 require "dev/cli/dispatch_resolver"
 require "dev/coverage"
 require "dev/environment_image"
+require "dev/fleet/locked_roles"
 require "dev/cli/execution_context"
 require "dev/cli/global_catalog"
 require "dev/cli/group_executor"
@@ -55,6 +56,7 @@ require "dev/cli/project_manifest"
 require "dev/cli/project_manifest_loader"
 require "dev/cli/project_publishers"
 require "dev/cli/remote_dispatches"
+require "dev/cli/role_archive_loader"
 require "dev/cli/transport"
 require "dev/runner_host"
 require "dev/runner_registry"
@@ -758,7 +760,10 @@ module Dev
         # its pins live in a runtime, and which pins are one.
         artifacts = Dev::Deps::LocalStore.new
         peer_placement = Lifecycle::PeerPlacement.new(layouts: Deps::Registry.peer_layouts(project_root: project.root, store: artifacts))
-        ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers, peer_placement:)
+        # A fleet's pool roles are the lock's: read from each roles archive
+        # where the install put it, through the archive grammar.
+        roles = Dev::Fleet::LockedRoles.new(lock_store:, store: artifacts, reader: RoleArchiveLoader.new)
+        ports = Lifecycle::Ports.new(project_root: project.root, publishers: bindings.publishers, peer_placement:, roles:)
         peers = Lifecycle::RuntimePeers.new(
           closure: bindings.closure,
           lock_store:,

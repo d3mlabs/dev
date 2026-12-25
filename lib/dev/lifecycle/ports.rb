@@ -4,6 +4,12 @@
 require "pathname"
 require "dev/deps/shadowenv_exec"
 require "dev/deps/toolchain_exec"
+require "dev/fleet/builder"
+require "dev/fleet/github_repository_visibility"
+require "dev/fleet/no_lock_roles"
+require "dev/fleet/planner"
+require "dev/fleet/repository_visibility"
+require "dev/fleet/role_source"
 require_relative "archive"
 require_relative "as_is_packager"
 require_relative "builder"
@@ -30,17 +36,19 @@ require_relative "vendored_packager"
 module Dev
   module Lifecycle
     # Turns a target's and a channel's declarations into their ports for
-    # this checkout: a `builder:` script becomes a ScriptBuilder and no
-    # `builder:` the CheckoutBuilder, a target's `run:` a ScriptLauncher, a
+    # this checkout: a `builder:` script becomes a ScriptBuilder, `builder:
+    # fleet` the fleet builder over the lock's roles, and no `builder:` the
+    # CheckoutBuilder, a target's `run:` a ScriptLauncher, a
     # `packager:` script a ScriptPackager, a channel's `run:` a
     # ScriptPublisher, a channel naming an integration the publisher the
     # lock contributed under that name. The one place the sealed specs are
     # matched.
     #
     # The project root, the shell, the project's toolchain seam, the lock's
-    # publishers, the peer placement a script publisher stages peers with
-    # and the checkout builder are fixed for a checkout and so are
-    # constructor-owned; the target is per call.
+    # publishers, the peer placement a script publisher stages peers with,
+    # the fleet builder's role source and visibility port, and the checkout
+    # builder are fixed for a checkout and so are constructor-owned; the
+    # target is per call.
     class Ports
       extend T::Sig
 
@@ -65,6 +73,11 @@ module Dev
       # @param peer_placement [PeerPlacement] what a script publisher
       #   places a shipment's peers with; one placing nothing unless the
       #   composition root hands the lock's layouts
+      # @param roles [Dev::Fleet::RoleSource] where the fleet builder reads
+      #   a pool's `role:`; one reading nothing unless the composition root
+      #   hands the lock's (Dev::Fleet::LockedRoles)
+      # @param repositories [Dev::Fleet::RepositoryVisibility] who tells the
+      #   fleet builder whether a repo is public
       sig do
         params(
           project_root: Pathname,
@@ -72,20 +85,25 @@ module Dev
           publishers: T::Hash[String, Publisher],
           toolchain_exec: Deps::ToolchainExec,
           peer_placement: PeerPlacement,
+          roles: Dev::Fleet::RoleSource,
+          repositories: Dev::Fleet::RepositoryVisibility,
         ).void
       end
       def initialize(project_root:, shell: Shell.new, publishers: {},
-        toolchain_exec: Deps::ShadowenvExec.new(project_root: project_root), peer_placement: PeerPlacement.new(layouts: {}))
+        toolchain_exec: Deps::ShadowenvExec.new(project_root: project_root), peer_placement: PeerPlacement.new(layouts: {}),
+        roles: Dev::Fleet::NoLockRoles.new, repositories: Dev::Fleet::GithubRepositoryVisibility.new)
         @project_root = project_root
         @shell = shell
         @publishers = publishers
         @toolchain_exec = toolchain_exec
         @peer_placement = peer_placement
         @checkout_builder = T.let(CheckoutBuilder.new(project_root: project_root), CheckoutBuilder)
+        @planner = T.let(Dev::Fleet::Planner.new(roles: roles, repositories: repositories), Dev::Fleet::Planner)
       end
 
-      # The target's builder: its `builder:` script, or the identity builder —
-      # the checkout's tracked files — when it declares none.
+      # The target's builder: its `builder:` script, the fleet builder for
+      # `builder: fleet`, or the identity builder — the checkout's tracked
+      # files — when it declares none.
       #
       # @param declaration [TargetDeclaration]
       # @return [Builder]
@@ -95,8 +113,9 @@ module Dev
         case spec
         when nil then @checkout_builder
         when BuilderSpec::Script then ScriptBuilder.new(command: spec.command, project_root: @project_root, shell: @shell)
+        when BuilderSpec::Fleet then Dev::Fleet::Builder.new(project_root: @project_root, pools: spec.pools, planner: @planner)
         else
-          # simplecov:disable — the sealed spec has no other variant yet;
+          # simplecov:disable — the sealed spec has no other variant;
           # T.absurd keeps the static proof.
           T.absurd(spec)
           # simplecov:enable
