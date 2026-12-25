@@ -20,26 +20,26 @@ ruby:
 gh:
   ai-flow:
     group: build
-    version: v1.2.12
-    source: f795c60537d1d1a51f94b1aeceacbfb1b01e256e
+    version: v1.2.13
+    source: 01e4c72aa15be9f1f8f03b6c520b7d9d4ff223ff
     repo: d3mlabs/ai-flow
-    commit: f795c60537d1d1a51f94b1aeceacbfb1b01e256e
+    commit: 01e4c72aa15be9f1f8f03b6c520b7d9d4ff223ff
     assets:
-    - name: ai-flow-1.2.12.release.json
-      size: 505
-      sha256: 3d44ba37be3281ba8dc7d425bac4b226d46f2b779398ef80dc83bc5c9812f59e
-    - name: ai-flow-1.2.12.zip
-      size: 240350
-      sha256: 7f777710b263f3a039f096bf20fd0ca0dffebc24accf99c513425274db82958d
-    - name: ai-flow-roles-1.2.12.release.json
+    - name: ai-flow-1.2.13.release.json
+      size: 345
+      sha256: 7de3d06b2a89fec1f953951e9f021b2944fa7d44b1195918888531a83d623501
+    - name: ai-flow-1.2.13.zip
+      size: 207421
+      sha256: 4e203731a86f384d28aeadc42caca1cf39fe5da00719135994e0eebaa7e8a060
+    - name: ai-flow-roles-1.2.13.release.json
       size: 1752
-      sha256: b1e7560218df1914b39ca627e3cda99a05a9669f418a345c6c168971d4c93fae
-    - name: ai-flow-roles-1.2.12.zip
+      sha256: 2be4949402b0c5a85d3924d0aab4392e384082eb802a51df44b89e0518790314
+    - name: ai-flow-roles-1.2.13.zip
       size: 522
-      sha256: ad2c95c79a8d0130a15f30f9ea10c86c5a33cb73d77289c074ba223db24ce1be
+      sha256: 9f5357dc632e01bd4b57035fd1eb6b95a39ff928b434164296341153767e072b
     - name: release.json
-      size: 2300
-      sha256: a0de3c254ce9a1dd67699645110fb62ff23f650690f77d26b1a86a3887ae5388
+      size: 2122
+      sha256: cd1bc8c1d142585af692a02b175b08a13db67cb9594799b021af2fed3f0e7919
     asset_pattern: ai-flow-*.zip
 brew:
   xcodes:
@@ -353,9 +353,3 @@ bundler:
     version: 0.9.0
     hash: SHA256=7a77a31e200a595ed4b0249493056efd0c920601f53d2ef135ca34ee796346cd
     source: 0.9.0
-cask:
-  cursor-cli:
-    group: build
-    cask: true
-    admitted_by:
-    - gh:ai-flow
