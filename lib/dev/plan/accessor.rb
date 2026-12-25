@@ -597,8 +597,10 @@ module Dev
         plan = Content.parse(path.read)
         header = plan.header
         base = header.nil? ? nil : @merge_base.read(owner_repo, number, synced_at: header.synced_at)
-        local_dirty = base.nil? ? false : plan.body != base
-        remote_dirty = base.nil? ? true : remote_body != base
+        return pull_without_record(path, issue, owner_repo, number, plan, remote_body, sub_issues, merge:) if base.nil?
+
+        local_dirty = plan.body != base
+        remote_dirty = remote_body != base
 
         if !local_dirty
           write_linked_plan(
@@ -613,6 +615,50 @@ module Dev
         else
           raise "both #{path} and #{owner_repo}##{number} changed since the last sync — " \
                 "run `dev plan pull #{number} --merge`."
+        end
+      end
+
+      # The pull when nothing records what this file was last synced to
+      # (the state dir cleared, the file copied from another machine, a
+      # header hand-edited): the local body is either the issue's, and the
+      # sync is recorded, or it differs and nothing is overwritten —
+      # `--merge` keeps it over the issue's as a copy ahead of the issue,
+      # and without `--merge` the pull refuses, naming both ways out.
+      #
+      # @param path [Pathname] the linked plan on disk
+      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param owner_repo [String]
+      # @param number [Integer]
+      # @param plan [Content] the local file as parsed
+      # @param remote_body [String] the issue's markdown body
+      # @param sub_issues [String, nil] the sub-issues render, as fetched
+      # @param merge [Boolean] keep the local body over the issue's
+      # @return [void]
+      sig do
+        params(
+          path: Pathname,
+          issue: GithubIssues::Issue,
+          owner_repo: String,
+          number: Integer,
+          plan: Content,
+          remote_body: String,
+          sub_issues: T.nilable(String),
+          merge: T::Boolean,
+        ).void
+      end
+      def pull_without_record(path, issue, owner_repo, number, plan, remote_body, sub_issues, merge:)
+        if plan.body == remote_body
+          write_linked_plan(
+            owner_repo, issue, remote_body,
+            path: path, frontmatter: plan.frontmatter, session_comment: plan.session_comment, sub_issues: sub_issues
+          )
+          @ui.note("{{v}} #{path} is already up to date.")
+        elsif merge
+          merge_pull(path, issue, owner_repo, number, plan.with_sub_issues(sub_issues), remote_body, remote_body)
+        else
+          raise "no record of #{path}'s last sync, and its body differs from #{owner_repo}##{number} — " \
+                "`dev plan pull #{number} --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
+                "or delete the file to take the issue's body."
         end
       end
 
