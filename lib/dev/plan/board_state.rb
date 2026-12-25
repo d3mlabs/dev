@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "issue_ref"
+require_relative "pull_request"
 require_relative "state"
 
 module Dev
@@ -29,6 +30,9 @@ module Dev
         const :reason, T.nilable(String)
         # The node's PR, when it has one.
         const :pr, T.nilable(String)
+        # A built node's open PR, as the stream described it (dev#1180):
+        # the row under the node's.
+        const :pull_request, T.nilable(PullRequest)
         # The node's run, when it has one.
         const :run, T.nilable(String)
         const :sub_plan, T::Boolean
@@ -37,12 +41,10 @@ module Dev
         # A sub-plan's node count as the store showed it.
         const :nodes, Integer
 
-        # @return [String, nil] the PR's page, else the run's when it is one to open
-        sig { returns(T.nilable(String)) }
+        # @return [String] the node's page: its issue (the PR's is its own row's; dev#1180)
+        sig { returns(String) }
         def page
-          return pr if pr
-
-          run&.start_with?("http://", "https://") ? run : nil
+          ref.url
         end
       end
 
@@ -105,9 +107,10 @@ module Dev
         rows.select { |row| row.plan == ref }
       end
 
-      # How far a sub-plan is: the children whose state lets a dependent
-      # proceed (done, built, closed as not planned), of all of them — of
-      # the count the store showed while its driver has named none.
+      # How far a sub-plan is: the children that let a dependent proceed
+      # (done, closed as not planned, built on a PR that can merge), of
+      # all of them — of the count the store showed while its driver has
+      # named none.
       #
       # @param ref [IssueRef] the sub-plan's ref
       # @return [Array(Integer, Integer)] done, total
@@ -115,10 +118,27 @@ module Dev
       def progress(ref)
         nodes = children(ref)
         total = nodes.empty? ? (row(ref)&.nodes || 0) : nodes.size
-        [nodes.count { |row| row.state.satisfies_dependents? }, total]
+        [nodes.count { |row| satisfies_dependents?(row) }, total]
       end
 
       private
+
+      # Whether a node lets a dependent proceed, the derivation's rule
+      # read off what the stream carries (dev#1180): finished, or built
+      # on a PR that is a base — a built sub-plan through its children's.
+      #
+      # @param row [Row]
+      # @return [Boolean]
+      sig { params(row: Row).returns(T::Boolean) }
+      def satisfies_dependents?(row)
+        return true if row.state.finished?
+        return false unless row.state == State::Built
+
+        pull_request = row.pull_request
+        return pull_request.base? if pull_request
+
+        children(row.ref).all? { |child| satisfies_dependents?(child) }
+      end
 
       # @param event [Hash] a `state` event
       # @return [void]
@@ -132,6 +152,7 @@ module Dev
           state: State.deserialize(event.fetch("state")),
           reason: event["reason"],
           pr: event["pr"],
+          pull_request: event["pull_request"].nil? ? nil : PullRequest.from_h(event.fetch("pull_request")),
           run: event["run"],
           sub_plan: event["sub_plan"] == true,
           external: event["external"] == true,

@@ -7,6 +7,7 @@ require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
 require "support/fake_plan_executor"
+require "support/plan_pull_requests"
 
 # The driver against the port alone: every test here holds for any
 # `Plan::Executor`, so dev#1106's dispatched adapter runs them unchanged.
@@ -24,11 +25,11 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     texts.map { |text| ref(text) }
   end
 
-  def pr(head, merged: false)
-    Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/#{head.hash.abs % 1000}", head: head, merged: merged)
+  def pr(head, merged: false, **standing)
+    PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/#{head.hash.abs % 1000}", head: head, merged: merged, **standing)
   end
 
-  OPEN_PR = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/10", head: "ai/10-x", merged: false)
+  OPEN_PR = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/10", head: "ai/10-x")
 
   def run_of(status, outcome = nil)
     Run.new(status: status, outcome: outcome, url: "https://github.com/d3mlabs/dev/actions/runs/1")
@@ -461,6 +462,87 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       "{{v}} dispatched ai-flow#253 of plans#95 on ai/231-build-node, ai/252-port — #{executor.dispatches.fetch(0).id}"
   end
 
+  # dev#1180: a blocker that is built on a PR that cannot merge is no base.
+  # The dependent waits on it, the PR named; the blocker stays `built` and
+  # is never dispatched again (plans#128) — a hand mends the PR.
+  test "a built blocker whose PR is #{label} is no base: the dependent stays blocked naming the PR, the blocker is not re-dispatched" do
+    Given
+    red = pr("ai/10-base", mergeable: mergeable, checks: checks)
+    store = linear_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: red)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Built
+    pass.state(ref("dev#11")) == State::Blocked
+    executor.dispatches.empty?
+    waiting = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#11" }
+    waiting.fields.fetch("reason") == "blocked by d3mlabs/dev#10 (built, PR #{holdup} — #{red.url})"
+    built = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#10" }
+    built.fields.fetch("pull_request").values_at("mergeable", "checks", "standing") == [mergeable.serialize, checks.serialize, standing]
+
+    Where
+    label            | mergeable                                         | checks                                  | holdup           | standing
+    "conflicting"    | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "conflicting"    | "red"
+    "red"            | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "checks failed"  | "red"
+    "still checking" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | "checks running" | "pending"
+  end
+
+  test "a bare build of a leaf whose blocker is built on a conflicting PR is refused naming the PR, not --reach: no selection mends it" do
+    Given
+    red = pr("ai/10-base", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    store = linear_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: red)
+    orchestrator, _events = build(store, FakePlanExecutor.new)
+
+    When
+    error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { orchestrator.reconcile(ref("dev#11")) }
+
+    Then
+    error.message == "d3mlabs/dev#11 is blocked by dev#10 (built, PR conflicting — #{red.url}) — " \
+      "a blocker whose PR is no base until it merges cleanly and green"
+  end
+
+  test "under --reach a built blocker whose PR is red is still what the build waits on in the other plan — named, reported built, never run again" do
+    Given
+    red = pr("ai/252-port", checks: Dev::Plan::PullRequest::Checks::Failure)
+    green = pr("ai/231-build-node")
+    store = org_store
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", pull_request: green)
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105", pull_request: red)
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor, reach: true)
+
+    When
+    departures = orchestrator.departures(ref("plans#95"))
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    departures == { ref("plans#105") => refs("ai-flow#252") }
+    executor.dispatches.empty?
+    pass.state(ref("ai-flow#252")) == State::Built
+    pass.state(ref("ai-flow#253")) == State::Blocked
+  end
+
+  test "under --reach a built blocker whose PR is a base departs nowhere: the dependent stacks on it" do
+    Given
+    store = org_store
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", pull_request: pr("ai/231-build-node"))
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105", pull_request: pr("ai/252-port"))
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor, reach: true)
+
+    When
+    departures = orchestrator.departures(ref("plans#95"))
+    orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    departures == {}
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases] } == [[ref("ai-flow#253"), ["ai/231-build-node", "ai/252-port"]]]
+  end
+
   test "--reach on a leaf runs its blockers first, each as a node of its own plan" do
     Given
     executor = FakePlanExecutor.new
@@ -635,7 +717,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed = lines.map { |line| JSON.parse(line) }
     parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
-    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "run", "external", "sub_plan", "nodes"]
+    parsed.fetch(0).keys == ["schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "pull_request", "run", "external", "sub_plan", "nodes"]
     parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
     parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
   end

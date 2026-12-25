@@ -38,6 +38,19 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     }.merge(overrides)
   end
 
+  # A PR object as the query's `closedByPullRequestsReferences` returns
+  # it — GitHub's vocabulary: `mergeable` MERGEABLE / CONFLICTING /
+  # UNKNOWN, the head commit's `statusCheckRollup` with its state, or
+  # null on a commit with no checks.
+  def pr_json(number, head:, state: "OPEN", merged: false, repo: "d3mlabs/dev", mergeable: "MERGEABLE", rollup: "SUCCESS")
+    {
+      "number" => number, "title" => "PR #{number}", "url" => "https://github.com/#{repo}/pull/#{number}",
+      "merged" => merged, "state" => state, "headRefName" => head, "mergeable" => mergeable,
+      "repository" => { "nameWithOwner" => repo },
+      "commits" => { "nodes" => [{ "commit" => { "statusCheckRollup" => rollup.nil? ? nil : { "state" => rollup } } }] },
+    }
+  end
+
   def plan_response(root, nodes, has_next: false)
     root = root.merge("subIssues" => { "pageInfo" => { "hasNextPage" => has_next }, "nodes" => nodes })
     [JSON.generate("data" => { "repository" => { "issue" => root } }), "", true]
@@ -57,8 +70,8 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
       "subIssuesSummary" => { "total" => 2 },
       "blockedBy" => { "pageInfo" => { "hasNextPage" => false }, "nodes" => [{ "number" => 3, "repository" => { "nameWithOwner" => "d3mlabs/ai-flow" } }] },
       "closedByPullRequestsReferences" => { "nodes" => [
-        { "url" => "https://github.com/d3mlabs/dev/pull/8", "merged" => false, "state" => "CLOSED", "headRefName" => "ai/7-old" },
-        { "url" => "https://github.com/d3mlabs/dev/pull/9", "merged" => true, "state" => "MERGED", "headRefName" => "ai/7-leaf" },
+        pr_json(8, head: "ai/7-old", state: "CLOSED"),
+        pr_json(9, head: "ai/7-leaf", state: "MERGED", merged: true, mergeable: "UNKNOWN", rollup: nil),
       ] },
     )
     executor = RecordingGraphqlExecutor.new([plan_response(issue_json(1, "subIssuesSummary" => { "total" => 1 }), [child])])
@@ -72,6 +85,9 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     call[:argv] == ["gh", "api", "graphql", "--input", "-"]
     JSON.parse(call[:stdin])["variables"] == { "owner" => "d3mlabs", "name" => "plans", "number" => 1 }
     JSON.parse(call[:stdin])["query"].include?("subIssues(first: 100)")
+    JSON.parse(call[:stdin])["query"].include?("closedByPullRequestsReferences(first: 20, includeClosedPrs: true)")
+    JSON.parse(call[:stdin])["query"].include?("mergeable")
+    JSON.parse(call[:stdin])["query"].include?("commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }")
     plan.ref == ref("plans#1")
     plan.root.sub_issue_count == 1
     node = plan.node(ref("dev#7"))
@@ -83,7 +99,10 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     node.parent == ref("plans#1")
     node.sub_plan?
     node.blocked_by == [ref("ai-flow#3")]
-    node.pull_request == Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7-leaf", merged: true)
+    node.pull_request == Dev::Plan::PullRequest.new(
+      url: "https://github.com/d3mlabs/dev/pull/9", ref: ref("dev#9"), head: "ai/7-leaf", title: "PR 9", merged: true,
+      mergeable: Dev::Plan::PullRequest::Mergeability::Unknown, checks: Dev::Plan::PullRequest::Checks::None,
+    )
     node.author == "maintainer"
     node.updated_at == "2026-12-19T09:15:02Z"
   end
@@ -115,10 +134,10 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   test "the pass's PR is the one on the node's ai/<n>- branch; else a merged one; else the first open; a closed unmerged one never" do
     Given
     prs = [
-      { "url" => "https://github.com/d3mlabs/dev/pull/1", "merged" => false, "state" => "CLOSED", "headRefName" => "ai/5-a" },
-      { "url" => "https://github.com/d3mlabs/dev/pull/2", "merged" => false, "state" => "OPEN", "headRefName" => "fix/other" },
-      { "url" => "https://github.com/d3mlabs/dev/pull/3", "merged" => true, "state" => "MERGED", "headRefName" => "human" },
-      { "url" => "https://github.com/d3mlabs/dev/pull/4", "merged" => false, "state" => "OPEN", "headRefName" => "ai/5-b" },
+      pr_json(1, head: "ai/5-a", state: "CLOSED"),
+      pr_json(2, head: "fix/other"),
+      pr_json(3, head: "human", state: "MERGED", merged: true),
+      pr_json(4, head: "ai/5-b"),
     ]
     picks = prs_subsets.map do |subset|
       executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => { "nodes" => subset.map { |i| prs[i] } }), [])])
@@ -131,6 +150,36 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     Where
     prs_subsets | expected
     [[0, 1, 2, 3], [1, 2], [1], [0], []] | ["https://github.com/d3mlabs/dev/pull/4", "https://github.com/d3mlabs/dev/pull/3", "https://github.com/d3mlabs/dev/pull/2", nil, nil]
+  end
+
+  # dev#1180: the PR's mergeability and checks ride the same query as the
+  # PR — GitHub's `mergeable` and the head commit's `statusCheckRollup`,
+  # null on a commit with no checks, which counts as green (`none`).
+  test "an open PR reads GitHub's mergeable #{mergeable} and rollup #{rollup.inspect} as #{expected_mergeable.serialize} / #{expected_checks.serialize}" do
+    Given
+    pr = pr_json(30, head: "ai/5-x", mergeable: mergeable, rollup: rollup)
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => { "nodes" => [pr] }), [])])
+
+    When
+    pull_request = Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#5")).root.pull_request
+
+    Then
+    pull_request.ref == ref("dev#30")
+    pull_request.title == "PR 30"
+    pull_request.mergeable == expected_mergeable
+    pull_request.checks == expected_checks
+    pull_request.base? == base
+
+    Where
+    mergeable     | rollup    | expected_mergeable                                | expected_checks                          | base
+    "MERGEABLE"   | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success  | true
+    "MERGEABLE"   | nil       | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::None     | true
+    "MERGEABLE"   | "PENDING" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending  | false
+    "MERGEABLE"   | "EXPECTED" | Dev::Plan::PullRequest::Mergeability::Mergeable  | Dev::Plan::PullRequest::Checks::Pending  | false
+    "MERGEABLE"   | "FAILURE" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure  | false
+    "MERGEABLE"   | "ERROR"   | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure  | false
+    "CONFLICTING" | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success  | false
+    "UNKNOWN"     | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success  | false
   end
 
   test "a ref GitHub answers NOT_FOUND for is the store's UnreadableError" do

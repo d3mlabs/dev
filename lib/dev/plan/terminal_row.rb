@@ -19,6 +19,10 @@ module Dev
     # holds it. Each is a line of its own under the row, at the title
     # column and opening with ↳, so a long title never pushes it off the
     # edge; it wraps under its own words, the ↳ once.
+    #
+    # A row may carry rows under it — a built node's PR line (dev#1180):
+    # each a row of its own, printed after the sublines and wrapped under
+    # its own title column.
     class TerminalRow
       extend T::Sig
 
@@ -40,28 +44,34 @@ module Dev
       sig { returns(T::Array[String]) }
       attr_reader :sublines
 
+      # @return [Array<TerminalRow>] the rows under this one, after its sublines
+      sig { returns(T::Array[TerminalRow]) }
+      attr_reader :under
+
       # @param text [String] the row, Ui markup included
       # @param indent [Integer] the cell a continuation line starts at: the row's title column
       # @param sublines [Array<String>] the lines under the row, each set at the title column behind ↳
-      sig { params(text: String, indent: Integer, sublines: T::Array[String]).void }
-      def initialize(text:, indent:, sublines: [])
+      # @param under [Array<TerminalRow>] the rows under this one, after its sublines
+      sig { params(text: String, indent: Integer, sublines: T::Array[String], under: T::Array[TerminalRow]).void }
+      def initialize(text:, indent:, sublines: [], under: [])
         @text = text
         @indent = indent
         @sublines = sublines
+        @under = under
       end
 
       # The row as the lines it takes on a terminal of `width` cells: the
-      # row's own, then each subline's.
+      # row's own, each subline's, then each row under it.
       #
       # @param width [Integer, nil] the cells a line has; nil is no edge, every line whole
       # @return [Array<String>] the row's lines, the first one whole and each continuation indented
       sig { params(width: T.nilable(Integer)).returns(T::Array[String]) }
       def lines(width)
         own = wrap(@text, @indent, width)
-        under = @sublines.flat_map do |subline|
+        sublines = @sublines.flat_map do |subline|
           wrap("#{" " * @indent}#{SUBLINE_MARK}#{subline}", @indent + SUBLINE_MARK.size, width)
         end
-        own + under
+        own + sublines + @under.flat_map { |row| row.lines(width) }
       end
 
       private

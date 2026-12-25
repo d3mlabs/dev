@@ -47,7 +47,13 @@ module Dev
           parent { number repository { nameWithOwner } }
           subIssuesSummary { total }
           blockedBy(first: #{PAGE}) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
-          closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { url merged state headRefName } }
+          closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
+            nodes {
+              number title url merged state headRefName mergeable
+              repository { nameWithOwner }
+              commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+            }
+          }
         }
       GRAPHQL
 
@@ -218,6 +224,31 @@ module Dev
         %w[NOT_PLANNED DUPLICATE].include?(data["stateReason"]) ? Closure::NotPlanned : Closure::Completed
       end
 
+      # GitHub's `mergeable` enum as a PR's mergeability (dev#1180).
+      MERGEABILITY = T.let(
+        {
+          "MERGEABLE" => PullRequest::Mergeability::Mergeable,
+          "CONFLICTING" => PullRequest::Mergeability::Conflicting,
+          "UNKNOWN" => PullRequest::Mergeability::Unknown,
+        }.freeze,
+        T::Hash[String, PullRequest::Mergeability],
+      )
+
+      # GitHub's `statusCheckRollup.state` as a PR's checks (dev#1180): a
+      # null rollup is a commit with no checks at all, `none`. `EXPECTED`
+      # is a required check nothing has reported yet — still running, as
+      # far as the PR is concerned.
+      CHECKS = T.let(
+        {
+          "SUCCESS" => PullRequest::Checks::Success,
+          "FAILURE" => PullRequest::Checks::Failure,
+          "ERROR" => PullRequest::Checks::Failure,
+          "PENDING" => PullRequest::Checks::Pending,
+          "EXPECTED" => PullRequest::Checks::Pending,
+        }.freeze,
+        T::Hash[String, PullRequest::Checks],
+      )
+
       # @param ref [IssueRef] the node
       # @param references [Array<Hash>] the PRs referencing it for closing
       # @return [PullRequest, nil] the pass's PR: on the node's branch, else merged, else open
@@ -227,10 +258,29 @@ module Dev
           merged = data.fetch("merged") == true
           next unless merged || data.fetch("state") == "OPEN"
 
-          PullRequest.new(url: data.fetch("url").to_s, head: data.fetch("headRefName").to_s, merged: merged)
+          PullRequest.new(
+            url: data.fetch("url").to_s,
+            ref: ref_of(data),
+            head: data.fetch("headRefName").to_s,
+            title: data.fetch("title").to_s,
+            merged: merged,
+            mergeable: MERGEABILITY.fetch(data.fetch("mergeable").to_s),
+            checks: checks_of(data),
+          )
         end
         candidates.find { |pr| pr.head.start_with?("#{Node::BRANCH_PREFIX}#{ref.number}-") } ||
           candidates.find(&:merged?) || candidates.first
+      end
+
+      # @param data [Hash] a PR object with `commits(last: 1)`
+      # @return [PullRequest::Checks] the head commit's rollup; `none` without one
+      sig { params(data: T::Hash[String, T.untyped]).returns(PullRequest::Checks) }
+      def checks_of(data)
+        head_commit = data.dig("commits", "nodes", 0, "commit")
+        rollup = head_commit.nil? ? nil : head_commit["statusCheckRollup"]
+        return PullRequest::Checks::None if rollup.nil?
+
+        CHECKS.fetch(rollup.fetch("state").to_s)
       end
     end
   end

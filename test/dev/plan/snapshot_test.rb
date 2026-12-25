@@ -5,10 +5,11 @@ require "test_helper"
 require "json"
 require "dev/plan"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::SnapshotTest < Minitest::Test
-  PR = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/1-base", merged: false)
+  PR = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/1-base")
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: "d3mlabs/plans")

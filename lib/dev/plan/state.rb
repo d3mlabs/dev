@@ -69,19 +69,11 @@ module Dev
         end
       end
 
-      # Whether a node in this state lets its dependents proceed: finished
-      # work, or an open PR the dependent stacks on — a blocker that is
-      # *built* is a base, not a wait (plans#104, *the driver is
-      # readiness-driven*).
-      #
-      # @return [Boolean]
-      sig { returns(T::Boolean) }
-      def satisfies_dependents?
-        [Done, NoChanges, Built].include?(self)
-      end
-
       # Whether the node's work is over: nothing will be dispatched for it
-      # again.
+      # again. Whether a node lets its dependents proceed is the
+      # derivation's question (`Derivation#satisfies_dependents?`): a
+      # finished node does, a `built` one only through a PR that can merge
+      # (dev#1180).
       #
       # @return [Boolean]
       sig { returns(T::Boolean) }

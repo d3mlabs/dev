@@ -57,7 +57,7 @@ module Dev
       # @return [Integer] the screen rows the entry takes: its line, and its reason's under it
       sig { params(entry: Board::Entry).returns(Integer) }
       def entry_height(entry)
-        entry.row.reason ? 2 : 1
+        entry.row.reason && !entry.pull_request? ? 2 : 1
       end
 
       # The board.
@@ -77,12 +77,14 @@ module Dev
       end
       def lines(state, board, from:, title:, status:, width:, height:)
         shown = board.entries(state)
-        ref_width = shown.map { |entry| entry.row.ref.relative_to(from).size }.max || 0
-        focus = board.current(state)&.row&.ref
+        ref_width = shown.map { |entry| entry.ref.relative_to(from).size }.max || 0
+        focus = board.current(state)&.ref
         page = shown.drop(board.scroll).take(rows_height(height))
         rows = page.flat_map do |entry|
+          next pull_request_lines(entry, from, ref_width, focused: entry.ref == focus) if entry.pull_request?
+
           expanded = board.expanded.include?(entry.row.ref) && !state.children(entry.row.ref).empty?
-          entry_lines(state, entry, from, ref_width, focused: entry.row.ref == focus, expanded: expanded)
+          entry_lines(state, entry, from, ref_width, focused: entry.ref == focus, expanded: expanded)
         end
         frame(title, rows, footer(state, status, from), BOARD_KEYS, width: width, height: height)
       end
@@ -139,13 +141,32 @@ module Dev
         text = +"#{lead}#{@state_column.cell(row.state)} #{row.ref.relative_to(from).ljust(ref_width)}  #{row.title}"
         text << " (#{row.plan.relative_to(from)})" if row.external && state.row(row.plan).nil?
         text << " — #{progress(state, row)}" if row.sub_plan
-        link = row.pr || row.run
+        link = row.pull_request ? row.run : (row.pr || row.run)
         text << " — #{link}" if link
         reason = row.reason
         return [text] unless reason
 
         title_column = lead.size + @state_column.width + 1 + ref_width + 2
         [text, "#{" " * title_column}#{TerminalRow::SUBLINE_MARK}#{reason}"]
+      end
+
+      # The PR row under a built node (dev#1180): one level in from the
+      # node, the PR's standing in the state column — ⏳ while checks run
+      # or GitHub has yet to say whether it merges, ❌ conflicting or a
+      # check failed, ✋ mergeable and green — then the PR's ref, title
+      # and page. The line carries the PR's page in the node's stead.
+      #
+      # @param entry [Board::Entry] a PR row
+      # @param from [String]
+      # @param ref_width [Integer] the ref column's width, over the rows shown
+      # @param focused [Boolean] whether it is the focused row
+      # @return [Array<String>] one line
+      sig { params(entry: Board::Entry, from: String, ref_width: Integer, focused: T::Boolean).returns(T::Array[String]) }
+      def pull_request_lines(entry, from, ref_width, focused:)
+        pull_request = T.must(entry.pull_request)
+        lead = "#{focused ? FOCUSED : UNFOCUSED}#{INDENT * entry.depth}#{LEAF}"
+        cell = @state_column.standing_cell(pull_request.standing)
+        ["#{lead}#{cell} #{pull_request.ref.relative_to(from).ljust(ref_width)}  #{pull_request.title} — #{pull_request.url}"]
       end
 
       # @param row [BoardState::Row]

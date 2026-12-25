@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 # A GithubPullRequests stand-in serving a summary and a diff per PR URL,
 # recording which were read.
@@ -92,11 +93,11 @@ class Dev::Plan::BriefTest < Minitest::Test
       .add(
         "dev#1071", title: "Template", parent: "dev#1105", author: "a",
         body: FakePlanStore.templated_body(title: "Template", provides: ["`plan template` — the Scope headings"]),
-        pull_request: Dev::Plan::PullRequest.new(url: PR_A, head: "ai/1071-template", merged: false),
+        pull_request: PlanPullRequests.pull_request(url: PR_A, head: "ai/1071-template"),
       )
       .add(
         "dev#1072", title: "Graph", parent: "dev#1105", author: "b", body: "# Graph\n\nA chore.\n",
-        pull_request: Dev::Plan::PullRequest.new(url: PR_B, head: "ai/1072-graph", merged: true),
+        pull_request: PlanPullRequests.pull_request(url: PR_B, head: "ai/1072-graph", merged: true),
       )
       .add(
         "dev#1073", title: "Agent", parent: "dev#1105", author: "a", closure: Dev::Plan::Closure::NotPlanned,

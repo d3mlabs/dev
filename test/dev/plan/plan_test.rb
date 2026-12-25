@@ -5,6 +5,7 @@ require "pathname"
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::PlanTest < Minitest::Test
@@ -78,12 +79,14 @@ class Dev::Plan::PlanTest < Minitest::Test
 
   test "PullRequest, Closure and Run are the values the store and executor hand over" do
     Given
-    pr = Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/1", head: "ai/1-x", merged: true)
+    pr = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/1", head: "ai/1-x", merged: true)
     run = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Busy, url: "u")
 
     Expect
     pr.merged?
-    pr == Dev::Plan::PullRequest.new(url: "https://github.com/d3mlabs/dev/pull/1", head: "ai/1-x", merged: true)
+    pr == PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/1", head: "ai/1-x", merged: true)
+    pr != PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/1", head: "ai/1-x", merged: true,
+      checks: Dev::Plan::PullRequest::Checks::Pending)
     Dev::Plan::Closure.deserialize("not_planned") == Dev::Plan::Closure::NotPlanned
     run.outcome == Dev::Plan::Run::Outcome::Busy
     run.url == "u"

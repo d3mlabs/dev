@@ -5,6 +5,7 @@ require "set"
 require_relative "board_state"
 require_relative "issue_ref"
 require_relative "key"
+require_relative "pull_request"
 
 module Dev
   module Plan
@@ -14,14 +15,39 @@ module Dev
     # leaves them where they were. A value: a key press answers the next
     # board, the rows coming from the `BoardState` the press is read
     # against. The rows shown are the containment tree walked top down,
-    # a collapsed sub-plan's children left out.
+    # a collapsed sub-plan's children left out, a built node's open PR a
+    # row of its own under the node (dev#1180).
     class Board
       extend T::Sig
 
-      # One row as shown: the node, and how deep in the tree it sits.
+      # One row as shown: the node, how deep in the tree it sits, and —
+      # for the PR row under a built node — the PR it shows. A PR row is
+      # keyed by the PR's own `owner/repo#n`: GitHub numbers issues and
+      # PRs in one sequence, so it never collides with a node's.
       class Entry < T::Struct
+        extend T::Sig
+
         const :row, BoardState::Row
         const :depth, Integer
+        const :pull_request, T.nilable(PullRequest), default: nil
+
+        # @return [Boolean] whether this is the PR row under a node
+        sig { returns(T::Boolean) }
+        def pull_request?
+          !pull_request.nil?
+        end
+
+        # @return [IssueRef] what the focus names: the node, or the PR
+        sig { returns(IssueRef) }
+        def ref
+          pull_request&.ref || row.ref
+        end
+
+        # @return [String] what `o` opens: the PR's page on its row, the node's issue on the node's
+        sig { returns(String) }
+        def page
+          pull_request&.url || row.page
+        end
       end
 
       # The rows an entry takes when the renderer is not asked: one.
@@ -47,7 +73,8 @@ module Dev
       end
 
       # The rows shown, top down: each root, then — for an expanded
-      # sub-plan — its children one level deeper, and theirs.
+      # sub-plan — its children one level deeper, and theirs; a built
+      # node's PR one level under the node, before any children.
       #
       # @param state [BoardState]
       # @return [Array<Entry>]
@@ -63,13 +90,14 @@ module Dev
       sig { params(state: BoardState).returns(T.nilable(Entry)) }
       def current(state)
         shown = entries(state)
-        shown.find { |entry| entry.row.ref == @focus } || shown.first
+        shown.find { |entry| entry.ref == @focus } || shown.first
       end
 
       # The board after a key: the arrows move the focus or fold the
       # sub-plan under it, Space toggles it, Enter on a sub-plan toggles
-      # it too (on a leaf, Enter is the session's: it opens the log).
-      # Any other key leaves the board as it is.
+      # it too (on a leaf, Enter is the session's: it opens the log). On
+      # a PR row, Left goes to its node and nothing folds. Any other key
+      # leaves the board as it is.
       #
       # @param key [Key]
       # @param state [BoardState]
@@ -82,9 +110,9 @@ module Dev
         case key
         when Key::Up then moved(state, entry, -1)
         when Key::Down then moved(state, entry, 1)
-        when Key::Right then entry.row.sub_plan ? folded(entry.row.ref, open: true) : self
-        when Key::Left then entry.row.sub_plan && @expanded.include?(entry.row.ref) ? folded(entry.row.ref, open: false) : to_parent(state, entry)
-        when Key::Space, Key::Enter then entry.row.sub_plan ? folded(entry.row.ref, open: !@expanded.include?(entry.row.ref)) : self
+        when Key::Right then foldable?(entry) ? folded(entry.row.ref, open: true) : self
+        when Key::Left then left(state, entry)
+        when Key::Space, Key::Enter then foldable?(entry) ? folded(entry.row.ref, open: !@expanded.include?(entry.row.ref)) : self
         else self
         end
       end
@@ -116,13 +144,33 @@ module Dev
       # @param state [BoardState]
       # @param row [BoardState::Row]
       # @param depth [Integer]
-      # @return [Array<Entry>] the row, then its shown descendants
+      # @return [Array<Entry>] the row, its PR's when built, then its shown descendants
       sig { params(state: BoardState, row: BoardState::Row, depth: Integer).returns(T::Array[Entry]) }
       def subtree(state, row, depth)
-        own = Entry.new(row: row, depth: depth)
-        return [own] unless row.sub_plan && @expanded.include?(row.ref)
+        own = [Entry.new(row: row, depth: depth)]
+        pull_request = row.pull_request
+        own << Entry.new(row: row, depth: depth + 1, pull_request: pull_request) if pull_request
+        return own unless row.sub_plan && @expanded.include?(row.ref)
 
-        [own, *state.children(row.ref).flat_map { |child| subtree(state, child, depth + 1) }]
+        own + state.children(row.ref).flat_map { |child| subtree(state, child, depth + 1) }
+      end
+
+      # @param entry [Entry]
+      # @return [Boolean] whether the entry is a sub-plan's row, which folds
+      sig { params(entry: Entry).returns(T::Boolean) }
+      def foldable?(entry)
+        entry.row.sub_plan && !entry.pull_request?
+      end
+
+      # @param state [BoardState]
+      # @param entry [Entry] the focused one
+      # @return [Board] Left: a PR row to its node, an expanded sub-plan folded, else to the parent
+      sig { params(state: BoardState, entry: Entry).returns(Board) }
+      def left(state, entry)
+        return focused_on(entry.row.ref) if entry.pull_request?
+        return folded(entry.row.ref, open: false) if entry.row.sub_plan && @expanded.include?(entry.row.ref)
+
+        to_parent(state, entry)
       end
 
       # @param state [BoardState]
@@ -133,7 +181,7 @@ module Dev
       def moved(state, entry, by)
         shown = entries(state)
         index = (index_of(shown, entry) + by).clamp(0, shown.size - 1)
-        Board.new(expanded: @expanded, focus: T.must(shown[index]).row.ref, scroll: @scroll)
+        focused_on(T.must(shown[index]).ref)
       end
 
       # Entries are minted per walk, so one is found among the shown by its ref.
@@ -143,7 +191,14 @@ module Dev
       # @return [Integer] its place among the shown; the top when it is not there
       sig { params(shown: T::Array[Entry], entry: Entry).returns(Integer) }
       def index_of(shown, entry)
-        shown.index { |candidate| candidate.row.ref == entry.row.ref } || 0
+        shown.index { |candidate| candidate.ref == entry.ref } || 0
+      end
+
+      # @param ref [IssueRef] a shown entry's
+      # @return [Board] the focus on it, folds and scroll as they are
+      sig { params(ref: IssueRef).returns(Board) }
+      def focused_on(ref)
+        Board.new(expanded: @expanded, focus: ref, scroll: @scroll)
       end
 
       # @param ref [IssueRef] a sub-plan
@@ -162,7 +217,7 @@ module Dev
       def to_parent(state, entry)
         return self unless state.row(entry.row.plan)
 
-        Board.new(expanded: @expanded, focus: entry.row.plan, scroll: @scroll)
+        focused_on(entry.row.plan)
       end
     end
   end

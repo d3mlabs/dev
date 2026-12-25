@@ -229,13 +229,22 @@ every open plan of the org plans repo and takes no ref.
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
 | `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
 | `failed` / `busy` | ❌ / 🔒 | its latest run failed / exited 75 (`EX_TEMPFAIL`) — the executor's fact |
-| `blocked` | ⛔ | a blocker that is none of done, no_changes, built; each named with why |
+| `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `ready` | 🟢 | open, unblocked, nothing dispatched |
 
-A blocker that is `built` is a base, not a wait: its dependent stacks on
-the open PR. `held` and `busy` are distinct — a label a human set, and a
+A blocker that is `built` is a base, not a wait, when its PR can merge:
+its dependent stacks on the open PR. The PR's standing is read with the
+PR — GitHub's `mergeable` and the check rollup on its head commit — and
+a PR that conflicts or whose checks failed is no base: the dependent
+reads `blocked by dev#10 (built, PR conflicting — <pr url>)`, the
+blocker stays `built` (the PR is a row under it, never a state of the
+node) and is never dispatched again — a hand mends the branch. A PR
+GitHub has not finished judging (`mergeable` unknown, checks running) is
+a wait, not a base yet; a commit with no checks at all counts as green.
+A built sub-plan is a base through every node's PR. `held` and `busy`
+are distinct — a label a human set, and a
 run's own exit status (a pass works in a worktree of its own since
 dev#1143 and no longer takes that exit for a held checkout; the state
 stays in the stream's schema). Runs are
@@ -541,7 +550,10 @@ a blocker outside the plan waits in place: the node waiting on it reads
 leaf is built alone, stacked on its blockers' open PRs, and is refused
 when one has no PR to stand on — `ai-flow#253 is blocked by ai-flow#252
 (ready) — a blocker with no PR to stack on; \`--reach\` builds it
-first`. No question is asked, on a terminal or off one. `--reach`
+first` — or when the PR it has cannot merge — `… is blocked by
+ai-flow#252 (built, PR conflicting — <pr url>) — a blocker whose PR is
+no base until it merges cleanly and green`, which no selection mends.
+No question is asked, on a terminal or off one. `--reach`
 selects the **reach** instead: the subtree plus, transitively, every
 node its nodes are blocked by, in whatever plan; before the first pass
 the verb names each plan it enters and the nodes it runs there (`enters
@@ -703,13 +715,21 @@ link moves whole to its own line rather than being cut:
 ┃ ┃ ✓ opened https://github.com/d3mlabs/ai-flow/pull/260 — model claude-fable-5.1, 38 turns
 ┃ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (4m12s) ━
 ┃ 🛠️ built       ai-flow#252  Executor port — a port the dispatched and the in-process
-┃                             executors implement —
-┃                             https://github.com/d3mlabs/ai-flow/pull/260
+┃                             executors implement
+┃   ⏳ pending     ai-flow#260  Executor port: the Plan::Executor port —
+┃                               https://github.com/d3mlabs/ai-flow/pull/260
 ┃ 🟢 ready       ai-flow#253  Drive
 ┃ …
 ┃ tally — built: ai-flow#252, ai-flow#253
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (9m40s) ━
 ```
+
+A built node's PR is a line of its own under the node's, set in by one
+level: the PR's standing in the state column — ⏳ `pending` while its
+checks run or GitHub has yet to say whether it merges, ❌ `red` when it
+conflicts or a check failed, ✋ `mergeable` once it can merge — then
+the PR's `owner/repo#n`, its title and its page. A merged PR is the
+node's `done`: no PR line.
 
 When several passes run together they share one nested frame — titled
 with each, `ai-flow#252  Executor port · ai-flow#253 Drive` — and every
@@ -735,10 +755,18 @@ its nodes) and is collapsed by default; `→`, `←` and Space fold it, and
 its children indent under it in topological order. A sub-plan's rows
 come from its own driver's stream (below), found by the dispatch id the
 parent gave it, so a sub-plan whose driver has not started yet stays
-collapsed with the count its snapshot carries. `↑`/`↓` move the cursor,
+collapsed with the count its snapshot carries. A built node's open PR
+is a row of its own under the node, indented as a sub-plan's children
+are: the PR's standing in the state column (⏳ `pending` while checks
+run or mergeability is not yet computed, ❌ `red` when conflicting or
+a check failed, ✋ `mergeable` once it can merge — the table dev#1180
+fixed), then the PR's `owner/repo#n`, title and page; a merged PR has
+no row, the node reads `done`. A sub-plan's `N of M` counts a built node
+only when its PR can merge. `↑`/`↓` move the cursor,
 Enter on a leaf opens its pass log following the file (Esc back), Enter
-on a sub-plan folds it, `o` opens the row's PR or run page in the
-browser, and `q` detaches: the command exits (0), the driver keeps
+on a sub-plan folds it, `o` opens the row's page in the browser — the
+issue on a node's row, the PR on a PR's row (`←` on a PR row goes to
+its node) — and `q` detaches: the command exits (0), the driver keeps
 building in its own process, and the one line printed says how to come
 back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>` ends
 it. Ctrl-C at the board is the driver's: forwarded to it, the passes
@@ -749,12 +777,14 @@ cursor are keyed by ref, so a redraw never moves them.
 
 ```
 plans#105 · running · 20261223T101502Z-1f3a
-  🛠️ built       ai-flow#252  Executor port — https://github.com/d3mlabs/ai-flow/pull/260
-❯ ▾ ⏳ running     plans#106  Drive a plan — 1 of 3 — local:20261223T101502Z-7c21
-      🛠️ built       ai-flow#253  Drive — https://github.com/d3mlabs/ai-flow/pull/261
+  🛠️ built       ai-flow#252  Executor port
+      ✋ mergeable   ai-flow#260  Executor port: the Plan::Executor port — https://github.com/d3mlabs/ai-flow/pull/260
+❯ ▾ ⏳ running     plans#106    Drive a plan — 0 of 3 — local:20261223T101502Z-7c21
+      🛠️ built       ai-flow#253  Drive
+        ❌ red         ai-flow#261  Drive: the orchestrator's loop — https://github.com/d3mlabs/ai-flow/pull/261
       ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
       ⛔ blocked     ai-flow#255  Resume
-                                  ↳ blocked by ai-flow#254 (running)
+                                  ↳ blocked by ai-flow#253 (built, PR checks failed — https://github.com/d3mlabs/ai-flow/pull/261)
   ⛔ blocked     ai-flow#256  Docs
                               ↳ blocked by plans#106 (running)
 
@@ -880,9 +910,10 @@ frame, spins and notes go to stderr). Every line carries `schema`
 
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
@@ -893,7 +924,12 @@ sub-plan's descendants, each with its `plan`, the state's `glyph`
 (the one [the graph](#the-graph) prints — a surface prints it, never
 translates the word) and `nodes`, a sub-plan's node count (0 on a
 leaf), which the board counts against before the sub-plan's own stream
-exists; `dispatch` is one run
+exists, and — on a `built` node — its open PR as `pull_request`: the
+PR's `ref` (`owner/repo#n`), `url`, `head`, `title`, the `mergeable`
+(`mergeable` / `conflicting` / `unknown`) and `checks` (`pending` /
+`success` / `failure` / `none`) GitHub read, and the `standing` they
+make (`pending` / `red` / `mergeable`) with its `glyph` — null on
+every other node, `pr` keeping the URL as before; `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
 page when dispatched, `local:<id>` under `--local`), followed by one
