@@ -1102,6 +1102,78 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # A second checkout on the same machine: its own project root, the same
+  # issues and the same merge-base state dir — what two worktrees share.
+  def build_sibling_checkout(dir, issues, ui: RecordingUi.new)
+    project = File.join(dir, "sibling")
+    FileUtils.mkdir_p(project)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    root = Pathname.new(project)
+    accessor = Dev::Plan::Accessor.new(
+      project_root: root,
+      ui: ui,
+      issues: issues,
+      settings: FakePlanSettings.new,
+      merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
+      host_service: NoopHostService.new,
+      store: IssuesPlanStore.new(issues),
+    )
+    [accessor, root]
+  end
+
+  test "pull into a checkout another checkout's push left behind overwrites it" do
+    Given "two checkouts on one machine holding the same plan; the second pushed an edit"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    sibling, sibling_root = build_sibling_checkout(dir, issues)
+    sibling.pull(1, merge: false, org: false)
+    sibling_path = sibling_root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(sibling_path.read)
+    sibling_path.write(header.render + "# Carve system\n\nPushed from the sibling.\n")
+    sibling.push(sibling_path.to_s, org: false)
+    ui.events.clear
+
+    When "the first checkout pulls"
+    accessor.pull(1, merge: false, org: false)
+
+    Then "its copy is behind, not ahead: the pushed body lands"
+    _header, body = read_plan(root, "gh-1-carve-system.plan.md")
+    body == "# Carve system\n\nPushed from the sibling.\n"
+    ui.rows.last == [:note, "{{v}} pulled #{REPO}#1 into #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"}", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push from a checkout another checkout's push left behind is refused" do
+    Given "two checkouts on one machine holding the same plan; the second pushed an edit"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    sibling, sibling_root = build_sibling_checkout(dir, issues)
+    sibling.pull(1, merge: false, org: false)
+    sibling_path = sibling_root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(sibling_path.read)
+    sibling_path.write(header.render + "# Carve system\n\nPushed from the sibling.\n")
+    sibling.push(sibling_path.to_s, org: false)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nStale edit.\n")
+
+    When "the first checkout pushes"
+    error = assert_raises(RuntimeError) { accessor.push(path.to_s, org: false) }
+
+    Then "the push is refused and the sibling's body stands"
+    error.message.include?("changed since the last sync")
+    issues.get(REPO, 1).body.include?("Pushed from the sibling.")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "pull creates the local plan when none exists (load issue as plan)" do
     Given "an issue with no local copy"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -1730,7 +1802,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       header: header, frontmatter: CURSOR_FRONTMATTER, body: "# Carve system\n",
     ).render)
     merge_base = Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state"))
-    merge_base.write(REPO, 1, polluted)
+    merge_base.write(REPO, 1, polluted, synced_at: issue.updated_at)
 
     When "pushing the linked plan"
     accessor.push(path.to_s, org: false)
