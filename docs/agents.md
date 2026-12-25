@@ -15,7 +15,12 @@ against the issue body as it was at that point, kept under
 `$XDG_STATE_HOME/ai-flow/`. Two checkouts on one machine holding the
 same plan each judge from their own sync point: a push from one leaves
 the other reading *behind*, and a push from the other is refused until
-it pulls.
+it pulls. A sync point's record is kept for the cache TTL (seven days)
+after a newer one is written for the issue. A file whose record is gone
+is never overwritten: `pull` takes the issue's body only when the file
+already matches it, `pull --merge` keeps the file's body as a copy
+ahead of the issue for `push` to publish, and without `--merge` the
+pull refuses, naming both.
 
 | Verb | What it does |
 |---|---|

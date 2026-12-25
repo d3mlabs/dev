@@ -1298,6 +1298,76 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "pull with no record of the last sync refuses when the local body differs from the issue, and leaves the file" do
+    Given "a linked plan with local edits whose sync record is gone"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, _issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nLocal addition.\n")
+    FileUtils.rm_rf(File.join(dir, "state"))
+
+    When "pulling without --merge"
+    error = assert_raises(RuntimeError) { accessor.pull(1, merge: false, org: false) }
+
+    Then "refused, naming both ways out; the local body stands"
+    error.message == "no record of #{path}'s last sync, and its body differs from #{REPO}#1 — " \
+      "`dev plan pull 1 --merge` keeps the local body over the issue's (then `dev plan push` publishes it), " \
+      "or delete the file to take the issue's body."
+    Dev::Plan::Content.parse(path.read).body == "# Carve system\n\nLocal addition.\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull --merge with no record of the last sync keeps the local body and records the issue as the sync point" do
+    Given "a linked plan with local edits whose sync record is gone, the issue moved meanwhile"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    issues.edit_remotely(REPO, 1, body: "# Carve system\n\nRemote addition.\n")
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nLocal addition.\n")
+    FileUtils.rm_rf(File.join(dir, "state"))
+    ui.events.clear
+
+    When "pulling with --merge, then pushing"
+    accessor.pull(1, merge: true, org: false)
+    ahead = accessor.send(:sync_state, T.must(Dev::Plan::Content.parse(path.read).header), Dev::Plan::Content.parse(path.read).body, "# Carve system\n\nRemote addition.\n")
+    accessor.push(path.to_s, org: false)
+
+    Then "the local body stood, read as ahead, and the push published it"
+    ui.rows.include?([:note, "{{v}} merged #{REPO}#1 into #{path} — run `dev plan push` to publish.", 1])
+    ahead == "ahead"
+    issues.get(REPO, 1).body == "# Carve system\n\nLocal addition.\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pull with no record of the last sync and a body equal to the issue's records the sync and says it is up to date" do
+    Given "a clean linked plan whose sync record is gone"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, _issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    FileUtils.rm_rf(File.join(dir, "state"))
+    ui.events.clear
+
+    When "pulling"
+    accessor.pull(1, merge: false, org: false)
+
+    Then
+    ui.rows.last == [:note, "{{v}} #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"} is already up to date.", 1]
+    Dir.exist?(File.join(dir, "state"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "pull --merge integrates non-overlapping edits from both sides" do
     Given "a diverged plan with non-overlapping edits"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
