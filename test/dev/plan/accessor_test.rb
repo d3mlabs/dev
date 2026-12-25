@@ -3127,9 +3127,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
+    checkouts = Dev::Plan::Checkouts.new(project_root: Pathname.new(project), origin_repo: REPO, search_root: Pathname(dir) / "src")
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { nil },
+      host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), checkouts: checkouts,
+      screen_factory: -> { nil },
     )
 
     When

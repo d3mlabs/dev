@@ -236,7 +236,8 @@ module Dev
         end
 
         # The PR's line under its node: set in by one level, the PR's
-        # standing in the state column, then its ref, title and page.
+        # standing in the state column, then its ref and caption — title,
+        # the workflow-patch notice when one waits (dev#1181), page.
         #
         # @param pull_request [PullRequest] an open PR
         # @param from [String] "owner/repo" refs are shortened against
@@ -246,7 +247,7 @@ module Dev
           ref = pull_request.ref.relative_to(from)
           cell = STATE_COLUMN.standing_cell(pull_request.standing)
           TerminalRow.new(
-            text: "#{PULL_REQUEST_INDENT}#{cell} #{ref}  #{pull_request.title} — #{pull_request.url}",
+            text: "#{PULL_REQUEST_INDENT}#{cell} #{ref}  #{pull_request.caption}",
             indent: PULL_REQUEST_INDENT.size + STATE_COLUMN.width + 1 + ref.size + 2,
           )
         end

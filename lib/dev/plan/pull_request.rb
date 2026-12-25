@@ -17,9 +17,22 @@ module Dev
     # dependent stack on it. GitHub computes mergeability lazily, so a
     # fresh PR reads `unknown` for a few seconds: that is a wait, never a
     # guess either way.
+    #
+    # A PR labelled `workflows-patch` (dev#1181) holds a workflow diff its
+    # pass could not push under the App identity — the patch waits in the
+    # pass's comment for `dev plan apply-workflows`. Until an operator
+    # pushes it the PR is incomplete: no base, whatever GitHub says of its
+    # head.
     class PullRequest
       extend T::Sig
       include Dev::ValueEquality::Derived
+
+      # The label a pass sets on its PR when the workflow diff waits in its
+      # comment; `apply-workflows` removes it once the patch is pushed.
+      WORKFLOWS_PATCH_LABEL = "workflows-patch"
+      # What a PR under the label waits on, in words: the row's notice and
+      # the dependent's holdup.
+      WORKFLOWS_PATCH_NOTICE = "workflow patch awaits an operator push"
 
       # Whether the head merges cleanly into the base, as GitHub computed it.
       class Mergeability < T::Enum
@@ -42,15 +55,20 @@ module Dev
         end
       end
 
-      # What the PR is waiting on, from its mergeability and its checks —
-      # the PR row's glyph and word (dev#1180). A conflict or a failed check
-      # needs a hand on the branch whatever else is pending; a mergeability
-      # not yet computed or checks still running is a wait; mergeable and
-      # green awaits a hand to merge it.
+      # What the PR is waiting on, from its label, its mergeability and its
+      # checks — the PR row's glyph and word (dev#1180). A workflow patch
+      # awaiting its push comes first: the PR is not whole, and the push
+      # moves its head, so whatever GitHub computed is for a head about to
+      # change (dev#1181). Then a conflict or a failed check needs a hand
+      # on the branch whatever else is pending; a mergeability not yet
+      # computed or checks still running is a wait; mergeable and green
+      # awaits a hand to merge it.
       class Standing < T::Enum
         extend T::Sig
 
         enums do
+          # A workflow patch waits in the pass's comment for an operator's push.
+          Patch = new("patch")
           # Checks running, or mergeability not yet computed: wait.
           Pending = new("pending")
           # Conflicting, or a check failed: a hand is needed on the branch.
@@ -64,9 +82,11 @@ module Dev
 
           # @param mergeable [Mergeability]
           # @param checks [Checks]
+          # @param workflows_patch [Boolean] whether a workflow patch awaits its push
           # @return [Standing]
-          sig { params(mergeable: Mergeability, checks: Checks).returns(Standing) }
-          def of(mergeable, checks)
+          sig { params(mergeable: Mergeability, checks: Checks, workflows_patch: T::Boolean).returns(Standing) }
+          def of(mergeable, checks, workflows_patch:)
+            return Patch if workflows_patch
             return Red if mergeable == Mergeability::Conflicting || checks == Checks::Failure
             return Pending if mergeable == Mergeability::Unknown || checks == Checks::Pending
 
@@ -74,11 +94,12 @@ module Dev
           end
         end
 
-        # @return [String] the standing's glyph: ⏳ wait, ❌ a hand on the
-        #   branch, ✋ a hand to merge — exhaustive by `T.absurd`
+        # @return [String] the standing's glyph: 🧩 a patch to push, ⏳ wait,
+        #   ❌ a hand on the branch, ✋ a hand to merge — exhaustive by `T.absurd`
         sig { returns(String) }
         def glyph
           case self
+          when Patch then "🧩"
           when Pending then "⏳"
           when Red then "❌"
           when Mergeable then "✋"
@@ -111,6 +132,15 @@ module Dev
       sig { returns(Checks) }
       attr_reader :checks
 
+      # @return [Array<String>] the PR's label names, as GitHub holds them
+      sig { returns(T::Array[String]) }
+      attr_reader :labels
+
+      # @return [String, nil] the comment holding the workflow patch, as the
+      #   PR body points at it — what a board's Enter on the row opens
+      sig { returns(T.nilable(String)) }
+      attr_reader :patch_comment
+
       # @param url [String]
       # @param ref [IssueRef] the PR's `owner/repo#n`
       # @param head [String] the head branch
@@ -118,10 +148,15 @@ module Dev
       # @param merged [Boolean]
       # @param mergeable [Mergeability] whether the head merges cleanly
       # @param checks [Checks] the check rollup on the head commit
+      # @param labels [Array<String>] the PR's label names
+      # @param patch_comment [String, nil] the comment the body points at for the workflow patch
       sig do
-        params(url: String, ref: IssueRef, head: String, title: String, merged: T::Boolean, mergeable: Mergeability, checks: Checks).void
+        params(
+          url: String, ref: IssueRef, head: String, title: String, merged: T::Boolean, mergeable: Mergeability, checks: Checks,
+          labels: T::Array[String], patch_comment: T.nilable(String),
+        ).void
       end
-      def initialize(url:, ref:, head:, title:, merged:, mergeable:, checks:)
+      def initialize(url:, ref:, head:, title:, merged:, mergeable:, checks:, labels:, patch_comment: nil)
         @url = url
         @ref = ref
         @head = head
@@ -129,6 +164,8 @@ module Dev
         @merged = merged
         @mergeable = mergeable
         @checks = checks
+        @labels = labels
+        @patch_comment = patch_comment
       end
 
       class << self
@@ -151,6 +188,9 @@ module Dev
             merged: false,
             mergeable: Mergeability.deserialize(hash.fetch("mergeable").to_s),
             checks: Checks.deserialize(hash.fetch("checks").to_s),
+            # A record a dev before dev#1181 wrote has neither key: no patch.
+            labels: hash.fetch("workflows_patch", false) ? [WORKFLOWS_PATCH_LABEL] : [],
+            patch_comment: hash["patch_comment"]&.to_s,
           )
         end
       end
@@ -158,6 +198,13 @@ module Dev
       sig { returns(T::Boolean) }
       def merged?
         @merged
+      end
+
+      # @return [Boolean] whether a workflow patch waits in the pass's comment
+      #   for an operator's push — the `workflows-patch` label
+      sig { returns(T::Boolean) }
+      def workflows_patch?
+        @labels.include?(WORKFLOWS_PATCH_LABEL)
       end
 
       # @return [Boolean] whether the head merges cleanly — not while GitHub has yet to say
@@ -172,29 +219,41 @@ module Dev
         [Checks::Success, Checks::None].include?(@checks)
       end
 
-      # Whether a dependent may stack on this PR: mergeable and green. A
+      # Whether a dependent may stack on this PR: whole, mergeable and
+      # green. A PR whose workflow patch awaits its push is not whole; a
       # conflicting or red branch is no base to build on, and one GitHub
       # has not finished judging is not one yet.
       #
       # @return [Boolean]
       sig { returns(T::Boolean) }
       def base?
-        mergeable? && checks_green?
+        !workflows_patch? && mergeable? && checks_green?
       end
 
       # @return [Standing] what the PR waits on
       sig { returns(Standing) }
       def standing
-        Standing.of(@mergeable, @checks)
+        Standing.of(@mergeable, @checks, workflows_patch: workflows_patch?)
       end
 
-      # What keeps the PR from being a base, in words — the mergeability
-      # first, then the checks; empty for a base.
+      # The row's text after the ref: the title, the notice when a
+      # workflow patch awaits its push, then the page.
       #
-      # @return [Array<String>] `conflicting`, `mergeability not yet computed`, `checks failed`, `checks running`
+      # @return [String] `<title> — <url>`, or `<title> — workflow patch awaits an operator push — <url>`
+      sig { returns(String) }
+      def caption
+        [@title, notice, @url].compact.join(" — ")
+      end
+
+      # What keeps the PR from being a base, in words — the patch first,
+      # then the mergeability, then the checks; empty for a base.
+      #
+      # @return [Array<String>] `workflow patch awaits an operator push`, `conflicting`,
+      #   `mergeability not yet computed`, `checks failed`, `checks running`
       sig { returns(T::Array[String]) }
       def holdups
         holdups = T.let([], T::Array[String])
+        holdups << WORKFLOWS_PATCH_NOTICE if workflows_patch?
         holdups << "conflicting" if @mergeable == Mergeability::Conflicting
         holdups << "mergeability not yet computed" if @mergeable == Mergeability::Unknown
         holdups << "checks failed" if @checks == Checks::Failure
@@ -203,9 +262,10 @@ module Dev
       end
 
       # The PR as the stream carries it on a built node's `state` event
-      # (dev#1180): its coordinate, page, head and title, the two facts
-      # GitHub read, and the standing they make with its glyph — so a
-      # surface prints what it is handed and keeps no table of its own.
+      # (dev#1180): its coordinate, page, head and title, the facts GitHub
+      # read (mergeability, checks, whether a workflow patch waits), and
+      # the standing they make with its glyph — so a surface prints what
+      # it is handed and keeps no table of its own.
       #
       # @return [Hash] JSON-ready
       sig { returns(T::Hash[String, T.untyped]) }
@@ -217,14 +277,34 @@ module Dev
           "title" => @title,
           "mergeable" => @mergeable.serialize,
           "checks" => @checks.serialize,
+          "workflows_patch" => workflows_patch?,
+          "patch_comment" => @patch_comment,
           "standing" => standing.serialize,
           "glyph" => standing.glyph,
         }
       end
 
+      # The page a board opens for the row's detail: the comment holding
+      # the workflow patch while one waits and the body points at it, else
+      # the PR itself.
+      #
+      # @return [String]
+      sig { returns(String) }
+      def detail_page
+        (workflows_patch? && @patch_comment) || @url
+      end
+
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [url, ref, head, title, @merged, mergeable, checks]
+        [url, ref, head, title, @merged, mergeable, checks, labels, patch_comment]
+      end
+
+      private
+
+      # @return [String, nil] the notice a row appends while the workflow patch awaits its push
+      sig { returns(T.nilable(String)) }
+      def notice
+        workflows_patch? ? WORKFLOWS_PATCH_NOTICE : nil
       end
     end
   end

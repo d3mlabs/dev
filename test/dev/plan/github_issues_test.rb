@@ -255,10 +255,10 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     nil
   end
 
-  test "comment POSTs the body on stdin and returns the comment's id and URL read back" do
+  test "comment POSTs the body on stdin and returns the comment's id, URL and body read back" do
     Given
     executor = RecordingPlanExecutor.new([
-      [JSON.generate(id: 3_141_592, html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-3141592"), "", true],
+      [JSON.generate(id: 3_141_592, html_url: "https://github.com/d3mlabs/demo/issues/5#issuecomment-3141592", body: "> ⏳ Building"), "", true],
     ])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
@@ -268,8 +268,41 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     Then
     comment.id == 3_141_592
     comment.url == "https://github.com/d3mlabs/demo/issues/5#issuecomment-3141592"
+    comment.body == "> ⏳ Building"
     executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "POST", "--input", "-", "repos/d3mlabs/demo/issues/5/comments"]
     JSON.parse(executor.calls.fetch(0)[:stdin]) == { "body" => "> ⏳ Building" }
+  end
+
+  test "comments lists the issue's comments off the paginated endpoint, oldest first, each with its body" do
+    Given
+    page = [
+      { "id" => 1, "html_url" => "https://github.com/d3mlabs/demo/issues/5#issuecomment-1", "body" => "> ⏳ Building" },
+      { "id" => 2, "html_url" => "https://github.com/d3mlabs/demo/issues/5#issuecomment-2", "body" => nil },
+    ]
+    executor = RecordingPlanExecutor.new([[JSON.generate([page]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    comments = Dev::Plan::GithubIssues.new(executor: executor).comments(ref)
+
+    Then
+    comments.map { |comment| [comment.id, comment.url, comment.body] } == [
+      [1, "https://github.com/d3mlabs/demo/issues/5#issuecomment-1", "> ⏳ Building"],
+      [2, "https://github.com/d3mlabs/demo/issues/5#issuecomment-2", ""],
+    ]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "--paginate", "--slurp", "repos/d3mlabs/demo/issues/5/comments?per_page=100"]
+  end
+
+  test "comments whose element lacks an id is the typed error" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate([[{ "html_url" => "https://github.com/d3mlabs/demo/issues/5#issuecomment-1" }]]), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    Dev::Plan::GithubIssues.new(executor: executor).comments(ref)
+
+    Then
+    raises Dev::Plan::GithubIssues::Error
   end
 
   test "comment on a response #{label} raises the typed error" do

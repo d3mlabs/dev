@@ -19,7 +19,7 @@ class FakePullRequestReads
   def fetch(url)
     @read << [:fetch, url]
     summary = @details.fetch(url).fetch(:summary)
-    Dev::Plan::GithubPullRequests::Detail.new(number: 1, html_url: url, head: "ai/x", title: "PR", body: summary)
+    Dev::Plan::GithubPullRequests::Detail.new(number: 1, html_url: url, head: "ai/x", title: "PR", body: summary, merged: false)
   end
 
   def diff(url)

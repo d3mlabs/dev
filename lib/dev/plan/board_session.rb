@@ -175,11 +175,30 @@ module Dev
         entry = @board.current(@state)
         case key
         when Key::Quit then return Outcome::Detached
-        when Key::Enter then entry && leaf?(entry) ? @viewing = entry.row.ref : @board = @board.press(key, @state)
+        when Key::Enter then press_enter(entry, key)
         when Key::Open then open_page(entry)
         else @board = @board.press(key, @state)
         end
         nil
+      end
+
+      # Enter: a leaf node's log; a PR row's detail — the comment holding
+      # its workflow patch while one waits (dev#1181), else the PR; a
+      # sub-plan's fold.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @param key [Key] Enter
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry), key: Key).void }
+      def press_enter(entry, key)
+        pull_request = entry&.pull_request
+        if entry && leaf?(entry)
+          @viewing = entry.row.ref
+        elsif pull_request
+          @screen.open_in_browser(pull_request.detail_page)
+        else
+          @board = @board.press(key, @state)
+        end
       end
 
       # @param key [Key]

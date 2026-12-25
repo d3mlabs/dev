@@ -17,11 +17,12 @@ module Dev
       # endpoints key on, distinct from the per-repo `number`.
       Issue = Struct.new(:id, :number, :title, :body, :updated_at, :html_url, keyword_init: true)
 
-      # A comment as GitHub created it: the id an edit addresses and its
-      # page URL.
+      # A comment as GitHub holds it: the id an edit addresses, its page
+      # URL and its markdown.
       class Comment < T::Struct
         const :id, Integer
         const :url, String
+        const :body, String
       end
 
       # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
@@ -181,14 +182,26 @@ module Dev
       #
       # @param ref [Dev::Plan::IssueRef]
       # @param body [String] the comment's markdown
-      # @return [Comment] the comment's id and URL, read back from the response
+      # @return [Comment] the comment as read back from the response
       # @raise [Error] when the write fails or the response carries no id or URL
       sig { params(ref: IssueRef, body: String).returns(Comment) }
       def comment(ref, body)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/comments", method: "POST", input: JSON.generate({ body: body }))
-        data = T.cast(JSON.parse(out), T::Hash[String, T.untyped])
-        Comment.new(id: Integer(data.fetch("id")), url: data.fetch("html_url").to_s)
+        to_comment(T.cast(JSON.parse(out), T::Hash[String, T.untyped]))
       rescue JSON::ParserError, KeyError, TypeError, ArgumentError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # The issue's comments, oldest first — where `apply-workflows` finds
+      # the pass's comment holding the workflow patch (dev#1181).
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @return [Array<Comment>]
+      # @raise [Error] when the list can't be fetched or an element lacks a field
+      sig { params(ref: IssueRef).returns(T::Array[Comment]) }
+      def comments(ref)
+        gh_api_list("repos/#{ref.owner_repo}/issues/#{ref.number}/comments").map { |data| to_comment(data) }
+      rescue KeyError, TypeError, ArgumentError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end
 
@@ -369,6 +382,14 @@ module Dev
         end
       rescue KeyError, TypeError, ArgumentError => e
         raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # @param data [Hash] a comment object as the comments endpoints answer
+      # @return [Comment]
+      # @raise [KeyError, TypeError, ArgumentError] when the object lacks a field
+      sig { params(data: T::Hash[String, T.untyped]).returns(Comment) }
+      def to_comment(data)
+        Comment.new(id: Integer(data.fetch("id")), url: data.fetch("html_url").to_s, body: data["body"].to_s)
       end
 
       # @param json [String] a labels array as the labels endpoints answer

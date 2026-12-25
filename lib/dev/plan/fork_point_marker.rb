@@ -23,6 +23,9 @@ module Dev
       include Dev::ValueEquality::Derived
 
       MARKER = "ai-flow:build"
+      # The marker as ai-flow reads it: the base is optional there, older
+      # PRs predating it.
+      PATTERN = /<!-- #{MARKER} #(?<number>\d+)(?: base:\S+)? -->/
 
       sig { returns(IssueRef) }
       attr_reader :node
@@ -47,6 +50,19 @@ module Dev
         sig { params(stamp: BuildStamp).returns(ForkPointMarker) }
         def of(stamp)
           new(node: stamp.node, base: stamp.base)
+        end
+
+        # The issue a PR body's marker names — ai-flow's own PRs carry
+        # the marker and no dev stamp, so `apply-workflows` finds their
+        # issue by it (dev#1181). The number is the PR's repo's.
+        #
+        # @param text [String] a PR body
+        # @param repo [String] the PR's "owner/repo"
+        # @return [IssueRef, nil] nil when the body carries no marker
+        sig { params(text: String, repo: String).returns(T.nilable(IssueRef)) }
+        def node_in(text, repo:)
+          match = PATTERN.match(text)
+          match && IssueRef.new(owner_repo: repo, number: Integer(T.must(match[:number])))
         end
       end
 

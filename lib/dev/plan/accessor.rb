@@ -20,6 +20,7 @@ require_relative "board_session"
 require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
+require_relative "build_stamp"
 require_relative "checkouts"
 require_relative "child_dev"
 require_relative "drift"
@@ -27,6 +28,7 @@ require_relative "driver_job"
 require_relative "driver_process"
 require_relative "driver_watcher"
 require_relative "executor"
+require_relative "fork_point_marker"
 require_relative "github_pull_requests"
 require_relative "github_runs"
 require_relative "in_process_executor"
@@ -36,15 +38,18 @@ require_relative "node_job"
 require_relative "node_locks"
 require_relative "node_pass"
 require_relative "node_draft"
+require_relative "node_worktree"
 require_relative "orchestrator"
 require_relative "project_policy"
 require_relative "proposed_plan_store"
 require_relative "provenance"
+require_relative "pull_request"
 require_relative "screen"
 require_relative "split_prompt"
 require_relative "split_proposal"
 require_relative "split_stage"
 require_relative "topology"
+require_relative "workflows_patch"
 
 module Dev
   module Plan
@@ -127,6 +132,38 @@ module Dev
       # The driver was stopped before its first pass: nothing ran, and
       # there is no tally to write.
       class BuildStoppedError < RuntimeError; end
+
+      # `apply-workflows` named a PR that merged: its head is gone from
+      # under the patch, and a wrong tree is the next PR's, never a push
+      # onto a merged one (dev#1181).
+      class PullRequestMergedError < RuntimeError; end
+
+      # `apply-workflows` found no workflow patch in the PR's comments or
+      # its node's — none was withheld, or it was applied already.
+      class NoWorkflowsPatchError < RuntimeError; end
+
+      # `apply-workflows` named a PR whose repo this machine has no
+      # checkout of: there is no tree to apply the patch in.
+      class NoCheckoutError < RuntimeError; end
+
+      # The patch does not apply on the PR's head; the message names the
+      # worktree kept with git's account, for a hand to finish.
+      class PatchRejectedError < RuntimeError; end
+
+      # The push of the applied patch was refused — the head moved
+      # meanwhile, or the credentials may not; the worktree is kept and
+      # named.
+      class PushRefusedError < RuntimeError; end
+
+      # The `workflows-patch` label is still on the PR after the removal.
+      class LabelError < RuntimeError; end
+
+      # What `apply-workflows` commits the patch as — the operator's
+      # commit, by their git identity.
+      APPLY_WORKFLOWS_MESSAGE = "Apply the pass's workflow changes"
+      # The local branch the throwaway worktree holds: never the PR's own
+      # name, which the operator's clone may hold too.
+      APPLY_WORKFLOWS_BRANCH = "dev-plan/apply-workflows/%<number>d"
 
       # Builds the executor a `build` runs its nodes through: the
       # dispatched one, speaking on `err` where the verb's own lines go,
@@ -251,6 +288,9 @@ module Dev
       # @param node_locks [Dev::Plan::NodeLocks, nil] the per-node locks local
       #   drivers converge on, under the state home by default — resolved on
       #   first use, through the guard, as the records are
+      # @param checkouts [Dev::Plan::Checkouts, nil] where this machine's checkouts
+      #   of other repos are — under `$DEV_CD_ROOT` by default, resolved on first
+      #   use through the host-probe guard, since the search root is this machine's
       # @param screen_factory [Proc, nil] answers the terminal a board draws
       #   on, nil without one; by default the process's own stdin and stdout
       #   when both are terminals — asked on first use, through the guard
@@ -275,6 +315,7 @@ module Dev
           workflow_runs: T.nilable(Dev::Lifecycle::WorkflowRuns),
           build_records: T.nilable(BuildRecords),
           node_locks: T.nilable(NodeLocks),
+          checkouts: T.nilable(Checkouts),
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
         ).void
@@ -282,11 +323,12 @@ module Dev
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
-                     screen_factory: nil, dev: ChildDev::OWN_DEV)
+                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
         @node_locks = node_locks
+        @checkouts = checkouts
         @dev = dev
         @screen_factory = T.let(
           screen_factory || lambda do
@@ -1281,7 +1323,160 @@ module Dev
         end
       end
 
+      # `dev plan apply-workflows <owner/repo#n | url> [--dry]` — push the
+      # workflow patch a pass withheld under the App identity (dev#1181)
+      # with the operator's own credentials: the patch is read off the
+      # newest comment carrying one — the pass's, under its marker, on
+      # the PR or on the node the PR's body names; ai-flow's `the patch`
+      # block too, until ai-flow adopts the marker — applied in a
+      # throwaway worktree of this machine's checkout stood on the PR's
+      # head (`git apply --index`), committed as the operator, pushed
+      # fast-forward onto the head, and the `workflows-patch` label
+      # lifted. A patch that does not apply, or a push refused, keeps the
+      # worktree and names it. A merged PR is refused: its head is gone
+      # from under the patch. `dry` prints the files the patch touches and
+      # the patch, and changes nothing.
+      #
+      # @param ref [String] the PR, as `owner/repo#n`, `repo#n`, `n`, or its URL
+      # @param dry [Boolean] print the patch, push nothing
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [PullRequestMergedError] the PR merged
+      # @raise [NoWorkflowsPatchError] no comment carries a patch
+      # @raise [NoCheckoutError] this machine has no checkout of the PR's repo
+      # @raise [PatchRejectedError] the patch does not apply on the head
+      # @raise [PushRefusedError] the push was refused
+      # @raise [LabelError] the label did not lift
+      sig { params(ref: String, dry: T::Boolean).void }
+      def apply_workflows(ref, dry: false)
+        pull = parse_pull_ref(ref)
+        @ui.frame("Applying the workflow patch of #{pull}") do
+          detail = @ui.spin("Reading #{pull}") { @pull_requests.fetch(pull_url(pull)) }
+          if detail.merged
+            raise PullRequestMergedError, "#{detail.html_url} is merged — its head is gone from under the patch; open the workflow change as a PR of its own"
+          end
+
+          patch = @ui.spin("Reading the patch off the comments") { workflows_patch_of(pull, detail) }
+          if dry
+            @ui.note("would apply the patch onto #{detail.head} and push it as you — touches #{patch.files.join(", ")}:")
+            patch.diff.each_line(chomp: true) { |line| @ui.echo(line) }
+          else
+            push_workflows_patch(pull, detail, patch)
+            lift_patch_label(pull)
+            @ui.note("{{v}} pushed the workflow patch onto #{detail.head} — #{detail.html_url}")
+          end
+        end
+      end
+
       private
+
+      # @param text [String] a PR as typed: a ref, or `https://github.com/<owner>/<repo>/pull/<n>`
+      # @return [IssueRef] the PR's coordinate
+      # @raise [UsageError] a malformed ref
+      sig { params(text: String).returns(IssueRef) }
+      def parse_pull_ref(text)
+        match = GithubPullRequests::PULL_URL.match(text)
+        return parse_ref(text) unless match
+
+        IssueRef.new(owner_repo: T.must(match[:owner_repo]), number: Integer(T.must(match[:number])))
+      end
+
+      # @param pull [IssueRef] a PR's coordinate
+      # @return [String] its page
+      sig { params(pull: IssueRef).returns(String) }
+      def pull_url(pull)
+        "https://github.com/#{pull.owner_repo}/pull/#{pull.number}"
+      end
+
+      # The newest comment carrying a patch, over the PR's comments and
+      # the node's — comment ids grow GitHub-wide, so newest is by id.
+      #
+      # @param pull [IssueRef]
+      # @param detail [GithubPullRequests::Detail]
+      # @return [WorkflowsPatch]
+      # @raise [NoWorkflowsPatchError]
+      sig { params(pull: IssueRef, detail: GithubPullRequests::Detail).returns(WorkflowsPatch) }
+      def workflows_patch_of(pull, detail)
+        refs = [pull, node_of_pull(pull, detail)].compact.uniq
+        comments = refs.flat_map { |issue| @issues.comments(issue) }.sort_by(&:id).reverse
+        patch = comments.lazy.filter_map { |comment| WorkflowsPatch.in_comment(comment.body) }.first
+        return patch if patch
+
+        raise NoWorkflowsPatchError,
+          "no workflow patch in the comments of #{refs.join(" or ")} — none was withheld, or it was applied already"
+      end
+
+      # @param pull [IssueRef]
+      # @param detail [GithubPullRequests::Detail]
+      # @return [IssueRef, nil] the node the PR implements: dev's stamp, else ai-flow's marker; nil for a hand's PR
+      sig { params(pull: IssueRef, detail: GithubPullRequests::Detail).returns(T.nilable(IssueRef)) }
+      def node_of_pull(pull, detail)
+        BuildStamp.parse(detail.body).node
+      rescue BuildStamp::MalformedStampError
+        ForkPointMarker.node_in(detail.body, repo: pull.owner_repo)
+      end
+
+      # Apply, commit as the operator, push fast-forward, remove the
+      # worktree; a refusal at the apply or the push keeps it, named.
+      #
+      # @return [void]
+      # @raise [NoCheckoutError, PatchRejectedError, PushRefusedError]
+      sig { params(pull: IssueRef, detail: GithubPullRequests::Detail, patch: WorkflowsPatch).void }
+      def push_workflows_patch(pull, detail, patch)
+        checkout = checkout_of(pull.owner_repo)
+        branch = format(APPLY_WORKFLOWS_BRANCH, number: pull.number)
+        worktree = @ui.spin("Adding a worktree on #{detail.head}") do
+          checkout.prepare(number: pull.number, branch: branch, bases: [detail.head], default_branch: detail.head)
+        end
+        apply_patch(worktree, detail, patch)
+        worktree.commit(APPLY_WORKFLOWS_MESSAGE, identity: {})
+        push_applied(worktree, detail)
+        checkout.remove(worktree)
+      end
+
+      # @return [void]
+      # @raise [PatchRejectedError] naming the worktree kept
+      sig { params(worktree: NodeWorktree, detail: GithubPullRequests::Detail, patch: WorkflowsPatch).void }
+      def apply_patch(worktree, detail, patch)
+        @ui.spin("Applying the patch (#{patch.files.join(", ")})") { worktree.apply(patch.diff) }
+      rescue Dev::Lifecycle::Git::CommandFailedError => e
+        raise PatchRejectedError, "the patch does not apply on #{detail.head} — worktree kept at #{worktree.path}: #{e.message}"
+      end
+
+      # @return [void]
+      # @raise [PushRefusedError] naming the worktree kept
+      sig { params(worktree: NodeWorktree, detail: GithubPullRequests::Detail).void }
+      def push_applied(worktree, detail)
+        @ui.spin("Pushing onto #{detail.head} as you") { worktree.push_onto(detail.head) }
+      rescue Dev::Lifecycle::Git::CommandFailedError => e
+        raise PushRefusedError, "the push onto #{detail.head} was refused — worktree kept at #{worktree.path}: #{e.message}"
+      end
+
+      # @param owner_repo [String]
+      # @return [NodeCheckout] this machine's checkout of the repo
+      # @raise [NoCheckoutError]
+      sig { params(owner_repo: String).returns(NodeCheckout) }
+      def checkout_of(owner_repo)
+        path = checkouts.locate(owner_repo)
+        raise NoCheckoutError, "this machine has no checkout of #{owner_repo} — `dev clone #{owner_repo}` first" if path.nil?
+
+        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path))
+      end
+
+      # `workflows-patch` off the PR, judged by the labels read back; a PR
+      # without it (ai-flow's) has nothing to lift.
+      #
+      # @param pull [IssueRef]
+      # @return [void]
+      # @raise [LabelError]
+      sig { params(pull: IssueRef).void }
+      def lift_patch_label(pull)
+        label = PullRequest::WORKFLOWS_PATCH_LABEL
+        return unless @ui.spin("Reading #{pull}'s labels") { @issues.labels(pull) }.include?(label)
+
+        after = @ui.spin("Lifting `#{label}`") { @issues.remove_label(pull, label) }
+        raise LabelError, "#{pull} still carries `#{label}` after the write" if after.include?(label)
+      end
 
       # The validity rules before anything runs, each finding an event of
       # the stream; a failure ends the verb before the first derivation.
@@ -1418,10 +1613,18 @@ module Dev
       # @return [Executor]
       sig { params(jobs: T.nilable(Integer), ui: Dev::Ui, record: BuildRecord).returns(Executor) }
       def in_process_executor(jobs, ui, record)
-        InProcessExecutor.new(
-          checkouts: Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo), ui: ui, jobs: jobs, record: record,
-          locks: node_locks,
-        )
+        InProcessExecutor.new(checkouts: checkouts, ui: ui, jobs: jobs, record: record, locks: node_locks)
+      end
+
+      # This machine's checkouts, resolved on first use: the search root
+      # is this machine's, so the default goes through the guard.
+      #
+      # @return [Checkouts]
+      sig { returns(Checkouts) }
+      def checkouts
+        @checkouts ||= HostProbeGuard.probe("the search root (Checkouts.default_search_root)", inject: "checkouts:") do
+          Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo)
+        end
       end
 
       # This machine's build records, resolved on first use: the state

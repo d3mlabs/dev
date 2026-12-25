@@ -36,6 +36,7 @@ pull refuses, naming both.
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's local builds: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached local build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
+| `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
 | `dev plan init` | Write or refresh dev's two mirrors: the plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to customize. Review with `git diff`, then commit. |
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
@@ -243,6 +244,13 @@ blocker stays `built` (the PR is a row under it, never a state of the
 node) and is never dispatched again — a hand mends the branch. A PR
 GitHub has not finished judging (`mergeable` unknown, checks running) is
 a wait, not a base yet; a commit with no checks at all counts as green.
+A PR carrying the `workflows-patch` label is no base whatever its checks
+say: part of its pass waits in a comment for an operator's push, and the
+dependent reads `blocked by dev#10 (built, PR workflow patch awaits an
+operator push — <pr url>)` until `dev plan apply-workflows` lands it
+(see [The workflow patch](#the-workflow-patch)). A node whose PR merged
+with the label still on is `done` — its dependents build — and its row
+says `merged with its workflow patch unapplied`.
 A built sub-plan is a base through every node's PR. `held` and `busy`
 are distinct — a label a human set, and a
 run's own exit status (a pass works in a worktree of its own since
@@ -507,6 +515,64 @@ checkout is the operator's tool for registrations no pass will revisit.
 A killed process leaves its worktree like any failure, without the
 mark.
 
+### The workflow patch
+
+A dispatched pass pushes with the token the job's App minted, which
+holds no `workflows` permission: GitHub refuses any push whose tree
+changes a path under `.github/workflows/**`. Rather than fail the whole
+pass for the one file, the pass lands everything else and leaves the
+workflow change for an operator.
+
+**The pass.** After the sweep, the staged diff under `.github/workflows`
+is read out with `git diff --cached --binary` and unstaged; the commit
+holds the rest — an empty commit (`--allow-empty`) when the workflow
+change was the whole of it, so the PR exists to carry the patch — the
+branch is pushed and the PR opened or refreshed as usual. The pass's
+comment gains a third line, `🧩 Workflow patch – the changes under
+`.github/workflows/` await an operator: `dev plan apply-workflows <pr
+url>``, and, under the blockquote, the patch itself: the marker `<!--
+dev-plan:workflows-patch -->`, then a `<details><summary>the
+patch</summary>` fold holding the diff in a `diff` fence (the fence
+longer than any backtick run inside). The PR body names the wait above
+its `Closes` line and points at the comment, `<!--
+dev-plan:workflows-patch <comment url> -->`; the `workflows-patch` label
+goes on the PR, read back as the verdict. The patch is also written to
+the job's log between `--- workflow patch withheld from the commit ---`
+and `--- end of workflow patch ---`. A patch the comment cannot hold —
+past GitHub's 65,536 characters — is not truncated: the comment says so,
+names the size and points at the log, the label still goes on, and the
+operator rebuilds the node with `build-node … --local` or applies the
+log's patch by hand. A `--local` pass pushes as the operator, who may
+push workflows: it commits both and sets no label. A refresh pass that
+withholds nothing lifts a stale `workflows-patch` off the PR — the head
+the label was for is gone under this pass's.
+
+**The wait.** A PR carrying the label is no base — its dependents read
+`blocked by … (built, PR workflow patch awaits an operator push — <pr
+url>)` — and its row reads 🧩 `patch` with the same notice; the stream's
+`pull_request` object carries `"workflows_patch": true` and the comment
+under `"patch_comment"`. On the board, Enter on the 🧩 row opens that
+comment, `o` the PR. A PR merged with the label still on is the node's
+`done` all the same, its row saying `merged with its workflow patch
+unapplied`; the workflow change then needs a PR of its own.
+
+**`dev plan apply-workflows <pr> [--dry]`.** With your credentials: the
+PR is read (a merged one is refused — its head is gone from under the
+patch), the newest comment holding a patch is found over the PR's
+comments and its node's — a marked one, or ai-flow's `<details>` block
+until ai-flow adopts the marker — and in this machine's checkout of the
+PR's repo (located as `build --local` locates one; `dev clone` first
+when there is none) a throwaway worktree is added on the PR's head
+(`<checkout>/.git/dev/worktrees/<pr number>`, branch
+`dev-plan/apply-workflows/<pr number>`), the patch applied with `git
+apply --index`, committed as you under your git identity ("Apply the
+pass's workflow changes"), pushed fast-forward onto the PR's head, the
+worktree and its branch removed, and the label lifted (read back). A
+patch that does not apply, or a push the remote refuses, keeps the
+worktree and names it; no label moves. `--dry` prints the files the
+patch touches and the patch, and changes nothing. A PR whose comments
+hold no patch is refused naming both the PR and its node.
+
 ### Driving a plan
 
 ```
@@ -731,9 +797,11 @@ link moves whole to its own line rather than being cut:
 A built node's PR is a line of its own under the node's, set in by one
 level: the PR's standing in the state column — ⏳ `pending` while its
 checks run or GitHub has yet to say whether it merges, ❌ `red` when it
-conflicts or a check failed, ✋ `mergeable` once it can merge — then
-the PR's `owner/repo#n`, its title and its page. A merged PR is the
-node's `done`: no PR line.
+conflicts or a check failed, ✋ `mergeable` once it can merge, 🧩
+`patch` while it carries `workflows-patch` — then the PR's
+`owner/repo#n`, its title, on a 🧩 line the notice `workflow patch
+awaits an operator push`, and its page. A merged PR is the node's
+`done`: no PR line.
 
 When several passes run together they share one nested frame — titled
 with each, `ai-flow#252  Executor port · ai-flow#253 Drive` — and every
@@ -764,13 +832,16 @@ is a row of its own under the node, indented as a sub-plan's children
 are: the PR's standing in the state column (⏳ `pending` while checks
 run or mergeability is not yet computed, ❌ `red` when conflicting or
 a check failed, ✋ `mergeable` once it can merge — the table dev#1180
-fixed), then the PR's `owner/repo#n`, title and page; a merged PR has
-no row, the node reads `done`. A sub-plan's `N of M` counts a built node
-only when its PR can merge. `↑`/`↓` move the cursor,
-Enter on a leaf opens its pass log following the file (Esc back), Enter
-on a sub-plan folds it, `o` opens the row's page in the browser — the
-issue on a node's row, the PR on a PR's row (`←` on a PR row goes to
-its node) — and `q` detaches: the command exits (0), the driver keeps
+fixed — 🧩 `patch` while it carries `workflows-patch`, with the notice
+`workflow patch awaits an operator push`), then the PR's `owner/repo#n`,
+title and page; a merged PR has no row, the node reads `done`. A
+sub-plan's `N of M` counts a built node only when its PR can merge.
+`↑`/`↓` move the cursor, Enter on a leaf opens its pass log following
+the file (Esc back), Enter on a PR row opens the PR — on a 🧩 row the
+comment holding its patch — Enter on a sub-plan folds it, `o` opens the
+row's page in the browser — the issue on a node's row, the PR on a PR's
+row (`←` on a PR row goes to its node) — and `q` detaches: the command
+exits (0), the driver keeps
 building in its own process, and the one line printed says how to come
 back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>` ends
 it. Ctrl-C at the board is the driver's: forwarded to it, the passes
@@ -917,7 +988,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
@@ -931,8 +1002,10 @@ leaf), which the board counts against before the sub-plan's own stream
 exists, and — on a `built` node — its open PR as `pull_request`: the
 PR's `ref` (`owner/repo#n`), `url`, `head`, `title`, the `mergeable`
 (`mergeable` / `conflicting` / `unknown`) and `checks` (`pending` /
-`success` / `failure` / `none`) GitHub read, and the `standing` they
-make (`pending` / `red` / `mergeable`) with its `glyph` — null on
+`success` / `failure` / `none`) GitHub read, `workflows_patch` (true
+while the PR carries the `workflows-patch` label) with `patch_comment`
+(the comment holding the patch, null without one), and the `standing`
+they make (`patch` / `pending` / `red` / `mergeable`) with its `glyph` — null on
 every other node, `pr` keeping the URL as before; `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's

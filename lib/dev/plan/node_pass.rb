@@ -15,10 +15,13 @@ require_relative "node_checkout"
 require_relative "node_job"
 require_relative "node_marks"
 require_relative "node_worktree"
+require_relative "issue_ref"
 require_relative "provenance"
+require_relative "pull_request"
 require_relative "reach"
 require_relative "state"
 require_relative "store"
+require_relative "workflows_patch"
 require_relative "worktree_toolchain"
 
 module Dev
@@ -40,11 +43,22 @@ module Dev
     # comment gone by then (deleted meanwhile) gets the mark appended
     # instead; a mark never fails the pass. Nothing here is ever read
     # back: state derives from the run, the PR and the closure.
+    #
+    # A pass under the App identity — a dispatched job, whose token the
+    # App minted — cannot push `.github/workflows/**` (dev#1181): the
+    # agent's changes there are withheld from the commit, left as a patch
+    # under the built comment's marker, and the PR labelled
+    # `workflows-patch` until `dev plan apply-workflows` pushes them with
+    # an operator's credentials. A `--local` pass pushes as the operator
+    # and commits everything.
     class NodePass
       extend T::Sig
 
       # The node carries the `manual` label: a human step, never built.
       class ManualNodeError < RuntimeError; end
+
+      # The `workflows-patch` label did not read back as written.
+      class LabelError < RuntimeError; end
 
       # The node is not ready — built, done, blocked, held — so the pass
       # would be a second one or a premature one.
@@ -72,6 +86,8 @@ module Dev
         const :model, T.nilable(String)
         # @return [String] the result line as noted
         const :line, String
+        # @return [WorkflowsPatch, nil] the workflow diff withheld from the commit
+        const :workflows_patch, T.nilable(WorkflowsPatch), default: nil
       end
 
       # @param ui [Dev::Ui]
@@ -178,7 +194,7 @@ module Dev
         brief = @ui.spin("Assembling #{node.ref}'s brief") { @assembler.assemble(reach, node, bases: worktree.base.stacked) }
         run = run_agent(job, node, brief, worktree)
         stamp = BuildStamp.new(node: node.ref, base: worktree.base.sha, model: run.model, parent_synced_at: parent_synced_at(reach, node))
-        result = mark_outcome(node, marks, comment, leave_result(job, node, marks, worktree, run, stamp))
+        result = mark_outcome(node, marks, comment, leave_result(job, node, marks, worktree, run, stamp, comment))
         remove(worktree)
         write_summary(job, marks, stamp, result)
         @ui.note(result.line)
@@ -186,17 +202,18 @@ module Dev
       end
 
       # The ⏳ comment edited into the outcome's mark — ✅ Built with the
-      # PR, or ✅ Closed as not planned; when it could not be, the result
-      # line says the mark is a comment of its own.
+      # PR (and the workflow patch the pass withheld, under its marker),
+      # or ✅ Closed as not planned; when it could not be, the result line
+      # says the mark is a comment of its own.
       #
       # @return [Result] the result, its line amended on the fallback
       sig { params(node: Node, marks: NodeMarks, comment: GithubIssues::Comment, result: Result).returns(Result) }
       def mark_outcome(node, marks, comment, result)
         url = result.pull_request_url
-        text = url ? marks.built_comment(url) : marks.not_planned_comment
+        text = url ? marks.built_comment(url, patch: result.workflows_patch) : marks.not_planned_comment
         return result if finish_mark(node, comment, text)
 
-        Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}")
+        Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}", workflows_patch: result.workflows_patch)
       end
 
       # @return [NodeWorktree] the pass's worktree, stood on the bases
@@ -281,17 +298,22 @@ module Dev
       # The terminal mark: a PR when the agent changed the tree, the
       # closure otherwise.
       #
+      # @param comment [GithubIssues::Comment] the pass's ⏳ comment, where a workflow patch will sit
       # @return [Result]
       sig do
         params(
           job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
+          comment: GithubIssues::Comment,
         ).returns(Result)
       end
-      def leave_result(job, node, marks, worktree, run, stamp)
+      def leave_result(job, node, marks, worktree, run, stamp, comment)
         outcome = run.usage_label
         if worktree.stage_changes
-          url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, worktree, stamp) }
-          Result.new(pull_request_url: url, model: run.model, line: "{{v}} opened #{url} — model #{model_label(run)}, #{outcome}")
+          patch = withhold_workflows(job, worktree)
+          url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, worktree, stamp, comment, patch) }
+          line = "{{v}} opened #{url} — model #{model_label(run)}, #{outcome}"
+          line = "#{line}; 🧩 workflow patch awaits `dev plan apply-workflows #{url}`" if patch
+          Result.new(pull_request_url: url, model: run.model, line: line, workflows_patch: patch)
         else
           @ui.spin("Closing #{node.ref} as not planned") do
             @issues.comment(node.ref, marks.no_changes_comment(run.text))
@@ -304,17 +326,44 @@ module Dev
         end
       end
 
-      # Commit, push, open the PR (or refresh the one a previous pass left
-      # on the branch), request the requester's review.
+      # Under the App identity, the staged changes under `.github/workflows`
+      # leave the index for the built comment (dev#1181); the patch goes to
+      # the job log too — the one place a patch too large for a comment
+      # can be read from. A `--local` pass withholds nothing.
       #
+      # @return [WorkflowsPatch, nil] the patch withheld
+      sig { params(job: NodeJob, worktree: NodeWorktree).returns(T.nilable(WorkflowsPatch)) }
+      def withhold_workflows(job, worktree)
+        return nil unless job.app_identity?
+
+        diff = worktree.withhold_workflows
+        return nil if diff.nil?
+
+        patch = WorkflowsPatch.new(diff: diff)
+        @ui.note("🧩 withholding #{patch.files.join(", ")} from the commit — the App identity cannot push workflows; the patch rides the built comment.")
+        @err.puts("--- workflow patch withheld from the commit ---", patch.diff, "--- end of workflow patch ---")
+        patch
+      end
+
+      # Commit, push, open the PR (or refresh the one a previous pass left
+      # on the branch), label it when a workflow patch waits, request the
+      # requester's review.
+      #
+      # @param comment [GithubIssues::Comment] the pass's comment, where the patch will sit
+      # @param patch [WorkflowsPatch, nil] the workflow diff withheld from the commit
       # @return [String] the PR's URL
       sig do
-        params(job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, stamp: BuildStamp).returns(String)
+        params(
+          job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, stamp: BuildStamp, comment: GithubIssues::Comment,
+          patch: T.nilable(WorkflowsPatch),
+        ).returns(String)
       end
-      def publish(job, node, marks, worktree, stamp)
-        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}")
+      def publish(job, node, marks, worktree, stamp, comment, patch)
+        # A pass whose every change was withheld still commits, empty: the
+        # PR is what carries the label and the patch's claim on the node.
+        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}", allow_empty: !patch.nil?)
         worktree.push
-        body = marks.pull_request_body(stamp)
+        body = marks.pull_request_body(stamp, patch_comment_url: patch && comment.url)
         existing = @pull_requests.find_open(node.repo, head: node.branch)
         detail = if existing
           @pull_requests.update_body(node.repo, existing.number, body: body)
@@ -322,6 +371,7 @@ module Dev
         else
           @pull_requests.open(node.repo, head: node.branch, base: pull_request_base(worktree), title: marks.pull_request_title, body: body)
         end
+        label_patch(node, detail, patch, refreshed: !existing.nil?)
         request_review(node, detail, job.requester)
         detail.html_url
       end
@@ -337,6 +387,28 @@ module Dev
           @ui.note("base #{worktree.base.branch} is no longer on origin — merged while the pass ran; the PR opens on #{base} instead.")
         end
         base
+      end
+
+      # `workflows-patch` on the PR while a patch waits; off a refreshed PR
+      # whose new head withheld none — this pass's sweep replaced the one
+      # the label was for. Either write is judged by the labels read back.
+      #
+      # @param detail [GithubPullRequests::Detail] the PR
+      # @param patch [WorkflowsPatch, nil]
+      # @param refreshed [Boolean] whether the PR predates this pass
+      # @return [void]
+      # @raise [LabelError] the label did not read back as written
+      sig { params(node: Node, detail: GithubPullRequests::Detail, patch: T.nilable(WorkflowsPatch), refreshed: T::Boolean).void }
+      def label_patch(node, detail, patch, refreshed:)
+        label = PullRequest::WORKFLOWS_PATCH_LABEL
+        ref = IssueRef.new(owner_repo: node.repo, number: detail.number)
+        if patch
+          after = @issues.add_labels(ref, [label])
+          raise LabelError, "#{detail.html_url} does not carry `#{label}` after the write" unless after.include?(label)
+        elsif refreshed && @issues.labels(ref).include?(label)
+          after = @issues.remove_label(ref, label)
+          raise LabelError, "#{detail.html_url} still carries `#{label}` after the write" if after.include?(label)
+        end
       end
 
       # A review request GitHub refuses (the requester is the PR's author,

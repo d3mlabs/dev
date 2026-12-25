@@ -41,12 +41,13 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   # A PR object as the query's `closedByPullRequestsReferences` returns
   # it — GitHub's vocabulary: `mergeable` MERGEABLE / CONFLICTING /
   # UNKNOWN, the head commit's `statusCheckRollup` with its state, or
-  # null on a commit with no checks.
-  def pr_json(number, head:, state: "OPEN", merged: false, repo: "d3mlabs/dev", mergeable: "MERGEABLE", rollup: "SUCCESS")
+  # null on a commit with no checks, the PR's labels by name, and its body.
+  def pr_json(number, head:, state: "OPEN", merged: false, repo: "d3mlabs/dev", mergeable: "MERGEABLE", rollup: "SUCCESS", labels: [], body: "")
     {
-      "number" => number, "title" => "PR #{number}", "url" => "https://github.com/#{repo}/pull/#{number}",
+      "number" => number, "title" => "PR #{number}", "url" => "https://github.com/#{repo}/pull/#{number}", "body" => body,
       "merged" => merged, "state" => state, "headRefName" => head, "mergeable" => mergeable,
       "repository" => { "nameWithOwner" => repo },
+      "labels" => { "nodes" => labels.map { |name| { "name" => name } } },
       "commits" => { "nodes" => [{ "commit" => { "statusCheckRollup" => rollup.nil? ? nil : { "state" => rollup } } }] },
     }
   end
@@ -88,6 +89,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     JSON.parse(call[:stdin])["query"].include?("closedByPullRequestsReferences(first: 20, includeClosedPrs: true)")
     JSON.parse(call[:stdin])["query"].include?("mergeable")
     JSON.parse(call[:stdin])["query"].include?("commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }")
+    JSON.parse(call[:stdin])["query"].include?("labels(first: 20) { nodes { name } }")
     plan.ref == ref("plans#1")
     plan.root.sub_issue_count == 1
     node = plan.node(ref("dev#7"))
@@ -101,7 +103,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     node.blocked_by == [ref("ai-flow#3")]
     node.pull_request == Dev::Plan::PullRequest.new(
       url: "https://github.com/d3mlabs/dev/pull/9", ref: ref("dev#9"), head: "ai/7-leaf", title: "PR 9", merged: true,
-      mergeable: Dev::Plan::PullRequest::Mergeability::Unknown, checks: Dev::Plan::PullRequest::Checks::None,
+      mergeable: Dev::Plan::PullRequest::Mergeability::Unknown, checks: Dev::Plan::PullRequest::Checks::None, labels: [],
     )
     node.author == "maintainer"
     node.updated_at == "2026-12-19T09:15:02Z"
@@ -180,6 +182,37 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     "MERGEABLE"   | "ERROR"   | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure  | false
     "CONFLICTING" | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success  | false
     "UNKNOWN"     | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success  | false
+  end
+
+  # dev#1181: the PR's labels and body ride the same query; `workflows-patch`
+  # on a mergeable, green PR makes it no base until an operator pushes the
+  # patch, and the body's pointer names the comment holding it.
+  test "an open PR's labels and patch pointer are read with it; `workflows-patch` makes a mergeable green PR no base" do
+    Given
+    comment = "https://github.com/d3mlabs/dev/issues/5#issuecomment-99"
+    body = "Implements it.\n\n#{Dev::Plan::WorkflowsPatch.pointer(comment)}\n\nCloses #5\n"
+    pr = pr_json(30, head: "ai/5-x", labels: ["workflows-patch", "enhancement"], body: body)
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => { "nodes" => [pr] }), [])])
+
+    When
+    pull_request = Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#5")).root.pull_request
+
+    Then
+    JSON.parse(executor.calls.fetch(0)[:stdin])["query"].include?("number title url body merged state headRefName mergeable")
+    pull_request.labels == ["workflows-patch", "enhancement"]
+    pull_request.workflows_patch?
+    pull_request.patch_comment == comment
+    pull_request.base? == false
+    pull_request.standing == Dev::Plan::PullRequest::Standing::Patch
+  end
+
+  test "a PR body without the pointer (ai-flow's, a hand's) reads no patch comment" do
+    Given
+    pr = pr_json(30, head: "ai/5-x", body: "Implements it.")
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => { "nodes" => [pr] }), [])])
+
+    Expect
+    Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#5")).root.pull_request.patch_comment.nil?
   end
 
   test "a ref GitHub answers NOT_FOUND for is the store's UnreadableError" do
