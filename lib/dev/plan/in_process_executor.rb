@@ -1,7 +1,6 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "fileutils"
 require "pathname"
 require "set"
 require_relative "../lifecycle/git"
@@ -15,8 +14,8 @@ require_relative "dispatch_workflow"
 require_relative "executor"
 require_relative "issue_ref"
 require_relative "node_checkout"
+require_relative "node_locks"
 require_relative "run"
-require_relative "state_home"
 
 module Dev
   module Plan
@@ -88,8 +87,6 @@ module Dev
       # The run a foreign lock stands for: another driver on this machine
       # holds the node.
       FOREIGN_RUN_URL = T.let("#{LOCAL_SCHEME}another driver on this machine".freeze, String)
-      # Where the per-node locks live under the state home (`StateHome`).
-      LOCKS_DIR_NAME = "plan-locks"
       # What separates the ref from the line it prefixes, in a frame of several passes.
       PREFIX_SEPARATOR = " │ "
       # What separates a pass's ref from its title in the frame's title.
@@ -229,15 +226,15 @@ module Dev
       # @param jobs [Integer, nil] the cap on how many passes run at once; nil, the
       #   default, starts every queued one (dev#1153)
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
-      # @param locks_dir [Pathname] where the per-node locks live
+      # @param locks [NodeLocks] the per-node locks; this machine's, under the state home, by default
       # @param poll_interval [Float] seconds between looks at the pipes and at another driver's lock
       sig do
         params(
-          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks_dir: Pathname,
+          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: NodeLocks,
           poll_interval: Float,
         ).void
       end
-      def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks_dir: self.class.default_locks_dir,
+      def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks: NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h)),
         poll_interval: POLL_INTERVAL)
         super()
         @checkouts = checkouts
@@ -245,7 +242,7 @@ module Dev
         @record = record
         @jobs = jobs
         @dev = dev
-        @locks_dir = locks_dir
+        @locks = locks
         @poll_interval = poll_interval
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
@@ -258,26 +255,15 @@ module Dev
         @interleaved = T.let(false, T::Boolean)
       end
 
-      class << self
-        extend T::Sig
-
-        # @param env [Hash{String => String, nil}]
-        # @return [Pathname] `$XDG_STATE_HOME/dev/plan-locks`
-        sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
-        def default_locks_dir(env: ENV.to_h)
-          StateHome.dir(env:) / LOCKS_DIR_NAME
-        end
-      end
-
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
         ref = dispatch.node || dispatch.plan
         own = @own[ref]
         return own.run if own&.in_flight?
 
-        lock = acquire(ref)
+        lock = @locks.acquire(ref)
         if lock.nil?
-          @foreign[ref] = lock_path(ref)
+          @foreign[ref] = @locks.path(ref)
           return foreign_run
         end
 
@@ -684,30 +670,16 @@ module Dev
         Run.new(status: Run::Status::InProgress, outcome: nil, url: FOREIGN_RUN_URL)
       end
 
-      # Take the node's lock, non-blocking.
-      #
-      # @param ref [IssueRef]
-      # @return [File, nil] the held lock; nil when another process holds it
-      sig { params(ref: IssueRef).returns(T.nilable(File)) }
-      def acquire(ref)
-        FileUtils.mkdir_p(@locks_dir)
-        file = File.open(lock_path(ref), File::RDWR | File::CREAT, 0o644)
-        return file if file.flock(File::LOCK_EX | File::LOCK_NB)
-
-        file.close
-        nil
-      end
-
       # Whether another process holds the node's lock, remembering it when so.
       #
       # @param ref [IssueRef]
       # @return [Boolean]
       sig { params(ref: IssueRef).returns(T::Boolean) }
       def foreign_held?(ref)
-        path = lock_path(ref)
+        path = @locks.path(ref)
         return false unless path.exist?
 
-        lock = acquire(ref)
+        lock = @locks.acquire(ref)
         if lock
           lock.close
           false
@@ -725,13 +697,6 @@ module Dev
         released = @foreign.keys.reject { |ref| foreign_held?(ref) }
         released.each { |ref| @foreign.delete(ref) }
         !released.empty?
-      end
-
-      # @param ref [IssueRef]
-      # @return [Pathname] `<locks dir>/<owner>--<repo>--<n>.lock`
-      sig { params(ref: IssueRef).returns(Pathname) }
-      def lock_path(ref)
-        @locks_dir / "#{ref.owner_repo.gsub("/", "--")}--#{ref.number}.lock"
       end
     end
   end

@@ -15,6 +15,7 @@ require "support/recording_ui"
 require "support/fake_plan_executor"
 require "support/fake_screen"
 require "support/answering_ui"
+require "support/child_lock_holder"
 
 # An in-memory stand-in for the GitHub Issues API, so accessor flows exercise
 # the real workspace/merge/state machinery against real files while only the
@@ -2354,13 +2355,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
-      build_records: build_records(dir), screen_factory: -> { screen },
+      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen },
     )
     [accessor, issues, executor]
   end
 
   def build_records(dir)
     Dev::Plan::BuildRecords.new(root: Pathname(dir) / "plan-builds")
+  end
+
+  # The per-node locks under `dir`, never the machine's state home.
+  def node_locks(dir)
+    Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks")
   end
 
   # The environment of a driver the plan workflow dispatched: GitHub's
@@ -2525,6 +2531,48 @@ class Dev::Plan::AccessorTest < Minitest::Test
     watch | _
     false | nil
     true  | nil
+  end
+
+  test "build-driver sweeps on start (dev#1196): finished and abandoned records last written past the cache TTL go, a younger one and a running one whatever " \
+       "its age stay; a released node lock goes, one another process holds stays; the listing afterwards is what remains, the driver's own record among it" do
+    Given "four records — finished and old, abandoned and old, finished and young, running and old — and three lock files, one held from a child"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    records = build_records(dir)
+    dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
+    eight_days_ago = Time.now - 8 * 86_400
+    old_finished = records.create(id: "20261215T100000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 15, 15)))
+    old_finished.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built }))
+    age_record(old_finished, at: eight_days_ago)
+    old_abandoned = records.create(id: "20261215T110000Z-0002", driver: driver_facts(started_at: Time.utc(2026, 12, 15, 16), pid: dead_pid))
+    age_record(old_abandoned, at: eight_days_ago)
+    young_finished = records.create(id: "20261223T100000Z-0003", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 15)))
+    young_finished.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built }))
+    old_running = records.create(id: "20261214T100000Z-0004", driver: driver_facts(started_at: Time.utc(2026, 12, 14, 15)))
+    age_record(old_running, at: eight_days_ago)
+    locks = node_locks(dir)
+    locks.acquire(demo_ref(10)).close
+    locks.acquire(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/other", number: 4)).close
+    holder = ChildLockHolder.new(locks.path(demo_ref(11))).hold
+    listing_ui = RecordingUi.new
+    listing, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: listing_ui)
+
+    When
+    accessor.build_driver("1", record: "20261223T120000Z-ab12", dry: true, environment: {})
+    listing.watch
+
+    Then "the two old finished or abandoned records are gone with the two released locks; the rest stands, the new driver's record beside it"
+    records.all.map(&:id).sort == ["20261214T100000Z-0004", "20261223T100000Z-0003", "20261223T120000Z-ab12"]
+    !old_finished.dir.exist?
+    !old_abandoned.dir.exist?
+    locks.dir.children.map { |path| path.basename.to_s } == ["d3mlabs--demo--11.lock"]
+    notes(listing_ui).map { |row| row[/— (\S+)/, 1] } == ["20261223T120000Z-ab12", "20261223T100000Z-0003", "20261214T100000Z-0004"]
+    notes(listing_ui).none? { |row| row.include?("next build removes it") }
+
+    Cleanup
+    holder.release
+    FileUtils.rm_rf(dir)
   end
 
   test "build without --local refuses when no pool is configured, before anything is read or lifted" do
@@ -2693,7 +2741,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
         received << jobs
         executor
       },
-      build_records: build_records(dir), screen_factory: -> { nil },
+      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { nil },
     )
   end
 
@@ -2776,7 +2824,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store, build_records: build_records(dir), screen_factory: -> { nil },
+      host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { nil },
     )
 
     When
@@ -2942,13 +2990,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor_factory = lambda do |_local, jobs, _err, child_ui, record|
       Dev::Plan::InProcessExecutor.new(
         checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO), record: record,
-        ui: child_ui, jobs: jobs, dev: [fake_dev.to_s], locks_dir: Pathname(dir) / "locks", poll_interval: 0.05,
+        ui: child_ui, jobs: jobs, dev: [fake_dev.to_s], locks: node_locks(dir), poll_interval: 0.05,
       )
     end
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
-      build_records: build_records(dir), screen_factory: -> { nil },
+      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { nil },
     )
 
     When
@@ -3424,9 +3472,16 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # Every file of the record dated `at`: a record whose last write was then.
+  def age_record(record, at:)
+    File.utime(at, at, *record.dir.children.map(&:to_s), record.dir.to_s)
+  end
+
   test "watch with no argument lists this machine's builds newest first — running and abandoned with their passes as the run records stand, " \
-       "finished with its counts, abandoned with its last event — and says where they are when there are none" do
-    Given "four records: one of this process without a tally and no pass yet, one running with passes recorded, one finished, one of a pid nothing has"
+       "finished with its counts, abandoned with its last event — each with its age and, past the TTL, that the next build removes it (dev#1196); " \
+       "and says where they are when there are none" do
+    Given "six records: one of this process without a tally and no pass yet, one running with passes recorded, one finished, one of a pid nothing has, " \
+          "and two last written eight days ago — a finished one, and a running one"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
@@ -3443,6 +3498,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
       dir, id: "20261223T090000Z-0001", driver_ref: demo_ref(1), pid: dead_pid, started_at: Time.utc(2026, 12, 23, 14),
       runs: [["demo#10", Dev::Plan::Run::Outcome::Failure], ["demo#11", nil]],
     )
+    stale = records.create(id: "20261215T100000Z-0000", driver: driver_facts(started_at: Time.utc(2026, 12, 15, 15)))
+    stale.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built }))
+    age_record(stale, at: Time.now - 8 * 86_400)
+    old_running = records.create(id: "20261214T100000Z-0009", driver: driver_facts(started_at: Time.utc(2026, 12, 14, 15)))
+    age_record(old_running, at: Time.now - 8 * 86_400)
     empty_ui = RecordingUi.new
     empty, _issues, _executor = build_plan_env(Dir.mktmpdir("empty-", dir), linear_plan_store, ui: empty_ui)
 
@@ -3450,14 +3510,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.watch
     empty.watch
 
-    Then "a running build's passes in the order dispatched; an abandoned build's unended pass is abandoned too; a build with no pass recorded says only its status"
+    Then "a running build's passes in the order dispatched; an abandoned build's unended pass is abandoned too; a build with no pass recorded says only its status; " \
+         "the age is since the last write, and only the finished one past the TTL is marked"
     ui.rows.fetch(0) == [:frame, "Builds on this machine", 0]
     notes(ui) == [
-      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T120000Z-0004",
-      "#{REPO}#1  #{passing.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running (failed 1 · running 2 · succeeded 1)  — 20261223T110000Z-0003",
-      "#{REPO}#1  #{finished.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1 · failed 1)  — 20261223T100000Z-0002",
+      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T120000Z-0004  0m ago",
+      "#{REPO}#1  #{passing.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running (failed 1 · running 2 · succeeded 1)  — 20261223T110000Z-0003  0m ago",
+      "#{REPO}#1  #{finished.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1 · failed 1)  — 20261223T100000Z-0002  0m ago",
       "#{REPO}#1  #{abandoned.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  abandoned (last event " \
-        "#{abandoned.last_event_at.localtime.strftime("%Y-%m-%d %H:%M")} · failed 1 · abandoned 1)  — 20261223T090000Z-0001",
+        "#{abandoned.last_event_at.localtime.strftime("%Y-%m-%d %H:%M")} · failed 1 · abandoned 1)  — 20261223T090000Z-0001  0m ago",
+      "#{REPO}#1  #{stale.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1)  — 20261215T100000Z-0000  8d ago — next build removes it",
+      "#{REPO}#1  #{old_running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261214T100000Z-0009  8d ago",
     ]
     notes(empty_ui).fetch(0).start_with?("no local builds under ")
     notes(empty_ui).fetch(0).end_with?("/plan-builds — `dev plan build <ref> --local` leaves one")
@@ -3523,8 +3586,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # the process's own streams (a pipe here: stdin is reopened on the null
   # device for the test's duration, so the default answers no terminal
   # wherever the suite runs).
-  test "the accessor's record root and screen defaults are probed by name; lifted, the root follows DEV_PLAN_BUILDS_DIR and a pipe is no terminal" do
-    Given "an accessor with neither injected, and one with the records injected but not the screen"
+  test "the accessor's record root, locks dir and screen defaults are probed by name; lifted, the root follows DEV_PLAN_BUILDS_DIR, " \
+       "the locks XDG_STATE_HOME, and a pipe is no terminal" do
+    Given "an accessor with nothing injected, and one with the records injected but not the locks nor the screen"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
@@ -3543,23 +3607,33 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
     build_records(dir).create(id: "20261223T100000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14)))
     machine_builds = Pathname(dir) / "machine-builds"
+    machine_state = Pathname(dir) / "machine-state"
+    released_lock = machine_state / "dev" / "plan-locks" / "d3mlabs--demo--10.lock"
+    FileUtils.mkdir_p(released_lock.dirname)
+    FileUtils.touch(released_lock)
     previous_builds_dir = ENV.fetch("DEV_PLAN_BUILDS_DIR", nil)
+    previous_state_home = ENV.fetch("XDG_STATE_HOME", nil)
     stdin_before = STDIN.dup
 
     When "guarded, then lifted with the builds dir on the environment and stdin off the terminal"
     root_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { defaults.watch }
     screen_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.watch("20261223T100000Z-0001") }
+    locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.build_driver("1", record: "20261223T100000Z-0002", dry: true, environment: {}) }
     guard = allow_host_probes
     ENV["DEV_PLAN_BUILDS_DIR"] = machine_builds.to_s
+    ENV["XDG_STATE_HOME"] = machine_state.to_s
     STDIN.reopen(File::NULL)
     defaults.watch
     no_terminal = assert_raises(Dev::Plan::Accessor::NoTerminalError) { blind.watch("20261223T100000Z-0001") }
+    blind.build_driver("1", record: "20261223T100000Z-0002", dry: true, environment: {})
 
-    Then
+    Then "the locks default follows XDG_STATE_HOME: the driver's sweep took the released lock there"
     root_probed.message.include?("build_records:")
     screen_probed.message.include?("screen_factory:")
-    notes(ui) == ["no local builds under #{machine_builds} — `dev plan build <ref> --local` leaves one"]
+    locks_probed.message.include?("node_locks:")
+    notes(ui).fetch(0) == "no local builds under #{machine_builds} — `dev plan build <ref> --local` leaves one"
     no_terminal.message == "`dev plan watch 20261223T100000Z-0001` draws a board: it needs a terminal"
+    !released_lock.exist?
 
     Cleanup
     STDIN.reopen(stdin_before)
@@ -3568,6 +3642,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
       ENV.delete("DEV_PLAN_BUILDS_DIR")
     else
       ENV["DEV_PLAN_BUILDS_DIR"] = previous_builds_dir
+    end
+    if previous_state_home.nil?
+      ENV.delete("XDG_STATE_HOME")
+    else
+      ENV["XDG_STATE_HOME"] = previous_state_home
     end
     restore_host_probe_guard(guard)
     FileUtils.rm_rf(dir)
