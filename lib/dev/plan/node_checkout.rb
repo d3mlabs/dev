@@ -85,7 +85,7 @@ module Dev
         end
         worktree.capture(["checkout", "-B", branch])
         sha = worktree.capture(%w[rev-parse HEAD]).strip
-        base = NodeWorktree::Base.new(branch: present.last || default_branch, sha: sha, stacked: present, gone: gone)
+        base = NodeWorktree::Base.new(branch: present.last || default_branch, sha: sha, stacked: present, gone: gone, default_branch: default_branch)
         NodeWorktree.new(git: worktree, branch: branch, base: base)
       end
 

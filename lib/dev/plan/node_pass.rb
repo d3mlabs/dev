@@ -320,10 +320,23 @@ module Dev
           @pull_requests.update_body(node.repo, existing.number, body: body)
           existing
         else
-          @pull_requests.open(node.repo, head: node.branch, base: worktree.base.branch, title: marks.pull_request_title, body: body)
+          @pull_requests.open(node.repo, head: node.branch, base: pull_request_base(worktree), title: marks.pull_request_title, body: body)
         end
         request_review(node, detail, job.requester)
         detail.html_url
+      end
+
+      # The PR's base as origin has it now — the default branch when the
+      # base merged while the agent worked, said so.
+      #
+      # @return [String]
+      sig { params(worktree: NodeWorktree).returns(String) }
+      def pull_request_base(worktree)
+        base = worktree.pull_request_base
+        if base != worktree.base.branch
+          @ui.note("base #{worktree.base.branch} is no longer on origin — merged while the pass ran; the PR opens on #{base} instead.")
+        end
+        base
       end
 
       # A review request GitHub refuses (the requester is the PR's author,

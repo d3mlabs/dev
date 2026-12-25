@@ -83,6 +83,27 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "the PR's base is asked of origin when the PR opens: the base while origin has it, the default branch once it is gone" do
+    Given "a worktree stood on a dependency branch"
+    dir, origin, clone = fixture
+    branch_with_file(origin, "ai/1-a", "a.txt")
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: ["ai/1-a"], default_branch: "main")
+
+    When "the base merges and its branch goes"
+    while_present = worktree.pull_request_base
+    git(origin, "branch", "-D", "ai/1-a")
+
+    Then
+    while_present == "ai/1-a"
+    worktree.pull_request_base == "main"
+    worktree.base.branch == "ai/1-a"
+    worktree.base.default_branch == "main"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "prepare replaces the worktree a previous pass left at the node's path — #{label}" do
     Given "a worktree from an earlier pass, with uncommitted work and a commit on the node's branch"
     dir, origin, clone = fixture

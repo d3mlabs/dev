@@ -138,7 +138,9 @@ class ScriptedAgent < Dev::Agent::Accessor
 
   # @param suite [Array<String>, nil] a command to run in the cwd before
   #   writing, its success recorded on the call as `suite_passed`
-  def initialize(write: {}, text: "Done.", stop: "end_turn", model: "acme-large-v2", usage: nil, suite: nil)
+  # @param during [Proc, nil] what happens elsewhere while the agent
+  #   works — a base's PR merging, say
+  def initialize(write: {}, text: "Done.", stop: "end_turn", model: "acme-large-v2", usage: nil, suite: nil, during: nil)
     super()
     @write = write
     @text = text
@@ -146,6 +148,7 @@ class ScriptedAgent < Dev::Agent::Accessor
     @model = model
     @usage = usage
     @suite = suite
+    @during = during
     @calls = []
   end
 
@@ -153,6 +156,7 @@ class ScriptedAgent < Dev::Agent::Accessor
     call = { prompt: prompt, cwd: cwd, model: model, force: force, caller_model: caller_model, verb: verb }
     call[:suite_passed] = system(*@suite, chdir: cwd, out: File::NULL, err: File::NULL) if @suite
     @calls << call
+    @during&.call
     @write.each { |path, content| (Pathname(cwd) / path).write(content) }
     Dev::Agent::RunResult.new(session_id: "s", stop_reason: @stop, text: @text, model: @model, resumes: [], usage: @usage)
   end
@@ -288,6 +292,32 @@ class Dev::Plan::NodePassTest < Minitest::Test
     git(clone, "branch", "--list", "ai/12-second-thing") == ""
     snapshot(clone) == before
     !(clone / "second.txt").exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # A pass runs for an hour; the base it stood on can merge meanwhile, and
+  # GitHub deletes a merged PR's branch. A PR opened on that branch is a
+  # 422 — and the pass's work, pushed, goes unpublished (dev#1181's first pass).
+  test "a base merged and deleted while the agent worked: the PR opens on the default branch instead, the stamp keeps the sha the pass stood on, and the line says so" do
+    Given "the blocker's branch on origin, deleted while the agent works"
+    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    base_sha = git(origin, "rev-parse", "ai/11-first")
+    agent = ScriptedAgent.new(write: { "second.txt" => "second\n" }, during: -> { git(origin, "branch", "-D", "ai/11-first") })
+    ui = RecordingUi.new
+
+    When
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui).call(job)
+
+    Then "the PR targets main, its stamp the base sha the tree was built on"
+    open = pull_requests.writes.fetch(0)
+    open[0..3] == [:open, "ai/12-second-thing", "main", "Second thing"]
+    Dev::Plan::BuildStamp.parse(open[4]).base == base_sha
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    ui.events.map(&:text).include?("base ai/11-first is no longer on origin — merged while the pass ran; the PR opens on main instead.")
 
     Cleanup
     FileUtils.rm_rf(dir)
