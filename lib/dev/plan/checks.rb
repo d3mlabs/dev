@@ -132,16 +132,19 @@ module Dev
       end
 
       # A split plan realizes every root Provides entry in a child, and
-      # every sink realizes one.
+      # every sink realizes one. A node closed as not planned is out of
+      # the split: it delivers nothing, so its Provides realizes no root
+      # entry and nothing is asked of it as a sink.
       sig { params(plan: Plan).void }
       def check_split(plan)
         root = plan.root
         return unless root.body.templated?
 
+        planned = plan.nodes.reject { |node| node.closure == Closure::NotPlanned }
         root_names = root.body.provides.filter_map(&:name)
-        children_names = plan.nodes.flat_map { |node| node.body.provides.filter_map(&:name) }
+        children_names = planned.flat_map { |node| node.body.provides.filter_map(&:name) }
         (root_names - children_names).each { |name| failure(root.ref, "Provides `#{name}` is realized by no child") }
-        plan.sinks.select(&:templated?).each do |sink|
+        (plan.sinks & planned).select(&:templated?).each do |sink|
           next if sink.body.provides.any? { |contract| root_names.include?(contract.name) }
 
           failure(sink.ref, "is a sink (no sibling waits on it) whose Provides realizes no root Provides entry")
