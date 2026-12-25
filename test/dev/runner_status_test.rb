@@ -1070,7 +1070,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # false` writes the shape from before dev kept one (dev#1042: drift).
   def write_registration(dir, checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false,
                          confined_as: "ai-agent", dev_version: Dev::Version.current, addressed: true,
-                         role_address: role && addressed ? Dev::RunnerRole::Address.new(repo: repo, name: role) : nil, role_ref: nil, role_version: nil)
+                         role_address: role && addressed ? Dev::RunnerRole::Address::AtRepo.new(repo: repo, name: role) : nil, role_ref: nil, role_version: nil)
     registration = Dev::SlotRegistration.new(
       checkout: checkout, repo: repo, org: org, role: role, repo_given: repo_given, confined_as: confined_as, dev_version: dev_version,
       role_address: role_address, role_ref: role_ref, role_version: role_version,

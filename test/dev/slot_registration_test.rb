@@ -175,7 +175,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     dir = Dir.mktmpdir
     pinned = Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0")
     registration = Dev::SlotRegistration.new(
-      checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent@1.3.0", repo_given: false,
+      checkout: nil, repo: "d3mlabs/ai-flow", org: false, role: "ai-flow:agent@1.3.0", repo_given: false,
       confined_as: "ai-agent", dev_version: "1.5.0", role_address: pinned, role_ref: "1.3.0", role_version: "1.3.0",
     )
 
@@ -186,6 +186,8 @@ class Dev::SlotRegistrationTest < Minitest::Test
     JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))["role_address"] == "ai-flow:agent@1.3.0"
     Dev::SlotRegistration.read(dir) == registration
     Dev::SlotRegistration.read(dir).role_address.is_a?(Dev::RunnerRole::Address::Pinned)
+    # a pin names a project, not a repo: nothing for `--repo` to restate
+    registration.command == "dev runner register --role ai-flow:agent@1.3.0"
 
     Cleanup
     FileUtils.rm_rf(dir)
