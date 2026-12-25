@@ -37,6 +37,9 @@ module Dev
         # @return [Array<String>] the bases no longer on the remote (merged
         #   and deleted), stood on through the default branch
         const :gone, T::Array[String]
+        # @return [String] the repo's default branch: where a base's work
+        #   is once the base has merged
+        const :default_branch, String
       end
 
       # @return [String] the node's branch, checked out here
@@ -100,13 +103,31 @@ module Dev
       # @raise [Dev::Lifecycle::Git::CommandFailedError] a refused push
       sig { void }
       def push
-        if !@git.capture(["ls-remote", "--heads", REMOTE, branch]).strip.empty?
+        if on_origin?(branch)
           @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{branch}:refs/remotes/#{REMOTE}/#{branch}"])
         end
         @git.capture(["push", "--force-with-lease", REMOTE, branch])
       end
 
+      # The branch the PR targets, asked of origin now rather than when
+      # the worktree was stood: a pass runs for an hour, and a base whose
+      # PR merged meanwhile is a branch GitHub has deleted — a PR opened
+      # on it is refused. Its work is on the default branch by then.
+      #
+      # @return [String] the base, or the default branch once the base is gone
+      sig { returns(String) }
+      def pull_request_base
+        base.branch == base.default_branch || on_origin?(base.branch) ? base.branch : base.default_branch
+      end
+
       private
+
+      # @param name [String] a branch
+      # @return [Boolean] whether origin has it
+      sig { params(name: String).returns(T::Boolean) }
+      def on_origin?(name)
+        !@git.capture(["ls-remote", "--heads", REMOTE, name]).strip.empty?
+      end
 
       # @return [Array<String>] paths staged as new gitlinks
       sig { returns(T::Array[String]) }

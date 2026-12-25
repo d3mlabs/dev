@@ -453,8 +453,12 @@ nodes of one repo run at once in two worktrees.
 
 **The result.** The agent's changes are swept into one commit on
 `ai/<n>-<slug>` (a nested checkout's gitlink is left out), the branch
-pushed, and a PR opened with the requester as requested reviewer — or,
-when the branch already has an open PR, that PR's body refreshed. The
+pushed, and a PR opened on the last base with the requester as
+requested reviewer — or, when the branch already has an open PR, that
+PR's body refreshed. The base is asked of origin as the PR opens, not
+as the worktree was stood: a base whose PR merged while the agent
+worked is a branch GitHub has deleted, so the PR opens on the default
+branch instead, with a note. The
 PR body ends in a stamp carrying the base commit, the model, and the
 parent's `synced_at` — `<!-- dev:build-node owner/repo#n base:<sha>
 model:<id> parent-synced-at:<ts> -->` — and the job summary repeats the
