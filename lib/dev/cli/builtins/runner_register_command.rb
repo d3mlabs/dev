@@ -1221,14 +1221,19 @@ module Dev
           return if org || !repository.public?
 
           address = selection.address
-          return if address.nil? || address.repo.casecmp?(repository.full_name)
+          return if address.nil?
+
+          # The declaring repo: the address's in the repo form; for a
+          # pinned form, the repo the pin bound the role to.
+          declaring = address.is_a?(RunnerRole::Address::AtRepo) ? address.repo : selection.role.address&.repo
+          return if declaring.nil? || declaring.casecmp?(repository.full_name)
 
           lane = repository.full_name
           pool_address = address.without_ref
           raise PublicLaneError,
             "#{lane} is public and a lane of its own would take jobs from any of its workflows — an approved fork PR's " \
               "YAML could land on this host. A public repo reaches the #{selection.role.name} role through its org pool, " \
-              "pinned to #{pool_address.repo}'s workflows: `dev runner grant #{lane} #{ROLE_FLAG} #{pool_address}` admits it, " \
+              "pinned to #{declaring}'s workflows: `dev runner grant #{lane} #{ROLE_FLAG} #{pool_address}` admits it, " \
               "from any directory (#{RunnerRole::SCOPE_DOC_URL})"
         end
 
