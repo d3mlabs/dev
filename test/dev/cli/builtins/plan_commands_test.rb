@@ -270,6 +270,24 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     error.message.include?("glyph_probe:")
   end
 
+  test "the default probe factory, lifted, answers nothing when stdin is off the terminal — a job, a pipe" do
+    Given "the guard lifted and stdin off the terminal"
+    guard = allow_host_probes
+    stdin_before = STDIN.dup
+    STDIN.reopen(File::NULL)
+
+    When
+    probe = Dev::Cli::Builtins::PlanVerbCommand::DEFAULT_GLYPH_PROBE.call
+
+    Then
+    probe.nil?
+
+    Cleanup
+    STDIN.reopen(stdin_before)
+    stdin_before.close
+    restore_host_probe_guard(guard)
+  end
+
   test "hook-after-edit refreshes the host, then hands the injected stdin payload to the accessor" do
     Given "a hook leaf over an expecting accessor and a payload stream"
     input = StringIO.new('{"file_path":"x"}')
