@@ -93,10 +93,11 @@ module Dev
         stamp!(plan, diff, busy, ui)
         return if busy.empty?
 
+        several = busy.length != 1
         raise SlotsBusyError,
-          "#{busy.length} slot#{"s" if busy.length != 1} still busy after #{@wait}s, left as #{busy.length == 1 ? "it was" : "they were"}: " \
+          "#{busy.length} slot#{several ? "s" : ""} still busy after #{@wait}s, left as #{several ? "they were" : "it was"}: " \
             "#{busy.map { |slot| slot.id.to_s }.join(", ")} — the rest of the plan is applied; re-run `dev runner apply` when the " \
-            "job#{"s" if busy.length != 1} finish"
+            "#{several ? "jobs finish" : "job finishes"}"
       end
 
       private

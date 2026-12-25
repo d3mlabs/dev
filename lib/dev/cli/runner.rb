@@ -890,7 +890,11 @@ module Dev
               "plan" => Builtins::RunnerPlanCommand.new(reader: fleet_host_reader),
               "apply" => Builtins::RunnerApplyCommand.new(
                 reader: fleet_host_reader,
-                applier_factory: Builtins::RunnerApplyCommand.applier_factory(runner_host_factory:, runner_user_factory:),
+                applier_factory: Builtins::RunnerApplyCommand.applier_factory(
+                  register_factory: Builtins::RunnerApplyCommand.register_factory(runner_host_factory:, runner_user_factory:),
+                  unregister: Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
+                  grant: Builtins::RunnerGrantCommand.new(runner_user_factory:),
+                ),
               ),
             },
           ),

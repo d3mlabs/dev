@@ -210,4 +210,18 @@ class Dev::Fleet::DiffTest < Minitest::Test
     diff(fleet_plan, slots) == diff(fleet_plan, slots)
     diff(fleet_plan, slots) != diff(fleet_plan(version: "2.5.0"), slots)
   end
+
+  test "an enroll, a retire and a group change are values: equal by what they name" do
+    Given
+    slot = ->(n) { DIFF::Slot.new(id: id("d3mlabs:ai-flow:agent:#{n}"), name: "box-agent-#{n}", dir: "/home/runner/actions-runner-agent-#{n}", enrolled: true) }
+
+    Expect
+    assert_value_semantics(DIFF::Enroll.new(family: agent_family(2)), equal_to: DIFF::Enroll.new(family: agent_family(2)), unequal_to: [DIFF::Enroll.new(family: agent_family(3))])
+    assert_value_semantics(DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
+      equal_to: DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
+      unequal_to: [DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(2)])])
+    assert_value_semantics(DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
+      equal_to: DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
+      unequal_to: [DIFF::GroupChange.new(group: agent_group, add: [], remove: ["d3mlabs/ai-flow"], changes: [])])
+  end
 end

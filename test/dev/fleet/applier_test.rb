@@ -381,13 +381,33 @@ class Dev::Fleet::ApplierTest < Minitest::Test
     Then
     error = raises(APPLIER::SlotsBusyError)
     error.message == "1 slot still busy after 30s, left as it was: d3mlabs:ai-flow:agent:1 — the rest of the plan is applied; " \
-      "re-run `dev runner apply` when the job finish"
+      "re-run `dev runner apply` when the job finishes"
     @verbs.calls == [[:register_slot, "d3mlabs:ai-flow:agent:2", "#{@home}/actions-runner-agent-2", "box-agent-2"]]
     @service.calls == [[:stop, "#{@home}/actions-runner-agent-2"]]
     @slept == [15, 15]
     notes.include?("{{x}} slot 1 (box-agent) still busy after 30s — left as it is")
     record_in("#{@home}/actions-runner-agent").fleet.nil?
     record_in("#{@home}/actions-runner-agent-2").fleet_generation == "d3mlabs/fleet@2.4.0"
+  end
+
+  test "two slots still busy are named together, in the plural" do
+    Given "both slots busy throughout; the plan moves the role under both"
+    enroll_agent(1, registration: agent_registration(version: "1.2.0"))
+    enroll_agent(2, registration: agent_registration(version: "1.2.0"))
+    registry = BusyRegistry.new(busy: { "box-agent" => [true], "box-agent-2" => [true] })
+    plan = fleet_plan(families: [agent_family(2)])
+    diff = diff_of(plan, registry: registry)
+
+    When
+    applier(registry: registry, wait: 30).apply!(plan: plan, diff: diff, ui: @ui)
+
+    Then
+    error = raises(APPLIER::SlotsBusyError)
+    error.message == "2 slots still busy after 30s, left as they were: d3mlabs:ai-flow:agent:1, d3mlabs:ai-flow:agent:2 — " \
+      "the rest of the plan is applied; re-run `dev runner apply` when the jobs finish"
+    @verbs.calls == []
+    record_in("#{@home}/actions-runner-agent").fleet.nil?
+    record_in("#{@home}/actions-runner-agent-2").fleet.nil?
   end
 
   test "a slot to retire that stays busy is left enrolled" do

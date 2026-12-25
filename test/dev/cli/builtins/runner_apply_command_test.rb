@@ -7,8 +7,12 @@ require "tmpdir"
 require "support/fleet_fixtures"
 require "support/recording_ui"
 require "dev/cli/builtins/runner_apply_command"
+require "dev/cli/builtins/runner_grant_command"
+require "dev/cli/builtins/runner_register_command"
+require "dev/cli/builtins/runner_unregister_command"
 require "dev/cli/execution_context"
 require "dev/cli/fleet_host_reader"
+require "dev/cli/plan_role_resolver"
 require "dev/fleet/applier"
 require "dev/fleet/host_verbs"
 require "dev/fleet/slot_service"
@@ -254,15 +258,21 @@ class Dev::Cli::Builtins::RunnerApplyCommandTest < Minitest::Test
     @factory_calls == []
   end
 
-  test "the production applier factory binds plans#95's builtins over the host seams it is given" do
-    Given
-    factory = Dev::Cli::Builtins::RunnerApplyCommand.applier_factory(runner_user_factory: ->(_ui) { nil }, runner_host_factory: ->(_ui) { raise "not built here" })
+  test "the production applier factory binds plans#95's builtins; the register it builds per family reads the plan's role" do
+    Given "the builtins over fake host seams, and a family's resolver"
+    register_factory = Dev::Cli::Builtins::RunnerApplyCommand.register_factory(runner_host_factory: ->(_ui) { raise "not built here" }, runner_user_factory: ->(_ui) { nil })
+    factory = Dev::Cli::Builtins::RunnerApplyCommand.applier_factory(
+      register_factory: register_factory, unregister: Dev::Cli::Builtins::RunnerUnregisterCommand.new, grant: Dev::Cli::Builtins::RunnerGrantCommand.new,
+    )
     enrolled = Dev::Fleet::Enrolled::Reader.new(discovery: Dev::RunnerDiscovery.new(home: @home), registry: ApplyCommandRegistryFake.new)
+    resolver = Dev::Cli::PlanRoleResolver.new(plan: fleet_plan, family: agent_family(2))
 
     When
     applier = factory.call(@context, enrolled, nil, 120)
+    register = register_factory.call(resolver)
 
     Then
     applier.is_a?(Dev::Fleet::Applier)
+    register.is_a?(Dev::Cli::Builtins::RunnerRegisterCommand)
   end
 end

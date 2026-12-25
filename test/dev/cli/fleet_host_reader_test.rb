@@ -72,6 +72,18 @@ class Dev::Cli::FleetHostReaderTest < Minitest::Test
     )
   end
 
+  test "the reader's defaults are this host's: the user by the host rule, the name by the hostname — the seams a test injects" do
+    Given
+    defaults = READER.new
+
+    When
+    defaults.read(stage(fleet_plan), ui: @ui)
+
+    Then "the host rule's probe is the first thing asked"
+    probed = raises(Dev::HostProbeGuard::ProbedError)
+    probed.message.include?("host_os:")
+  end
+
   test "the plan is read, the host's enrollments under both homes are read, the host is named by its hostname, and the diff is theirs" do
     Given "one slot under the operator's home, one under the runner user's; the plan declares three"
     write_enrollment(@home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow", registration: agent_registration)

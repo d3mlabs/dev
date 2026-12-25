@@ -5,11 +5,10 @@ require "pathname"
 require "dev/cli/command"
 require "dev/cli/fleet_host_reader"
 require "dev/cli/fleet_host_verbs"
+require "dev/runner_host"
 require "dev/fleet/applier"
 require "dev/fleet/slot_service"
-require "dev/runner_host"
 require "dev/runner_registry"
-require "dev/runner_user"
 require "dev/slot_registration"
 require "dev/ui"
 require_relative "runner_grant_command"
@@ -66,8 +65,8 @@ module Dev
 
         # @param reader [FleetHostReader] reads the plan and the host, and diffs them
         # @param applier_factory [ApplierFactory]
-        sig { params(reader: FleetHostReader, applier_factory: ApplierFactory).void }
-        def initialize(reader: FleetHostReader.new, applier_factory: self.class.applier_factory)
+        sig { params(applier_factory: ApplierFactory, reader: FleetHostReader).void }
+        def initialize(applier_factory:, reader: FleetHostReader.new)
           super()
           @reader = reader
           @applier_factory = applier_factory
@@ -76,28 +75,24 @@ module Dev
         class << self
           extend T::Sig
 
-          # The production applier: plans#95's builtins over the given host
-          # seams (the same the `runner` group's own `register`,
-          # `unregister` and `grant` are built with), the slots' service,
-          # GitHub, and the record writer as the runner user.
+          # The production applier: plans#95's builtins — `register` per
+          # family (#register_factory), `unregister`, `grant` — the slots'
+          # service, GitHub, and the record writer as the runner user. The
+          # builtins come in built over the host's seams, the same the
+          # `runner` group's own verbs are built with (Cli::Runner).
           #
-          # @param runner_user_factory [Dev::RunnerHost::RunnerUserFactory] the host rule's user
-          # @param runner_host_factory [RunnerRegisterCommand::RunnerHostFactory] `dev runner up`'s implementation, register's first step
+          # @param register_factory [FleetHostVerbs::RegisterFactory] `register` over a family's role resolver
+          # @param unregister [RunnerUnregisterCommand]
+          # @param grant [RunnerGrantCommand]
           # @return [ApplierFactory]
           sig do
-            params(runner_user_factory: Dev::RunnerHost::RunnerUserFactory, runner_host_factory: RunnerRegisterCommand::RunnerHostFactory)
+            params(register_factory: FleetHostVerbs::RegisterFactory, unregister: RunnerUnregisterCommand, grant: RunnerGrantCommand)
               .returns(ApplierFactory)
           end
-          def applier_factory(runner_user_factory: ->(ui) { Dev::RunnerUser.for_host(ui: ui) },
-            runner_host_factory: ->(ui) { Dev::RunnerHost.new(ui: ui, runner_user_factory: runner_user_factory) })
+          def applier_factory(register_factory:, unregister:, grant:)
             lambda do |context, enrolled, runner_user, wait|
               Dev::Fleet::Applier.new(
-                verbs: FleetHostVerbs.new(
-                  context: context,
-                  register_factory: ->(role_resolver) { RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:, role_resolver:) },
-                  unregister: RunnerUnregisterCommand.new(runner_user_factory:),
-                  grant: RunnerGrantCommand.new(runner_user_factory:),
-                ),
+                verbs: FleetHostVerbs.new(context: context, register_factory: register_factory, unregister: unregister, grant: grant),
                 service: Dev::Fleet::SlotService.new,
                 registry: Dev::RunnerRegistry.new,
                 enrolled: enrolled,
@@ -105,6 +100,22 @@ module Dev
                 wait: wait,
               )
             end
+          end
+
+          # The `register` an apply runs per family: the production command
+          # over the host's seams, reading `--role` through the plan's
+          # resolver (PlanRoleResolver) — the pinned address the family
+          # names, at the version the plan pins.
+          #
+          # @param runner_host_factory [RunnerRegisterCommand::RunnerHostFactory] `dev runner up`'s implementation, register's first step
+          # @param runner_user_factory [Dev::RunnerHost::RunnerUserFactory] the host rule's user
+          # @return [FleetHostVerbs::RegisterFactory]
+          sig do
+            params(runner_host_factory: RunnerRegisterCommand::RunnerHostFactory, runner_user_factory: Dev::RunnerHost::RunnerUserFactory)
+              .returns(FleetHostVerbs::RegisterFactory)
+          end
+          def register_factory(runner_host_factory:, runner_user_factory:)
+            ->(role_resolver) { RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:, role_resolver:) }
           end
         end
 
