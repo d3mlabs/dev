@@ -9,6 +9,7 @@ require_relative "build_record"
 require_relative "build_records"
 require_relative "issue_ref"
 require_relative "key"
+require_relative "run"
 require_relative "screen"
 
 module Dev
@@ -182,9 +183,10 @@ module Dev
         nil
       end
 
-      # Enter: a leaf node's log; a PR row's detail — the comment holding
-      # its workflow patch while one waits (dev#1181), else the PR; a
-      # sub-plan's fold.
+      # Enter: a leaf node's log — or its run's page when the run is on
+      # the forge, a dispatched driver's node having no log here
+      # (dev#1213); a PR row's detail — the comment holding its workflow
+      # patch while one waits (dev#1181), else the PR; a sub-plan's fold.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @param key [Key] Enter
@@ -193,7 +195,8 @@ module Dev
       def press_enter(entry, key)
         pull_request = entry&.pull_request
         if entry && leaf?(entry)
-          @viewing = entry.row.ref
+          run = forge_run(entry)
+          run ? @screen.open_in_browser(run) : @viewing = entry.row.ref
         elsif pull_request
           @screen.open_in_browser(pull_request.detail_page)
         else
@@ -217,6 +220,15 @@ module Dev
       sig { params(entry: Board::Entry).returns(T::Boolean) }
       def leaf?(entry)
         !entry.row.sub_plan && !entry.pull_request?
+      end
+
+      # @param entry [Board::Entry] a leaf's row
+      # @return [String, nil] its run's page when the run is on the forge;
+      #   nil for a run on this machine, whose `local:` record is no page
+      sig { params(entry: Board::Entry).returns(T.nilable(String)) }
+      def forge_run(entry)
+        run = entry.row.run
+        run if run && Run.page?(run)
       end
 
       # `o`: the focused row's page — the node's issue, or the PR's on its

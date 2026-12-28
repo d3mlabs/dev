@@ -32,12 +32,18 @@ class FakePlanExecutor < Dev::Plan::Executor
   # @return [Array<Dev::Plan::IssueRef>] what each `stop` ended, flattened
   attr_reader :stopped
 
+  # The url a fresh dispatch's run carries unless the test says otherwise: no page, as an in-process run's.
+  RUN_URL = "fake:"
+
   # @param unrunnable [Array<String>] "owner/repo"s with no checkout here
   # @param dispatched_as [Dev::Plan::Run::Status] the status a fresh dispatch's run answers with
-  def initialize(unrunnable: [], dispatched_as: Dev::Plan::Run::Status::InProgress)
+  # @param run_url [String] what a fresh dispatch's run url opens with, the dispatch id after it —
+  #   a forge's page prefix when the test wants runs that are the forge's
+  def initialize(unrunnable: [], dispatched_as: Dev::Plan::Run::Status::InProgress, run_url: RUN_URL)
     super()
     @unrunnable = unrunnable
     @dispatched_as = dispatched_as
+    @run_url = run_url
     @dispatches = []
     @asked = []
     @waits = []
@@ -83,7 +89,7 @@ class FakePlanExecutor < Dev::Plan::Executor
     return known if known && known.status != Dev::Plan::Run::Status::Completed
 
     @dispatches << dispatch
-    @runs[ref] = Dev::Plan::Run.new(status: @dispatched_as, outcome: nil, url: "fake:#{dispatch.id}")
+    @runs[ref] = Dev::Plan::Run.new(status: @dispatched_as, outcome: nil, url: "#{@run_url}#{dispatch.id}")
   end
 
   def status(refs)

@@ -61,6 +61,14 @@ module Dev
       class << self
         extend T::Sig
 
+        # @param url [String] a run's url as a stream or a record carries it
+        # @return [Boolean] whether it is a page to open — a run on the
+        #   forge; an in-process run's `local:` record is not one
+        sig { params(url: String).returns(T::Boolean) }
+        def page?(url)
+          url.start_with?("http://", "https://")
+        end
+
         # A run as GitHub lists it, whichever listing (`gh api`, `gh run
         # list`) it came from: in progress, completed with its outcome,
         # else queued — GitHub's queued, waiting, pending and requested
@@ -128,7 +136,7 @@ module Dev
       #   forge; an in-process run's `local:` record is not one
       sig { returns(T::Boolean) }
       def page?
-        url.start_with?("http://", "https://")
+        Run.page?(url)
       end
 
       sig { override.returns(T::Array[T.anything]) }

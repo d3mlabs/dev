@@ -31,10 +31,10 @@ pull refuses, naming both.
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
-| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine, the driver a process of its own that `q` leaves building and Ctrl-C stops), each sub-plan as a driver of its own. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
+| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building and Ctrl-C stops. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
-| `dev plan watch [<ref> \| <dispatch id>]` | This machine's local builds: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
-| `dev plan stop <ref> \| <dispatch id>` | Stop a detached local build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
+| `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
+| `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
 | `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
 | `dev plan init` | Write or refresh the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to own it. Review with `git diff`, then commit. |
@@ -688,13 +688,16 @@ refuses with its link when there is one (`a driver of plans#106 is in
 progress on GitHub — <url>`). A node in a repo without the stub, or one
 this identity cannot see, is a `placeholder` — it waits, never fails.
 Without `--watch`, the dispatching driver makes one pass — dispatch what
-is ready, print each run's link after its `dispatch` line — and exits;
-with it, the driver polls the runs in flight every 15 seconds and passes
-again as each moves and at every tick besides (the last poll before a
-tick cut to what is left of it), saying once when a dispatch of its own
-has sat queued ten minutes (`no runner picked up ai-build for d3mlabs/x
-within 10 minutes — ask the fleet owner to add d3mlabs/x to the pool's
-repos:`) and keeping on.
+is ready, print each run's link after its `dispatch` line — and exits,
+in the process you typed into, no record left; with it, the driver polls
+the runs in flight every 15 seconds and passes again as each moves and
+at every tick besides (the last poll before a tick cut to what is left
+of it), saying once when a dispatch of its own has sat queued ten
+minutes (`no runner picked up ai-build for d3mlabs/x within 10 minutes —
+ask the fleet owner to add d3mlabs/x to the pool's repos:`) and keeping
+on. On a laptop that watching driver is a process of its own, the
+command you typed [the board](#the-board) over its record (below); in a
+job the driver is the job, and the stream is its log.
 
 `--local` selects the in-process executor instead: each node's pass runs
 as `dev plan build-node <plan> <node>` from the node repo's checkout —
@@ -731,26 +734,30 @@ Under either executor `--model` rides on every node of the selection and
 wins over a node's own `Model:` line. There is no `--only` or `--until`:
 a ref is built as its subtree, or with `--reach` as what it needs.
 
-**The driver is its own process, under `--local`.** `dev plan build
-<ref> --local` does not run the loop itself: it starts the driver as
-`dev plan build-driver <ref> --record <dispatch id> [flags]` — a hidden
-verb carrying `build`'s flags, the one way a local driver starts — in a
-process group the driver leads, its stdin the null device, its stdout
-and stderr the record's `driver.log` (below), and then watches the
-record the driver writes. A sub-plan's driver is started the same way by
-the in-process executor, under the id its parent dispatched it by, with
-`--jobs N` when a cap is in effect and without it when none is; it runs
-in its parent's group, so the parent's stop reaches it. What the command
-you typed does from there depends on where it runs. On a terminal, not
-`--json`, not `--dry`, it sits at [the board](#the-board) over the
-record once the driver's first derivation lands (a check failure ends
-the driver before one, and the command prints the log and exits with
-the driver's status); `q` ends the watcher, exit 0, the driver building
-on — the one line printed names `dev plan watch <ref>`; Ctrl-C is
-forwarded to the driver's group, the driver ends its passes and writes
-its tally, and the command prints the tally and exits after it; a
-driver that finishes under the board has its tally printed on the
-terminal the board gave back. Off a terminal, or under `--json`, the
+**The driver is its own process, under `--local` and under `--watch`.**
+`dev plan build <ref> --local`, and `dev plan build <ref> --watch` on a
+laptop, do not run the loop themselves: each starts the driver as `dev
+plan build-driver <ref> --record <dispatch id> [flags]` — a hidden verb
+carrying `build`'s flags, the one way a driver starts here; `--watch`
+passes it `--dispatched`, and the driver sends the nodes to the pools
+as the one-pass verb would — in a process group the driver leads, its
+stdin the null device, its stdout and stderr the record's `driver.log`
+(below), and then watches the record the driver writes. `--watch` reads
+the listing for a running driver of the plan first and refuses before
+anything is started, so a refusal leaves no record. A sub-plan's driver
+is started the same way by the in-process executor, under the id its
+parent dispatched it by, with `--jobs N` when a cap is in effect and
+without it when none is; it runs in its parent's group, so the parent's
+stop reaches it. What the command you typed does from there depends on
+where it runs. On a terminal, not `--json`, not `--dry`, it sits at
+[the board](#the-board) over the record once the driver's first
+derivation lands (a check failure ends the driver before one, and the
+command prints the log and exits with the driver's status); `q` ends
+the watcher, exit 0, the driver building on — the one line printed
+names `dev plan watch <ref>`; Ctrl-C is forwarded to the driver's
+group, the driver ends its passes and writes its tally, and the command
+prints the tally and exits after it; a driver that finishes under the
+board has its tally printed on the terminal the board gave back. Off a terminal, or under `--json`, the
 command tails `driver.log` (under `--json`, the stream to stdout and the
 log to stderr) to its own output until the driver exits, so a pipe or a
 job reads byte for byte what the driver printed, and exits with the
@@ -759,11 +766,14 @@ terminal ends the watcher alone: the driver has no terminal to lose.
 `dev plan stop <ref> | <dispatch id>` sends the same stop to a detached
 driver — the newest build of the ref, or the build by id — waits for its
 tally and prints it; on a build whose driver is not running (finished,
-or gone without a tally) it says so and exits 1. A stopped driver's
-tally names the nodes whose pass the stop ended under `stopped`,
-beside the counts (`tally — built: ai-flow#252 · stopped: ai-flow#253
-(worktree: <path>, log: <path>)`), and its record reads as finished —
-empty when nothing had been dispatched yet. A stop that lands while
+or gone without a tally) it says so and exits 1. A stopped local
+driver's tally names the nodes whose pass the stop ended under
+`stopped`, beside the counts (`tally — built: ai-flow#252 · stopped:
+ai-flow#253 (worktree: <path>, log: <path>)`); a stopped dispatched
+driver ends nothing — its runs are GitHub's and go on — and its tally
+names them under `continuing` (`tally — built: ai-flow#252 · continuing
+on GitHub: ai-flow#253`); either record reads as finished — empty when
+nothing had been dispatched yet. A stop that lands while
 the driver is still checking the plan, before its loop began, is the
 refusal `stopped before its first pass — nothing ran`, and the record
 has no tally.
@@ -826,8 +836,9 @@ terminal; the command you typed shows [the board](#the-board) over the
 record on a terminal, and off one (a pipe, a job) tails the log, byte
 for byte.
 
-**The board.** On a TTY, `build --local` takes the alternate screen
-once its driver's first derivation is on the record and redraws the
+**The board.** On a TTY, `build --local` and `build --watch` take the
+alternate screen once the driver's first derivation is on the record
+and redraw the
 reach in place on every `state`, `dispatch` and `tally` event — one row
 per node in [the graph](#the-graph)'s columns, the tally as the footer
 once it lands — and gives the screen back when the driver ends, the
@@ -847,8 +858,10 @@ fixed — 🧩 `patch` while it carries `workflows-patch`, with the notice
 title and page; a merged PR has no row, the node reads `done`. A
 sub-plan's `N of M` counts a built node only when its PR can merge.
 `↑`/`↓` move the cursor, Enter on a leaf opens its pass log following
-the file (Esc back), Enter on a PR row opens the PR — on a 🧩 row the
-comment holding its patch — Enter on a sub-plan folds it, `o` opens the
+the file (Esc back) — or, when the leaf's run is GitHub's, a dispatched
+driver's node having no log here, the run's page — Enter on a PR row
+opens the PR — on a 🧩 row the comment holding its patch — Enter on a
+sub-plan folds it, `o` opens the
 row's page in the browser — the issue on a node's row, the PR on a PR's
 row (`←` on a PR row goes to its node) — and `q` detaches: the command
 exits (0), the driver keeps
@@ -883,8 +896,9 @@ renders what it reads from `stream.ndjson` and nothing else — a fact the
 terminal shows is a fact the stream carries, and nothing the driver
 prints is a fact a watcher cannot reproduce from the record.
 
-**The record.** Every local driver — the one you start and each
-sub-plan driver the in-process executor starts — writes
+**The record.** Every driver started on this machine — the local one
+you start, the dispatched one `--watch` starts, and each sub-plan
+driver the in-process executor starts — writes
 `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` (default
 `~/.local/state/dev/plan-builds/…`, `DEV_PLAN_BUILDS_DIR` to move it):
 `driver.json` (the ref, the driver's pid, its command line, when it
@@ -895,7 +909,7 @@ placed them), and per pass `<node number>.log` — the child's stdout and
 stderr as the driver drained them, the file the failed-pass tally line
 names — and `<node number>.json`, the pass's run record. A sub-plan's
 driver writes its record under the id its parent dispatched it by
-(`DEV_PLAN_DISPATCH_ID` on its environment); a dispatched driver on
+(`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on
 GitHub writes nothing. The record is not the build: delete any record
 freely once its tally is in (the last line of its stream) — nothing
 reads it back but `dev plan watch`, `dev plan stop`, the board and the

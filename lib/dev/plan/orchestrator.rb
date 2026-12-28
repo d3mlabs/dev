@@ -227,10 +227,12 @@ module Dev
       #
       # A stop (Ctrl-C at the driver, `dev plan stop`; dev#1161) lands as
       # an Interrupt wherever the loop is: the executor ends the runs in
-      # flight, and the tally is written as the last pass left it — the
-      # nodes whose pass was ended under `stopped`, each with the
-      # worktree and log its pass kept — so a watcher has the build's
-      # last word, and the driver ends as on any other tally.
+      # flight it can — a dispatched run is GitHub's and goes on — and
+      # the tally is written as the last pass left it — the nodes whose
+      # pass was ended under `stopped`, each with the worktree and log
+      # its pass kept; the nodes whose run goes on under `continuing`
+      # (dev#1213) — so a watcher has the build's last word, and the
+      # driver ends as on any other tally.
       #
       # @param plan [IssueRef]
       # @param watch [Boolean]
@@ -239,6 +241,7 @@ module Dev
       def run(plan, watch:)
         pass = T.let(nil, T.nilable(Pass))
         stopped = T.let([], T::Array[IssueRef])
+        continuing = T.let([], T::Array[IssueRef])
         begin
           pass = reconcile(plan)
           if watch && !@dry
@@ -249,9 +252,13 @@ module Dev
           end
         rescue Interrupt
           stopped = @executor.stop
-          pass = pass.with_runs(@executor.status(pass.members)) if pass
+          if pass
+            runs = @executor.status(pass.members)
+            continuing = runs.select { |_ref, run| run.in_flight? && run.page? }.keys
+            pass = pass.with_runs(runs)
+          end
         end
-        tally = tally_of(plan, pass, stopped)
+        tally = tally_of(plan, pass, stopped, continuing)
         emit(tally)
         tally
       end
@@ -261,17 +268,24 @@ module Dev
       # The tally: each node under the state the last derivation left it
       # in — a node whose pass the stop ended was running, which no
       # count names, so it appears under `stopped` alone, with the
-      # worktree and log its ended pass left.
+      # worktree and log its ended pass left; one whose run the stop
+      # left to GitHub, under `continuing` alone.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @param pass [Pass, nil] the last pass; none when the stop came before the first ended
       # @param stopped [Array<IssueRef>] the nodes whose pass the stop ended
+      # @param continuing [Array<IssueRef>] the nodes whose run on the forge the stop left in flight
       # @return [BuildEvent::Tally]
-      sig { params(plan: IssueRef, pass: T.nilable(Pass), stopped: T::Array[IssueRef]).returns(BuildEvent::Tally) }
-      def tally_of(plan, pass, stopped)
+      sig do
+        params(plan: IssueRef, pass: T.nilable(Pass), stopped: T::Array[IssueRef], continuing: T::Array[IssueRef])
+          .returns(BuildEvent::Tally)
+      end
+      def tally_of(plan, pass, stopped, continuing)
         return BuildEvent::Tally.new(plan: plan.to_s, states: {}, stopped: stopped) if pass.nil?
 
-        BuildEvent::Tally.new(plan: pass.reach.scope, states: pass.states, stopped: stopped, worktrees: pass.worktrees, logs: pass.logs)
+        BuildEvent::Tally.new(
+          plan: pass.reach.scope, states: pass.states, stopped: stopped, continuing: continuing, worktrees: pass.worktrees, logs: pass.logs,
+        )
       end
 
       sig { params(event: BuildEvent).void }
