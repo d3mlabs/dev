@@ -56,26 +56,30 @@ class Dev::Plan::DerivationTest < Minitest::Test
 
   # plans#133: the failure is a mark on the node. The label is read under
   # `held` and above `ready`; a run in flight outranks it, since the pass
-  # that clears it is the one running; and the record's `failure` still
-  # derives `failed` on a node without the label — a pass that died
-  # before writing it.
+  # that clears it is the one running; and the record's `failure` derives
+  # `failed` on a node without the label only for a pass that did not
+  # exit — killed, or gone with its driver (dev#1240): a pass that exited
+  # wrote its label, or never had one to write, and a resumed node is
+  # not failed again by the record its pass left.
   test "the `failed` label and the run record: #{label} derives #{expected.serialize}" do
     Given
     store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: labels)
-    runs = run ? { ref("dev#1") => Run.new(status: run.fetch(0), outcome: run.fetch(1), url: "local:a") } : {}
+    runs = run ? { ref("dev#1") => Run.new(status: run.fetch(0), outcome: run.fetch(1), url: "local:a", exit_status: run[2]) } : {}
 
     Expect
     state_of(store, "dev#1", "dev#1", runs: runs) == expected
 
     Where
-    label                                       | labels     | run                                                  | expected
-    "the label and no run"                      | ["failed"] | nil                                                  | State::Failed
-    "the label and a run in flight"             | ["failed"] | [Run::Status::InProgress, nil]                       | State::Running
-    "the label and a queued run"                | ["failed"] | [Run::Status::Queued, nil]                           | State::Queued
-    "the label and a neutral run"               | ["failed"] | [Run::Status::Completed, Run::Outcome::Neutral]      | State::Failed
-    "the label and a busy exit"                 | ["failed"] | [Run::Status::Completed, Run::Outcome::Busy]         | State::Failed
-    "no label and a failure record"             | []         | [Run::Status::Completed, Run::Outcome::Failure]      | State::Failed
-    "the label, held, and a failure record"     | ["failed", "held"] | [Run::Status::Completed, Run::Outcome::Failure] | State::Held
+    label                                                  | labels     | run                                                     | expected
+    "the label and no run"                                 | ["failed"] | nil                                                     | State::Failed
+    "the label and a run in flight"                        | ["failed"] | [Run::Status::InProgress, nil]                          | State::Running
+    "the label and a queued run"                           | ["failed"] | [Run::Status::Queued, nil]                              | State::Queued
+    "the label and a neutral run"                          | ["failed"] | [Run::Status::Completed, Run::Outcome::Neutral, 0]      | State::Failed
+    "the label and a busy exit"                            | ["failed"] | [Run::Status::Completed, Run::Outcome::Busy, 75]        | State::Failed
+    "the label and a failure that exited"                  | ["failed"] | [Run::Status::Completed, Run::Outcome::Failure, 1]      | State::Failed
+    "no label and a failure that exited (resumed, or pre-label)" | []   | [Run::Status::Completed, Run::Outcome::Failure, 1]      | State::Ready
+    "no label and a failure that did not exit (killed)"    | []         | [Run::Status::Completed, Run::Outcome::Failure, nil]    | State::Failed
+    "the label, held, and a failure record"                | ["failed", "held"] | [Run::Status::Completed, Run::Outcome::Failure, 1] | State::Held
   end
 
   test "a blocker labelled failed blocks its dependent naming the failure" do

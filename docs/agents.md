@@ -235,7 +235,7 @@ every open plan of the org plans repo and takes no ref.
 | `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
 | `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
-| `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed — the executor's fact, left by a pass that died before it could write the label |
+| `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed without exiting — killed, or gone with its driver — or a failed run on GitHub, which says nothing of how its pass ended: the executor's fact, for a pass that could not write the label. A local pass that exited is judged by its label alone, so a node `resume` lifted runs again whatever its last record says |
 | `busy` | 🔒 | its latest run exited 75 (`EX_TEMPFAIL`) — the executor's fact |
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |

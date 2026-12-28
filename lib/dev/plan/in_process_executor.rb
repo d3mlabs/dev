@@ -182,7 +182,10 @@ module Dev
 
         sig { returns(Run) }
         def run
-          Run.new(status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree, log: log_path)
+          Run.new(
+            status: status, outcome: outcome, url: "#{LOCAL_SCHEME}#{dispatch.id}", worktree: worktree, log: log_path,
+            exit_status: exit_status&.exitstatus,
+          )
         end
 
         # The job as its run record says it (dev#1179): the same facts

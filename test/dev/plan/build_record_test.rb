@@ -306,8 +306,9 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     reread.map(&:completed?) == [false, true]
     reread.fetch(1).run == Dev::Plan::Run.new(
       status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Failure, url: "local:20261223T100200Z-2222",
-      worktree: Pathname("/src/demo/.git/dev/worktrees/11"), log: Pathname("/builds/#{ID}/11.log"),
+      worktree: Pathname("/src/demo/.git/dev/worktrees/11"), log: Pathname("/builds/#{ID}/11.log"), exit_status: 1,
     )
+    reread.fetch(1).run.exited?
     reread.fetch(0).run == Dev::Plan::Run.new(status: Dev::Plan::Run::Status::Queued, outcome: nil, url: "local:20261223T100100Z-1111")
 
     Cleanup

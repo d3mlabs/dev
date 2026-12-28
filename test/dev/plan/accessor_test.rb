@@ -2174,8 +2174,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   # Another driver's record under `dir` — of `driver_ref`, its driver `pid` —
   # holding one run record per `runs` entry: `[ref text, outcome]`, an
-  # outcome of nil for a pass still in flight.
-  def other_build(dir, id:, driver_ref:, pid: Process.pid, started_at: Time.utc(2026, 12, 23, 9), runs: [])
+  # outcome of nil for a pass still in flight. A completed pass exited
+  # with 1 unless `exited: false`: then it was killed, and its record has
+  # no exit status (dev#1240 — the one failure a record still derives
+  # on a node without the label).
+  def other_build(dir, id:, driver_ref:, pid: Process.pid, started_at: Time.utc(2026, 12, 23, 9), runs: [], exited: true)
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: driver_ref, pid: pid, command: "dev plan build #{driver_ref} --local", started_at: started_at, checkout: Pathname("/src/demo"),
     )
@@ -2186,7 +2189,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
         Dev::Plan::BuildRecord::RunRecord.new(
           ref: node, dispatch_id: "20261223T09010#{index}Z-ab#{index}#{index}",
           status: outcome ? Dev::Plan::Run::Status::Completed : Dev::Plan::Run::Status::InProgress, outcome: outcome,
-          exit_status: outcome && 1, pid: 4242, dispatched_at: Time.utc(2026, 12, 23, 9, 1, index), ended_at: outcome && Time.utc(2026, 12, 23, 9, 2),
+          exit_status: outcome && exited ? 1 : nil, pid: 4242, dispatched_at: Time.utc(2026, 12, 23, 9, 1, index), ended_at: outcome && Time.utc(2026, 12, 23, 9, 2),
           worktree: outcome == Dev::Plan::Run::Outcome::Failure ? Pathname("/src/#{node.owner_repo}/.git/dev/worktrees/#{node.number}") : nil,
           log: record.log_path(node.number),
         ),
@@ -2196,11 +2199,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "graph derives over this machine's local run records: a sub-plan's node whose pass failed in that sub-plan's driver reads ❌ on the parent's graph, by id in the snapshot (dev#1179)" do
-    Given "plans#95's driver, finished, left ai-flow#253's pass failed; plans#105's left ai-flow#252 in flight under a live driver"
+    Given "plans#95's driver, finished, left ai-flow#253's pass killed — failed with no exit status, no label written; plans#105's left ai-flow#252 in flight under a live driver"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     out = StringIO.new
-    other_build(dir, id: "20261223T090000Z-0001", driver_ref: Dev::Plan::IssueRef.parse("plans#95", default_repo: REPO), runs: [["ai-flow#253", Dev::Plan::Run::Outcome::Failure]])
+    other_build(
+      dir, id: "20261223T090000Z-0001", driver_ref: Dev::Plan::IssueRef.parse("plans#95", default_repo: REPO),
+      runs: [["ai-flow#253", Dev::Plan::Run::Outcome::Failure]], exited: false,
+    )
     other_build(dir, id: "20261223T091000Z-0002", driver_ref: Dev::Plan::IssueRef.parse("plans#105", default_repo: REPO), runs: [["ai-flow#252", nil]])
 
     When

@@ -110,26 +110,46 @@ module Dev
       sig { returns(T.nilable(Pathname)) }
       attr_reader :log
 
+      # @return [Integer, nil] the status the pass exited with on this
+      #   machine; nil while it runs, when it was signaled, and for a run
+      #   elsewhere — GitHub lists a conclusion, not how the pass ended
+      sig { returns(T.nilable(Integer)) }
+      attr_reader :exit_status
+
       # @param status [Status]
       # @param outcome [Outcome, nil] the conclusion of a completed run
       # @param url [String] the run's page
       # @param worktree [Pathname, nil] the worktree a failed pass kept
       # @param log [Pathname, nil] the log the pass's output was written to on this machine
+      # @param exit_status [Integer, nil] the status the pass exited with on this machine
       sig do
-        params(status: Status, outcome: T.nilable(Outcome), url: String, worktree: T.nilable(Pathname), log: T.nilable(Pathname)).void
+        params(
+          status: Status, outcome: T.nilable(Outcome), url: String, worktree: T.nilable(Pathname), log: T.nilable(Pathname),
+          exit_status: T.nilable(Integer),
+        ).void
       end
-      def initialize(status:, outcome:, url:, worktree: nil, log: nil)
+      def initialize(status:, outcome:, url:, worktree: nil, log: nil, exit_status: nil)
         @status = status
         @outcome = outcome
         @url = url
         @worktree = worktree
         @log = log
+        @exit_status = exit_status
       end
 
       # @return [Boolean] whether the run is still to end — queued or in progress
       sig { returns(T::Boolean) }
       def in_flight?
         status != Status::Completed
+      end
+
+      # @return [Boolean] whether the pass ended on its own — exited, with
+      #   a status — rather than being killed or dying with its driver
+      #   (dev#1240): a pass that exited reached its own last step, the
+      #   mark it leaves on the node; one that did not left nothing there
+      sig { returns(T::Boolean) }
+      def exited?
+        !exit_status.nil?
       end
 
       # @return [Boolean] whether the url is a page to open — a run on the
@@ -141,7 +161,7 @@ module Dev
 
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [status, outcome, url, worktree, log]
+        [status, outcome, url, worktree, log, exit_status]
       end
     end
   end
