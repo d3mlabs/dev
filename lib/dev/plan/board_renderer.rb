@@ -69,6 +69,10 @@ module Dev
       NO_LOG = "(no output yet)"
       # What a details line says of a fact the node has none of.
       NONE = "none"
+      # What `worktree:` says of a completed pass whose record names none: the
+      # pass removes its worktree with a PR or a closure, and keeps it on a
+      # failure (dev#1234).
+      REMOVED_WORKTREE = T.let("#{NONE} — removed by the pass".freeze, String)
       # The details view's label column: each fact's name, padded to it.
       DETAILS_LABEL_WIDTH = 11
 
@@ -397,7 +401,9 @@ module Dev
       # @param row [BoardState::Row]
       # @param run [BuildRecord::RunRecord, nil]
       # @return [Array<Array(String, String)>] the last run's facts from its record — how it stands and ended,
-      #   when, its log and worktree; the run's page when it is the forge's; none without
+      #   when, its log and worktree — the one the pass works in while it runs, the kept one after,
+      #   `none — removed by the pass` when a completed pass left none; the run's page when it is the
+      #   forge's; none without
       sig { params(row: BoardState::Row, run: T.nilable(BuildRecord::RunRecord)).returns(T::Array[[String, String]]) }
       def run_facts(row, run)
         return [["run", row.run || NONE]] if run.nil?
@@ -407,7 +413,7 @@ module Dev
           ["run", [run.status.serialize, run.outcome&.serialize, run.exit_status&.then { |code| "exit #{code}" }, run.run.url].compact.join(" · ")],
           ["", "dispatched #{run.dispatched_at.strftime(BuildRecord::TIME_FORMAT)}#{ended ? " · ended #{ended.strftime(BuildRecord::TIME_FORMAT)}" : ""}"],
           ["log", run.log&.to_s || NONE],
-          ["worktree", run.worktree&.to_s || NONE],
+          ["worktree", run.worktree&.to_s || (run.status == Run::Status::Completed ? REMOVED_WORKTREE : NONE)],
         ]
       end
 

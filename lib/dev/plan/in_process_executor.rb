@@ -375,7 +375,8 @@ module Dev
       # A pass's log is `<n>.log` under this record; a sub-plan
       # driver's is the `driver.log` of its own record, under the id it
       # is dispatched by, as a top-level driver's is (`DriverProcess`).
-      # The run record says in progress, with the child's pid, once it is.
+      # The run record says in progress, with the child's pid and the
+      # worktree the pass works in, once it is.
       #
       # @param job [Job]
       # @return [void]
@@ -386,6 +387,7 @@ module Dev
         path = log_path_of(job.dispatch)
         FileUtils.mkdir_p(path.dirname)
         job.log_path = path
+        job.worktree = worktree_of(job.dispatch)
         argv = argv_of(job.dispatch)
         # The lock's descriptor goes to the child as itself: the pass
         # holds its node as long as it runs, whatever becomes of this
@@ -639,11 +641,22 @@ module Dev
       # @return [Pathname, nil]
       sig { params(dispatch: Dispatch).returns(T.nilable(Pathname)) }
       def kept_worktree(dispatch)
+        path = worktree_of(dispatch)
+        path&.directory? ? path : nil
+      end
+
+      # Where a node's pass works: the node's worktree under its checkout's
+      # common dir, named before the pass makes it so the record says where
+      # to look while the pass runs (dev#1234). A driver's run has none.
+      #
+      # @param dispatch [Dispatch]
+      # @return [Pathname, nil]
+      sig { params(dispatch: Dispatch).returns(T.nilable(Pathname)) }
+      def worktree_of(dispatch)
         node = dispatch.node
         return nil if node.nil?
 
-        path = NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: cwd_of(dispatch))).worktree_path(node.number)
-        path.directory? ? path : nil
+        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: cwd_of(dispatch))).worktree_path(node.number)
       end
 
       # @param ref [IssueRef]

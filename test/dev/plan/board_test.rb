@@ -676,6 +676,37 @@ class Dev::Plan::BoardTest < Minitest::Test
     ]
   end
 
+  test "the details' `worktree:` reads the path a running pass's record names, `none — removed by the pass` for a completed run without one, and `none` for a queued run (dev#1234)" do
+    Given "three records: a pass running in its worktree, one that ended with a PR and removed it, one still queued"
+    stream = [
+      state("demo#10", "running", plan: "plans#1", title: "Base", run: "local:20261223T100000Z-0010"),
+      state("demo#11", "done", plan: "plans#1", title: "Done", pr: "https://github.com/d3mlabs/demo/pull/111"),
+      state("demo#12", "queued", plan: "plans#1", title: "Queued"),
+    ]
+    tree = board_state(parent: stream, child: [])
+    dispatched_at = Time.utc(2026, 12, 23, 10, 0, 0)
+    running = Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref("demo#10"), dispatch_id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::InProgress, outcome: nil, exit_status: nil, pid: 4242,
+      dispatched_at: dispatched_at, ended_at: nil, worktree: Pathname("/tmp/wt/10"), log: Pathname("/tmp/builds/0001/10.log"),
+    )
+    removed = Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref("demo#11"), dispatch_id: "20261223T100000Z-0011", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success,
+      exit_status: 0, pid: 4243, dispatched_at: dispatched_at, ended_at: Time.utc(2026, 12, 23, 10, 5, 0), worktree: nil, log: Pathname("/tmp/builds/0001/11.log"),
+    )
+    queued = Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref("demo#12"), dispatch_id: "20261223T100000Z-0012", status: Dev::Plan::Run::Status::Queued, outcome: nil, exit_status: nil, pid: nil,
+      dispatched_at: dispatched_at, ended_at: nil, worktree: nil, log: nil,
+    )
+
+    When
+    worktree_line = ->(text, run) { renderer.details_lines(tree, tree.row(ref(text)), run: run, from: PLANS, width: 100, height: 12).grep(/^worktree:/) }
+
+    Then
+    worktree_line.call("demo#10", running) == ["worktree:  /tmp/wt/10"]
+    worktree_line.call("demo#11", removed) == ["worktree:  none — removed by the pass"]
+    worktree_line.call("demo#12", queued) == ["worktree:  none"]
+  end
+
   test "the details of a node without a PR, a run record or findings say `none`, name the stream's run, and offer no `O`; a merged PR is its link alone" do
     Given
     stream = [
