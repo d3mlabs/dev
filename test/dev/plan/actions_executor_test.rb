@@ -271,7 +271,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     "a tick shorter than the interval is one look"  | 10      | [10]
   end
 
-  test "a dispatch of this driver's queued past the queue wait is reported once, naming the label, the repo and the pool's repos:, and the wait goes on" do
+  test "a dispatch of this driver's queued past the queue wait is reported once, naming the label, the repo, the body's path and both causes — the pool's repos:, the group's workflows: — and the wait goes on" do
     Given
     executor = executor(poll_interval: 60, queue_wait: 120)
     executor.dispatch(node_dispatch)
@@ -282,7 +282,10 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
 
     Then "the report came once, at the look past the wait, and the looks went on until the run moved"
     @slept == [60, 60, 60, 60]
-    @err.string == "no runner picked up `ai-build` for d3mlabs/x within 2 minutes — ask the fleet owner to add d3mlabs/x to the pool's `repos:`\n"
+    @err.string ==
+      "no runner picked up `ai-build` for d3mlabs/x within 2 minutes — " \
+        "ask the fleet owner whether d3mlabs/x is in the pool's `repos:` " \
+        "and whether d3mlabs/dev/.github/workflows/dev-plan-body.yml is in the group's `workflows:`\n"
   end
 
   test "another driver's queued run is watched without the report: only this driver's dispatches name the pool" do

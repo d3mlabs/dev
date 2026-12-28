@@ -27,8 +27,10 @@ module Dev
     # queued to in progress, or to its conclusion — or the driver's tick
     # is spent (dev#1178), and says so once when a dispatch of this
     # driver's has sat queued past the queue wait: no runner of the label
-    # serves the repo, a fleet fact the driver cannot fix, so it reports
-    # and keeps waiting.
+    # serves it, because the repo is not in the pool's `repos:` or the
+    # body is not among the group's admitted `workflows:` — fleet facts
+    # the driver can neither read nor fix, so it names both and keeps
+    # waiting.
     class ActionsExecutor < Executor
       extend T::Sig
 
@@ -158,7 +160,10 @@ module Dev
       end
 
       # Say once, per dispatch of this driver's still queued past the
-      # queue wait, that no runner of its label picked it up.
+      # queue wait, that no runner of its label picked it up, naming the
+      # two things the fleet owner checks: the repo in the pool's
+      # `repos:`, the body in the group's admitted `workflows:`. Which
+      # one applies is the group's to read, not the driver's.
       #
       # @return [void]
       sig { void }
@@ -171,7 +176,8 @@ module Dev
           dispatched.reported = true
           @err.puts(
             "no runner picked up `#{dispatched.dispatch.runner}` for #{ref.owner_repo} within #{@queue_wait / 60} minutes — " \
-              "ask the fleet owner to add #{ref.owner_repo} to the pool's `repos:`",
+              "ask the fleet owner whether #{ref.owner_repo} is in the pool's `repos:` " \
+              "and whether #{DispatchWorkflow::BODY_PATH} is in the group's `workflows:`",
           )
         end
       end
