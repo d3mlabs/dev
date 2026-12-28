@@ -80,6 +80,14 @@ module Dev
         end
       end
 
+      # The states a lull's footer counts (dev#1232), in the order it
+      # names them: what a pass derived and could not start — a PR to
+      # merge, a failure, a hold, a human's turn, a missing checkout, a
+      # blocker — each a mark made by hand away from moving.
+      LULL_STATES = T.let(
+        [State::Built, State::Failed, State::Held, State::Manual, State::Placeholder, State::Blocked].freeze, T::Array[State],
+      )
+
       sig { void }
       def initialize
         @rows = T.let({}, T::Hash[IssueRef, Row])
@@ -181,6 +189,28 @@ module Dev
       sig { returns(T::Boolean) }
       def in_flight?
         rows.any? { |row| row.state.in_flight? }
+      end
+
+      # Whether the driver is at a lull (dev#1232): no pass under way and
+      # nothing ready for the next one, as the stream last described the
+      # rows — what an attended driver idles at.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def lull?
+        rows.none? { |row| row.state.in_flight? || row.state == State::Ready }
+      end
+
+      # What stands in the way at a lull: the nodes in each of
+      # {LULL_STATES}, in that order, the states no node is in left out.
+      # A sub-plan whose own driver has named its nodes is counted through
+      # them, not beside them; one whose driver has not is one row.
+      #
+      # @return [Hash{State => Integer}]
+      sig { returns(T::Hash[State, Integer]) }
+      def lull
+        counted = rows.reject { |row| row.sub_plan && !children(row.ref).empty? }
+        LULL_STATES.to_h { |state| [state, counted.count { |row| row.state == state }] }.reject { |_state, count| count.zero? }
       end
 
       # @return [Array<Row>] every row, in the order the stream first named it

@@ -127,6 +127,16 @@ module Dev
           members.to_h { |ref| [ref, derived.fetch(ref).state] }
         end
 
+        # Whether a member is still open — not done, not closed without
+        # a change: what a lull (nothing started, nothing in flight)
+        # could still come out of, by a mark made by hand.
+        #
+        # @return [Boolean]
+        sig { returns(T::Boolean) }
+        def open_members?
+          states.values.any? { |state| !state.finished? }
+        end
+
         # @return [Hash{IssueRef => Pathname}] the worktree each member's
         #   run kept on this machine, for those that did
         sig { returns(T::Hash[IssueRef, Pathname]) }
@@ -180,6 +190,9 @@ module Dev
       # @param paused [Proc] whether the driver is paused, asked once per
       #   pass before anything starts — a local driver's record's flag;
       #   a driver with no record drives
+      # @param attended [Boolean] whether a watcher with a screen sits over
+      #   the driver — one that can end it: an attended driver idles at a
+      #   lull while a member is open, an unattended one ends there
       sig do
         params(
           graph_reader: GraphReader,
@@ -196,10 +209,11 @@ module Dev
           clock: Clock,
           sleeper: Sleeper,
           paused: Paused,
+          attended: T::Boolean,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED)
+        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -214,6 +228,7 @@ module Dev
         @clock = clock
         @sleeper = sleeper
         @paused = paused
+        @attended = attended
         # The flag as the stream last heard it — not a fact of the build
         # (each pass reads the flag itself) but the stream's economy: the
         # `pause` event is said when the value changes, and a driver is
@@ -338,7 +353,10 @@ module Dev
       # the driver is paused — wait, then pass again; each pass handed to
       # the block as it ends. A paused pass is idle like any other that
       # moved nothing, so the wait stretches under it: a lifted flag is
-      # read within the tick the loop is at.
+      # read within the tick the loop is at. An attended driver stays
+      # past a lull too — nothing started, nothing in flight, a member
+      # still open — since a board sits over it that ends it on `q`; an
+      # unattended one ends at the lull, as nobody would end it.
       #
       # @param plan [IssueRef]
       # @param first [Pass] the first pass
@@ -348,7 +366,7 @@ module Dev
       def loop_until_done(plan, first, &block)
         pass = first
         tick = @watch_tick
-        while pass.paused || !pass.dispatched.empty? || @executor.in_flight?
+        while pass.paused || !pass.dispatched.empty? || @executor.in_flight? || (@attended && pass.open_members?)
           attend(tick)
           last = pass
           pass = pass_or_hold(plan, last)

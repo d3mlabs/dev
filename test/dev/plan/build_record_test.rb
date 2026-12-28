@@ -63,7 +63,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     created.stream_path.read == ""
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",
-      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo",
+      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false,
     }
     opened.driver.to_h == driver.to_h
     opened.log_path(7) == Pathname(dir) / "builds" / ID / "7.log"
@@ -141,6 +141,31 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     record.paused? == false
     reader.paused? == false
     record.dir.children.map { |path| path.basename.to_s }.sort == ["driver.json", "stream.ndjson"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "driver.json says whether the driver is attended: written as the facts had it, read back by a watcher; a record from before the field reads as unattended (dev#1232)" do
+    Given "an attended driver's record, and a record written before `attended` was a fact"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    attended = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.utc(2026, 12, 23, 15),
+      checkout: Pathname("/src/demo"), attended: true,
+    )
+    older = Pathname(dir) / "older"
+    older.mkpath
+    (older / "driver.json").write('{"ref":"d3mlabs/demo#1","pid":1,"command":"c","started_at":"2026-12-23T15:00:00Z","checkout":"/c"}')
+    (older / "stream.ndjson").write("")
+
+    When
+    created = records.create(id: ID, driver: attended)
+
+    Then
+    JSON.parse((created.dir / "driver.json").read).fetch("attended") == true
+    Dev::Plan::BuildRecord.open(created.dir).driver.attended == true
+    Dev::Plan::BuildRecord.open(older).driver.attended == false
 
     Cleanup
     FileUtils.rm_rf(dir)

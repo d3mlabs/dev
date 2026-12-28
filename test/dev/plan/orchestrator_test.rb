@@ -43,6 +43,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
   end
 
+  # The linear plan with its base held: a first pass that starts nothing
+  # with nothing in flight — a lull (dev#1232).
+  def held_base_store
+    FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Base", parent: "plans#1", labels: ["held"])
+      .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
+  end
+
   # Two sub-plans under one: 95's node 253 waits on its sibling 231 and on
   # 252, a node of 105 — the cross-plan edge.
   def org_store
@@ -487,6 +496,65 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.line(from: PLANS) == "tally — stopped: dev#10"
     states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
     events.last.equal?(tally)
+  end
+
+  test "an attended driver idles at a lull while a member is open — asleep, the wait stretching as under any idle pass — dispatches what a later pass finds ready, " \
+       "and ends on the tally once every member is done; an unattended driver ends at the lull as today (dev#1232)" do
+    Given "a plan whose base is held, so the first pass starts nothing; by the second sleep the hold is lifted by hand, by the fourth both PRs are merged"
+    store = held_base_store
+    sleeps = []
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      store.add("dev#10", title: "Base", parent: "plans#1") if sleeps.size == 2
+      if sleeps.size == 4
+        store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true))
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep", merged: true))
+      end
+    end
+    executor = FakePlanExecutor.new
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+      .finish(ref("dev#11")) do
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+      end
+    orchestrator, events = build(store, executor, sleeper: sleeper, attended: true)
+    unattended_sleeps = []
+    unattended, unattended_events = build(held_base_store, FakePlanExecutor.new, sleeper: ->(seconds) { unattended_sleeps << seconds })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+    unattended_tally = unattended.run(ref("plans#1"), watch: true)
+
+    Then "asleep at the first lull, the second sleep stretched; the base dispatched once the hold lifted; asleep again with both built until their PRs merged; " \
+         "every idle pass said the states again; the unattended driver tallied at its first pass"
+    sleeps == [TICK, TICK * 2, TICK, TICK * 2]
+    executor.waits == [TICK, TICK]
+    dispatched_refs(executor) == refs("dev#10", "dev#11")
+    sequence_of(events) == [
+      ["state", "d3mlabs/dev#10", "held"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["state", "d3mlabs/dev#10", "held"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["dispatch", "d3mlabs/dev#10", nil],
+      ["state", "d3mlabs/dev#10", "running"],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "ready"],
+      ["dispatch", "d3mlabs/dev#11", nil],
+      ["state", "d3mlabs/dev#11", "running"],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "built"],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "built"],
+      ["state", "d3mlabs/dev#10", "done"],
+      ["state", "d3mlabs/dev#11", "done"],
+      ["tally", nil, nil],
+    ]
+    tally.fields.except("plan").values.all?(&:empty?)
+    events.last.equal?(tally)
+    unattended_sleeps == []
+    unattended_tally.refs(State::Held) == refs("dev#10")
+    unattended_events.last.equal?(unattended_tally)
   end
 
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do

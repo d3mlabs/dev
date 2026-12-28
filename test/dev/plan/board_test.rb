@@ -489,6 +489,30 @@ class Dev::Plan::BoardTest < Minitest::Test
     lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
   end
 
+  test "the footer counts the lull from the rows' last states — #{label} (dev#1232)" do
+    Given "each row as its last `state` event said it: ref, state, plan — a `plans#` ref a sub-plan's row"
+    tree = Dev::Plan::BoardState.new
+    rows.each do |ref_text, row_state, plan|
+      tree.apply(state(ref_text, row_state, plan: plan, sub_plan: ref_text.start_with?("plans#")), own: true)
+    end
+
+    Expect
+    tree.lull? == lull
+    lines(tree, Dev::Plan::Board.new, paused: paused).fetch(-2) == footer
+
+    Where
+    label | rows | paused | lull | footer
+    "a pass in flight reads driving" | [["demo#10", "running", "plans#1"], ["demo#11", "blocked", "plans#1"]] | false | false | "driving"
+    "a node ready for the next pass is no lull" | [["demo#10", "built", "plans#1"], ["demo#11", "ready", "plans#1"]] | false | false | "driving"
+    "PRs to merge and a failure, in the footer's order" | [["demo#12", "failed", "plans#1"], ["demo#10", "built", "plans#1"], ["demo#11", "built", "plans#1"]] | false | true | "driving — nothing ready: 2 PRs to merge, 1 failed"
+    "every state it counts, the zero counts left out" | [["demo#10", "built", "plans#1"], ["demo#11", "failed", "plans#1"], ["demo#12", "held", "plans#1"], ["demo#13", "manual", "plans#1"], ["demo#14", "placeholder", "plans#1"], ["demo#15", "placeholder", "plans#1"], ["demo#16", "blocked", "plans#1"], ["demo#17", "done", "plans#1"]] | false | true | "driving — nothing ready: 1 PR to merge, 1 failed, 1 held, 1 manual, 2 placeholders, 1 blocked"
+    "a sub-plan whose driver named its nodes counts through them" | [["plans#2", "blocked", "plans#1"], ["demo#21", "built", "plans#2"], ["demo#22", "held", "plans#2"]] | false | true | "driving — nothing ready: 1 PR to merge, 1 held"
+    "a sub-plan whose driver has not is one row" | [["plans#2", "held", "plans#1"], ["demo#10", "blocked", "plans#1"]] | false | true | "driving — nothing ready: 1 held, 1 blocked"
+    "every member done, the tally not yet in, reads driving" | [["demo#10", "done", "plans#1"], ["demo#11", "no_changes", "plans#1"]] | false | true | "driving"
+    "no state yet reads driving" | [] | false | true | "driving"
+    "the flag outranks the lull" | [["demo#10", "built", "plans#1"]] | true | true | "paused — nothing dispatched until b"
+  end
+
   test "Key.parse: #{bytes.inspect} is #{key.inspect}" do
     Expect
     Dev::Plan::Key.parse(bytes) == key

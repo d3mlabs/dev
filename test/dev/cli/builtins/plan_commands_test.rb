@@ -94,7 +94,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     Dev::Cli::UsagePrinter.new.print_node(path: ["plan", "build-driver"], command: command, out: out)
 
     Then
-    out.string.lines.first == "Usage: dev plan build-driver <ref> --record <dispatch id> [--dispatched] [--reach] [--dry] [--jobs N] [--watch] [--model <id>] [--paused]\n"
+    out.string.lines.first == "Usage: dev plan build-driver <ref> --record <dispatch id> [--dispatched] [--reach] [--dry] [--jobs N] [--watch] [--model <id>] [--paused] [--attended]\n"
     out.string.include?("\nArguments:\n  <ref>  the plan, sub-plan or leaf the driver builds, as `build` took it\n")
   end
 
@@ -147,8 +147,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
-    LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false }
-    LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true }
+    LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false, attended: false }
+    LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused", "--attended"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true, attended: true }
     LEAVES[:open] | :open | ["104"] | ["104"] | { reach: false }
     LEAVES[:open] | :open | ["plans#104", "--reach"] | ["plans#104"] | { reach: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
