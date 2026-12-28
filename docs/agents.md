@@ -694,8 +694,12 @@ the runs in flight every 15 seconds and passes again as each moves and
 at every tick besides (the last poll before a tick cut to what is left
 of it), saying once when a dispatch of its own has sat queued ten
 minutes (`no runner picked up ai-build for d3mlabs/x within 10 minutes —
-ask the fleet owner to add d3mlabs/x to the pool's repos:`) and keeping
-on. On a laptop that watching driver is a process of its own, the
+ask the fleet owner whether d3mlabs/x is in the pool's repos: and whether
+d3mlabs/dev/.github/workflows/dev-plan-body.yml is in the group's
+workflows:`) and keeping on — a queued run has two causes the driver
+cannot tell apart from here, the repo absent from the pool's selection
+and the body absent from the group's admitted workflows, so the notice
+names both with the body's path as the stub's `uses:` spells it. On a laptop that watching driver is a process of its own, the
 command you typed [the board](#the-board) over its record (below); in a
 job the driver is the job, and the stream is its log.
 

@@ -25,6 +25,11 @@ module Dev
       # dispatches FILE_NAME by that one name in every repo, dev included,
       # so dev's `.github/workflows/dev-plan.yml` is the stub `init` wrote.
       BODY_FILE_NAME = "dev-plan-body.yml"
+      # The body as the stub's `uses:` spells it before the ref, and as a
+      # runner group's admitted-workflows pin names it (`owner/repo/path`):
+      # what a fleet owner looks for in the group's `workflows:` when a
+      # dispatch sits queued.
+      BODY_PATH = T.let("d3mlabs/dev/.github/workflows/#{BODY_FILE_NAME}".freeze, String)
       # The stub's one trigger: what a driver sends, and what a listing of
       # the workflow's runs is narrowed to.
       EVENT = "workflow_dispatch"

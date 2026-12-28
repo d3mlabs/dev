@@ -104,7 +104,9 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     }
     shipped.fetch("permissions") == READ_GRANTS
     shipped.fetch("jobs").size == 1
-    job.fetch("uses") == "d3mlabs/dev/.github/workflows/#{Dev::Plan::DispatchWorkflow::BODY_FILE_NAME}@v0"
+    # The path is the one the queue notice names for the group's `workflows:`; the ref is the gh channel's series.
+    job.fetch("uses") == "#{Dev::Plan::DispatchWorkflow::BODY_PATH}@v0"
+    Dev::Plan::DispatchWorkflow::BODY_PATH == "d3mlabs/dev/.github/workflows/dev-plan-body.yml"
     job.fetch("with") == INPUTS.to_h { |input| [input, "${{ inputs.#{input} }}"] }
     job.fetch("secrets") == SECRETS.to_h { |secret| [secret, "${{ secrets.#{secret} }}"] }
     job.key?("steps") == false
