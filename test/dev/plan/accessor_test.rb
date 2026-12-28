@@ -3534,7 +3534,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # executor factory is never reached under `--local`: the driver is
   # another process; without it the verb reads the ref's run through
   # `executor` before it starts the driver (dev#1213).
-  def watcher_env(dir, scenario, ui: RecordingUi.new, screen: nil, executor: nil)
+  def watcher_env(dir, scenario, ui: RecordingUi.new, screen: nil, executor: nil, settings: FakePlanSettings.new)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
@@ -3542,7 +3542,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       executor || raise(NotImplementedError, "the watcher runs no executor: the driver does")
     end
     Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store, executor_factory: factory,
       build_records: build_records(dir), screen_factory: -> { screen }, dev: [RbConfig.ruby, FAKE_DRIVER, scenario.to_s],
     )
@@ -4095,7 +4095,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "open starts a local driver of the ref paused and sits at the board over it; q with nothing in flight ends the driver as stop would, its tally printed (dev#1227)" do
+  test "open --local starts a local driver of the ref paused and sits at the board over it; q with nothing in flight ends the driver as stop would, its tally printed (dev#1227)" do
     Given "a fake driver that holds with its first pass derived and nothing dispatched, and a screen that presses q on its second tick"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -4104,7 +4104,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
 
     When
-    accessor.open("1", environment: {})
+    accessor.open("1", local: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
     Then "the driver was started paused and attended, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
@@ -4125,20 +4125,75 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "open --reach carries the flag to the driver, and a ref typed as a bare number is this repo's" do
+  test "open --reach --local carries both flags to the driver, and a ref typed as a bare number is this repo's" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     scenario = driver_scenario(dir, hold: true, events: 5)
     accessor = watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 120]))
 
     When
-    accessor.open("#1", reach: true, environment: {})
+    accessor.open("#1", reach: true, local: true, environment: {})
 
     Then
     (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused --attended\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  test "open without --local starts the driver under --dispatched, as build --watch does, paused and not attended, once a driver of the ref is known not to run on GitHub (dev#1238)" do
+    Given "a dispatched fake driver holding with its first pass in flight, an executor that knows no run of the ref, and a screen that presses q once the board shows the pass"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true)
+    executor = FakePlanExecutor.new
+    screen = detaching_screen(size: [10, 120])
+    accessor = watcher_env(dir, scenario, ui: ui, screen: screen, executor: executor)
+
+    When
+    accessor.open("1", environment: {})
+    record = build_records(dir).record(recorded_id(scenario))
+
+    Then "the verb read the ref's run and dispatched nothing — the driver does; the argv is build --watch's plus --paused, --attended absent; the board was drawn; q detached"
+    executor.asked == [[demo_ref(1)]]
+    executor.dispatches.empty?
+    ui.rows.include?([:spin, "Reading whether a driver of #{REPO}#1 is running", 0])
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --dispatched --watch --paused\n"
+    record.status == Dev::Plan::BuildRecord::Status::Running
+    screen.opened == 1
+    notes(ui) == [DETACHED_LINE]
+
+    Cleanup
+    end_driver(record)
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open without --local refuses #{refusal} before any driver is started: no process, no record (dev#1238)" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    scenario = driver_scenario(dir, hold: true)
+    run_url = "https://github.com/#{REPO}/actions/runs/9"
+    executor = FakePlanExecutor.new
+    executor.seed(demo_ref(1), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: run_url)) if running
+    accessor = watcher_env(
+      dir, scenario, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: executor, settings: FakePlanSettings.new(pools: pools),
+    )
+
+    When
+    error = assert_raises(error_class) { accessor.open("1", environment: {}) }
+
+    Then
+    error.message.start_with?(message % run_url)
+    !(scenario / "argv").exist?
+    build_records(dir).all.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    refusal                                 | pools | running | error_class                             | message
+    "when no pool is configured"            | false | false   | Dev::Settings::MissingSettingError      | "no runner label configured for `plan.runner`"
+    "a driver of the ref running on GitHub" | true  | true    | Dev::Plan::Accessor::DriverRunningError | "a driver of #{REPO}#1 is in progress on GitHub — %s"
   end
 
   test "open off a terminal refuses before anything starts, naming the printing verb: no driver, no record, nothing said" do
@@ -4166,14 +4221,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     first = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
-    watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1", environment: {})
+    watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1", local: true, environment: {})
     running = build_records(dir).record(recorded_id(first))
     second = driver_scenario(dir, hold: true, events: 5)
     screen = detaching_screen(size: [10, 120])
     accessor = watcher_env(dir, second, ui: ui, screen: screen)
 
     When
-    accessor.open("1", environment: {})
+    accessor.open("1", local: true, environment: {})
 
     Then "the second open drew the running driver's board and started nothing"
     !(second / "argv").exist?
@@ -4234,7 +4289,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).none? { |text| text.include?("lifted the hold") }
     notes(ui).include?("⏸️ held        demo#11  Dependent")
     executor.dispatches.empty?
-    record.driver.command == "dev plan open #{REPO}#1"
+    record.driver.command == "dev plan open #{REPO}#1 --local"
     record.status == Dev::Plan::BuildRecord::Status::Finished
 
     Cleanup

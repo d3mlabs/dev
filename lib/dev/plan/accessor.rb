@@ -1302,32 +1302,39 @@ module Dev
         BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui).run
       end
 
-      # `dev plan open <ref> [--reach]` — the plan on the terminal
-      # (plans#133, dev#1227): a local driver of the ref started paused
-      # and the board over it, as `build --local` opens it driving. The
-      # driver runs the validity checks as `build` does and derives every
-      # node, and dispatches nothing until `b` lifts its flag; a check
-      # failure is a `✗` row on the board, not a refusal, and the ref's
-      # marks are kept — a held plan opens held, `r` on a node lifts its
-      # own, `dev plan resume <ref>` the plan's. `q` with nothing in
-      # flight ends the driver, nothing dispatched and nothing written to
-      # GitHub, its tally printed; with a pass in flight `q` detaches as
-      # on any build, the driver listed by `dev plan watch`. A ref whose
-      # driver is already running on this machine re-attaches to that
-      # driver's board, as `watch <ref>` does, rather than starting a
-      # second one. Off a terminal the verb refuses before starting
-      # anything, naming the printing verb: `graph` prints the plan, and
-      # is what an agent reads.
+      # `dev plan open <ref> [--reach] [--local]` — the plan on the
+      # terminal (plans#133, dev#1227): a driver of the ref started
+      # paused and the board over it, as `build` opens it driving. The
+      # driver picks its executor as `build`'s does (dev#1238): it
+      # dispatches each node to its repo's plan workflow, or runs it on
+      # this machine under `--local`; the refusals before anything
+      # starts are `build --watch`'s — no pool configured, a driver of
+      # the ref running on GitHub. The driver runs the validity checks as
+      # `build` does and derives every node, and dispatches nothing until
+      # `b` lifts its flag; a check failure is a `✗` row on the board,
+      # not a refusal, and the ref's marks are kept — a held plan opens
+      # held, `r` on a node lifts its own, `dev plan resume <ref>` the
+      # plan's. `q` with nothing in flight ends the driver, nothing
+      # dispatched and nothing written to GitHub, its tally printed; with
+      # a pass in flight `q` detaches as on any build, the driver listed
+      # by `dev plan watch`. A ref whose driver is already running on
+      # this machine re-attaches to that driver's board, as `watch <ref>`
+      # does, rather than starting a second one. Off a terminal the verb
+      # refuses before starting anything, naming the printing verb:
+      # `graph` prints the plan, and is what an agent reads.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param reach [Boolean] open the subtree plus what it waits on, across plans
+      # @param local [Boolean] run the nodes on this machine, else dispatch each to the pools
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [NoTerminalError] no terminal to draw on
-      # @raise [DriverFailedError] the local driver ended without success
-      sig { params(ref: String, reach: T::Boolean, environment: T::Hash[String, T.nilable(String)]).void }
-      def open(ref, reach: false, environment: ENV.to_h)
+      # @raise [Dev::Settings::MissingSettingError] without `local`, no pool configured to dispatch to
+      # @raise [DriverRunningError] without `local`, a driver of the ref already running on GitHub
+      # @raise [DriverFailedError] the driver ended without success
+      sig { params(ref: String, reach: T::Boolean, local: T::Boolean, environment: T::Hash[String, T.nilable(String)]).void }
+      def open(ref, reach: false, local: false, environment: ENV.to_h)
         issue = parse_ref(ref)
         screen = @screen_factory.call
         raise NoTerminalError, "dev plan open needs a terminal — dev plan graph #{ref} prints the plan" if screen.nil?
@@ -1338,8 +1345,14 @@ module Dev
           return
         end
 
+        unless local
+          # The pools before anything is read: no pool is a refusal with nothing started.
+          @settings.plan_runner
+          @settings.plan_driver_runner
+          refuse_running_driver(@ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }, @executor_factory.call(false, nil, $stderr, @ui, nil), @ui)
+        end
         watch_driver(
-          issue, local: true, reach: reach, dry: false, jobs: nil, watch: true, model: nil, json: false, out: $stdout, err: $stderr,
+          issue, local: local, reach: reach, dry: false, jobs: nil, watch: true, model: nil, json: false, out: $stdout, err: $stderr,
           environment: environment, screen: screen, paused: true,
         )
       end
@@ -1828,8 +1841,9 @@ module Dev
       end
 
       # @return [String] `dev plan build <ref> --local …`, `dev plan build
-      #   <ref> --watch …` or `dev plan open <ref> …`, the verb the driver
-      #   runs for, its flags spelled back — what the record says it ran as
+      #   <ref> --watch …`, `dev plan open <ref> …` or `dev plan open <ref>
+      #   --local …`, the verb the driver runs for, its flags spelled back —
+      #   what the record says it ran as
       sig do
         params(
           issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String),
@@ -1837,7 +1851,7 @@ module Dev
         ).returns(String)
       end
       def build_command(issue, local:, reach:, dry:, jobs:, model:, paused:)
-        return ["dev plan open #{issue}", ("--reach" if reach)].compact.join(" ") if paused
+        return ["dev plan open #{issue}", ("--local" if local), ("--reach" if reach)].compact.join(" ") if paused
 
         [
           "dev plan build #{issue} #{local ? "--local" : "--watch"}",
