@@ -977,8 +977,10 @@ its PR with the standing the board shows and the facts under it
 (`mergeable: … · checks: … · workflows patch: …`; a merged PR its link
 alone), its last pass as the run record holds it — status, outcome,
 exit status, the run's `local:<id>`, when it was dispatched and ended,
-its log and worktree; the run's page when the run is GitHub's — and its
-findings in full, each wrapped under its label rather than cut. `l`
+its log and its worktree — the one the pass works in while it runs, the
+kept one after a failure, `none — removed by the pass` after a PR or a
+closure; the run's page when the run is GitHub's — and its findings in
+full, each wrapped under its label rather than cut. `l`
 opens the pass log following the file (Esc back to the details) — or,
 when the run is GitHub's, a dispatched driver's node having no log
 here, the run's page; `o` opens the issue and `O` the PR (the footer
@@ -993,7 +995,7 @@ pr:        none
 run:       running · local:20261223T101631Z-0b4e
            dispatched 2026-12-23T10:16:31Z
 log:       /Users/me/.local/state/dev/plan-builds/20261223T101502Z-7c21/254.log
-worktree:  none
+worktree:  /Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/254
 findings:  none
 
 l log · o open issue · esc back · q detach

@@ -123,13 +123,14 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor, fake = build_env(dir)
     dispatched = dispatch(node: "other#7", bases: ["ai/5-base"])
     log = Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log"
+    worktree = Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
 
     When
     run = executor.dispatch(dispatched)
     executor.wait(timeout: TICK)
 
-    Then "the run is local, named by the dispatch id, its log under the driver's record, and ends in success"
-    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", log: log)
+    Then "the run is local, named by the dispatch id, its log under the driver's record, its worktree the node's, and ends in success"
+    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", worktree: worktree, log: log)
     executor.status([dispatched.node]) ==
       { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}", log: log) }
     !executor.in_flight?
@@ -214,8 +215,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait(timeout: TICK)
     ended = recorded_run(dir, 7)
 
-    Then "in flight: the schema, the ref, the dispatch id, in progress, a live pid, dispatched at or after the test began, nothing ended; " \
-         "ended: completed, the failure, the exit status, when, the worktree the pass kept — what the run in memory says, read back as a Run"
+    Then "in flight: the schema, the ref, the dispatch id, in progress, a live pid, dispatched at or after the test began, nothing ended, the worktree " \
+         "the pass works in; ended: completed, the failure, the exit status, when, the worktree the pass kept — what the run in memory says, read back as a Run"
+    worktree = (Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7").to_s
     in_flight.fetch("schema") == "dev-plan-run/1"
     in_flight.fetch("ref") == "d3mlabs/other#7"
     in_flight.fetch("dispatch_id") == dispatched.id
@@ -225,7 +227,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     in_flight.fetch("pid").is_a?(Integer)
     in_flight.fetch("dispatched_at") >= before
     in_flight.fetch("ended_at").nil?
-    in_flight.fetch("worktree").nil?
+    in_flight.fetch("worktree") == worktree
     in_flight.fetch("log") == (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").to_s
     ended.fetch("status") == "completed"
     ended.fetch("outcome") == "failure"
@@ -233,7 +235,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     ended.fetch("pid") == in_flight.fetch("pid")
     ended.fetch("dispatched_at") == in_flight.fetch("dispatched_at")
     ended.fetch("ended_at") >= ended.fetch("dispatched_at")
-    ended.fetch("worktree") == (Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7").to_s
+    ended.fetch("worktree") == worktree
     build_record_at(dir).runs.map(&:run) == [executor.status([dispatched.node]).fetch(dispatched.node)]
 
     Cleanup
@@ -631,12 +633,33 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     1    | "failed"                     | Run::Outcome::Failure
   end
 
-  test "a failed child that kept its worktree under the node repo's common dir has it on the run, read back once the child ended" do
+  test "a node pass's run names its worktree under the node repo's common dir from the start, and a failed child that kept it still does once it ended" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, fake = build_env(dir)
     (fake / "exit").write("1")
     FileUtils.touch(fake / "keep-worktree")
+    dispatched = dispatch(node: "other#7")
+    worktree = Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
+
+    When
+    in_flight = executor.dispatch(dispatched)
+    recorded_in_flight = build_record_at(dir).runs.fetch(0)
+    executor.wait(timeout: TICK)
+
+    Then "the path is the pass's before the child made it: the record names where to look while the pass runs"
+    in_flight.worktree == worktree
+    recorded_in_flight.worktree == worktree
+    executor.status([dispatched.node]).fetch(dispatched.node).worktree == worktree
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a child that removed its worktree as a pass with a PR does has none on the run once it ended, for a worktree it named while running" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, = build_env(dir)
     dispatched = dispatch(node: "other#7")
 
     When
@@ -644,9 +667,26 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait(timeout: TICK)
 
     Then
+    !in_flight.worktree.nil?
+    executor.status([dispatched.node]).fetch(dispatched.node).worktree.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a sub-plan driver's run names no worktree at any point" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    executor, = build_env(dir)
+    dispatched = dispatch(node: nil, plan: "demo#4")
+
+    When
+    in_flight = executor.dispatch(dispatched)
+    executor.wait(timeout: TICK)
+
+    Then
     in_flight.worktree.nil?
-    executor.status([dispatched.node]).fetch(dispatched.node).worktree ==
-      Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
+    executor.status([dispatched.plan]).fetch(dispatched.plan).worktree.nil?
 
     Cleanup
     FileUtils.rm_rf(dir)
