@@ -72,17 +72,29 @@ verbs the id.
 
 A registration declares the **role** its runners play. The labels, the
 runner group, the identity the jobs run as, the scope, the runner name
-and the directory all derive from it. The build host is the one builtin
-role; every other role is declared by a project's `dev.yml` and has an
+and the directory all derive from it. dev has two **builtin** roles,
+declared by no project: the **build host**, the unconfined runner a
+repo's own jobs build on, and the **agent**, the confined slot `dev
+agent run` and `dev plan build-node` run in. A builtin's labels are the
+operator's or the pool's to give — `--labels` at register, `labels:` in
+the [pools file](#the-pools-file) — since nothing declares them. Every
+other role is declared by a project's `dev.yml` and has an
 [address](#role-addresses), `owner/repo:name`, it can be named by from
 any directory or [referenced](#referenced-roles) by from another
-project's `dev.yml`.
+project's `dev.yml`. A `dev.yml` role named `build-host` or `agent` is
+refused: the name is the builtin's.
 
 | Role | Labels | Group | Jobs run as | Scope |
 |---|---|---|---|---|
-| build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or a human-made `--group` with `--org` | the enrolling user | the repo; `--org --labels` makes a human's pool at the org |
+| build host (bare `register`, `--labels`, or `--role build-host --labels`) | the repo's name, or the `--labels` set | none, or a human-made `--group` with `--org` | the enrolling user | the repo; `--org --labels` makes a human's pool at the org |
+| agent (`--role agent --labels`) | the `--labels` set | none, or a `--group` with `--org` | `ai-agent` ([Confined identities](#confined-identities)) | the repo (`--repo` from no checkout); `--org --labels … --group` makes the pool at the org |
 | a declared role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared — a group the fleet made and pins ([The pools file](#the-pools-file)); the role pins nothing | `ai-agent` when `confined: true`, else the enrolling user | the declaring project's org, in the group, when the role declares one; the repo otherwise |
 | a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | `ai-agent` when the declaring project says `confined: true`, else the enrolling user | the repo |
+
+`dev runner status` prints a builtin's role as `role: agent (builtin)`
+or `role: build-host (builtin)`; a slot's record names the builtin
+(`role: agent`, no address — a build host's names no role) and `status`
+holds it against no declaration, since there is none to drift from.
 
 A repo declares its roles in `dev.yml`:
 
@@ -105,10 +117,15 @@ runner_roles:
 
 `--role x` that nothing declares is refused naming the three ways to
 state a role: declare it, reference it, address it. `--role x --labels
-y` is refused too; the role's labels are its declaration. Where a role
-registers is its declaration's ([Scope](#scope)): `--org` beside any
-role is refused — a grouped role registers its org pool without the
-flag, and a role that declares no group has no org to register at.
+y` is refused too; the role's labels are its declaration. The builtins
+are the exception both ways: `--role agent` alone, declared by nothing,
+is refused naming the `--labels` it needs, and `--role agent --labels
+…` (or `--role build-host --labels …`) names the builtin whatever a
+checkout declares. Where a role registers is its declaration's
+([Scope](#scope)): `--org` beside a declared role is refused — a grouped
+role registers its org pool without the flag, and a role that declares
+no group has no org to register at; a builtin, declared nowhere, takes
+`--org` like a build host does.
 
 #### Role addresses
 
@@ -766,7 +783,7 @@ JPDuchesne/snappy:agent · slots: 1
 d3mlabs:ai-orchestrator:orchestrator · slots: 10
   scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator@v1 — registered at 1.2.4, series now 1.2.6, declaration unchanged · fleet: none — declared by no fleet
 d3mlabs/cellbound-3d:build-host · slots: 1
-  scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d · fleet: none — declared by no fleet
+  scope: repo d3mlabs/cellbound-3d · role: build-host (builtin) · labels: cellbound-3d · fleet: none — declared by no fleet
 ```
 
 The title is the argument `dev runner status`, `dev runner unregister`
@@ -1105,9 +1122,15 @@ d3mlabs:                              # an org: its pools sit in runner groups
       role: ai-flow:agent             #       read from the roles archive the lock pins as `ai-flow`
       repos: [d3mlabs/dev, d3mlabs/plans]   # the group's selection
       hosts: { JPSFF: 3, mac1: 1 }    #       slots per host
+  agents:
+    agent:                            #     dev's builtin agent → the pool d3mlabs:agents:agent
+      role: agent                     #       the builtin by name: read from no archive
+      labels: [ai-build, ai-ask]      #       its labels are the pool's to give
+      repos: [d3mlabs/dev]
+      hosts: { JPSFF: 2 }
   ue-hosted:
     build-host:
-      labels: [ue-hosted, win64]      #       an inline role: a human-made pool
+      labels: [ue-hosted, win64]      #       dev's builtin build host: a human-made pool
       visibility: all                 #       every repo at d3mlabs may use the group
       hosts: { JPSFF: 1 }
 d3mlabs/cellbound-3d:                 # a repo: its pools join no group
@@ -1121,8 +1144,8 @@ hosts:                                # every host a pool names
 
 | key | type | required | default | meaning |
 |---|---|---|---|---|
-| `role` | `<project>:<name>` | one of `role`, `labels` | — | A **pinned** role: read from the roles archive the lock pins under `<project>` ([The pinned form](#the-pinned-form)). `<name>` is the pool's key — a pool's key is its role's name, the family's role segment on every host. No `@<version>`: the version is the lock's. |
-| `labels` | list of labels | one of `role`, `labels` | — | An **inline** role: a human-made pool, what `register --org --labels … --group …` declared by hand. Its pool is keyed `build-host`, the one role declared nowhere. |
+| `role` | `<project>:<name>`, or a builtin's name | one of `role`, `labels` (both for a builtin) | — | `<project>:<name>` is a **pinned** role: read from the roles archive the lock pins under `<project>` ([The pinned form](#the-pinned-form)). No `@<version>`: the version is the lock's. `agent` or `build-host` is one of dev's [builtins](#roles), read from no archive, with `labels:` beside it. Either way `<name>` is the pool's key — a pool's key is its role's name, the family's role segment on every host. |
+| `labels` | list of labels | one of `role`, `labels` (both for a builtin) | — | A builtin's labels, which nothing declares. Alone, the **build host**: a human-made pool, what `register --org --labels … --group …` declared by hand, keyed `build-host`. With `role: agent`, dev's confined agent, keyed `agent`. Not beside a pinned role, whose labels are its own. |
 | `repos` | list of `owner/repo` | no | none | The repos the pool's runner group selects, each of the pool's org. Not for a repo-scoped pool (its runners reach that repo alone) nor beside `visibility: all` (no selection to write). |
 | `visibility` | `selected` \| `all` | no | `selected` | The runner group's visibility. Every pool in one group says the same. Not for a repo-scoped pool. |
 | `hosts` | map of host → slots | yes | — | Which hosts carry the pool, with how many slots each (1 or more). Every name has a line under the top-level `hosts:`. |
@@ -1146,7 +1169,9 @@ host declared and named by no pool is a host of the fleet the plan
 leaves empty.
 
 What one pool cannot say — a `role:` with a version or of another name
-than its key, an inline role under a name other than `build-host`,
+than its key, a builtin under another key (`labels:` alone under a key
+other than `build-host`, `role: agent` under one other than `agent`),
+`role: agent` without `labels:`, `labels:` beside a pinned role,
 `repos:` or `visibility: all` at a repo, a repo of another owner, a
 pool on no host, a `workflows:` entry whose path is not under
 `.github/workflows/` — and what pools cannot say together — a host under
@@ -1179,10 +1204,12 @@ which fleet put it there and at which release (`fleet:
 d3mlabs/fleet@2.4.0` in `dev runner status`). Per host, the families it
 carries — each by id, with its slots and its role resolved: the labels
 its slots advertise, whether the work step runs confined, and for a
-pinned role the address at the version read. Per runner group, the
-selection and the admitted workflows as the pools file names them, each
-at the series tag of its project's pinned version (`dev`'s at the
-building dev's), which the GitHub side converges.
+pinned role the address at the version read. A role with no address is
+a builtin, named by the family's role segment (`…:build-host`,
+`…:agent`); any other segment there is refused when the plan is read.
+Per runner group, the selection and the admitted workflows as the pools
+file names them, each at the series tag of its project's pinned version
+(`dev`'s at the building dev's), which the GitHub side converges.
 
 ```yaml
 schema: 1
@@ -1198,12 +1225,19 @@ hosts:
       d3mlabs/cellbound-3d:build-host:
         slots: 1
         role: { labels: [cellbound-3d], confined: false }
+      d3mlabs:agents:agent:
+        slots: 2
+        role: { labels: [ai-build, ai-ask], confined: true }
       d3mlabs:ai-flow:agent:
         slots: 3
         role: { address: ai-flow:agent@1.3.0, labels: [ai-ask, ai-edit], confined: true }
   mac1:
     families: { … }
 groups:
+  d3mlabs:agents:
+    visibility: selected
+    repos: [d3mlabs/dev]
+    workflows: []
   d3mlabs:ai-flow:
     visibility: selected
     repos: [d3mlabs/dev, d3mlabs/plans]
@@ -1268,7 +1302,7 @@ slot at a time, through the three verbs as an operator would type them
 
 | transition | what runs |
 |---|---|
-| enroll a family | `dev runner register --role <address> --slots <n>` (a lane: `--repo <owner/repo>`; a human's pool: `--org --labels … --group <group>`) |
+| enroll a family | `dev runner register --role <address> --slots <n>` (a lane: `--repo <owner/repo>`; a human's pool: `--org --labels … --group <group>`; dev's agent: `--role agent --labels …`, then `--org --group <group>` or `--repo <owner/repo>` likewise) |
 | a kept slot whose role or group moved | drain, stop its service, `dev runner register --role <address> --dir <its dir> --name <its name>` — the same dir, so its `_work` stays warm |
 | a slot the plan adds | `dev runner register --role <address> --dir <dir beside its siblings> --name <name>` |
 | a slot the plan drops, or a retired family's | drain, `dev runner unregister <slot id> --yes` |
@@ -1292,10 +1326,10 @@ drained: nothing runs there yet. A `register` that fails on a kept slot
 has the slot's service started again before the failure surfaces, so the
 slot serves as it did.
 
-A human's pool at an org (an inline `labels:` role in a group) enrolls
-through `register --org --labels`, which derives the repo from the
-enclosing checkout as it does by hand: apply such a family from a
-checkout of the org.
+A builtin's pool at an org (a `labels:` build host or a `role: agent`
+pool in a group) enrolls through `register --org`, which derives the
+repo from the enclosing checkout as it does by hand: apply such a
+family from a checkout of the org.
 
 ## Build hosts, cold to warm
 

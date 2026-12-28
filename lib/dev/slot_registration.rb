@@ -29,7 +29,10 @@ module Dev
   # status runs, and when the tag has since moved, status can say from
   # which version to which (RunnerFamily#declaration_drift); a role's
   # record that names no address (#role_without_address?) is the shape
-  # dev wrote before it kept one, and is drift register rewrites. The
+  # dev wrote before it kept one, and is drift register rewrites — unless
+  # the role is dev's builtin agent (#agent?), declared nowhere, whose
+  # record names it as `--role agent` did and no address, as a build
+  # host's names none. The
   # confined identity (`confined_as`) says the slot's work step is confined and as whom —
   # one name on every host (RunnerRole::Confinement::USER), kept in the
   # record so a job's `--check`, which holds no declaration, still knows
@@ -53,7 +56,8 @@ module Dev
     # role's declaration (a grouped role is), or `--org` for a build host.
     const :org, T::Boolean
 
-    # `--role` as typed — a name, or an address; nil for a build host.
+    # `--role` as typed — a name, or an address; `agent` for the builtin
+    # agent; nil for a build host.
     const :role, T.nilable(String)
 
     # Whether `--repo` named the repo (the remedy must repeat it).
@@ -71,7 +75,7 @@ module Dev
     const :dev_version, String
 
     # Where the role is declared, `owner/repo:name` (no ref: the ref read
-    # is `role_ref`); nil for a build host, declared nowhere — and in a
+    # is `role_ref`); nil for a builtin, declared nowhere — and in a
     # role's record from before dev kept it (#role_without_address?).
     const :role_address, T.nilable(RunnerRole::Address), default: nil
 
@@ -158,7 +162,10 @@ module Dev
     # other than the declaring one names its repo (`--repo`), since an
     # address alone registers the declaring project's own pool. A role's
     # scope is its declaration's, so `--org` is spelled only where it
-    # decides something: a build host's pool. A `--repo` recorded beside
+    # decides something: a builtin's pool. A builtin's labels are not the
+    # record's — GitHub's, read live — so the agent's run spells
+    # `--labels` for the operator to fill, as a build host's run leaves
+    # its `--labels` to the same reading. A `--repo` recorded beside
     # an org scope admitted that repo to the pool (the spelling before
     # `dev runner grant`); the family it made is the pool's, re-registered
     # without it — the access is grant's.
@@ -169,8 +176,9 @@ module Dev
       return APPLY if fleet
 
       flags = []
-      flags << "--org" if org && role.nil?
+      flags << "--org" if org && builtin?
       flags << "--role #{role_spelling}" if role
+      flags << "--labels <labels>" if agent?
       flags << "--repo #{repo}" if names_repo?
       (["dev runner register"] + flags).join(" ")
     end
@@ -183,6 +191,26 @@ module Dev
     sig { returns(T::Boolean) }
     def build_host?
       role.nil?
+    end
+
+    # Whether the run enrolled dev's builtin agent: `--role agent` with
+    # no address to keep, the role being declared nowhere
+    # (RunnerRole.agent). A record of that shape from before the builtin
+    # existed named a checkout's own `agent` — a name no dev.yml may
+    # declare since — and reads as the builtin.
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def agent?
+      role == RunnerRole::AGENT_NAME && role_address.nil?
+    end
+
+    # Whether the run enrolled one of dev's builtins (RunnerRole#builtin?).
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def builtin?
+      build_host? || agent?
     end
 
     # The name of the role the run enrolled, read offline from the record
@@ -231,12 +259,13 @@ module Dev
     # no longer says which declaration the slot was enrolled against, so
     # status reads no role from it and reports the slot as drift, the
     # recorded run its remedy — register rewrites the record with the
-    # address. A build host names no role, so no address is missing.
+    # address. A builtin has no address to miss: a build host names no
+    # role, the agent (#agent?) is declared nowhere.
     #
     # @return [Boolean]
     sig { returns(T::Boolean) }
     def role_without_address?
-      !role.nil? && role_address.nil?
+      !builtin? && role_address.nil?
     end
 
     # The fleet and generation the record names, `<owner/fleet>@<generation>`;

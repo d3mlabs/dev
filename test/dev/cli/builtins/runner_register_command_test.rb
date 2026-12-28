@@ -422,6 +422,70 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
 
+  # dev#1217: dev's second builtin. Its labels are the pool's, typed as a
+  # build host's are; unlike a build host it is confined, and its record
+  # names the builtin with no address to keep.
+  test "--role agent --labels … enrolls dev's confined agent with the labels typed, named <host>-agent; no dev.yml read — #{where}" do
+    Given
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "agents"] => FakeRegistry.group(id: 5, name: "agents") })
+    harness = build_harness(registry: registry, scope: scope, repo: "d3mlabs/dev", hostname: "mac1")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, words), context: harness.projectless_context)
+
+    Then "the builtin, confined, in the group named or none; ai-agent converged and recorded; the record the builtin's name and no address"
+    config, _repo, org = harness.wirings.fetch(0)
+    config.role == Dev::RunnerRole.agent(labels: %w[ai-build ai-ask], group: group && Dev::RunnerGroupContract.new(name: group))
+    config.role.agent?
+    config.role.confined?
+    config.labels == "ai-build,ai-ask"
+    config.group == group
+    harness.wirings.last.first.name == "mac1-agent"
+    org == at_org
+    harness.identities == [["ai-agent", nil, harness.ui, false]]
+    registration = harness.registrations.fetch(0).fetch(1)
+    registration.agent?
+    registration.role == "agent"
+    registration.role_address.nil?
+    registration.confined_as == "ai-agent"
+    registration.org == at_org
+    registration.command == command
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") || text.include?("implied") }
+
+    Where
+    where                | words                                                                            | scope         | group    | at_org | command
+    "a pool at the org"  | ["--org", "--role", "agent", "--labels", "ai-build,ai-ask", "--group", "agents"] | "d3mlabs"     | "agents" | true   | "dev runner register --org --role agent --labels <labels>"
+    "a repo's own"       | ["--role", "agent", "--labels", "ai-build,ai-ask", "--repo", "d3mlabs/dev"]      | "d3mlabs/dev" | nil      | false  | "dev runner register --role agent --labels <labels> --repo d3mlabs/dev"
+  end
+
+  test "--role build-host --labels … is the build host `--labels` alone enrolls: the builtin spelled by name" do
+    Given
+    harness = build_harness(scope: "d3mlabs/dev", repo: "d3mlabs/dev")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "build-host", "--labels", "dev", "--repo", "d3mlabs/dev"]), context: harness.projectless_context)
+
+    Then
+    config = harness.wirings.fetch(0).fetch(0)
+    config.role == Dev::RunnerRole.build_host(labels: ["dev"])
+    harness.identities == []
+    harness.registrations.fetch(0).fetch(1).build_host?
+  end
+
+  test "--role agent without --labels from a checkout declaring a role of that name still resolves the checkout's: the builtin is named by its --labels" do
+    Given "ai-flow's checkout, its own `agent` declared (before ai-flow#271)"
+    harness = build_harness
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
+
+    Then
+    config = harness.wirings.fetch(0).fetch(0)
+    config.role == AGENT
+    config.role.declared?
+    !config.role.agent?
+  end
+
   test "--labels overrides any derivation" do
     Given "a checkout whose derived label would differ"
     harness = build_harness
@@ -2130,7 +2194,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     config.role.version.nil?
   end
 
-  test "--role #{name} outside a project is refused: agent and orchestrator are no longer builtins, a role is a dev.yml declaration" do
+  test "--role #{name} outside a project is refused: a role is a dev.yml declaration, or one of dev's builtins with its --labels — #{error}" do
     Given
     harness = build_harness(scope: "d3mlabs", hostname: "mac1")
 
@@ -2138,14 +2202,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, ["--role", name]), context: harness.projectless_context)
 
     Then
-    error = raises ArgumentError
-    error.message.include?("runner role '#{name}' is not declared in a dev.yml")
+    e = raises error
+    e.message.include?(said)
     harness.wirings == []
 
     Where
-    name           | _
-    "agent"        | nil
-    "orchestrator" | nil
+    name           | error                                        | said
+    "orchestrator" | Dev::Cli::RoleResolver::UndeclaredRoleError  | "runner role 'orchestrator' is not declared in a dev.yml"
+    "reviewer"     | Dev::Cli::RoleResolver::UndeclaredRoleError  | "runner role 'reviewer' is not declared in a dev.yml"
+    "agent"        | Dev::Cli::RoleResolver::BuiltinRoleError     | "runner role 'agent' is dev's builtin agent role, declared by no dev.yml — its labels are the pool's: `dev runner register --role agent --labels <labels>`"
   end
 
   test "--role names a dev.yml role: repo-scoped, its declared labels, named <host>-<role> and placed in actions-runner-<role>" do

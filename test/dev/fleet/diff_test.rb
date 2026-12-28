@@ -42,6 +42,22 @@ class Dev::Fleet::DiffTest < Minitest::Test
     result.ids == [id("d3mlabs:ai-flow:agent")]
   end
 
+  test "an enroll of a builtin's family spells the builtin as the pool does: labels alone for a build host, `role agent` with its labels — #{which}" do
+    Given
+    family = PLAN::Family.new(id: id(family_id), slots: 2, role: PLAN::Role.new(labels: labels, confined: confined))
+
+    When
+    result = diff(fleet_plan(families: [family], groups: []), [])
+
+    Then
+    result.enrolls.first.to_s == said
+
+    Where
+    which           | family_id                         | labels                 | confined | said
+    "a build host"  | "d3mlabs/cellbound-3d:build-host" | ["cellbound-3d"]       | false    | "enroll d3mlabs/cellbound-3d:build-host: 2 slots, labels cellbound-3d"
+    "dev's agent"   | "d3mlabs:agents:agent"            | ["ai-build", "ai-ask"] | true     | "enroll d3mlabs:agents:agent: 2 slots, role agent, labels ai-build,ai-ask, confined"
+  end
+
   test "a family enrolled here that the plan does not declare is a retire, every slot named" do
     When
     result = diff(fleet_plan(families: [agent_family(1)]), [enrolled_agent_slot(1), enrolled_lane_slot])

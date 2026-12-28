@@ -26,14 +26,14 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     end
   end
 
-  AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
-  AGENT = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
-  AGENT_AT_MAIN = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@main")
+  REVIEWER_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
+  REVIEWER = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:reviewer")
+  REVIEWER_AT_MAIN = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:reviewer@main")
   ORCHESTRATOR = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:orchestrator")
   AI_FLOW_DEV_YML = <<~YAML
     name: ai-flow
     runner_roles:
-      agent:
+      reviewer:
         labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
         group: ai-flow
         confined: true
@@ -76,13 +76,13 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_HEAD => found("2.4.1\n"), DEV_YML_AT_V2 => found(AI_FLOW_DEV_YML))
 
     When
-    read = build_loader(gh).load(AGENT)
+    read = build_loader(gh).load(REVIEWER)
 
     Then "the declaration as stated there, the ref read and the version read beside it; the group unpinned — its pins are the fleet's"
-    read.address == AGENT
+    read.address == REVIEWER
     read.ref == "v2"
     read.version == "2.4.1"
-    read.declaration.labels == AGENT_LABELS
+    read.declaration.labels == REVIEWER_LABELS
     read.declaration.confinement.confined?
     read.bind.declared?
     read.bind.version == "2.4.1"
@@ -97,10 +97,10 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_MAIN => found("3.0.0\n"), DEV_YML_AT_MAIN => found(AI_FLOW_DEV_YML))
 
     When
-    read = build_loader(gh).load(AGENT_AT_MAIN)
+    read = build_loader(gh).load(REVIEWER_AT_MAIN)
 
     Then "the role is bound at the version main is at"
-    read.address == AGENT_AT_MAIN
+    read.address == REVIEWER_AT_MAIN
     read.ref == "main"
     read.version == "3.0.0"
     read.bind.version == "3.0.0"
@@ -113,12 +113,12 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     loader = build_loader(gh)
 
     When
-    agent = loader.load(AGENT)
+    reviewer = loader.load(REVIEWER)
     orchestrator = loader.load(ORCHESTRATOR)
-    again = loader.load(AGENT)
+    again = loader.load(REVIEWER)
 
     Then
-    agent == again
+    reviewer == again
     orchestrator.declaration.name == "orchestrator"
     orchestrator.ref == "v2"
     gh.calls == [VERSION_AT_HEAD, DEV_YML_AT_V2]
@@ -129,12 +129,12 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_HEAD => missing)
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::NoSeriesError
     error.message.include?("d3mlabs/ai-flow keeps no VERSION on its default branch")
-    error.message.include?("no series tag to read runner role 'agent' at — name the ref: d3mlabs/ai-flow:agent@<ref>")
+    error.message.include?("no series tag to read runner role 'reviewer' at — name the ref: d3mlabs/ai-flow:reviewer@<ref>")
     gh.calls == [VERSION_AT_HEAD]
   end
 
@@ -143,12 +143,12 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_HEAD => found("2.4\n"))
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::NoSeriesError
     error.message.include?("names no series")
-    error.message.include?("name the ref: d3mlabs/ai-flow:agent@<ref>")
+    error.message.include?("name the ref: d3mlabs/ai-flow:reviewer@<ref>")
   end
 
   test "a series tag the project has not released yet (dev.yml missing at v<major>) is refused naming the tag and the @ref way" do
@@ -156,12 +156,12 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_HEAD => found("3.0.0\n"), self.class.read_of("dev.yml", ref: "v3") => missing)
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::QueryError
     error.message.include?("d3mlabs/ai-flow has no dev.yml at its series tag v3")
-    error.message.include?("read by ref (d3mlabs/ai-flow:agent@main)")
+    error.message.include?("read by ref (d3mlabs/ai-flow:reviewer@main)")
   end
 
   test "a named ref with no dev.yml (or a repo not visible) is refused naming the repo, the file and the ref; a missing VERSION there is no refusal" do
@@ -169,7 +169,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_MAIN => missing, DEV_YML_AT_MAIN => missing)
 
     When
-    build_loader(gh).load(AGENT_AT_MAIN)
+    build_loader(gh).load(REVIEWER_AT_MAIN)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::QueryError
@@ -182,7 +182,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
       runner_roles:
         farm:
           labels: [ue]
-        agent:
+        reviewer:
           labels: [ai-ask]
           group: ai-flow
     YAML
@@ -191,13 +191,13 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
 
     When
     farm = loader.load(Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:farm@main"))
-    agent = loader.load(AGENT_AT_MAIN)
+    reviewer = loader.load(REVIEWER_AT_MAIN)
 
     Then "the VERSION's absence is remembered like a read: two roles cost two gh reads"
     farm.version.nil?
     farm.bind.labels == ["ue"]
-    agent.bind.version.nil?
-    agent.bind.group == Dev::RunnerGroupContract.new(name: "ai-flow")
+    reviewer.bind.version.nil?
+    reviewer.bind.group == Dev::RunnerGroupContract.new(name: "ai-flow")
     gh.calls == [VERSION_AT_MAIN, DEV_YML_AT_MAIN]
   end
 
@@ -206,7 +206,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(answers)
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::QueryError
@@ -223,7 +223,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_HEAD => found("2.4.1\n"), DEV_YML_AT_V2 => found(dev_yml))
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::NotDeclaredError
@@ -231,10 +231,10 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
 
     Where
     description                      | dev_yml                                                  | fragment
-    "no runner_roles block"          | "name: ai-flow\ncommands: {}\n"                          | "d3mlabs/ai-flow's dev.yml at v2 declares no runner role 'agent'"
-    "other roles only"               | "runner_roles:\n  farm:\n    labels: [ue]\n"             | "declares no runner role 'agent' — check the name against its `runner_roles:`"
-    "a document that is not a map"   | "- agent\n"                                              | "declares no runner role 'agent'"
-    "a reference to a third project" | "runner_roles:\n  agent:\n    from: d3mlabs/upstream\n"  | "references it in turn (from d3mlabs/upstream) — address the project that declares the role: d3mlabs/upstream:agent"
+    "no runner_roles block"          | "name: ai-flow\ncommands: {}\n"                          | "d3mlabs/ai-flow's dev.yml at v2 declares no runner role 'reviewer'"
+    "other roles only"               | "runner_roles:\n  farm:\n    labels: [ue]\n"             | "declares no runner role 'reviewer' — check the name against its `runner_roles:`"
+    "a document that is not a map"   | "- reviewer\n"                                           | "declares no runner role 'reviewer'"
+    "a reference to a third project" | "runner_roles:\n  reviewer:\n    from: d3mlabs/upstream\n" | "references it in turn (from d3mlabs/upstream) — address the project that declares the role: d3mlabs/upstream:reviewer"
   end
 
   test "a role missing at a named ref says so of that ref: the name may be right on another" do
@@ -242,23 +242,23 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     gh = CannedGh.new(VERSION_AT_MAIN => found("3.0.0\n"), DEV_YML_AT_MAIN => found("runner_roles:\n  farm:\n    labels: [ue]\n"))
 
     When
-    build_loader(gh).load(AGENT_AT_MAIN)
+    build_loader(gh).load(REVIEWER_AT_MAIN)
 
     Then
     error = raises Dev::Cli::RoleAddressLoader::NotDeclaredError
-    error.message == "d3mlabs/ai-flow's dev.yml at main declares no runner role 'agent' — check the name against its `runner_roles:` at that ref"
+    error.message == "d3mlabs/ai-flow's dev.yml at main declares no runner role 'reviewer' — check the name against its `runner_roles:` at that ref"
   end
 
   test "a malformed runner_roles block in the declaring project's dev.yml surfaces as the grammar's refusal" do
     Given
-    gh = CannedGh.new(VERSION_AT_HEAD => found("2.4.1\n"), DEV_YML_AT_V2 => found("runner_roles:\n  agent:\n    labels: ai-ask\n"))
+    gh = CannedGh.new(VERSION_AT_HEAD => found("2.4.1\n"), DEV_YML_AT_V2 => found("runner_roles:\n  reviewer:\n    labels: ai-ask\n"))
 
     When
-    build_loader(gh).load(AGENT)
+    build_loader(gh).load(REVIEWER)
 
     Then
     error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
-    error.message.include?("`agent` needs a `labels:` list")
+    error.message.include?("`reviewer` needs a `labels:` list")
   end
 
   # --- the file a read is of ------------------------------------------------

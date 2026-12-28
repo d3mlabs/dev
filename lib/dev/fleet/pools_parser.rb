@@ -28,9 +28,15 @@ module Dev
     #         role: ai-flow:agent      #       from the roles archive the lock pins from `ai-flow`
     #         repos: [d3mlabs/dev]     #       the group's selection
     #         hosts: { JPSFF: 3 }      #       slots per host
+    #     agents:
+    #       agent:                     #     dev's builtin agent → the pool d3mlabs:agents:agent
+    #         role: agent              #       confined; its labels are the pool's
+    #         labels: [ai-build]
+    #         repos: [d3mlabs/dev]
+    #         hosts: { JPSFF: 2 }
     #     ue-hosted:
     #       build-host:
-    #         labels: [ue-hosted]      #       an inline role: a human-made pool
+    #         labels: [ue-hosted]      #       dev's builtin build host: a human-made pool
     #         hosts: { JPSFF: 1 }
     #   d3mlabs/cellbound-3d:          # a repo: its pools join no group
     #     build-host:                  #   a role → the pool d3mlabs/cellbound-3d:build-host
@@ -40,15 +46,16 @@ module Dev
     #     JPSFF: { wsl_memory: 48GB }
     #     mac1: {}
     #
-    # Coerced here: `role:` through the address grammar (the pinned form
-    # alone — a repo address is refused, since a pool's role is read from
-    # the lock, never from GitHub), `labels:` and `repos:` as lists of
-    # strings, `visibility:` as GitHub's word, `hosts:` as name → slots,
-    # a host's `wsl_memory:` as WSL spells it (WslConfig), a group's
-    # `workflows:` as a list of `<project>: <path>` entries
-    # (AdmittedWorkflow — the ref is the planner's, from the lock). What
-    # one pool can say is Pool's and what spans pools is PoolsFile's;
-    # both surface from their constructors.
+    # Coerced here: `role:` as a builtin's name (RunnerRole::BUILTIN_NAMES,
+    # which takes `labels:` beside it) or through the address grammar
+    # (the pinned form alone — a repo address is refused, since a pool's
+    # role is read from the lock, never from GitHub), `labels:` and
+    # `repos:` as lists of strings, `visibility:` as GitHub's word,
+    # `hosts:` as name → slots, a host's `wsl_memory:` as WSL spells it
+    # (WslConfig), a group's `workflows:` as a list of `<project>: <path>`
+    # entries (AdmittedWorkflow — the ref is the planner's, from the
+    # lock). What one pool can say is Pool's and what spans pools is
+    # PoolsFile's; both surface from their constructors.
     #
     # Stateless: reusable across files, inputs arrive as method arguments.
     class PoolsParser
@@ -197,7 +204,13 @@ module Dev
         )
       end
 
-      # `role:` or `labels:`, exactly one.
+      # The pool's role, one of three spellings: `role: <project>:<name>`
+      # alone, a pinned role; `labels: […]` alone, the builtin build
+      # host; `role: <builtin>` with `labels: […]`, a builtin by name —
+      # the agent, whose labels are the pool's to give. A pinned role
+      # beside `labels:` is refused, since its labels are its
+      # declaration's; a builtin without `labels:` is refused, since it
+      # has none of its own.
       #
       # @param id [Dev::RunnerFamily::Id]
       # @param pool [Hash] the pool's mapping
@@ -205,15 +218,28 @@ module Dev
       # @raise [MalformedPoolsFileError]
       sig { params(id: RunnerFamily::Id, pool: Mapping).returns(Pool::Role) }
       def parse_role(id, pool)
-        has_role = pool.key?(ROLE_KEY)
+        role = pool[ROLE_KEY]
         has_labels = pool.key?(LABELS_KEY)
-        if has_role == has_labels
-          raise MalformedPoolsFileError,
-            "pool #{id}: a pool's role is `#{ROLE_KEY}: <project>:<name>` (from a pinned roles archive) or `#{LABELS_KEY}: […]` " \
-              "(inline, a human-made pool) — #{has_role ? "not both" : "one is needed"}"
+        if role.is_a?(String) && RunnerRole::BUILTIN_NAMES.include?(role)
+          unless has_labels
+            raise MalformedPoolsFileError,
+              "pool #{id}: `#{ROLE_KEY}: #{role}` is dev's builtin #{role} role, whose labels are the pool's to give — add " \
+                "`#{LABELS_KEY}: […]` beside it"
+          end
+
+          return Pool::Role::Builtin.new(name: role, labels: parse_labels(id, pool[LABELS_KEY]))
         end
 
-        has_role ? Pool::Role::Pinned.new(address: parse_address(id, pool[ROLE_KEY])) : Pool::Role::Inline.new(labels: parse_labels(id, pool[LABELS_KEY]))
+        has_role = pool.key?(ROLE_KEY)
+        if has_role == has_labels
+          raise MalformedPoolsFileError,
+            "pool #{id}: a pool's role is `#{ROLE_KEY}: <project>:<name>` (from a pinned roles archive), `#{LABELS_KEY}: […]` " \
+              "(a build host, a human-made pool) or `#{ROLE_KEY}: #{RunnerRole::AGENT_NAME}` with `#{LABELS_KEY}: […]` (dev's confined " \
+              "agent) — #{has_role ? "a pinned role's labels are its own; drop `#{LABELS_KEY}:`" : "one is needed"}"
+        end
+        return Pool::Role::Pinned.new(address: parse_address(id, role)) if has_role
+
+        Pool::Role::Builtin.new(name: RunnerRole::BUILD_HOST_NAME, labels: parse_labels(id, pool[LABELS_KEY]))
       end
 
       # @param id [Dev::RunnerFamily::Id]

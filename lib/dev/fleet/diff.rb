@@ -71,7 +71,7 @@ module Dev
         # @return [String] the line `dev runner plan` prints
         sig { returns(String) }
         def to_s
-          "enroll #{id}: #{family.slots} slot#{"s" if family.slots != 1}, #{Diff.role_clause(family.role)}"
+          "enroll #{id}: #{family.slots} slot#{"s" if family.slots != 1}, #{Diff.role_clause(family)}"
         end
 
         # @return [Array] the members that constitute identity
@@ -252,15 +252,24 @@ module Dev
             unchanged: unchanged, groups: group_changes)
         end
 
-        # How a plan's role reads in a line: its address at its version,
-        # or its labels for an inline role, and its confinement.
+        # How a family's role reads in a line: its address at its version,
+        # or for a builtin its labels — the build host's name going
+        # without saying, as in the pools file — and its confinement.
         #
-        # @param role [Plan::Role]
+        # @param family [Plan::Family]
         # @return [String]
-        sig { params(role: Plan::Role).returns(String) }
-        def role_clause(role)
+        sig { params(family: Plan::Family).returns(String) }
+        def role_clause(family)
+          role = family.role
           address = role.address
-          shape = address ? "role #{address}" : "labels #{role.labels.join(",")}"
+          labels = "labels #{role.labels.join(",")}"
+          shape = if address
+            "role #{address}"
+          elsif family.builtin == RunnerRole::BUILD_HOST_NAME
+            labels
+          else
+            "role #{family.builtin}, #{labels}"
+          end
           role.confined ? "#{shape}, confined" : shape
         end
 
@@ -304,7 +313,7 @@ module Dev
           recorded = current.address
           recorded_at = recorded && current.version ? recorded.at(T.must(current.version)) : recorded
           if desired.to_s != recorded_at.to_s
-            changes << "role #{recorded_at || "inline (labels #{(current.labels || []).join(",")})"} → #{desired || "inline (labels #{role.labels.join(",")})"}"
+            changes << "role #{recorded_at || "builtin (labels #{(current.labels || []).join(",")})"} → #{desired || "builtin (labels #{role.labels.join(",")})"}"
           end
           labels = current.labels
           changes << "labels #{labels.join(",")} → #{role.labels.join(",")}" if labels && labels.sort != role.labels.sort

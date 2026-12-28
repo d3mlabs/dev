@@ -21,8 +21,8 @@ require "dev/runner_role"
 # integration would, and the real archive grammar.
 transform!(RSpock::AST::Transformation)
 class Dev::Fleet::LockedRolesTest < Minitest::Test
-  AGENT = Dev::RunnerRole::Address.parse("ai-flow:agent")
-  AGENT_YML = <<~YAML
+  REVIEWER = Dev::RunnerRole::Address.parse("ai-flow:reviewer")
+  REVIEWER_YML = <<~YAML
     labels: [ai-ask, ai-edit]
     confined: true
   YAML
@@ -61,13 +61,13 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
   test "a role is read from the pin the address names, in the tree the store holds for it" do
     Given "a lock pinning ai-flow at v1.3.0, its archive installed"
     lock(gh_pin(name: "other", repo: "d3mlabs/other"), gh_pin)
-    publish(gh_pin, "agent.yml" => AGENT_YML)
+    publish(gh_pin, "reviewer.yml" => REVIEWER_YML)
 
     When
-    read = roles.read(AGENT)
+    read = roles.read(REVIEWER)
 
     Then
-    read.address == Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0")
+    read.address == Dev::RunnerRole::Address.parse("ai-flow:reviewer@1.3.0")
     read.repo == "d3mlabs/ai-flow"
     read.version == "1.3.0"
     read.declaration.labels == ["ai-ask", "ai-edit"]
@@ -78,7 +78,7 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
     lock(gh_pin(name: "other", repo: "d3mlabs/other"))
 
     When
-    roles.read(AGENT)
+    roles.read(REVIEWER)
 
     Then
     e = raises(Dev::Fleet::RoleSource::UnpinnedProjectError)
@@ -88,7 +88,7 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
 
   test "an empty lock says so" do
     When
-    roles.read(AGENT)
+    roles.read(REVIEWER)
 
     Then
     e = raises(Dev::Fleet::RoleSource::UnpinnedProjectError)
@@ -100,7 +100,7 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
     lock(gh_pin)
 
     When
-    roles.read(AGENT)
+    roles.read(REVIEWER)
 
     Then
     e = raises(Dev::Fleet::RoleSource::NotInstalledError)
@@ -113,12 +113,12 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
     publish(gh_pin, "orchestrator.yml" => "labels: [x]\n")
 
     When
-    roles.read(AGENT)
+    roles.read(REVIEWER)
 
     Then
     e = raises(Dev::Cli::RoleArchiveLoader::NotPublishedError)
     e.is_a?(Dev::Fleet::RoleSource::RoleError)
-    e.message.include?("publishes no runner role 'agent'")
+    e.message.include?("publishes no runner role 'reviewer'")
   end
 
   test "a project is pinned as the lock pins it: the pin's repo, and its tag read as a version" do
@@ -144,11 +144,11 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
 
   test "the source Ports holds until wired reads nothing, and says what is missing" do
     When
-    Dev::Fleet::NoLockRoles.new.read(AGENT)
+    Dev::Fleet::NoLockRoles.new.read(REVIEWER)
 
     Then
     e = raises(Dev::Fleet::NoLockRoles::NotWiredError)
-    e.message == "`role: ai-flow:agent` needs the lock's roles, and this Ports was built without one — the composition root wires " \
+    e.message == "`role: ai-flow:reviewer` needs the lock's roles, and this Ports was built without one — the composition root wires " \
       "Fleet::LockedRoles as `roles:`"
   end
 

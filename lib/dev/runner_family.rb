@@ -65,7 +65,9 @@ module Dev
       # which a slot since moved between groups (RunnerGroups#place!)
       # still names. A role no declaration names is confined when the
       # registration record names a confined identity, so its facts are
-      # inspected anyway.
+      # inspected anyway. A record naming dev's builtin agent
+      # (SlotRegistration#agent?) is that role whatever is declared at
+      # hand.
       #
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
       # @return [Dev::RunnerRole]
@@ -73,7 +75,7 @@ module Dev
       def role(declared)
         RunnerRole.for_slot(
           pool: group&.name || enrollment.pool, labels: runner&.custom_labels, declared: declared, registered: enrollment.pool,
-          confined: !confined_as.nil?,
+          confined: !confined_as.nil?, agent: registration&.agent? || false,
         )
       end
 

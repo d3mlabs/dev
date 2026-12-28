@@ -12,8 +12,9 @@ require "dev/runner_role"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Fleet::PoolsParserTest < Minitest::Test
-  # The pools file of a fleet running ai-flow's agent in a group, a
-  # human-made UE build-host group, and one repo's own build host.
+  # The pools file of a fleet running ai-flow's agent in a group, dev's
+  # builtin agent in another, a human-made UE build-host group, and one
+  # repo's own build host.
   FLEET = <<~YAML
     d3mlabs:
       ai-flow:
@@ -27,6 +28,12 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
         reviewer:
           role: ai-flow:reviewer
           hosts: { mac1: 1 }
+      agents:
+        agent:
+          role: agent
+          labels: [ai-build, ai-ask]
+          repos: [d3mlabs/dev]
+          hosts: { JPSFF: 2 }
       ue-hosted:
         build-host:
           labels: [ue-hosted, win64]
@@ -53,6 +60,10 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     Dev::Fleet::Pool::Role::Pinned.new(address: Dev::RunnerRole::Address.parse(text))
   end
 
+  def builtin(name, labels)
+    Dev::Fleet::Pool::Role::Builtin.new(name: name, labels: labels)
+  end
+
   def admitted(project, path)
     Dev::Fleet::AdmittedWorkflow.new(project: project, path: path)
   end
@@ -70,11 +81,14 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
       ),
       Dev::Fleet::Pool.new(id: id("d3mlabs:ai-flow:reviewer"), role: pinned("ai-flow:reviewer"), hosts: { "mac1" => 1 }),
       Dev::Fleet::Pool.new(
-        id: id("d3mlabs:ue-hosted:build-host"), role: Dev::Fleet::Pool::Role::Inline.new(labels: ["ue-hosted", "win64"]), visibility: "all",
+        id: id("d3mlabs:agents:agent"), role: builtin("agent", ["ai-build", "ai-ask"]), repos: ["d3mlabs/dev"], hosts: { "JPSFF" => 2 },
+      ),
+      Dev::Fleet::Pool.new(
+        id: id("d3mlabs:ue-hosted:build-host"), role: builtin("build-host", ["ue-hosted", "win64"]), visibility: "all",
         hosts: { "JPSFF" => 1 },
       ),
       Dev::Fleet::Pool.new(
-        id: id("d3mlabs/cellbound-3d:build-host"), role: Dev::Fleet::Pool::Role::Inline.new(labels: ["cellbound-3d"]), hosts: { "JPSFF" => 1 },
+        id: id("d3mlabs/cellbound-3d:build-host"), role: builtin("build-host", ["cellbound-3d"]), hosts: { "JPSFF" => 1 },
       ),
     ]
     file.hosts == { "JPSFF" => Dev::Fleet::Host.new(name: "JPSFF", wsl_memory_gib: 48), "mac1" => Dev::Fleet::Host.new(name: "mac1") }
@@ -89,6 +103,12 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
   test "the parser keeps no state: two are one" do
     Expect
     Dev::Fleet::PoolsParser.new == Dev::Fleet::PoolsParser.new
+  end
+
+  test "a builtin may be spelled by name: `role: build-host` with `labels:` is the build host `labels:` alone is" do
+    Expect
+    parse("d3mlabs/dev: { build-host: { role: build-host, labels: [dev], hosts: { a: 1 } } }\nhosts: { a: {} }").pools ==
+      parse("d3mlabs/dev: { build-host: { labels: [dev], hosts: { a: 1 } } }\nhosts: { a: {} }").pools
   end
 
   test "#{said}" do
@@ -113,10 +133,13 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     "d3mlabs/dev: [build-host]"                                                        | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs/dev: is a mapping of its roles (`<role>: { … }`), got [\"build-host\"]"
     "d3mlabs: { ai-flow: { agent: 3 } }"                                               | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs:ai-flow:agent: is a mapping of the pool (`role:` or `labels:`, `repos:`, `visibility:`, `hosts:`), got 3"
     "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, slots: 3, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError      | "pool d3mlabs:ai-flow:agent: takes role, labels, repos, visibility, hosts, not slots"
-    "d3mlabs: { ai-flow: { agent: { hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive) or `labels: […]` (inline, a human-made pool) — one is needed"
-    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, labels: [a], hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError   | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive) or `labels: […]` (inline, a human-made pool) — not both"
+    "d3mlabs: { ai-flow: { agent: { hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive), `labels: […]` (a build host, a human-made pool) or `role: agent` with `labels: […]` (dev's confined agent) — one is needed"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, labels: [a], hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError   | "pool d3mlabs:ai-flow:agent: a pool's role is `role: <project>:<name>` (from a pinned roles archive), `labels: […]` (a build host, a human-made pool) or `role: agent` with `labels: […]` (dev's confined agent) — a pinned role's labels are its own; drop `labels:`"
     "d3mlabs: { ai-flow: { agent: { role: 3, hosts: { a: 1 } } } }"                    | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `role:` is a role in a pinned roles archive (`role: ai-flow:agent`), got 3"
-    "d3mlabs: { ai-flow: { agent: { role: agent, hosts: { a: 1 } } } }"                | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `role:` \"agent\" is not a role address"
+    "d3mlabs: { ai-flow: { agent: { role: reviewer, hosts: { a: 1 } } } }"             | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:ai-flow:agent: `role:` \"reviewer\" is not a role address"
+    "d3mlabs: { agents: { agent: { role: agent, hosts: { a: 1 } } } }"                 | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:agents:agent: `role: agent` is dev's builtin agent role, whose labels are the pool's to give — add `labels: […]` beside it"
+    "d3mlabs: { agents: { agent: { role: agent, labels: ai, hosts: { a: 1 } } } }"     | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "pool d3mlabs:agents:agent: `labels:` is a list of labels (`labels: [ue-hosted]`), got \"ai\""
+    "d3mlabs: { agents: { build-host: { role: agent, labels: [ai], hosts: { a: 1 } } } }" | Dev::Fleet::Pool::RoleNameError                       | "pool d3mlabs:agents:build-host: `role: agent, labels: [ai]` is dev's builtin 'agent'"
     "d3mlabs: { ai-flow: { agent: { role: d3mlabs/ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError        | "pool d3mlabs:ai-flow:agent: `role: d3mlabs/ai-flow:agent` addresses a repo — a pool's role is read from the roles archive the lock pins, named by the pin (`role: ai-flow:agent`), never from GitHub"
     "d3mlabs: { ue: { build-host: { labels: ue, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ue:build-host: `labels:` is a list of labels (`labels: [ue-hosted]`), got \"ue\""
     "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, repos: d3mlabs/dev, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ai-flow:agent: `repos:` is a list of owner/repo (`repos: [d3mlabs/dev]`), got \"d3mlabs/dev\""

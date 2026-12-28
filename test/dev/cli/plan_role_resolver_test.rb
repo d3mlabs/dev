@@ -108,16 +108,22 @@ class Dev::Cli::PlanRoleResolverTest < Minitest::Test
     "ai-flow:agent@1.2.0"    | "--role ai-flow:agent@1.2.0 names a version d3mlabs/fleet@2.4.0's plan does not pin — d3mlabs:ai-flow:agent reads ai-flow:agent at 1.3.0"
   end
 
-  test "a pinned address for an inline family is refused naming the inline role" do
+  test "a pinned address for a builtin's family is refused naming the builtin and the pool's labels — #{which}" do
     Given
-    plan = fleet_plan(families: [lane_family], groups: [])
+    family = PLAN::Family.new(id: id(family_id), slots: 1, role: PLAN::Role.new(labels: labels, confined: confined))
+    plan = fleet_plan(families: [family], groups: [])
 
     When
-    resolver(plan, family: lane_family).resolve("ai-flow:agent", project: nil, checkout_repo: NO_CHECKOUT)
+    resolver(plan, family: family).resolve("ai-flow:agent", project: nil, checkout_repo: NO_CHECKOUT)
 
     Then
     e = raises(RESOLVER::NotTheFamilysRoleError)
-    e.message == "--role ai-flow:agent is not d3mlabs/cellbound-3d:build-host's role — the plan reads an inline role (labels cellbound-3d) there"
+    e.message == message
+
+    Where
+    which          | family_id                         | labels                 | confined | message
+    "a build host" | "d3mlabs/cellbound-3d:build-host" | ["cellbound-3d"]       | false    | "--role ai-flow:agent is not d3mlabs/cellbound-3d:build-host's role — the plan reads dev's builtin build-host (labels cellbound-3d) there"
+    "dev's agent"  | "d3mlabs:agents:agent"            | ["ai-build", "ai-ask"] | true     | "--role ai-flow:agent is not d3mlabs:agents:agent's role — the plan reads dev's builtin agent (labels ai-build,ai-ask) there"
   end
 
   test "a plan pinning no archive for the role's project, or listing no group for an org family, is a dev wiring bug and says so" do
@@ -145,7 +151,7 @@ class Dev::Cli::PlanRoleResolverTest < Minitest::Test
     no_group.message == "d3mlabs/fleet@2.4.0's plan lists no group d3mlabs:ai-flow, yet d3mlabs:ai-flow:agent sits in it"
   end
 
-  test "every other spelling is the base's: a repo-form address is read at its address, a bare name outside a checkout is refused as undeclared" do
+  test "every other spelling is the base's: a repo-form address is read at its address, a bare name outside a checkout is refused as undeclared, a builtin's as the builtin" do
     Given
     addressed = Dev::RunnerRole::AddressedDeclaration.new(
       address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), repo: "d3mlabs/ai-flow", ref: "v1", version: "1.3.0",
@@ -156,8 +162,13 @@ class Dev::Cli::PlanRoleResolverTest < Minitest::Test
     When
     by_address = resolver(loader: loader).resolve("d3mlabs/ai-flow:agent", project: nil, checkout_repo: NO_CHECKOUT)
     undeclared = begin
-      resolver(loader: loader).resolve("agent", project: nil, checkout_repo: NO_CHECKOUT)
+      resolver(loader: loader).resolve("orchestrator", project: nil, checkout_repo: NO_CHECKOUT)
     rescue Dev::Cli::RoleResolver::UndeclaredRoleError => e
+      e
+    end
+    builtin = begin
+      resolver(loader: loader).resolve("agent", project: nil, checkout_repo: NO_CHECKOUT)
+    rescue Dev::Cli::RoleResolver::BuiltinRoleError => e
       e
     end
 
@@ -166,5 +177,6 @@ class Dev::Cli::PlanRoleResolverTest < Minitest::Test
     by_address.address == Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
     by_address.version == "1.3.0"
     undeclared.is_a?(Dev::Cli::RoleResolver::UndeclaredRoleError)
+    builtin.is_a?(Dev::Cli::RoleResolver::BuiltinRoleError)
   end
 end

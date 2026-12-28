@@ -50,10 +50,16 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
         workflows:
           - ai-flow: .github/workflows/ai-commands.yml
           - dev: .github/workflows/dev-plan-body.yml
-        agent:
-          role: ai-flow:agent
+        reviewer:
+          role: ai-flow:reviewer
           repos: [d3mlabs/dev, d3mlabs/plans]
           hosts: { JPSFF: 3, mac1: 1 }
+      agents:
+        agent:
+          role: agent
+          labels: [ai-build]
+          repos: [d3mlabs/dev]
+          hosts: { mac1: 2 }
       ue-hosted:
         build-host:
           labels: [ue-hosted]
@@ -68,7 +74,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
       mac1: {}
   YAML
 
-  AGENT_YML = <<~YAML
+  REVIEWER_YML = <<~YAML
     labels: [ai-ask, ai-edit]
     confined: true
   YAML
@@ -96,10 +102,10 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
               labels:
               - cellbound-3d
               confined: false
-          d3mlabs:ai-flow:agent:
+          d3mlabs:ai-flow:reviewer:
             slots: 3
             role:
-              address: ai-flow:agent@1.3.0
+              address: ai-flow:reviewer@1.3.0
               labels:
               - ai-ask
               - ai-edit
@@ -112,15 +118,26 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
               confined: false
       mac1:
         families:
-          d3mlabs:ai-flow:agent:
+          d3mlabs:agents:agent:
+            slots: 2
+            role:
+              labels:
+              - ai-build
+              confined: true
+          d3mlabs:ai-flow:reviewer:
             slots: 1
             role:
-              address: ai-flow:agent@1.3.0
+              address: ai-flow:reviewer@1.3.0
               labels:
               - ai-ask
               - ai-edit
               confined: true
     groups:
+      d3mlabs:agents:
+        visibility: selected
+        repos:
+        - d3mlabs/dev
+        workflows: []
       d3mlabs:ai-flow:
         visibility: selected
         repos:
@@ -254,9 +271,9 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     store.stage_dir(Dev::Lifecycle::Target.parse("fleet", targets))
   end
 
-  test "`dev build fleet` renders the plan into the stage: the pools file joined with the roles the lock pins, deterministic for the lock" do
+  test "`dev build fleet` renders the plan into the stage: the pools file joined with the roles the lock pins, dev's builtin agent with the pool's labels, deterministic for the lock" do
     Given "ai-flow's roles archive installed at the pinned version"
-    install_archive("agent.yml" => AGENT_YML)
+    install_archive("reviewer.yml" => REVIEWER_YML)
 
     When
     build
@@ -266,8 +283,39 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     (stage / Dev::Fleet::Plan::FILE_NAME).read == EXPECTED_PLAN
   end
 
+  test "a fleet of dev's builtin roles alone builds with no roles archive pinned or installed: nothing to read" do
+    Given "a lock pinning nothing, a pools file naming only builtins"
+    @lock_store.write(Dev::Deps::Lockfile.new([]))
+    (@project / "pools.yml").write(<<~YAML)
+      d3mlabs:
+        agents:
+          agent:
+            role: agent
+            labels: [ai-build, ai-ask]
+            repos: [d3mlabs/dev]
+            hosts: { mac1: 2 }
+      d3mlabs/cellbound-3d:
+        build-host:
+          labels: [cellbound-3d]
+          hosts: { mac1: 1 }
+      hosts:
+        mac1: {}
+    YAML
+
+    When
+    build
+
+    Then
+    plan = Dev::Fleet::Plan.parse((stage / Dev::Fleet::Plan::FILE_NAME).read)
+    agents = plan.hosts.first.families.find { |family| family.id.to_s == "d3mlabs:agents:agent" }
+    agents.role == Dev::Fleet::Plan::Role.new(address: nil, labels: ["ai-build", "ai-ask"], confined: true)
+    agents.builtin == "agent"
+    agents.slots == 2
+    plan.generation.roles == {}
+  end
+
   test "a pool naming a role the pin lacks is refused at build with the line to fix" do
-    Given "the archive publishes the orchestrator, not the agent"
+    Given "the archive publishes the orchestrator, not the reviewer"
     install_archive("orchestrator.yml" => "labels: [ai-orchestrator]\n")
 
     When
@@ -275,13 +323,13 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
     Then
     e = raises(Dev::Fleet::Planner::RoleUnreadableError)
-    e.message.start_with?("pool d3mlabs:ai-flow:agent: `role: ai-flow:agent` — ai-flow's roles archive at v1.3.0 publishes no runner role 'agent'")
+    e.message.start_with?("pool d3mlabs:ai-flow:reviewer: `role: ai-flow:reviewer` — ai-flow's roles archive at v1.3.0 publishes no runner role 'reviewer'")
     e.message.include?("it publishes: orchestrator")
   end
 
   test "a public repo in an unpinned group is refused at build with the line to fix" do
     Given
-    install_archive("agent.yml" => AGENT_YML)
+    install_archive("reviewer.yml" => REVIEWER_YML)
 
     When
     build(public_repos: ["d3mlabs/private-game"])
@@ -294,7 +342,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
   test "a `workflows:` entry naming a project the lock does not pin is refused at build, naming the line and dependencies.rb" do
     Given
-    install_archive("agent.yml" => AGENT_YML)
+    install_archive("reviewer.yml" => REVIEWER_YML)
     (@project / "pools.yml").write(POOLS.sub("- dev: .github/workflows/dev-plan-body.yml", "- plans: .github/workflows/plan.yml"))
 
     When
@@ -309,7 +357,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
   test "a host with no line under hosts: is refused at build with the line to fix" do
     Given
-    install_archive("agent.yml" => AGENT_YML)
+    install_archive("reviewer.yml" => REVIEWER_YML)
     (@project / "pools.yml").write(POOLS.sub("  mac1: {}\n", ""))
 
     When
@@ -317,7 +365,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
     Then
     e = raises(Dev::Fleet::PoolsFile::UndeclaredHostError)
-    e.message == "pool d3mlabs:ai-flow:agent: `hosts:` names mac1, which has no line under the file's `hosts:` — a host joins the " \
+    e.message == "pool d3mlabs:ai-flow:reviewer: `hosts:` names mac1, which has no line under the file's `hosts:` — a host joins the " \
       "fleet there (`hosts: { mac1: {} }`), with its facts"
   end
 
@@ -327,7 +375,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
     Then
     e = raises(Dev::Fleet::Planner::RoleUnreadableError)
-    e.message == "pool d3mlabs:ai-flow:agent: `role: ai-flow:agent` — ai-flow's roles archive (d3mlabs/ai-flow at v1.3.0) is pinned " \
+    e.message == "pool d3mlabs:ai-flow:reviewer: `role: ai-flow:reviewer` — ai-flow's roles archive (d3mlabs/ai-flow at v1.3.0) is pinned " \
       "but not installed — run `dev deps install`"
   end
 end

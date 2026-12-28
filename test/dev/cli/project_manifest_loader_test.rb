@@ -1200,7 +1200,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     tmp = write_dev_yml(<<~YAML)
       name: ai-flow
       runner_roles:
-        agent:
+        reviewer:
           labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
           group: ai-flow
           confined: true
@@ -1214,8 +1214,8 @@ class ProjectManifestLoaderTest < Minitest::Test
 
     Then
     manifest.runner_roles == {
-      "agent" => Dev::RunnerRole::Declaration.new(
-        name: "agent",
+      "reviewer" => Dev::RunnerRole::Declaration.new(
+        name: "reviewer",
         labels: %w[ai-ask ai-edit ai-split ai-build ai-learn],
         group: "ai-flow",
         visibility: "selected",
