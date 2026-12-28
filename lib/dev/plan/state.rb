@@ -80,6 +80,16 @@ module Dev
       def finished?
         [Done, NoChanges].include?(self)
       end
+
+      # Whether a pass of the node is under way: dispatched and not yet
+      # concluded — what a stop would end, what a drifting push refuses
+      # over, what keeps the board's `q` from ending the driver (dev#1227).
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def in_flight?
+        [Queued, Running].include?(self)
+      end
     end
   end
 end

@@ -120,7 +120,8 @@ module Dev
       # a dispatch id with no record.
       class NoBuildError < RuntimeError; end
 
-      # `watch <ref>` draws a board, and there is no terminal to draw on.
+      # `watch <ref>` or `open <ref>` draws a board, and there is no
+      # terminal to draw on.
       class NoTerminalError < RuntimeError; end
 
       # The local driver `build --local` started ended without success —
@@ -209,10 +210,6 @@ module Dev
         { Run::Status::Queued => "queued", Run::Status::InProgress => "running" }.freeze,
         T::Hash[Run::Status, String],
       )
-
-      # The states under which a node's pass has read the parent's body
-      # and not yet opened its PR: what a drifting push refuses over.
-      IN_FLIGHT = T.let([State::Queued, State::Running].freeze, T::Array[State])
 
       # Where an issue sits among the plans: the plan it is a sub-issue of and
       # the issues it waits on, read from what was typed. Both empty is the
@@ -1100,7 +1097,7 @@ module Dev
       def build(ref, reach: false, dry: false, local: false, jobs: nil, watch: false,
         model: nil, json: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
-        return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:) if local
+        return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen: board_screen(json:, dry:)) if local
 
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
@@ -1110,7 +1107,7 @@ module Dev
         driver_runner = @settings.plan_driver_runner
         if watch && !dry && !driver.hosted?
           refuse_running_driver(ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }, @executor_factory.call(false, nil, err, ui, nil), ui)
-          return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:)
+          return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen: board_screen(json:, dry:))
         end
 
         listener = T.let(json ? ->(event) { out.write(event.json) } : log_listener(issue, ui), Orchestrator::Listener)
@@ -1152,9 +1149,13 @@ module Dev
       # the orchestrator's one reader of the kind (dev#1225): read before
       # every pass starts anything, and written before the first pass
       # under `paused`, so a driver started that way derives and reports
-      # and dispatches nothing until the flag lifts. Before any of it,
-      # the stale records and the released locks on this machine are
-      # swept (dev#1196).
+      # and dispatches nothing until the flag lifts. A driver started
+      # paused is the opener's (`dev plan open`, dev#1227): the ref's
+      # marks are not lifted — a held plan opens held — and a check
+      # failure is said on the stream, where the board draws it, not a
+      # refusal: nothing dispatches under the flag, and the board refuses
+      # `b` while a failure stands. Before any of it, the stale records
+      # and the released locks on this machine are swept (dev#1196).
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
@@ -1164,14 +1165,15 @@ module Dev
       # @param jobs [Integer, nil] `--jobs N`; nil defers to `plan.jobs`, else no cap
       # @param watch [Boolean] whether the watcher said `--watch`: implied either way
       # @param model [String, nil] the agent model for every node built
-      # @param paused [Boolean] start paused: the flag written before the first pass
+      # @param paused [Boolean] start paused: the flag written before the
+      #   first pass, the ref's marks kept, a check failure shown and not refused
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
       # @raise [ProjectPolicy::MalformedPolicyError] this checkout's `plan:` block cannot be read
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
-      # @raise [ChecksFailedError] the validity rules found a failure
+      # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
       # @raise [HoldError] the hold did not lift
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
       # @raise [Dev::Settings::MissingSettingError] under `dispatched`, no pool configured to dispatch to
@@ -1192,7 +1194,7 @@ module Dev
         driver_runner = dispatched ? @settings.plan_driver_runner : LOCAL_RUNNER
         sweep_records
         facts = BuildRecord::Driver.new(
-          ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:),
+          ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
           started_at: Time.now, checkout: @project_root,
         )
         written = build_records.create(id: record, driver: facts)
@@ -1208,9 +1210,10 @@ module Dev
         @ui.frame("Building #{issue} (#{selection_name(reach)})") do
           @ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry && !dispatched
           @ui.note("jobs: #{cap}") if dry && !dispatched
-          check_before_build(issue, listener, @ui)
+          check_before_build(issue, listener, @ui, refuse: !paused)
           executor = @executor_factory.call(!dispatched, cap.limit, $stderr, @ui, written)
-          lift_marks(issue, @ui, dry:)
+          # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
+          lift_marks(issue, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
@@ -1286,6 +1289,48 @@ module Dev
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
         BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui).run
+      end
+
+      # `dev plan open <ref> [--reach]` — the plan on the terminal
+      # (plans#133, dev#1227): a local driver of the ref started paused
+      # and the board over it, as `build --local` opens it driving. The
+      # driver runs the validity checks as `build` does and derives every
+      # node, and dispatches nothing until `b` lifts its flag; a check
+      # failure is a `✗` row on the board, not a refusal, and the ref's
+      # marks are kept — a held plan opens held, `r` on a node lifts its
+      # own, `dev plan resume <ref>` the plan's. `q` with nothing in
+      # flight ends the driver, nothing dispatched and nothing written to
+      # GitHub, its tally printed; with a pass in flight `q` detaches as
+      # on any build, the driver listed by `dev plan watch`. A ref whose
+      # driver is already running on this machine re-attaches to that
+      # driver's board, as `watch <ref>` does, rather than starting a
+      # second one. Off a terminal the verb refuses before starting
+      # anything, naming the printing verb: `graph` prints the plan, and
+      # is what an agent reads.
+      #
+      # @param ref [String] the plan, sub-plan or leaf, as typed
+      # @param reach [Boolean] open the subtree plus what it waits on, across plans
+      # @param environment [Hash{String => String, nil}] the process environment
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [NoTerminalError] no terminal to draw on
+      # @raise [DriverFailedError] the local driver ended without success
+      sig { params(ref: String, reach: T::Boolean, environment: T::Hash[String, T.nilable(String)]).void }
+      def open(ref, reach: false, environment: ENV.to_h)
+        issue = parse_ref(ref)
+        screen = @screen_factory.call
+        raise NoTerminalError, "dev plan open needs a terminal — dev plan graph #{ref} prints the plan" if screen.nil?
+
+        running = build_records.newest(issue)
+        if running && running.status == BuildRecord::Status::Running
+          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui).run
+          return
+        end
+
+        watch_driver(
+          issue, local: true, reach: reach, dry: false, jobs: nil, watch: true, model: nil, json: false, out: $stdout, err: $stderr,
+          environment: environment, screen: screen, paused: true,
+        )
       end
 
       # `dev plan hold <ref>` — put the `held` label on an issue: a held
@@ -1490,15 +1535,19 @@ module Dev
       end
 
       # The validity rules before anything runs, each finding an event of
-      # the stream; a failure ends the verb before the first derivation.
+      # the stream; a failure ends the verb before the first derivation —
+      # unless the caller dispatches nothing anyway (the opener's paused
+      # driver, dev#1227), where the failure is said once and the findings
+      # stand on the board, which refuses `b` while one does.
       #
       # @param issue [IssueRef]
       # @param listener [Proc]
       # @param ui [Dev::Ui]
+      # @param refuse [Boolean] whether a failure ends the verb
       # @return [Reach] the ref's reach, as checked
-      # @raise [ChecksFailedError]
-      sig { params(issue: IssueRef, listener: Orchestrator::Listener, ui: Dev::Ui).returns(Reach) }
-      def check_before_build(issue, listener, ui)
+      # @raise [ChecksFailedError] a failure, under `refuse`
+      sig { params(issue: IssueRef, listener: Orchestrator::Listener, ui: Dev::Ui, refuse: T::Boolean).returns(Reach) }
+      def check_before_build(issue, listener, ui, refuse: true)
         reach = ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }
         checks = Checks.new(reach: reach).call
         checks.each { |check| listener.call(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
@@ -1506,7 +1555,11 @@ module Dev
         return reach if failures.zero?
 
         plural = failures == 1 ? "" : "s"
-        raise ChecksFailedError, "#{reach.scope}: #{failures} check failure#{plural} — the plan does not build until fixed"
+        verdict = "#{reach.scope}: #{failures} check failure#{plural} — the plan does not build until fixed"
+        raise ChecksFailedError, verdict if refuse
+
+        ui.note("{{x}} #{verdict}; the board refuses `b` while a failure stands")
+        reach
       end
 
       # A laptop driver of a plan GitHub is already driving would only
@@ -1693,7 +1746,9 @@ module Dev
       # and watched to its end, or to `q`. Its record is named by the id
       # it was dispatched under when something dispatched it, else one
       # minted here, and lands under this accessor's records root, which
-      # the driver is told.
+      # the driver is told. Under `paused` the driver is the opener's
+      # (dev#1227): started with `--paused`, it dispatches nothing until
+      # the board's `b`.
       #
       # @param issue [IssueRef]
       # @param local [Boolean] whether the driver runs the nodes here, else on the pools
@@ -1706,23 +1761,24 @@ module Dev
       # @param out [IO, StringIO]
       # @param err [IO, StringIO]
       # @param environment [Hash{String => String, nil}]
+      # @param screen [Screen, nil] the terminal the board draws on, nil to print the stream
+      # @param paused [Boolean] start the driver paused
       # @return [void]
       # @raise [DriverFailedError] the driver ended without success
       sig do
         params(
           issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
           model: T.nilable(String), json: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
-          environment: T::Hash[String, T.nilable(String)],
+          environment: T::Hash[String, T.nilable(String)], screen: T.nilable(Screen), paused: T::Boolean,
         ).void
       end
-      def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:)
+      def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen:, paused: false)
         id = DriverJob.from_environment(environment).dispatch_id || Dispatch.mint_id
         driver = DriverProcess.spawn(
-          argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:),
+          argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:, paused:),
           env: ChildDev::SCRUBBED_ENV.merge(BuildRecords::DIR_ENV => build_records.root.to_s),
           dir: build_records.dir(id), chdir: @project_root,
         )
-        screen = json || dry ? nil : @screen_factory.call
         status = DriverWatcher.new(
           driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
         ).run
@@ -1732,29 +1788,44 @@ module Dev
         raise DriverFailedError, "the driver of #{issue} ended #{how} — its log: #{driver.log_path}"
       end
 
+      # @param json [Boolean]
+      # @param dry [Boolean]
+      # @return [Screen, nil] the terminal a build's board draws on — none
+      #   under `--json` or `--dry`, which print, and none off a terminal
+      sig { params(json: T::Boolean, dry: T::Boolean).returns(T.nilable(Screen)) }
+      def board_screen(json:, dry:)
+        return nil if json || dry
+
+        @screen_factory.call
+      end
+
       # @return [Array<String>] `dev plan build-driver <ref> --record <id> …`, the flags given carried
       sig do
         params(
           issue: IssueRef, id: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
-          watch: T::Boolean, model: T.nilable(String),
+          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean,
         ).returns(T::Array[String])
       end
-      def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:)
+      def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:, paused:)
         [
           *@dev, "plan", "build-driver", issue.to_s, "--record", id, *("--dispatched" if dispatched),
           *("--reach" if reach), *("--dry" if dry), *(["--jobs", jobs.to_s] if jobs), *("--watch" if watch),
-          *(["--model", model] if model),
+          *(["--model", model] if model), *("--paused" if paused),
         ]
       end
 
-      # @return [String] `dev plan build <ref> --local …` or `dev plan build
-      #   <ref> --watch …`, the build the driver runs for, its flags spelled
-      #   back — what the record says it ran as
+      # @return [String] `dev plan build <ref> --local …`, `dev plan build
+      #   <ref> --watch …` or `dev plan open <ref> …`, the verb the driver
+      #   runs for, its flags spelled back — what the record says it ran as
       sig do
-        params(issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String))
-          .returns(String)
+        params(
+          issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String),
+          paused: T::Boolean,
+        ).returns(String)
       end
-      def build_command(issue, local:, reach:, dry:, jobs:, model:)
+      def build_command(issue, local:, reach:, dry:, jobs:, model:, paused:)
+        return ["dev plan open #{issue}", ("--reach" if reach)].compact.join(" ") if paused
+
         [
           "dev plan build #{issue} #{local ? "--local" : "--watch"}",
           ("--reach" if reach),
@@ -2335,7 +2406,7 @@ module Dev
         end
         @ui.note("{{i}} re-run `dev plan split #{ref}` to bring the affected nodes' specs along.")
 
-        in_flight = affected.select { |each| IN_FLIGHT.include?(derived.fetch(each.node.ref).state) }
+        in_flight = affected.select { |each| derived.fetch(each.node.ref).state.in_flight? }
         return if in_flight.empty?
 
         names = in_flight.map { |each| each.node.ref.relative_to(ref.owner_repo) }.join(", ")

@@ -18,8 +18,9 @@ module Dev
     # waits for the driver's first derivation — the check findings come
     # before it, and a driver that ends on one ends before any board —
     # then sits at the board over the record, as `dev plan watch` does,
-    # leaving when the driver ends (the tally printed) or on `q` (the
-    # driver builds on; the board said how to come back). Off a terminal
+    # leaving when the driver ends (the tally printed) or on `q` (with a
+    # pass in flight the driver builds on and the board said how to come
+    # back; with none the sitting stopped it, dev#1227). Off a terminal
     # it tails `driver.log` to its stdout until the driver ends, so the
     # output is the log byte for byte; under `--json`, the record's
     # stream to stdout and the log to stderr. Either way Ctrl-C at the
@@ -149,10 +150,12 @@ module Dev
 
       # On a terminal: the board once the driver derives, until it ends or
       # `q`. A driver that ends before — a check failure, a refusal —
-      # never had a board: its log is printed, as off a terminal.
+      # never had a board: its log is printed, as off a terminal. A `q`
+      # that stopped the driver (nothing in flight; dev#1227) had the
+      # sitting print the tally: the driver's exit is all that is left.
       #
       # @param screen [Screen]
-      # @return [Process::Status, nil] nil on `q`
+      # @return [Process::Status, nil] nil on a `q` that detached
       sig { params(screen: Screen).returns(T.nilable(Process::Status)) }
       def at_the_board(screen)
         record = await_derivation
@@ -164,9 +167,10 @@ module Dev
         session = BoardSession.new(
           screen: screen, records: @records, record: record, issues: @issues, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
         )
-        return nil if session.run == BoardSession::Outcome::Detached
+        outcome = session.run
+        return nil if outcome == BoardSession::Outcome::Detached
 
-        say_tally(record)
+        say_tally(record) if outcome == BoardSession::Outcome::Ended
         @driver.wait
       end
 

@@ -11,6 +11,7 @@ require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
 require "dev/cli/builtins/plan_link_command"
 require "dev/cli/builtins/plan_new_command"
+require "dev/cli/builtins/plan_open_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
@@ -41,6 +42,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     build: Dev::Cli::Builtins::PlanBuildCommand,
     build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
     build_driver: Dev::Cli::Builtins::PlanBuildDriverCommand,
+    open: Dev::Cli::Builtins::PlanOpenCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
     apply_workflows: Dev::Cli::Builtins::PlanApplyWorkflowsCommand,
@@ -73,6 +75,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build] | false
     LEAVES[:build_node] | false
     LEAVES[:build_driver] | true
+    LEAVES[:open] | false
     LEAVES[:hold] | false
     LEAVES[:resume] | false
     LEAVES[:apply_workflows] | false
@@ -146,6 +149,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
     LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false }
     LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true }
+    LEAVES[:open] | :open | ["104"] | ["104"] | { reach: false }
+    LEAVES[:open] | :open | ["plans#104", "--reach"] | ["plans#104"] | { reach: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:apply_workflows] | :apply_workflows | ["1187"] | ["1187"] | { dry: false }
@@ -193,6 +198,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_driver] | ["1"] | "--record is required"
     LEAVES[:build_driver] | ["1", "2", "--record", "20261223T100000Z-ab12"] | "one ref only"
     LEAVES[:build_driver] | ["1", "--record", "20261223T100000Z-ab12", "--jobs", "0"] | "--jobs takes a positive count"
+    LEAVES[:open] | []                     | "a ref is required"
+    LEAVES[:open] | ["1", "2"]             | "one ref only"
     LEAVES[:hold] | []                     | "a ref is required"
     LEAVES[:hold] | ["1", "2"]             | "one ref only"
     LEAVES[:resume] | []                   | "a ref is required"
@@ -222,6 +229,25 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
     LEAVES[:build]  | "--yes"     | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
     LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
+  end
+
+  test "open refuses #{flag} as an unknown flag: no flag of open makes it dispatch or print — that is build's (dev#1227 tripwire)" do
+    Given "the leaf, and the vocabulary parsing its argv as the CLI does"
+    command = LEAVES[:open].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+
+    Expect "the vocabulary refuses before the accessor is touched; --reach alone is build's flag it shares"
+    !command.flags.map(&:name).include?(flag)
+    command.flags.map(&:name) == ["--reach"]
+    assert_raises(Dev::Cli::FlagVocabulary::UnknownFlagError) { parsed_args(command, ["104", *argv]) }.is_a?(StandardError)
+
+    Where
+    flag      | argv
+    "--local" | ["--local"]
+    "--watch" | ["--watch"]
+    "--dry"   | ["--dry"]
+    "--json"  | ["--json"]
+    "--model" | ["--model", "acme-mini"]
+    "--jobs"  | ["--jobs", "3"]
   end
 
   test "#{klass} spells <ref> for a verb naming an issue and --repo for a creating verb, in its usage error and its --help line alike (dev#1183)" do
@@ -299,6 +325,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     klass           | verb    | args    | probed
     LEAVES[:graph]  | :graph  | ["106"] | true
     LEAVES[:build]  | :build  | ["106"] | true
+    LEAVES[:open]   | :open   | ["106"] | true
     LEAVES[:watch]  | :watch  | []      | true
     LEAVES[:pull]   | :pull   | ["12"]  | false
     LEAVES[:status] | :status | []      | false

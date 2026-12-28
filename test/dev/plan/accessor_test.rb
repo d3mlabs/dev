@@ -3527,6 +3527,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     scenario
   end
 
+  # The scenario's events up to demo#10's `running` state: what a fake
+  # driver left building by `q` holds at (dev#1227) — `q` with nothing in
+  # flight stops the driver, so a detaching board needs a pass under way.
+  IN_FLIGHT_EVENTS = 7
+
+  # A screen that presses `q` once the board shows demo#10's pass in
+  # flight, and so detaches rather than stops: the fake replays its
+  # events one per `pause`, and a `q` on an earlier tick would find the
+  # node ready and end the driver.
+  def detaching_screen(size: [12, 80])
+    FakeScreen.new(keys: [], size: size, then: lambda { |screen|
+      screen.frames.last&.any? { |line| line.include?("⏳") } ? Dev::Plan::Key::Quit : nil
+    })
+  end
+
   # @return [String] the dispatch id the fake driver was started under
   def recorded_id(scenario)
     argv = (scenario / "argv").read.split
@@ -3543,12 +3558,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   DETACHED_LINE = "{{i}} detached — the driver keeps building; `dev plan watch #{REPO}#1` re-attaches, `dev plan watch` lists this machine's builds.".freeze
 
-  test "build --local starts the driver as a process of its own, leading its group, and sits at the board over its record; q leaves it building, the one line naming `dev plan watch <ref>`" do
-    Given "a fake driver that holds after its first pass, and a screen that presses q on its third tick"
+  test "build --local starts the driver as a process of its own, leading its group, and sits at the board over its record; q with a pass in flight leaves it building, the one line naming `dev plan watch <ref>`" do
+    Given "a fake driver that holds with its first pass in flight, and a screen that presses q once the board shows it"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true)
-    screen = FakeScreen.new(keys: [nil, nil, Dev::Plan::Key::Quit], size: [10, 120])
+    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    screen = detaching_screen(size: [10, 120])
     accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
 
     When
@@ -3566,8 +3581,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     screen.opened == 1
     !screen.open?
     screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
-    # The focused row is demo#10, whose pass the scenario's executor failed: `r`, not `h` (dev#1226).
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
+    # The focused row is demo#10, its pass in flight: `h`, not `r` (dev#1226).
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
     screen.last_frame.any? { |line| line.include?("demo#10  Base") }
     notes(ui) == [DETACHED_LINE]
 
@@ -3577,11 +3592,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "build --watch without --local starts the driver as a process of its own under --dispatched, once a driver of the ref is known not to run on GitHub, and sits at the board over its record (dev#1213)" do
-    Given "a fake driver that holds after its first pass, an executor that knows no run of the plan, and a screen that presses q"
+    Given "a fake driver that holds with its first pass in flight, an executor that knows no run of the plan, and a screen that presses q once the board shows the pass"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true)
-    screen = FakeScreen.new(keys: [nil, nil, Dev::Plan::Key::Quit], size: [10, 120])
+    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    screen = detaching_screen(size: [10, 120])
     executor = FakePlanExecutor.new
     accessor = watcher_env(dir, scenario, ui: ui, screen: screen, executor: executor)
 
@@ -3627,11 +3642,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "stop on a dispatched driver prints the tally it ends on, the runs left in flight named as GitHub's (dev#1213)" do
-    Given "a dispatched driver left building by q"
+    Given "a dispatched driver left building by q, its pass in flight"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, dispatched: true)
-    watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit]), executor: FakePlanExecutor.new)
+    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true)
+    watcher_env(dir, scenario, screen: detaching_screen, executor: FakePlanExecutor.new)
       .build("1", watch: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
@@ -3829,15 +3844,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "stop <ref> | <id> sends a detached driver the stop its watcher's Ctrl-C is, waits for its tally and prints it" do
-    Given "two drivers left building by q, one to stop by id, one by ref"
+    Given "two drivers left building by q with a pass in flight, one to stop by id, one by ref"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    by_id = driver_scenario(dir, hold: true)
-    by_ref = driver_scenario(dir, hold: true)
+    by_id = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    by_ref = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
     # Both replay one template's started_at, so the ids order them: the second is the ref's newest.
-    watcher_env(dir, by_id, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit]))
+    watcher_env(dir, by_id, screen: detaching_screen)
       .build("1", local: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T100000Z-0001" })
-    watcher_env(dir, by_ref, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit]))
+    watcher_env(dir, by_ref, screen: detaching_screen)
       .build("1", local: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T110000Z-0002" })
     first = build_records(dir).record(recorded_id(by_id))
     second = build_records(dir).record(recorded_id(by_ref))
@@ -3892,12 +3907,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "stop on a driver that dies without a tally says so, naming its log" do
-    Given "a fake driver with no stop path, left building by q, and reaped as init would once it dies"
+    Given "a fake driver with no stop path, left building by q with a pass in flight, and reaped as init would once it dies"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true)
+    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
     (scenario / "stopped.ndjson").delete
-    watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit])).build("1", local: true, environment: {})
+    watcher_env(dir, scenario, screen: detaching_screen).build("1", local: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
     reaper = Thread.new { Process.wait(record.driver.pid) }
     accessor = watcher_env(dir, scenario, ui: ui)
@@ -4018,6 +4033,173 @@ class Dev::Plan::AccessorTest < Minitest::Test
     missing.message == "no local build of 2 on this machine — `dev plan watch` lists them"
     missing_id.message.start_with?("no local build of 20261223T000000Z-ffff")
     no_terminal.message == "`dev plan watch 1` draws a board: it needs a terminal"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open starts a local driver of the ref paused and sits at the board over it; q with nothing in flight ends the driver as stop would, its tally printed (dev#1227)" do
+    Given "a fake driver that holds with its first pass derived and nothing dispatched, and a screen that presses q on its second tick"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    scenario = driver_scenario(dir, hold: true, events: 5)
+    screen = FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120])
+    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+
+    When
+    accessor.open("1")
+    record = build_records(dir).record(recorded_id(scenario))
+
+    Then "the driver was started paused, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --watch --paused\n"
+    (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
+    record.driver.pid != Process.pid
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+    record.tally.fetch("stopped") == ["#{REPO}#10"]
+    record.driver_log_path.read.end_with?("stopped\n")
+    screen.opened == 1
+    !screen.open?
+    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
+    # The footer from q to the tally: what the key did, until the board is given back.
+    screen.last_frame.fetch(-2) == "stopping the driver — nothing in flight; its tally follows"
+    notes(ui) == ["tally — stopped: demo#10"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open --reach carries the flag to the driver, and a ref typed as a bare number is this repo's" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    scenario = driver_scenario(dir, hold: true, events: 5)
+    accessor = watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 120]))
+
+    When
+    accessor.open("#1", reach: true)
+
+    Then
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open off a terminal refuses before anything starts, naming the printing verb: no driver, no record, nothing said" do
+    Given "an accessor with no screen"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    scenario = driver_scenario(dir, hold: true, events: 5)
+    accessor = watcher_env(dir, scenario, ui: ui)
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::NoTerminalError) { accessor.open("1") }
+
+    Then
+    error.message == "dev plan open needs a terminal — dev plan graph 1 prints the plan"
+    !(scenario / "argv").exist?
+    build_records(dir).all.empty?
+    ui.rows == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open on a ref whose driver already runs on this machine re-attaches to that driver's board, as watch <ref> does, and starts no second driver" do
+    Given "a driver of the ref left building by q with a pass in flight, and a second accessor over a scenario of its own"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    first = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1")
+    running = build_records(dir).record(recorded_id(first))
+    second = driver_scenario(dir, hold: true, events: 5)
+    screen = detaching_screen(size: [10, 120])
+    accessor = watcher_env(dir, second, ui: ui, screen: screen)
+
+    When
+    accessor.open("1")
+
+    Then "the second open drew the running driver's board and started nothing"
+    !(second / "argv").exist?
+    build_records(dir).all.map(&:id) == [running.id]
+    screen.opened == 1
+    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{running.id} · 3 findings (0 failures)"
+    running.status == Dev::Plan::BuildRecord::Status::Running
+    notes(ui) == [DETACHED_LINE]
+
+    Cleanup
+    end_driver(running)
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --local's board follows the same q rule: with nothing in flight, q ends the driver and prints its tally (dev#1227)" do
+    Given "a fake driver that holds with its first pass derived and nothing dispatched"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    scenario = driver_scenario(dir, hold: true, events: 5)
+    accessor = watcher_env(dir, scenario, ui: ui, screen: FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120]))
+
+    When
+    accessor.build("1", local: true, environment: {})
+    record = build_records(dir).record(recorded_id(scenario))
+
+    Then
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id}\n"
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+    notes(ui) == ["tally — stopped: demo#10"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-driver --paused keeps the ref's marks — a held plan opens held — and records the opener as its command (dev#1227)" do
+    Given "a held plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store(plan_labels: ["held"]), ui: ui)
+    issues.seed_label(demo_ref(1), "held")
+    records = build_records(dir)
+    executor
+      .seed(demo_ref(10), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "local:20261223T090000Z-0000"))
+      .finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure) { records.record("20261223T100000Z-ab12").unpause }
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
+    record = records.record("20261223T100000Z-ab12")
+
+    Then "the hold stands on the plan, nothing lifted it, the dependent derives held by its plan; the record says what verb it ran for"
+    issues.labels(demo_ref(1)) == ["held"]
+    ui.rows.none? { |_kind, text, _depth| text.start_with?("Lifting the hold") }
+    notes(ui).none? { |text| text.include?("lifted the hold") }
+    notes(ui).include?("⏸️ held        demo#11  Dependent")
+    executor.dispatches.empty?
+    record.driver.command == "dev plan open #{REPO}#1"
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-driver --paused goes on past a check failure: the finding on the stream for the board, the failure said once, nothing refused (dev#1227)" do
+    Given "a failing plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    accessor, _issues, executor = build_plan_env(dir, failing, ui: ui)
+    records = build_records(dir)
+    executor
+      .seed(demo_ref(10), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "local:20261223T090000Z-0000"))
+      .finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure) { records.record("20261223T100000Z-ab12").unpause }
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
+    record = records.record("20261223T100000Z-ab12")
+
+    Then
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    notes(ui).include?("{{x}} #{REPO}#1: 1 check failure — the plan does not build until fixed; the board refuses `b` while a failure stands")
+    record.events.map { |event| event.fetch("event") }.first(6) == ["check", "check", "check", "check", "pause", "state"]
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+    executor.dispatches.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)
