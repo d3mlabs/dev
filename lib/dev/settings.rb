@@ -46,8 +46,10 @@ module Dev
   # default, ahead of the repo's enrolled runner ("build-check
   # goes hosted" as user state, never a `dev.yml` key). `plan.runner` and
   # `plan.driver_runner` are the labels `dev plan build` dispatches a
-  # node's pass and a sub-plan's driver to — the org's agent pool and its
-  # orchestrator pool, shipped by the deployment. `plan.jobs` is this
+  # node's pass and a sub-plan's driver to — the build label of the
+  # `agent` role and the `orchestrator` role's, shipped by the deployment
+  # that ships the roles; a label names a role, and every pool of that
+  # role carries it whoever owns the repo. `plan.jobs` is this
   # machine's cap on how many node passes `dev plan build --local` runs
   # at once; unset, every ready node runs. `agent.provider`
   # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
@@ -74,7 +76,8 @@ module Dev
     LIFECYCLE_RUNNER_KEY = "lifecycle.runner"
 
     # The runner label a node's pass is dispatched to, and the one a
-    # sub-plan's driver is: the org's pools, which the deployment names.
+    # sub-plan's driver is: a role's build label, which the deployment
+    # that ships the roles names.
     PLAN_RUNNER_KEY = "plan.runner"
     PLAN_DRIVER_RUNNER_KEY = "plan.driver_runner"
 

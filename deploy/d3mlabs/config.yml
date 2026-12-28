@@ -14,9 +14,11 @@ plans_repo: d3mlabs/plans
 knowledge_repo: d3mlabs/knowledge
 deployment_formula: d3mlabs/d3mlabs/dev
 default_org: d3mlabs
-# Where `dev plan build` dispatches: a node's pass to the agent pool, a
-# sub-plan's driver to the orchestrator pool — ai-flow's `runner_roles`
-# labels. `dev plan build --local` runs without them.
+# Where `dev plan build` dispatches: a node's pass to the build label of
+# ai-flow's `agent` role, a sub-plan's driver to its `orchestrator` role's.
+# A label names a role, not an owner's pool: a repo receives nodes when
+# a pool of that role lists it in its `repos:`, whoever owns the repo.
+# `dev plan build --local` runs without them.
 plan.runner: ai-build
 plan.driver_runner: ai-orchestrator
 # The ACP agent `dev agent run` drives (a row of dev-core's

@@ -30,8 +30,8 @@ off.
 | `engine_resources` | `enforce` (default) fails a containerized command on an engine smaller than the repo's `engine:` hint; `warn` prints it and continues. |
 | `default_org` | The org a bare `dev clone <repo>` expands under. |
 | `lifecycle.runner` | The runner label a lifecycle verb dispatches to when this machine is not the build's environment. |
-| `plan.runner` | The runner label `dev plan build` dispatches a node's pass to (the org's agent pool, `ai-build`). Unset: a dispatched build refuses and names `--local`. |
-| `plan.driver_runner` | The runner label `dev plan build` dispatches a sub-plan's driver to (the org's orchestrator pool, `ai-orchestrator`). |
+| `plan.runner` | The runner label `dev plan build` dispatches a node's pass to: the build label of ai-flow's `agent` role, `ai-build`. A label names a role, not an owner's pool — a repo receives nodes when a pool of that role lists it in its `repos:`, whoever owns the repo. Unset: a dispatched build refuses and names `--local`. |
+| `plan.driver_runner` | The runner label `dev plan build` dispatches a sub-plan's driver to: the `orchestrator` role's, `ai-orchestrator`. |
 | `plan.jobs` | This machine's cap on how many node passes `dev plan build --local` runs at once — a positive count; anything else is refused at load. Unset: no cap, every ready node runs as it becomes ready. `--jobs N` on one build wins over it. A fact of the machine, so the user file's, not the deployment's. |
 | `agent.provider` | The ACP agent `dev agent run` drives, by its name in the [provider catalogue](#agent-providers). Unset: no agent to run. |
 | `agent.models.default` | The model the agent is set to when neither the caller nor the checkout names one. Set in the system file, it is a model of the deployment's provider and applies only where that provider is in effect. |
