@@ -13,8 +13,8 @@ module Dev
     # marker that makes the repo's copy dev's to update, the inputs a
     # dispatch sends, and the environment the body hands the verb — spelled
     # once here. Unlike the lifecycle stub, this one is written by dev:
-    # `dev plan init` mirrors it beside the plan template, and a copy
-    # carrying the marker is refreshed the way the template mirror is.
+    # `dev plan init` mirrors it, and a copy carrying the marker is
+    # refreshed on the next `init`.
     class DispatchWorkflow
       extend T::Sig
 

@@ -25,20 +25,11 @@ require "support/child_lock_holder"
 class FakePlanIssues
   def initialize
     @issues = {}
-    @files = {}
     # Numbers are per repo, as GitHub's are (the same number names a
     # different issue in each repo); ids are global, as GitHub's are.
     @next_number = Hash.new(1)
     @next_id = 1001
     @clock = 0
-  end
-
-  def add_file(owner_repo, path, content)
-    @files[[owner_repo, path]] = content
-  end
-
-  def repo_file(owner_repo, path)
-    @files[[owner_repo, path]]
   end
 
   def create(owner_repo, title:, body:)
@@ -364,74 +355,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "new uses a repo-owned plan template when present, silently" do
-    Given "a repo-owned .github/ISSUE_TEMPLATE/plan.md (no dev marker)"
+  test "new scaffolds dev's bundle whatever the repo commits under .github/ISSUE_TEMPLATE, and reads nothing there" do
+    Given "a repo carrying a plan.md issue template of its own"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write("---\nname: Custom plan\n---\n\n## Custom section\n\nRepo flavor.\n")
+    committed = root / ".github" / "ISSUE_TEMPLATE" / "plan.md"
+    FileUtils.mkdir_p(committed.dirname)
+    committed.write("---\nname: Custom plan\n---\n\n## Custom section\n\nRepo flavor.\n")
 
     When "creating a plan"
     accessor.new_plan("Carve system", blank: false, org: false)
 
-    Then "the repo template body is scaffolded and no staleness warning fires"
-    issues.get(REPO, 1).body == "# Carve system\n\n## Custom section\n\nRepo flavor.\n"
-    !ui.out_text.include?("stale")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "new warns when the repo's mirror is stale vs dev's bundle, but still uses it" do
-    Given "a marker-carrying mirror that drifted from the bundle in a guidance line, the Scope subsections intact"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    ui = RecordingUi.new
-    accessor, root, issues = build_env(dir, ui: ui)
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write(Dev::Plan::Templates.render_mirror.sub("A few lines describing the recommended solution.", "An older guidance line."))
-
-    When "creating a plan"
-    accessor.new_plan("Carve system", blank: false, org: false)
-
-    Then "the committed (stale) copy is authoritative and the warning, a {{x}} note inside the frame before the create, " \
-         "points at dev plan init"
-    issues.get(REPO, 1).body.include?("### TL;DR\n\nAn older guidance line.\n")
-    ui.rows.take(2) == [
-      [:frame, "Creating \"Carve system\" at #{REPO}", 0],
-      [:note, "{{x}} #{REPO}'s plan template is stale vs dev's — run `dev plan init` in that repo, review with `git diff`, then commit.", 1],
-    ]
-    ui.rows[2] == [:spin, "Creating the issue at #{REPO}", 1]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "new names the Scope subsections a repo's mirror lacks — the plans it scaffolds are opaque — and still uses it" do
-    Given "a marker-carrying mirror from before Scope had subsections"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    ui = RecordingUi.new
-    accessor, root, issues = build_env(dir, ui: ui)
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write(
-      "---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n### Scope\n\nWhat this design must accomplish.\n\n" \
-        "#### Provides\n\nContracts.\n",
-    )
-
-    When "creating a plan"
-    accessor.new_plan("Carve system", blank: false, org: false)
-
-    Then "the warning names the three missing headings and the consequence, then points at dev plan init; the body is the mirror's"
-    issues.get(REPO, 1).body == "# Carve system\n\n### Scope\n\nWhat this design must accomplish.\n\n#### Provides\n\nContracts.\n"
-    ui.rows[1] == [
-      :note,
-      "{{x}} #{REPO}'s plan template lacks the Scope subsections #### In, #### Out, #### Consumes — " \
-        "plans it scaffolds are opaque to `dev plan graph --check`; run `dev plan init` in that repo, review with `git diff`, then commit.",
-      1,
-    ]
+    Then "the body is the H1 plus the bundle, the committed file is not read, and nothing is said about templates"
+    issues.get(REPO, 1).body == "# Carve system\n\n#{Dev::Plan::Templates.bundle_body}"
+    ui.rows.none? { |_kind, text, _depth| text.include?("template") }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -492,64 +430,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "new --parent on a repo-owned template without the Scope subsections scaffolds it as it is, silently" do
-    Given "a repo-owned template with no dev marker and none of the headings the prefill fills"
+  test "new --org targets the configured org plans repo, scaffolding dev's bundle under a Target repos line" do
+    Given "a workspace"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
-    issues.create(REPO, title: "Theme plan", body: "# Theme plan\n")
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write("---\nname: Custom plan\n---\n\n## Custom section\n\nRepo flavor.\n")
-
-    When "creating a plan under the parent, blocked by it"
-    accessor.new_plan("Port lane", blank: false, org: false, parent: "1", blocked_by: ["1"])
-
-    Then "the body is the repo template, no note fires, and the placement still lands"
-    issues.get(REPO, 2).body == "# Port lane\n\n## Custom section\n\nRepo flavor.\n"
-    ui.rows.none? { |kind, text, _depth| kind == :note && text.include?("{{x}}") }
-    issues.sub_issue_adds == [["#{REPO}#1", 1002]]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "new --org fetches the plans repo template, falling back to the bundle" do
-    Given "a plans repo carrying its own plan template"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    ui = RecordingUi.new
-    accessor, _root, issues = build_env(dir, ui: ui)
-    issues.add_file(
-      "d3mlabs/plans", ".github/ISSUE_TEMPLATE/plan.md",
-      "---\nname: Org plan\n---\n\n## Org section\n",
-    )
 
     When "creating an org-wide plan"
     accessor.new_plan("Org roadmap", blank: false, org: true)
 
-    Then "the fetched template body follows the Target repos scaffold; the fetch is a spin of its own, before the create"
-    issues.get("d3mlabs/plans", 1).body.include?("Target repos:")
-    issues.get("d3mlabs/plans", 1).body.include?("## Org section")
-    ui.rows.select { |kind, _text, _depth| kind == :spin }.take(2) == [
-      [:spin, "Fetching d3mlabs/plans's plan template", 1],
-      [:spin, "Creating the issue at d3mlabs/plans", 1],
-    ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "new --org targets the configured org plans repo" do
-    Given "a workspace"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    accessor, root, issues = build_env(dir)
-
-    When "creating an org-wide plan"
-    accessor.new_plan("Org roadmap", blank: false, org: true)
-
-    Then "the issue lands in the plans repo, scaffolded with a Target repos line, and the filename disambiguates"
+    Then "the issue lands in the plans repo, the bundle under a Target repos line; the create is the first spin — " \
+         "nothing of the plans repo's tree is read; the filename disambiguates"
     issues.get("d3mlabs/plans", 1).title == "Org roadmap"
     issues.get("d3mlabs/plans", 1).body.include?("Target repos:")
+    issues.get("d3mlabs/plans", 1).body.include?("## Problem / Opportunity")
+    ui.rows.find { |kind, _text, _depth| kind == :spin } == [:spin, "Creating the issue at d3mlabs/plans", 1]
     header, body = read_plan(root, "gh-plans-1-org-roadmap.plan.md")
     header.owner_repo == "d3mlabs/plans"
     body.include?("Target repos:")
@@ -607,27 +502,26 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "new --repo #{repo.inspect} files the issue in another target repo from this checkout: its template, its file prefix, a bare --parent read there (dev#1183)" do
-    Given "a parent plan in the other repo, which carries its own template"
+  test "new --repo #{repo.inspect} files the issue in another target repo from this checkout: dev's template, its file prefix, a bare --parent read there (dev#1183)" do
+    Given "a parent plan in the other repo"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
     issues.create("d3mlabs/ai-flow", title: "Theme plan", body: "# Theme plan\n")
-    issues.add_file("d3mlabs/ai-flow", ".github/ISSUE_TEMPLATE/plan.md", "---\nname: Plan\n---\n\n## Their section\n")
 
     When "creating a node there under the parent"
     accessor.new_plan("Re-homed node", blank: false, org: false, repo: repo, parent: "1", blocked_by: [])
 
-    Then "the issue is ai-flow's, templated from ai-flow's mirror, parented to ai-flow#1, and the plan file is prefixed with the repo"
+    Then "the issue is ai-flow's, templated from dev's bundle without a Target repos line, parented to ai-flow#1, " \
+         "and the plan file is prefixed with the repo; the parent read is the first spin"
     issues.get("d3mlabs/ai-flow", 2).title == "Re-homed node"
-    issues.get("d3mlabs/ai-flow", 2).body.include?("## Their section")
-    !issues.get("d3mlabs/ai-flow", 2).body.include?("Target repos:")
+    issues.get("d3mlabs/ai-flow", 2).body.include?("## Problem / Opportunity")
+    issues.get("d3mlabs/ai-flow", 2).body.lines.none? { |line| line.start_with?("Target repos:") }
     issues.sub_issue_adds == [["d3mlabs/ai-flow#1", 1002]]
     header, _body = read_plan(root, "gh-ai-flow-2-re-homed-node.plan.md")
     header.issue_ref == "d3mlabs/ai-flow#2"
-    ui.rows.take(3) == [
+    ui.rows.take(2) == [
       [:frame, "Creating \"Re-homed node\" at d3mlabs/ai-flow", 0],
-      [:spin, "Fetching d3mlabs/ai-flow's plan template", 1],
       [:spin, "Fetching d3mlabs/ai-flow#1 and its sub-issues", 1],
     ]
 
@@ -638,26 +532,6 @@ class Dev::Plan::AccessorTest < Minitest::Test
     repo
     "ai-flow"
     "d3mlabs/ai-flow"
-  end
-
-  test "new --repo naming this checkout's own repo reads the local template mirror, as a bare new does" do
-    Given "a checkout carrying its own plan template"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    ui = RecordingUi.new
-    accessor, root, issues = build_env(dir, ui: ui)
-    mirror = root / ".github" / "ISSUE_TEMPLATE" / "plan.md"
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write("---\nname: Plan\n---\n\n## Local section\n")
-
-    When "creating with --repo spelling this repo"
-    accessor.new_plan("Carve system", blank: false, org: false, repo: "demo")
-
-    Then "no template is fetched; the local mirror is the body"
-    issues.get(REPO, 1).body.include?("## Local section")
-    ui.rows.none? { |_kind, text, _depth| text.include?("plan template") }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "new --org --repo is refused as one choice made twice, and nothing was created" do
@@ -2137,8 +2011,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init scaffolds the plan template mirror and the plan workflow stub into the repo" do
-    Given "a repo without a plan template or a plan workflow"
+  test "init scaffolds the plan workflow stub into the repo, and nothing under .github/ISSUE_TEMPLATE" do
+    Given "a repo without a plan workflow"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
@@ -2146,15 +2020,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "running init"
     accessor.init
 
-    Then "the mirror is written verbatim from the bundle render and the stub verbatim from dev's shipped copy; " \
-         "one frame each names the file, the result says commit"
-    mirror = Dev::Plan::Templates.mirror_path(root)
+    Then "the stub is written verbatim from dev's shipped copy, no issue template appears; " \
+         "one frame names the file, the result says commit"
     workflow = Dev::Plan::DispatchWorkflow.new(root: root)
-    mirror.read == Dev::Plan::Templates.render_mirror
     workflow.path.read == workflow.source.read
+    !(root / ".github" / "ISSUE_TEMPLATE").exist?
     ui.rows == [
-      [:frame, "Plan template mirror (#{mirror})", 0],
-      [:note, "{{v}} created #{mirror} — commit it to serve the plan template from GitHub too.", 1],
       [:frame, "Plan workflow stub (#{workflow.path})", 0],
       [:note, "{{v}} created #{workflow.path} — commit it so `dev plan build` can dispatch this repo's nodes.", 1],
     ]
@@ -2163,7 +2034,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init is a no-op when both mirrors are already up to date" do
+  test "init is a no-op when the stub is already up to date" do
     Given "a freshly scaffolded repo"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2175,9 +2046,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.init
 
     Then
-    Dev::Plan::Templates.mirror_path(root).read == Dev::Plan::Templates.render_mirror
     ui.rows.select { |kind, _text, _depth| kind == :note } == [
-      [:note, "{{v}} #{Dev::Plan::Templates.mirror_path(root)} is up to date.", 1],
       [:note, "{{v}} #{Dev::Plan::DispatchWorkflow.new(root: root).path} is up to date.", 1],
     ]
 
@@ -2185,14 +2054,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init updates a stale marker-carrying mirror and a stale marker-carrying stub" do
-    Given "a mirror that drifted from the bundle and a stub from an older dev"
+  test "init updates a stale marker-carrying stub" do
+    Given "a stub from an older dev"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    mirror.write("---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n## Old template section\n")
     workflow = Dev::Plan::DispatchWorkflow.new(root: root)
     FileUtils.mkdir_p(workflow.path.dirname)
     workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
@@ -2200,11 +2066,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "running init"
     accessor.init
 
-    Then "both are overwritten and each result points at git diff for review"
-    mirror.read == Dev::Plan::Templates.render_mirror
+    Then "it is overwritten and the result points at git diff for review"
     workflow.path.read == workflow.source.read
     ui.rows.select { |kind, _text, _depth| kind == :note } == [
-      [:note, "{{v}} updated #{mirror} — review with `git diff`, then commit.", 1],
       [:note, "{{v}} updated #{workflow.path} — review with `git diff`, then commit.", 1],
     ]
 
@@ -2212,15 +2076,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init leaves a repo-owned template and a repo-owned workflow (no marker) untouched" do
-    Given "a repo that owns its plan template and its plan workflow"
+  test "init leaves a repo-owned workflow (no marker) untouched" do
+    Given "a repo that owns its plan workflow"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
-    mirror = Dev::Plan::Templates.mirror_path(root)
-    FileUtils.mkdir_p(mirror.dirname)
-    owned = "---\nname: Custom plan\n---\n\n## Custom section\n"
-    mirror.write(owned)
     workflow = Dev::Plan::DispatchWorkflow.new(root: root)
     FileUtils.mkdir_p(workflow.path.dirname)
     owned_workflow = "name: dev plan\non:\n  workflow_dispatch:\n"
@@ -2229,11 +2089,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "running init"
     accessor.init
 
-    Then "the files are untouched and reported as repo-owned — a fact, not a failure, so no glyph"
-    mirror.read == owned
+    Then "the file is untouched and reported as repo-owned — a fact, not a failure, so no glyph"
     workflow.path.read == owned_workflow
     ui.rows.select { |kind, _text, _depth| kind == :note } == [
-      [:note, "#{mirror} is repo-owned (no dev marker) — left untouched.", 1],
       [:note, "#{workflow.path} is repo-owned (no dev marker) — left untouched.", 1],
     ]
 

@@ -29,7 +29,7 @@ conflict guard so local content can never clobber newer remote edits.
 | "create a blank/freeform plan for X" | `dev plan new "X" --blank` — just the H1, no template |
 | "file X under plan N" / "X depends on M" | `dev plan new "X" --parent N --blocked-by M` — a native sub-issue of N with a blocked-by edge to M at creation (`link` takes the same flags); refs are `n`, `repo#n` (under the `default_org` setting, else the target's owner), `owner/repo#n` or a URL. The template is prefilled: Background with N's anchors, Out with N's other children, Consumes with one `` `<name>` — M `` placeholder per M |
 | "file X in repo R" / "this node belongs in ai-flow" | `dev plan new "X" --repo R [--parent N]` — the issue is created in R (`owner/repo`, or a bare `repo` under `default_org`) without leaving the checkout; a bare `--parent` is read in R. `link <file> --repo R` does the same from a draft. Never beside `--org`, which is `--repo <plans repo>` |
-| "set up / update the plan template in this repo" / "install the dev plan workflow stub" | `dev plan init` — writes `.github/ISSUE_TEMPLATE/plan.md` and `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
+| "install / update the dev plan workflow stub" | `dev plan init` — writes `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "build this plan" / "run the plan" / "build everything it waits on" | `dev plan build <ref>` — every node of the ref's subtree run as its blockers finish, a blocker outside it waiting in place; a leaf whose blocker has no PR — or a PR that conflicts or is red, no base to stack on; the built node's PR is a row under it, ⏳/❌/✋ by its checks and mergeability — is refused naming it. `--reach` follows the blockers into other plans (the subtree plus what it waits on), each plan entered printed as a notice — nothing is ever asked; `--dry` shows what would run, `--json` streams events. A new plan is held at creation: `build <ref>` lifts the hold on that ref alone |
 | "pause this plan" / "don't build this yet" / "let it run again" | `dev plan hold <ref>` / `dev plan resume <ref>` — the `held` label; a held plan holds every node under it and a build that reaches into it never lifts it |
@@ -49,17 +49,15 @@ guidance text as the section is completed. A big project's brief may instead
 link out to separate design plan issues by issue URL. Stage is advisory
 only — nothing gates `/split` or `/build` on it.
 
-Template ownership: a `.github/ISSUE_TEMPLATE/plan.md` carrying dev's
-`<!-- mirrored from dev … -->` marker is a managed mirror — `dev plan init`
-updates it, and `dev plan new` warns when it is stale, naming the Scope
-subsections it lacks when that is the drift. A repo customizes its
-template by editing the file and dropping the marker (then it is repo-owned
-and never touched or warned about). The plan workflow stub
-`.github/workflows/dev-plan.yml` is the second mirror `init` writes, owned
-the same way by its `# mirrored from dev …` first line: the job a
+The template is dev's: `dev plan new` scaffolds every templated plan from
+the bundle the installed dev ships, in whichever repo the plan lands, and
+reads nothing under a repo's `.github/ISSUE_TEMPLATE/`. The plan workflow
+stub `.github/workflows/dev-plan.yml` is the one file `dev plan init`
+writes, owned by its `# mirrored from dev …` first line: the job a
 `dev plan build` driver dispatches this repo's nodes as. It is dev's
 `share/workflows/dev-plan.yml` verbatim — a repo-specific fact is an input
-or a `vars.*` read in the body, never an edit to the copy.
+or a `vars.*` read in the body, never an edit to the copy; a copy without
+the marker is the repo's and `init` leaves it alone.
 
 ## One template at every level: Scope's In, Out, Provides, Consumes
 

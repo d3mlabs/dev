@@ -196,7 +196,7 @@ class Dev::Plan::ContentTest < Minitest::Test
 
   test "parse does not mistake a body that opens with an ordinary HTML comment for a session comment" do
     Given "a body whose first line is a non-UUID comment"
-    body = "<!-- mirrored from dev share/plan-templates/tech-design.md -->\n# Title\n"
+    body = "<!-- an ordinary HTML comment -->\n# Title\n"
     raw = "#{FRONTMATTER}#{body}"
 
     When "parsing it"

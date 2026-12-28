@@ -382,9 +382,9 @@ module Dev
       # checkout's repo, the org plans repo under `org`, or the repo `repo`
       # names — a node of a plan whose work lands elsewhere, filed without
       # leaving the checkout (dev#1183). The body is templated by default
-      # (the target repo's committed plan template, else dev's bundle) so
-      # every project plan is born at brief stage with the Tech design
-      # skeleton; `blank` scaffolds just the H1 for lightweight/freeform
+      # (dev's bundled tech-design template) so every project plan is born
+      # at brief stage with the Tech design skeleton; `blank` scaffolds
+      # just the H1 for lightweight/freeform
       # plans. Org plans are scaffolded with a `Target repos:` line: they
       # usually span repos, and the line narrows /split's routing menu (see
       # ai-flow's docs/plan-lifecycle.md). Left blank it is inert — the menu
@@ -421,7 +421,7 @@ module Dev
         @ui.frame("Creating \"#{title}\" at #{owner_repo}") do
           body = "# #{title}\n"
           body += "\nTarget repos:\n<!-- comma-separated owner/repo list — declares scope; /split routes sub-issues within it -->\n" if org
-          body += "\n#{prefilled_template(owner_repo, org:, placement:)}" unless blank
+          body += "\n#{prefilled_template(placement:)}" unless blank
           issue = @ui.spin("Creating the issue at #{owner_repo}") do
             @issues.create(owner_repo, title: title, body: Dev::Plan.to_issue_body(body))
           end
@@ -432,30 +432,14 @@ module Dev
         end
       end
 
-      # Resolve the template body for a new plan: the target repo's committed
-      # `.github/ISSUE_TEMPLATE/plan.md` when present (the gate admitted it,
-      # so it is authoritative even when stale — the warning points at the
-      # update path), else dev's bundle. A plan of this checkout's repo
-      # reads the local mirror; the plans repo and any other repo (`--repo`)
-      # fetch theirs from GitHub, falling back to the bundle when
-      # unreachable so templating never blocks on the network.
+      # The template body for a new plan: dev's bundle, the one the
+      # installed dev ships, whichever repo the plan targets. Templating
+      # never reads a repo or the network.
       #
-      # @param owner_repo [String] "owner/repo" the plan targets
-      # @param org [Boolean] true when targeting the org plans repo
       # @return [String] the markdown template body
-      sig { params(owner_repo: String, org: T::Boolean).returns(String) }
-      def template_body(owner_repo, org:)
-        content =
-          if !org && owner_repo == @workspace.origin_repo
-            path = Templates.mirror_path(@project_root)
-            path.read if path.file?
-          else
-            @ui.spin("Fetching #{owner_repo}'s plan template") { @issues.repo_file(owner_repo, Templates::MIRROR_RELATIVE_PATH) }
-          end
-        return Templates.bundle_body if content.nil?
-
-        warn_stale_mirror(owner_repo, content)
-        Templates.body_of(content)
+      sig { returns(String) }
+      def template_body
+        Templates.bundle_body
       end
 
       # The template with the sections the placement already answers filled
@@ -463,13 +447,11 @@ module Dev
       # children; blockers need no read — their refs are the placeholders.
       # An unplaced plan gets the template as it is.
       #
-      # @param owner_repo [String] "owner/repo" the plan targets
-      # @param org [Boolean] true when targeting the org plans repo
       # @param placement [Placement]
       # @return [String] the markdown template body, prefilled
-      sig { params(owner_repo: String, org: T::Boolean, placement: Placement).returns(String) }
-      def prefilled_template(owner_repo, org:, placement:)
-        template = template_body(owner_repo, org:)
+      sig { params(placement: Placement).returns(String) }
+      def prefilled_template(placement:)
+        template = template_body
         parent_ref = placement.parent
         return template if parent_ref.nil? && placement.blocked_by.empty?
 
@@ -488,45 +470,16 @@ module Dev
         Prefill.apply(template, parent: parent, siblings: siblings, blockers: placement.blocked_by)
       end
 
-      # A dev-managed mirror that drifted from the bundle gets one note
-      # pointing at `dev plan init`. When the drift is the Scope subsections
-      # themselves, the note names them: the plans this template scaffolds
-      # are opaque — nothing can consume them by name — which the author
-      # should know before filling one in. A repo-owned template (no
-      # marker) is the repo's choice and draws no note.
-      #
-      # @param owner_repo [String] "owner/repo" the template belongs to
-      # @param content [String] the template file's content
-      # @return [void]
-      sig { params(owner_repo: String, content: String).void }
-      def warn_stale_mirror(owner_repo, content)
-        return unless Templates.stale?(content)
-
-        remedy = "run `dev plan init` in that repo, review with `git diff`, then commit."
-        missing = Templates.missing_scope_subsections(content)
-        if missing.empty?
-          @ui.note("{{x}} #{owner_repo}'s plan template is stale vs dev's — #{remedy}")
-        else
-          @ui.note("{{x}} #{owner_repo}'s plan template lacks the Scope subsections #{missing.join(", ")} — " \
-            "plans it scaffolds are opaque to `dev plan graph --check`; #{remedy}")
-        end
-      end
-
-      # `dev plan init` — materialize dev's two mirrors into the repo: the
-      # plan template at `.github/ISSUE_TEMPLATE/plan.md` and the plan
-      # workflow stub at `.github/workflows/dev-plan.yml`, the job a `dev
-      # plan build` driver dispatches this repo's nodes as (working tree
-      # only; review with `git diff` and commit — human merge stays the
-      # gate). Only marker-carrying mirrors are ever overwritten: a repo
-      # that edited a file and dropped its marker owns it.
+      # `dev plan init` — materialize the plan workflow stub at
+      # `.github/workflows/dev-plan.yml`, the job a `dev plan build` driver
+      # dispatches this repo's nodes as (working tree only; review with
+      # `git diff` and commit — human merge stays the gate). Only a
+      # marker-carrying copy is ever overwritten: a repo that edited the
+      # file and dropped its marker owns it.
       #
       # @return [void]
       sig { void }
       def init
-        init_mirror(
-          "Plan template mirror", Templates.mirror(@project_root),
-          created: "commit it to serve the plan template from GitHub too."
-        )
         init_mirror(
           "Plan workflow stub", DispatchWorkflow.new(root: @project_root).mirror,
           created: "commit it so `dev plan build` can dispatch this repo's nodes."

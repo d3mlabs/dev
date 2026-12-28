@@ -7,8 +7,7 @@ require "pathname"
 module Dev
   module Plan
     # A file dev ships as a repo carries it: `dev plan init` writes dev's
-    # render into the repo's working tree (the plan template under
-    # `.github/ISSUE_TEMPLATE/`, the plan workflow stub under
+    # render into the repo's working tree (the plan workflow stub under
     # `.github/workflows/`), and the marker in the render says whose the
     # copy is. A copy carrying the marker is dev's to refresh; one without
     # it is the repo's own, never touched. Human review and merge stay the

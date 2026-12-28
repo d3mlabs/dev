@@ -6,13 +6,13 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan init`: scaffold/update the repo's plan template mirror.
+      # `dev plan init`: scaffold/update the repo's plan workflow stub.
       class PlanInitCommand < PlanVerbCommand
         extend T::Sig
 
         sig { override.returns(String) }
         def desc
-          "Scaffold/update the repo's plan template mirror"
+          "Scaffold/update the repo's plan workflow stub"
         end
 
         private

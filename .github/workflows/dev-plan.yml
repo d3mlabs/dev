@@ -3,8 +3,8 @@
 # The plan workflow stub dev ships (plans#104; dev#1076): the job a `dev
 # plan build` driver dispatches on this repo, once per node of a plan that
 # lands here, and once per sub-plan whose driver it delegates. `dev plan
-# init` writes this file beside the plan template mirror; a copy carrying
-# the marker above is dev's to update, one without it is the repo's. The
+# init` writes this file; a copy carrying the marker above is dev's to
+# update, one without it is the repo's. The
 # job is dev's generic plan workflow, by reference: `@v0` is dev's gh
 # channel's series head — the `^0` constraint in the one syntax Actions
 # resolves — moved only by `dev deploy gh` from an immutable dev release,
