@@ -175,8 +175,33 @@ module Dev
         node.blocked_by.reject { |blocker| within?(plan, blocker) }.each do |blocker|
           notice(node.ref, "waits on #{blocker} outside #{plan.ref}#{plan_label(blocker)} — an external blocker")
         end
+        unridden_edges(node).each do |blocker|
+          notice(node.ref, "waits on #{blocker}, which no Consumes entry names — write the entry or drop the edge")
+        end
         notice(node.ref, "was closed as completed with no PR — a human did it") if node.closure == Closure::Completed && node.pull_request.nil?
         notice_split_candidate(node) unless node.sub_plan?
+      end
+
+      # The edges a node's Consumes entries do not account for — the
+      # leftovers of a re-split that dropped a dependency. An entry rides
+      # an edge by naming its target, or, ref-less, by matching the
+      # target's Provides. A node with no Consumes entry waits by edge on
+      # purpose (a release, an integration gate) and is left alone.
+      #
+      # @param node [Node]
+      # @return [Array<IssueRef>]
+      sig { params(node: Node).returns(T::Array[IssueRef]) }
+      def unridden_edges(node)
+        return [] unless node.templated?
+
+        consumptions = node.body.consumes.reject { |consumption| consumption.name.nil? }
+        return [] if consumptions.empty?
+
+        node.blocked_by.reject do |blocker|
+          consumptions.any? do |consumption|
+            consumption.refs.include?(blocker) || (consumption.refs.empty? && provides?(blocker, T.must(consumption.name)))
+          end
+        end
       end
 
       # Whether a ref lies in the plan's subtree: one of its nodes, or a

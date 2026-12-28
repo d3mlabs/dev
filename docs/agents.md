@@ -27,7 +27,7 @@ pull refuses, naming both.
 | `dev plan new "<title>" [--blank] [--org \| --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan — in this repo, the org plans repo (`--org`), or the repo `--repo` names (`owner/repo`, or a bare `repo` under `default_org`): a node of a plan whose work lands elsewhere, filed from this checkout. Templated from the target repo's `.github/ISSUE_TEMPLATE/plan.md` when present (read locally for this repo, fetched for any other), else dev's bundled tech-design template; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. A dev-managed mirror that lacks the Scope subsections draws a warning naming them. |
 | `dev plan link <ref> [<file>]` / `link <file> [--org \| --repo <owner/repo>]` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue in any repo, or create an issue from it where `new` would; placed the same way. `--repo` beside a ref is refused: the ref names its repo. |
 | `dev plan pull <ref> [--merge] [--org]` | Fetch the issue body; 3-way merge when both sides changed. Any ref form: `pull ai-flow#268` from a dev checkout writes `gh-ai-flow-268-<slug>.plan.md` with `issue: d3mlabs/ai-flow#268` in its header — the file is named by the ref's repo, so one number in two repos never collides. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
-| `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
+| `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan's DAG read off GitHub: every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
@@ -109,9 +109,14 @@ more, and `dev plan hold` then edit then `resume` is how an author
 reworks a plan deliberately while passes finish. Once the run completed,
 the push reports without refusing.
 
-After the update, `push` runs `graph --check` over the pushed issue's
-reach — read off GitHub, so it judges the body every node will read —
-and prints each failure in the check's words, then the count:
+After the update, `push` writes the `blocked_by` edges the body's
+Consumes entries name and the issue lacks — the edge rides the entry,
+so the entry is where it is declared — and the result line names them
+(`— blocked by d3mlabs/dev#1208`). An entry with no leading name gets
+no edge: it is the failure below. Then `push` runs `graph --check` over
+the pushed issue's reach — read off GitHub, so it judges the body every
+node will read — and prints each failure in the check's words, then the
+count:
 
 ```
 ✗ failure: demo#1 Consumes entry "the port — dev#1" names no contract — write it as `name` — <ref>
@@ -277,7 +282,9 @@ title or In reads as editing a plan body; a templated leaf with several
 Provides entries and a human step in its Rollout; a `Target repos:`
 entry no child routes to; a manual node with no assignee; an edge to an
 issue outside the plan's subtree (a node of a sub-plan beneath it is
-within); a node closed as completed with no PR.
+within); an edge no Consumes entry rides, on a node that names its
+other waits (a node with no Consumes entry waits by edge on purpose);
+a node closed as completed with no PR.
 
 The rules read the `### Scope` subsections — In, Out, Provides, Consumes
 — that the plan template fixes (dev#1071). A body without them is
@@ -363,7 +370,9 @@ links in its body against the plan's headings); an open node without a
 PR whose body links an anchor the plan lost is rewritten from the
 proposal, the draft carrying the node and the `updated_at` it was read
 at — the apply refuses when the node moved since, as `push` refuses a
-changed remote. A node the proposal leaves out is reported, never
+changed remote. A rewrite gains the edges its new Consumes entries ride
+as a creation does, and keeps the edges it had; one no entry rides any
+more is the check's notice, not the apply's to drop. A node the proposal leaves out is reported, never
 closed. `--dry` shows all of it: `kept`, `rewrite`, `create`, the stale
 ones.
 

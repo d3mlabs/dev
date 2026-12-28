@@ -247,7 +247,8 @@ end unless defined?(MarkedPlanStore)
 
 # A store over a FakePlanIssues: every issue the fake API holds reads as a
 # leaf plan, so a push's drift report finds the plan it just fetched, as
-# it does on GitHub where both read the same issue. Nothing has nodes.
+# it does on GitHub where both read the same issue; the edges the fake
+# API was told to add read back as the root's blocked_by. Nothing has nodes.
 class IssuesPlanStore < Dev::Plan::Store
   def initialize(issues)
     super()
@@ -257,7 +258,9 @@ class IssuesPlanStore < Dev::Plan::Store
   def fetch(ref)
     issue = @issues.get(ref.owner_repo, ref.number)
     body = Dev::Plan::Body.parse(Dev::Plan.from_issue_body(issue.body), owner_repo: ref.owner_repo)
-    Dev::Plan::Plan.new(root: Dev::Plan::Node.new(ref: ref, title: issue.title, body: body), nodes: [])
+    blocked_by = @issues.blocked_by_adds.select { |blocked, _| blocked == ref.to_s }
+      .map { |_, blocker| Dev::Plan::IssueRef.parse(blocker, default_repo: ref.owner_repo) }
+    Dev::Plan::Plan.new(root: Dev::Plan::Node.new(ref: ref, title: issue.title, body: body, blocked_by: blocked_by), nodes: [])
   rescue KeyError
     raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read"
   end
@@ -785,6 +788,80 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "{{x}} failure: demo#1 Consumes entry \"the port — dev#1\" has no leading `name` — write it as `name` — <ref>", 1],
       [:note, "{{!}} #{REPO}#1: 1 check failure — the plan does not build until fixed", 1],
     ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push adds the blocked_by edge a Consumes names and the issue lacks, then checks with it in place" do
+    Given "a linked plan whose local edit consumes `port` from #2, an issue providing it, with no edge between them"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, issues = build_env(dir, ui: ui)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    issues.create(REPO, title: "The port", body: FakePlanStore.templated_body(title: "The port", provides: ["`port` — the port"]))
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + FakePlanStore.templated_body(title: "Carve system", provides: ["`carve` — the verb"], consumes: ["`port` — #2"]))
+    ui.events.clear
+
+    When "pushing"
+    accessor.push(nil, org: false)
+
+    Then "the edge is written once, named in the result, and the check that follows is clean"
+    issues.blocked_by_adds == [["#{REPO}#1", "#{REPO}#2"]]
+    ui.rows.drop(ui.rows.index([:spin, "Updating #{REPO}#1", 1])) == [
+      [:spin, "Updating #{REPO}#1", 1],
+      [:spin, "Reading #{REPO}#1's edges", 1],
+      [:spin, "Blocking it on #{REPO}#2", 1],
+      [:note, "{{v}} pushed #{path} to #{REPO}#1 (https://github.com/#{REPO}/issues/1) — blocked by #{REPO}#2", 1],
+      [:spin, "Checking #{REPO}#1", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "push adds no edge a Consumes already rides" do
+    Given "the same plan pushed once, then pushed again with a prose change"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    issues.create(REPO, title: "The port", body: FakePlanStore.templated_body(title: "The port", provides: ["`port` — the port"]))
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + FakePlanStore.templated_body(title: "Carve system", provides: ["`carve` — the verb"], consumes: ["`port` — #2"]))
+    accessor.push(nil, org: false)
+    header, body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + body.sub("Why.", "Why not."))
+
+    When
+    accessor.push(nil, org: false)
+
+    Then
+    issues.blocked_by_adds == [["#{REPO}#1", "#{REPO}#2"]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a second push after a first whose body ended in blank lines finds the remote unchanged" do
+    Given "a linked plan pushed with trailing blank lines, then edited"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nFirst.\n\n\n")
+    accessor.push(nil, org: false)
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nSecond.\n")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then "the issue carries the edit; nothing read as a remote change"
+    issues.get(REPO, 1).body == "# Carve system\n\nSecond.\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
