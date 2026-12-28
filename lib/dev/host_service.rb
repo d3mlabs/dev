@@ -475,14 +475,29 @@ module Dev
     sig { void }
     def adopt_deployment_payload
       DEPLOYMENT_PAYLOAD.each do |name|
-        current = payload_dir / name
-        kept = payload_dir / "#{name}#{BREW_KEPT_SUFFIX}"
-        next unless kept.file?
-
-        changed = !current.file? || current.read != kept.read
-        FileUtils.mv(kept, current)
-        $stderr.puts "dev: #{name}: adopted the deployment's copy (brew had kept the previous one)." if changed
+        adopt_kept_copy(current: payload_dir / name, kept: payload_dir / "#{name}#{BREW_KEPT_SUFFIX}")
       end
+    end
+
+    # One payload file's adoption. Read then move, with no look first:
+    # several `dev up`s run at once (one per node worktree of a local plan
+    # build) and a kept copy one of them has already moved is the same
+    # outcome as none — the mover said so. A move the host refuses is a
+    # warning, as every hygiene step's failure is.
+    #
+    # @param current [Pathname] the payload file
+    # @param kept [Pathname] the `.default` brew left beside it
+    # @return [void]
+    sig { params(current: Pathname, kept: Pathname).void }
+    def adopt_kept_copy(current:, kept:)
+      fresh = kept.read
+      changed = !current.file? || current.read != fresh
+      File.rename(kept, current)
+      $stderr.puts "dev: #{current.basename}: adopted the deployment's copy (brew had kept the previous one)." if changed
+    rescue Errno::ENOENT
+      nil
+    rescue SystemCallError => e
+      $stderr.puts "dev: warning: could not adopt #{kept} as #{current} (#{e.message}) — the deployment's copy stays beside the file."
     end
 
     # The org Brewfile lives beside the system config.yml — both are the
