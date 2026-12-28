@@ -8,18 +8,21 @@ module Dev
   module Cli
     module Builtins
       # `dev plan build-driver <ref> --record <id> [--dispatched] [--reach]
-      # [--dry] [--jobs N] [--watch] [--model <id>]`: the driver as its
-      # own process (dev#1161) — what `dev plan build --local` starts and
-      # watches, what `dev plan build --watch` starts under `--dispatched`
-      # (dev#1213), and what the in-process executor starts for a
-      # sub-plan. Plumbing, so hidden from the listings: the flags are
-      # `build`'s, `--record` the dispatch id its record is written under,
-      # `--dispatched` the nodes sent to the pools instead of run here.
+      # [--dry] [--jobs N] [--watch] [--model <id>] [--paused]`: the
+      # driver as its own process (dev#1161) — what `dev plan build
+      # --local` starts and watches, what `dev plan build --watch` starts
+      # under `--dispatched` (dev#1213), and what the in-process executor
+      # starts for a sub-plan. Plumbing, so hidden from the listings: the
+      # flags are `build`'s, `--record` the dispatch id its record is
+      # written under, `--dispatched` the nodes sent to the pools instead
+      # of run here, `--paused` the record's flag written before the
+      # first pass (dev#1225).
       class PlanBuildDriverCommand < PlanVerbCommand
         extend T::Sig
 
         RECORD_FLAG = "--record"
         DISPATCHED_FLAG = "--dispatched"
+        PAUSED_FLAG = "--paused"
         REACH_FLAG = PlanBuildCommand::REACH_FLAG
         DRY_FLAG = PlanBuildCommand::DRY_FLAG
         JOBS_FLAG = PlanBuildCommand::JOBS_FLAG
@@ -27,7 +30,7 @@ module Dev
         MODEL_FLAG = PlanBuildCommand::MODEL_FLAG
         USAGE = T.let(
           "usage: dev plan build-driver <ref> #{RECORD_FLAG} <dispatch id> [#{DISPATCHED_FLAG}] [#{REACH_FLAG}] [#{DRY_FLAG}] " \
-            "[#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]".freeze,
+            "[#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>] [#{PAUSED_FLAG}]".freeze,
           String,
         )
 
@@ -43,7 +46,8 @@ module Dev
 
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "<ref> #{RECORD_FLAG} <dispatch id> [#{DISPATCHED_FLAG}] [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]"
+          "<ref> #{RECORD_FLAG} <dispatch id> [#{DISPATCHED_FLAG}] [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] [#{WATCH_FLAG}] " \
+            "[#{MODEL_FLAG} <id>] [#{PAUSED_FLAG}]"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
@@ -61,6 +65,7 @@ module Dev
             Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "cap how many node passes run at once"),
             Cli::Flag.new(WATCH_FLAG, desc: "the watcher said --watch; implied either way"),
             Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for every node built"),
+            Cli::Flag.new(PAUSED_FLAG, desc: "start paused: derive and report every pass, dispatch nothing until the record's flag lifts"),
           ]
         end
 
@@ -81,6 +86,7 @@ module Dev
             jobs: PlanBuildCommand.jobs_of(args),
             watch: args.flag?(WATCH_FLAG),
             model: args.value(MODEL_FLAG),
+            paused: args.flag?(PAUSED_FLAG),
           )
         end
       end

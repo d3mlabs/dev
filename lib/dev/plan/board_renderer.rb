@@ -34,8 +34,11 @@ module Dev
       LOG_KEYS = "esc back to the board · q detach"
       # The lines of a screen that are not rows: the title, the footer, the keys.
       CHROME = 3
-      # What the footer says before the driver's tally.
-      BUILDING = "building…"
+      # What the footer says before the driver's tally: the driver's
+      # execution state (dev#1225) — driving, or paused until the flag
+      # lifts (`b` on the board, dev#1226).
+      DRIVING = BuildEvent::Paused::DRIVING_WORD
+      PAUSED = T.let("#{BuildEvent::Paused::PAUSED_WORD} — nothing dispatched until b".freeze, String)
       ABANDONED = "abandoned — the driver died without a tally"
       # Where a pass's log is shown before the pass wrote anything.
       NO_LOG = "(no output yet)"
@@ -193,7 +196,7 @@ module Dev
       # @param state [BoardState]
       # @param status [BuildRecord::Status]
       # @param from [String]
-      # @return [String] the tally once written; else where the driver is — held, dead, or building
+      # @return [String] the tally once written; else where the driver is — dead, held, paused, or driving
       sig { params(state: BoardState, status: BuildRecord::Status, from: String).returns(String) }
       def footer(state, status, from)
         tally = state.tally
@@ -201,7 +204,9 @@ module Dev
         return ABANDONED if status == BuildRecord::Status::Abandoned
 
         waiting = state.waiting
-        waiting ? "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" : BUILDING
+        return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
+
+        state.paused? ? PAUSED : DRIVING
       end
 
       # The tally as the log prints it, the kept worktrees aside; the

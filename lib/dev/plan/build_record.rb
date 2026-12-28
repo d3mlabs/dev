@@ -26,9 +26,14 @@ module Dev
     # — the log it would have printed on a terminal — opened by the
     # watcher that started it (dev#1161). The board renders the stream
     # and nothing else; `dev plan watch` lists and re-attaches from
-    # these. A record may be deleted any time after its tally; a driver
-    # that starts removes the finished and abandoned ones whose newest
-    # file is older than the cache TTL (dev#1196).
+    # these. The record also carries the driver's one piece of execution
+    # state another process may set (dev#1225): `paused`, a file present
+    # or absent, which the orchestrator reads before it starts anything
+    # on every pass — pause is this driver's, local and ephemeral, where
+    # a hold is the node's mark on GitHub. A record may be deleted any
+    # time after its tally; a driver that starts removes the finished
+    # and abandoned ones whose newest file is older than the cache TTL
+    # (dev#1196).
     class BuildRecord
       extend T::Sig
 
@@ -43,6 +48,8 @@ module Dev
       DRIVER_FILE = "driver.json"
       STREAM_FILE = "stream.ndjson"
       DRIVER_LOG_FILE = "driver.log"
+      # The flag: present, the driver dispatches nothing; absent, it drives.
+      PAUSED_FILE = "paused"
       LOG_SUFFIX = ".log"
       RUN_SUFFIX = ".json"
       # What names a run record among the directory's files: the node's
@@ -311,6 +318,38 @@ module Dev
       sig { params(ref: IssueRef).void }
       def remove_run(ref)
         FileUtils.rm_f(run_path(ref.number))
+      end
+
+      # @return [Pathname] `<dir>/paused`, the flag
+      sig { returns(Pathname) }
+      def paused_path
+        @dir / PAUSED_FILE
+      end
+
+      # Whether the driver is paused: the flag is present. Read by the
+      # driver on every pass, and by whatever lists or draws the record.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def paused?
+        paused_path.exist?
+      end
+
+      # Set the flag: the driver's next pass derives and reports, and
+      # starts nothing. A pass in flight finishes; pause never interrupts.
+      #
+      # @return [void]
+      sig { void }
+      def pause
+        FileUtils.touch(paused_path)
+      end
+
+      # Lift the flag: the driver's next pass dispatches what is ready.
+      #
+      # @return [void]
+      sig { void }
+      def unpause
+        FileUtils.rm_f(paused_path)
       end
 
       # What a reader says of a run record of this build it dropped as

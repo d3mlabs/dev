@@ -1131,25 +1131,30 @@ module Dev
       end
 
       # `dev plan build-driver <ref> --record <id> [--dispatched] [--reach]
-      # [--dry] [--jobs N] [--watch] [--model <id>]` — the driver itself
-      # (dev#1161): `build`'s loop, run by the process `build` starts for
-      # it and by the in-process executor for a sub-plan, never by hand.
-      # It writes its record under `record` — the id it was dispatched
-      # by, or the one its watcher minted — its facts first, every event
-      # onto the stream and onto its own output as the log (its stdout is
-      # the record's `driver.log`, opened by whoever started it — the
-      # watcher, or the parent driver's executor). Without
-      # `dispatched` it is `build --local`'s: the nodes run on this
-      # machine, each pass's output to its log, every ready node at once
-      # unless capped (dev#1153); `watch` is implied, and said to be
-      # unless given. Stopped — Ctrl-C forwarded by its watcher, `dev
-      # plan stop` — the orchestrator ends the passes and writes the
-      # tally as the last pass left it, and the driver ends on it as on
-      # any tally. Under `dispatched` it is `build --watch`'s (dev#1213):
-      # the nodes go to the pools as the in-process verb sends them, and
-      # a stop leaves the runs in flight to GitHub, the tally naming them
-      # as continuing. Before any of it, the stale records and the
-      # released locks on this machine are swept (dev#1196).
+      # [--dry] [--jobs N] [--watch] [--model <id>] [--paused]` — the
+      # driver itself (dev#1161): `build`'s loop, run by the process
+      # `build` starts for it and by the in-process executor for a
+      # sub-plan, never by hand. It writes its record under `record` —
+      # the id it was dispatched by, or the one its watcher minted — its
+      # facts first, every event onto the stream and onto its own output
+      # as the log (its stdout is the record's `driver.log`, opened by
+      # whoever started it — the watcher, or the parent driver's
+      # executor). Without `dispatched` it is `build --local`'s: the
+      # nodes run on this machine, each pass's output to its log, every
+      # ready node at once unless capped (dev#1153); `watch` is implied,
+      # and said to be unless given. Stopped — Ctrl-C forwarded by its
+      # watcher, `dev plan stop` — the orchestrator ends the passes and
+      # writes the tally as the last pass left it, and the driver ends on
+      # it as on any tally. Under `dispatched` it is `build --watch`'s
+      # (dev#1213): the nodes go to the pools as the in-process verb
+      # sends them, and a stop leaves the runs in flight to GitHub, the
+      # tally naming them as continuing. The record's `paused` flag is
+      # the orchestrator's one reader of the kind (dev#1225): read before
+      # every pass starts anything, and written before the first pass
+      # under `paused`, so a driver started that way derives and reports
+      # and dispatches nothing until the flag lifts. Before any of it,
+      # the stale records and the released locks on this machine are
+      # swept (dev#1196).
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
@@ -1159,6 +1164,7 @@ module Dev
       # @param jobs [Integer, nil] `--jobs N`; nil defers to `plan.jobs`, else no cap
       # @param watch [Boolean] whether the watcher said `--watch`: implied either way
       # @param model [String, nil] the agent model for every node built
+      # @param paused [Boolean] start paused: the flag written before the first pass
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref
@@ -1173,10 +1179,11 @@ module Dev
       sig do
         params(
           ref: String, record: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
-          watch: T::Boolean, model: T.nilable(String), environment: T::Hash[String, T.nilable(String)],
+          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean, environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build_driver(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, environment: ENV.to_h)
+      def build_driver(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false,
+        environment: ENV.to_h)
         issue = parse_ref(ref)
         driver = DriverJob.from_environment(environment)
         policy = ProjectPolicy.load(@project_root)
@@ -1189,6 +1196,7 @@ module Dev
           started_at: Time.now, checkout: @project_root,
         )
         written = build_records.create(id: record, driver: facts)
+        written.pause if paused
         log = log_listener(issue, @ui)
         listener = T.let(
           lambda do |event|
@@ -1207,7 +1215,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model,
-            dry: dry, driver_run: driver.run_url,
+            dry: dry, driver_run: driver.run_url, paused: -> { written.paused? },
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1254,10 +1262,11 @@ module Dev
       # `build --local`'s and `build --watch`'s alike (dev#1213).
       # Without an argument, the listing: one row per record, newest
       # first — the ref, when it started, whether it is running (its
-      # passes counted as their run records stand, dev#1179), finished
-      # (with the tally's counts) or abandoned (the driver died without a
-      # tally; its last event's time, then its passes), its id, and its
-      # age since its last write — with *next build removes it* on a
+      # passes counted as their run records stand, dev#1179; `paused`
+      # instead when its flag is set, dev#1225), finished (with the
+      # tally's counts) or abandoned (the driver died without a tally;
+      # its last event's time, then its passes), its id, and its age
+      # since its last write — with *next build removes it* on a
       # finished or abandoned record past the cache TTL (dev#1196). With a ref, the board
       # of the newest build of that ref; with an id, that build's —
       # following while the driver runs, frozen at its tally after, `q`
@@ -1819,9 +1828,9 @@ module Dev
       # One row of the listing: the ref, when it started, where it is —
       # a finished build's tally counts; a running or abandoned one's
       # passes as its run records say them (dev#1179), an abandoned
-      # one's last event first — its id, and its age: how long since its
-      # last write, and whether the next driver to start removes it
-      # (dev#1196).
+      # one's last event first, a running one under its flag `paused`
+      # (dev#1225) — its id, and its age: how long since its last write,
+      # and whether the next driver to start removes it (dev#1196).
       #
       # @param record [BuildRecord]
       # @param now [Time] what the age is measured to
@@ -1835,8 +1844,9 @@ module Dev
           ["last event #{record.last_event_at.localtime.strftime(LISTING_TIME_FORMAT)}", run_counts(record)].compact.join(" · ")
         else run_counts(record)
         end
+        word = status == BuildRecord::Status::Running && record.paused? ? BuildEvent::Paused::PAUSED_WORD : status.serialize
         started = record.driver.started_at.localtime.strftime(LISTING_TIME_FORMAT)
-        "#{record.driver.ref}  #{started}  #{status.serialize}#{detail ? " (#{detail})" : ""}  — #{record.id}  #{record_age(record, now:)}"
+        "#{record.driver.ref}  #{started}  #{word}#{detail ? " (#{detail})" : ""}  — #{record.id}  #{record_age(record, now:)}"
       end
 
       # @param record [BuildRecord]
