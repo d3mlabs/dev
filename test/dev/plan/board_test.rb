@@ -173,7 +173,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       "      ✋ mergeable   demo#130  Prereq: the PR — https://github.com/d3mlabs/demo/pull/130",
       "",
       "",
-      "building…",
+      "driving",
       "↑↓ move · ⏎ open · ← → fold · o open link · q detach",
     ]
     drawn.size == 10
@@ -423,9 +423,33 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Expect
     lines(holding, Dev::Plan::Board.new).fetch(-2) == "waiting until 2026-12-28T11:59:29Z — gh: API rate limit exceeded"
-    lines(resumed, Dev::Plan::Board.new).fetch(-2) == "building…"
-    lines(child_holding, Dev::Plan::Board.new).fetch(-2) == "building…"
+    lines(resumed, Dev::Plan::Board.new).fetch(-2) == "driving"
+    lines(child_holding, Dev::Plan::Board.new).fetch(-2) == "driving"
     lines(errored, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 — error: gh api graphql failed: 502"
+  end
+
+  test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise; a child driver's flag is its own (dev#1225)" do
+    Given "a driver that said it is paused; one that said so then lifted it; one whose sub-plan's driver is paused; one that never said"
+    pause = { "schema" => "dev-plan-build/1", "event" => "pause", "plan" => "#{PLANS}#1", "paused" => true }
+    drive = pause.merge("paused" => false)
+    paused = board_state(child: [])
+    paused.apply(pause, own: true)
+    lifted = board_state(child: [])
+    lifted.apply(pause, own: true)
+    lifted.apply(drive, own: true)
+    child_paused = board_state(child: [])
+    child_paused.apply(pause, own: false)
+    silent = board_state(child: [])
+
+    Expect
+    paused.paused?
+    lines(paused, Dev::Plan::Board.new).fetch(-2) == "paused — nothing dispatched until b"
+    !lifted.paused?
+    lines(lifted, Dev::Plan::Board.new).fetch(-2) == "driving"
+    !child_paused.paused?
+    lines(child_paused, Dev::Plan::Board.new).fetch(-2) == "driving"
+    !silent.paused?
+    lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
   end
 
   test "Key.parse: #{bytes.inspect} is #{key.inspect}" do

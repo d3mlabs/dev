@@ -19,13 +19,13 @@ module Dev
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal row otherwise, wrapped under its title column when the
-    # terminal is narrower (`TerminalRow`, dev#1152). Five kinds: `check`
+    # terminal is narrower (`TerminalRow`, dev#1152). Six kinds: `check`
     # (a finding of the validity rules), `dispatch` (a node's run started,
     # with its id and the driver's run when known), `state` (a node's
     # derived state with its `glyph`, and its `plan`), `wait` (the driver
-    # holding until an instant, dev#1222), `tally` (what the driver ends
-    # on). A surface refuses a schema it does not know rather than
-    # guessing.
+    # holding until an instant, dev#1222), `pause` (the driver's paused
+    # flag changed, dev#1225), `tally` (what the driver ends on). A
+    # surface refuses a schema it does not know rather than guessing.
     class BuildEvent
       extend T::Sig
       extend T::Helpers
@@ -43,7 +43,7 @@ module Dev
       # hangs its continuations: under the word after the glyph.
       GLYPH_INDENT = 2
 
-      # @return [String] the event's kind: `check`, `dispatch`, `state`, `tally`
+      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `tally`
       sig { abstract.returns(String) }
       def kind; end
 
@@ -195,6 +195,48 @@ module Dev
         sig { returns(String) }
         def instant
           @until_at.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end
+      end
+
+      # The driver's `paused` flag changed (dev#1225): said on the pass
+      # that first read the new value — paused, the pass derived and
+      # reported and started nothing, as every pass will until the flag
+      # lifts; driving, the pass dispatched what was ready. A driver is
+      # driving until it says otherwise, so a stream without the event
+      # is a driving driver's. Not a node's event: no `ref`.
+      class Paused < BuildEvent
+        # The two words a surface says for the flag.
+        PAUSED_WORD = "paused"
+        DRIVING_WORD = "driving"
+
+        # @param plan [String] the scope the driver builds
+        # @param paused [Boolean] the flag as the pass read it
+        sig { params(plan: String, paused: T::Boolean).void }
+        def initialize(plan:, paused:)
+          super()
+          @plan = plan
+          @paused = paused
+        end
+
+        sig { override.returns(String) }
+        def kind
+          "pause"
+        end
+
+        sig { returns(T::Boolean) }
+        def paused?
+          @paused
+        end
+
+        sig { override.returns(T::Hash[String, T.untyped]) }
+        def fields
+          { "plan" => @plan, "paused" => @paused }
+        end
+
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          text = @paused ? "#{PAUSED_WORD} — every pass derives and reports, nothing dispatched" : "#{DRIVING_WORD} — the ready nodes dispatch"
+          TerminalRow.new(text: "{{i}} #{text}", indent: GLYPH_INDENT)
         end
       end
 

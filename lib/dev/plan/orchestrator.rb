@@ -41,6 +41,14 @@ module Dev
     # scheduled here: its driver schedules them. A held node is never
     # started and never lifted; a node whose repo the executor cannot run
     # is a placeholder; a manual node waits for a human.
+    #
+    # A driver can be paused (dev#1225): the `paused` reader it is built
+    # with — a local driver's is its build record's flag — is asked once
+    # per pass, before anything starts, and a pass that reads true
+    # derives and reports as any pass does and starts nothing; what runs
+    # finishes and is reaped as today. The loop goes on while the flag
+    # holds, and the pass after it lifts dispatches. The flag is said on
+    # the stream as a `pause` event when its value changes.
     class Orchestrator
       extend T::Sig
 
@@ -56,11 +64,15 @@ module Dev
       Clock = T.type_alias { T.proc.returns(Time) }
       # Holding still for seconds with nothing in flight to attend.
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
+      # Whether the driver is paused, asked once per pass (dev#1225).
+      Paused = T.type_alias { T.proc.returns(T::Boolean) }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
       # The clock and sleeper a driver runs on; a test hands its own.
       DEFAULT_CLOCK = T.let(-> { Time.now }, Clock)
       DEFAULT_SLEEPER = T.let(->(seconds) { sleep(seconds) }, Sleeper)
+      # A driver with no flag to read — one in a job, one without a record — drives.
+      DEFAULT_PAUSED = T.let(-> { false }, Paused)
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -86,6 +98,10 @@ module Dev
         sig { returns(T::Array[Dispatch]) }
         attr_reader :dispatched
 
+        # @return [Boolean] whether the pass read the driver as paused, and so started nothing
+        sig { returns(T::Boolean) }
+        attr_reader :paused
+
         sig do
           params(
             reach: Reach,
@@ -93,14 +109,16 @@ module Dev
             runs: T::Hash[IssueRef, Run],
             members: T::Array[IssueRef],
             dispatched: T::Array[Dispatch],
+            paused: T::Boolean,
           ).void
         end
-        def initialize(reach:, derived:, runs:, members:, dispatched:)
+        def initialize(reach:, derived:, runs:, members:, dispatched:, paused:)
           @reach = reach
           @derived = derived
           @runs = runs
           @members = members
           @dispatched = dispatched
+          @paused = paused
         end
 
         # @return [Hash{IssueRef => State}] each member's state
@@ -138,7 +156,7 @@ module Dev
         # @return [Pass]
         sig { params(runs: T::Hash[IssueRef, Run]).returns(Pass) }
         def with_runs(runs)
-          Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched)
+          Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched, paused: paused)
         end
       end
 
@@ -159,6 +177,9 @@ module Dev
       #   driver dispatch carries — the orchestrator pool; the node's label when nil
       # @param clock [Proc] the instant now — what a hold measures its remainder against
       # @param sleeper [Proc] how the loop holds still for seconds with no run in flight
+      # @param paused [Proc] whether the driver is paused, asked once per
+      #   pass before anything starts — a local driver's record's flag;
+      #   a driver with no record drives
       sig do
         params(
           graph_reader: GraphReader,
@@ -174,10 +195,11 @@ module Dev
           driver_runner: T.nilable(String),
           clock: Clock,
           sleeper: Sleeper,
+          paused: Paused,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER)
+        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -191,6 +213,12 @@ module Dev
         @driver_runner = T.let(driver_runner || runner, String)
         @clock = clock
         @sleeper = sleeper
+        @paused = paused
+        # The flag as the stream last heard it — not a fact of the build
+        # (each pass reads the flag itself) but the stream's economy: the
+        # `pause` event is said when the value changes, and a driver is
+        # driving until it says otherwise.
+        @said_paused = T.let(false, T::Boolean)
       end
 
       # The plans a `reach` build enters beyond the ref's subtree, each
@@ -210,12 +238,13 @@ module Dev
         pending.group_by { |ref| reach.plan_root_of(ref).ref }
       end
 
-      # One pass: read, derive, report, start what is ready, then report
-      # what was started as its run now is. The first report is what
-      # `dry` prints and what the refusals read; the second is the stream's
-      # last word on a dispatched node until the next pass — `running` or
-      # `queued`, as the executor answered, never the `ready` it was
-      # started from (dev#1162).
+      # One pass: read, derive, report, start what is ready — nothing
+      # while the driver is paused (dev#1225) — then report what was
+      # started as its run now is. The first report is what `dry` prints
+      # and what the refusals read; the second is the stream's last word
+      # on a dispatched node until the next pass — `running` or `queued`,
+      # as the executor answered, never the `ready` it was started from
+      # (dev#1162).
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -228,19 +257,23 @@ module Dev
         derived = derivation.call
         members = members_of(reach)
         refuse_blocked_leaf(reach, derived)
+        paused = @paused.call
+        say_paused(reach, paused)
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
-        started = scheduled(reach).select { |ref| startable?(ref, derived, runs) }.to_h { |ref| [ref, start(reach, ref)] }
+        ready = paused ? [] : scheduled(reach).select { |ref| startable?(ref, derived, runs) }
+        started = ready.to_h { |ref| [ref, start(reach, ref)] }
         report_started(reach, runs, started.transform_values(&:last).compact)
-        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first))
+        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
       end
 
       # The loop: reconcile, and while something is left to run — a pass
-      # started something, or a run is in flight — wait for the executor,
-      # at most one tick, and reconcile again; then the tally. A tick
-      # that ended no run is a pass like any other: every member's state
-      # said again, as GitHub now shows it, and nothing started that is
-      # not ready — a node still running is `running`. Without `watch`
-      # (or under `dry`) one pass and the tally.
+      # started something, a run is in flight, or the driver is paused
+      # and so may yet have something to start (dev#1225) — wait for the
+      # executor, at most one tick, and reconcile again; then the tally.
+      # A tick that ended no run is a pass like any other: every member's
+      # state said again, as GitHub now shows it, and nothing started
+      # that is not ready — a node still running is `running`. Without
+      # `watch` (or under `dry`) one pass and the tally.
       #
       # The wait is one tick while something moves; a pass that derived
       # every state as the pass before did and started nothing doubles
@@ -301,8 +334,11 @@ module Dev
       private
 
       # The watching loop after the first pass: while something is left
-      # to run — the last pass started something, or a run is in flight —
-      # wait, then pass again; each pass handed to the block as it ends.
+      # to run — the last pass started something, a run is in flight, or
+      # the driver is paused — wait, then pass again; each pass handed to
+      # the block as it ends. A paused pass is idle like any other that
+      # moved nothing, so the wait stretches under it: a lifted flag is
+      # read within the tick the loop is at.
       #
       # @param plan [IssueRef]
       # @param first [Pass] the first pass
@@ -312,13 +348,27 @@ module Dev
       def loop_until_done(plan, first, &block)
         pass = first
         tick = @watch_tick
-        while !pass.dispatched.empty? || @executor.in_flight?
-          @executor.wait(timeout: tick)
+        while pass.paused || !pass.dispatched.empty? || @executor.in_flight?
+          attend(tick)
           last = pass
           pass = pass_or_hold(plan, last)
           tick = idle?(last, pass) ? [tick * 2, @watch_tick * IDLE_TICKS].min : @watch_tick
           yield pass
         end
+      end
+
+      # The flag's change, said once: before the first pass a driver is
+      # driving, so a driver started paused says so on its first pass.
+      #
+      # @param reach [Reach]
+      # @param paused [Boolean] the flag as this pass read it
+      # @return [void]
+      sig { params(reach: Reach, paused: T::Boolean).void }
+      def say_paused(reach, paused)
+        return if paused == @said_paused
+
+        @said_paused = paused
+        emit(BuildEvent::Paused.new(plan: reach.scope, paused: paused))
       end
 
       # One pass — or, when GitHub refuses the read for its budget, the
@@ -336,9 +386,7 @@ module Dev
         retry
       end
 
-      # Hold still until the instant: on the executor while a run is in
-      # flight, so a pass that ends is reaped as it would be at a tick;
-      # asleep otherwise.
+      # Hold still until the instant, attending the executor meanwhile.
       #
       # @param instant [Time]
       # @return [void]
@@ -348,8 +396,21 @@ module Dev
           remaining = (instant - @clock.call).ceil
           break if remaining <= 0
 
-          @executor.in_flight? ? @executor.wait(timeout: remaining) : @sleeper.call(remaining)
+          attend(remaining)
         end
+      end
+
+      # Hold still for at most the seconds: on the executor while a run
+      # is in flight, so a pass that ends is reaped as it would be at a
+      # tick; asleep otherwise — an executor with nothing in flight
+      # returns at once, and a paused driver with nothing running would
+      # otherwise spin.
+      #
+      # @param seconds [Integer]
+      # @return [void]
+      sig { params(seconds: Integer).void }
+      def attend(seconds)
+        @executor.in_flight? ? @executor.wait(timeout: seconds) : @sleeper.call(seconds)
       end
 
       # Whether a pass moved nothing: every state as the pass before

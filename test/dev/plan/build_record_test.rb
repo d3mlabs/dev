@@ -121,6 +121,31 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "paused? is the `paused` file's presence: pause writes it, unpause removes it, another process reads it back; the status is running either way (dev#1225)" do
+    Given "a record of this process, and the same record opened as a board would"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    record = records.create(id: ID, driver: driver)
+    reader = Dev::Plan::BuildRecord.open(record.dir)
+
+    When
+    before = [record.paused?, reader.paused?]
+    record.pause
+    while_paused = [record.paused?, reader.paused?, record.status, (record.dir / "paused").file?]
+    record.unpause
+    record.unpause
+
+    Then "absent at creation; present and read by both once set; gone once lifted, lifting twice harmless"
+    before == [false, false]
+    while_paused == [true, true, Dev::Plan::BuildRecord::Status::Running, true]
+    record.paused? == false
+    reader.paused? == false
+    record.dir.children.map { |path| path.basename.to_s }.sort == ["driver.json", "stream.ndjson"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   # Every file of the record, and the directory, dated `at`: a record whose last write was then.
   def age(record, at:)
     File.utime(at, at, *record.dir.children.map(&:to_s), record.dir.to_s)

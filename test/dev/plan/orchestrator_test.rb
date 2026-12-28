@@ -404,6 +404,91 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
   end
 
+  test "a paused driver derives and says every state and starts nothing, the loop going on asleep while nothing runs; the flag lifted, the next pass dispatches; " \
+       "the flag is said on the stream when it changes (dev#1225)" do
+    Given "a driver started paused; from the second sleep on, the flag is lifted; the base's pass ends with a PR and sets the flag again while the dependent is ready"
+    store = linear_store
+    paused = true
+    sleeps = []
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      paused = false if sleeps.size >= 2
+    end
+    executor = FakePlanExecutor.new
+      .finish(ref("dev#10")) do
+        store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
+        paused = true
+      end
+      .finish(ref("dev#11")) do
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+      end
+    orchestrator, events = build(store, executor, sleeper: sleeper, paused: -> { paused })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "asleep while paused with nothing running — the second sleep stretched, the third back to a tick after the base's change — on the executor while a pass ran; " \
+         "the base dispatched once the flag lifted, the dependent held ready under the flag until it lifted again; the tally is as ever"
+    sleeps == [TICK, TICK * 2, TICK]
+    executor.waits == [TICK, TICK]
+    dispatched_refs(executor) == refs("dev#10", "dev#11")
+    sequence_of(events) == [
+      ["pause", nil, nil],
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["pause", nil, nil],
+      ["state", "d3mlabs/dev#10", "ready"],
+      ["state", "d3mlabs/dev#11", "blocked"],
+      ["dispatch", "d3mlabs/dev#10", nil],
+      ["state", "d3mlabs/dev#10", "running"],
+      ["pause", nil, nil],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "ready"],
+      ["pause", nil, nil],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "ready"],
+      ["dispatch", "d3mlabs/dev#11", nil],
+      ["state", "d3mlabs/dev#11", "running"],
+      ["state", "d3mlabs/dev#10", "built"],
+      ["state", "d3mlabs/dev#11", "built"],
+      ["tally", nil, nil],
+    ]
+    pauses = events.select { |event| event.kind == "pause" }
+    pauses.map(&:paused?) == [true, false, true, false]
+    pauses.fetch(0).fields == { "plan" => "d3mlabs/plans#1", "paused" => true }
+    pauses.fetch(0).line(from: PLANS) == "{{i}} paused — every pass derives and reports, nothing dispatched"
+    pauses.fetch(1).line(from: PLANS) == "{{i}} driving — the ready nodes dispatch"
+    tally.refs(State::Built) == refs("dev#10", "dev#11")
+    events.last.equal?(tally)
+  end
+
+  test "a paused driver stopped tallies as today: the pass in flight ended under `stopped` (dev#1225)" do
+    Given "a driver paused by hand after its base was dispatched, the pass still running; the wait under the flag is the interrupt"
+    store = linear_store
+    paused = false
+    executor = FakePlanExecutor.new.tick { paused = true }
+    executor.define_singleton_method(:wait) do |timeout:|
+      raise Interrupt if paused
+
+      super(timeout:)
+    end
+    orchestrator, events = build(store, executor, paused: -> { paused })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "the pass after the flag was set said it and started nothing; the stop ended the base's pass and the tally names it"
+    events.count { |event| event.kind == "pause" } == 1
+    dispatched_refs(executor) == refs("dev#10")
+    executor.stopped == refs("dev#10")
+    tally.stopped == refs("dev#10")
+    tally.line(from: PLANS) == "tally — stopped: dev#10"
+    states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
+    events.last.equal?(tally)
+  end
+
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do
     Given
     executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(status))

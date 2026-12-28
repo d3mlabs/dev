@@ -2797,6 +2797,46 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "build-driver --paused writes the record's flag before its first pass and hands the orchestrator the record as its reader: nothing dispatched while the flag holds, " \
+       "the stream saying `pause`; the flag lifted under it, the next pass dispatches (dev#1225)" do
+    Given "the base's pass already in flight from another driver, so the loop waits on the executor; it ends with a PR, and the flag is lifted as a board's key would between passes"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: FakePlanSettings.new(pools: false))
+    records = build_records(dir)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base")
+    executor
+      .seed(demo_ref(10), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "local:20261223T090000Z-0000"))
+      .tick
+      .finish(demo_ref(10)) do
+        store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request)
+        records.record("20261223T100000Z-ab12").unpause
+      end
+      .finish(demo_ref(11), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", environment: {}, paused: true)
+    record = records.record("20261223T100000Z-ab12")
+
+    Then "the flag was on the record before the first pass, said once after the checks; the dependent, ready under the flag after the base built, was dispatched only by the pass after the lift"
+    driven = record.events.reject { |event| event.fetch("event") == "check" }
+    driven.map { |event| event.fetch("event") } ==
+      ["pause", "state", "state", "state", "state", "pause", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    driven.fetch(0).slice("plan", "paused") == { "plan" => "#{REPO}#1", "paused" => true }
+    driven.fetch(5).slice("paused") == { "paused" => false }
+    driven.fetch(6).slice("ref", "state") == { "ref" => "#{REPO}#10", "state" => "built" }
+    executor.dispatches.map(&:node) == [demo_ref(11)]
+    notes(ui).include?("{{i}} paused — every pass derives and reports, nothing dispatched")
+    notes(ui).include?("{{i}} driving — the ready nodes dispatch")
+    notes(ui).last == "tally — built: demo#10 · failed: demo#11"
+    !record.paused?
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "build --watch in a job is the job: the driver runs in this process and writes no record (dev#1213)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -3880,8 +3920,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   test "watch with no argument lists this machine's builds newest first — running and abandoned with their passes as the run records stand, " \
        "finished with its counts, abandoned with its last event — each with its age and, past the TTL, that the next build removes it (dev#1196); " \
-       "and says where they are when there are none" do
-    Given "six records: one of this process without a tally and no pass yet, one running with passes recorded, one finished, one of a pid nothing has, " \
+       "a running build under its flag as `paused` (dev#1225); and says where they are when there are none" do
+    Given "six records: one of this process without a tally and no pass yet, paused; one running with passes recorded, one finished, one of a pid nothing has, " \
           "and two last written eight days ago — a finished one, and a running one"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -3889,6 +3929,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     records = build_records(dir)
     dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
     running = records.create(id: "20261223T120000Z-0004", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 17)))
+    running.pause
     passing = other_build(
       dir, id: "20261223T110000Z-0003", driver_ref: demo_ref(1), started_at: Time.utc(2026, 12, 23, 16),
       runs: [["demo#10", Dev::Plan::Run::Outcome::Failure], ["demo#11", nil], ["demo#12", nil], ["demo#13", Dev::Plan::Run::Outcome::Success]],
@@ -3911,11 +3952,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.watch
     empty.watch
 
-    Then "a running build's passes in the order dispatched; an abandoned build's unended pass is abandoned too; a build with no pass recorded says only its status; " \
-         "the age is since the last write, and only the finished one past the TTL is marked"
+    Then "a running build's passes in the order dispatched; an abandoned build's unended pass is abandoned too; a build with no pass recorded says only its status — " \
+         "`paused` for the flagged one; the age is since the last write, and only the finished one past the TTL is marked"
     ui.rows.fetch(0) == [:frame, "Builds on this machine", 0]
     notes(ui) == [
-      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running  — 20261223T120000Z-0004  0m ago",
+      "#{REPO}#1  #{running.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  paused  — 20261223T120000Z-0004  0m ago",
       "#{REPO}#1  #{passing.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  running (failed 1 · running 2 · succeeded 1)  — 20261223T110000Z-0003  0m ago",
       "#{REPO}#1  #{finished.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1 · failed 1)  — 20261223T100000Z-0002  0m ago",
       "#{REPO}#1  #{abandoned.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  abandoned (last event " \

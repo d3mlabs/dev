@@ -33,7 +33,7 @@ pull refuses, naming both.
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building and Ctrl-C stops. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
-| `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
+| `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first (a running build whose driver is paused listed as `paused`), or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. `new` and `link` hold the plan they create; `build <ref>` lifts both marks on its ref alone. |
 | `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
@@ -630,6 +630,28 @@ under `error`, before it propagates — a driver that has passed once
 never ends without its last word; the first pass's errors are the
 verb's refusal.
 
+A local driver can be **paused**: its record carries a `paused` flag —
+a file of that name in the build dir, present or absent — that the
+orchestrator reads once per pass, before it starts anything, through
+the one reader the verb hands it. Under the flag a pass derives and
+reports as any pass does and starts nothing; what runs finishes and is
+reaped as usual, the loop goes on — waiting on the executor while a
+pass is in flight, asleep for the tick otherwise, the tick stretching
+as under any idle loop, so a lifted flag is read within the tick the
+loop is at, eight at most — and the pass after the flag lifts
+dispatches what is ready. A paused driver stopped (Ctrl-C, `dev plan
+stop`) tallies as any other. Pause is this driver's execution state —
+local and ephemeral, read by its board and by `dev plan watch` — where
+`hold` is the node's mark on GitHub, durable and read by every driver.
+The stream says the flag as a `pause` event (`paused: true|false`)
+when its value changes between passes — a driver is driving until it
+says otherwise, so a stream without the event is a driving driver's.
+`dev plan build-driver … --paused` writes the flag before its first
+pass: the driver derives and reports and dispatches nothing until
+something lifts the flag (the board's `b`, dev#1226). A dispatched
+driver reads the same flag, but only a local driver has a record a
+board can write.
+
 ```bash
 dev plan build 106                  # the plan: its nodes in edge order; a blocker outside it waits in place
 dev plan build 106 --reach          # the plan and everything its nodes wait on, across plans
@@ -768,7 +790,8 @@ a ref is built as its subtree, or with `--reach` as what it needs.
 `dev plan build <ref> --local`, and `dev plan build <ref> --watch` on a
 laptop, do not run the loop themselves: each starts the driver as `dev
 plan build-driver <ref> --record <dispatch id> [flags]` — a hidden verb
-carrying `build`'s flags, the one way a driver starts here; `--watch`
+carrying `build`'s flags and `--paused` (the record's flag written
+before the first pass), the one way a driver starts here; `--watch`
 passes it `--dispatched`, and the driver sends the nodes to the pools
 as the one-pass verb would — in a process group the driver leads, its
 stdin the null device, its stdout and stderr the record's `driver.log`
@@ -873,8 +896,10 @@ for byte.
 **The board.** On a TTY, `build --local` and `build --watch` take the
 alternate screen once the driver's first derivation is on the record
 and redraw the
-reach in place on every `state`, `dispatch` and `tally` event — one row
-per node in [the graph](#the-graph)'s columns, the tally as the footer
+reach in place on every `state`, `dispatch`, `pause` and `tally` event
+— one row per node in [the graph](#the-graph)'s columns, the footer
+the driver's execution state (`driving`, or `paused — nothing
+dispatched until b` while its flag is set), the tally as the footer
 once it lands — and gives the screen back when the driver ends, the
 tally then printed on the terminal. The rows are the
 containment tree: a sub-plan's row reads `N of M` (its nodes done over
@@ -920,7 +945,7 @@ plans#105 · running · 20261223T101502Z-1f3a
   ⛔ blocked     ai-flow#256  Docs
                               ↳ blocked by plans#106 (running)
 
-building…
+driving
 ↑↓ move · ⏎ open · ← → fold · o open link · q detach
 ```
 
@@ -941,7 +966,10 @@ stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
 placed them), and per pass `<node number>.log` — the child's stdout and
 stderr as the driver drained them, the file the failed-pass tally line
-names — and `<node number>.json`, the pass's run record. A sub-plan's
+names — and `<node number>.json`, the pass's run record; and, while the
+driver is paused, `paused` — the flag, an empty file another process
+sets and lifts, read by the driver before every pass starts anything
+(*Driving a plan*). A sub-plan's
 driver writes its record under the id its parent dispatched it by
 (`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on
 GitHub writes nothing. The record is not the build: delete any record
@@ -1029,9 +1057,11 @@ dev plan stop 20261223T101502Z-1f3a  # stop one build, by its dispatch id
 ```
 
 A build is `running` while its driver's pid is alive and no tally has
-landed — a detached driver is one — `finished` once one has, with its
-counts, and `abandoned` when the driver is gone without one, with the
-time of its last event. A running or abandoned build also counts its
+landed — a detached driver is one — `paused` when such a driver's
+record carries the flag (it derives and reports each pass and
+dispatches nothing until the flag lifts), `finished` once a tally has
+landed, with its counts, and `abandoned` when the driver is gone
+without one, with the time of its last event. A running or abandoned build also counts its
 passes as their run records stand, in dispatch order (`succeeded`,
 `failed`, `busy`, `queued`, `running`; a pass an abandoned driver left
 in flight is `abandoned`); a build that dispatched nothing yet shows
@@ -1057,6 +1087,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"pause","plan":"d3mlabs/plans#95","paused":true}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
@@ -1084,7 +1115,11 @@ more `state` for that node as its run now is — `running` under
 renders the last `state`, and infers nothing from a `dispatch`);
 `wait` is the driver holding still until `until` (UTC, to the second)
 for `reason` — GitHub's rate limit spent — with no node's `ref`: the
-next `state` is the pass after the hold; `tally` closes the stream
+next `state` is the pass after the hold; `pause` is the driver's
+`paused` flag as the pass read it (`"paused":true` — that pass and
+every pass until the next `pause` derive and report and start nothing;
+`false` — the ready nodes dispatch), said only when the value changes,
+a driver driving until it says otherwise, with no node's `ref`; `tally` closes the stream
 with the refs that ended built, failed, busy,
 held, not planned or manual, under `stopped` the refs whose pass a stop
 ended (empty on a build that ran to its end; a reader of an older

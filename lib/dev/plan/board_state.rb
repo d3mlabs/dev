@@ -13,9 +13,10 @@ module Dev
     # last `state` event; the rows as a containment tree by each row's
     # `plan`; the dispatch id of each sub-plan's driver, by which a board
     # finds the child's own stream; the hold the driver announced, until
-    # its next pass speaks (dev#1222); and the driver's tally once
-    # written. Events are the `dev-plan-build/1` objects as the stream holds them:
-    # the board has no vocabulary of its own.
+    # its next pass speaks (dev#1222); whether the driver is paused, as
+    # its last `pause` event said (dev#1225); and the driver's tally
+    # once written. Events are the `dev-plan-build/1` objects as the
+    # stream holds them: the board has no vocabulary of its own.
     class BoardState
       extend T::Sig
 
@@ -55,6 +56,8 @@ module Dev
         @sub_plan_dispatches = T.let({}, T::Hash[IssueRef, String])
         @tally = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         @waiting = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
+        # A driver is driving until its stream says otherwise.
+        @paused = T.let(false, T::Boolean)
       end
 
       # @return [Hash, nil] the driver's tally event, once it wrote one
@@ -69,11 +72,18 @@ module Dev
       sig { returns(T::Hash[IssueRef, String]) }
       attr_reader :sub_plan_dispatches
 
+      # @return [Boolean] whether the driver is paused, as its last `pause` event said
+      sig { returns(T::Boolean) }
+      def paused?
+        @paused
+      end
+
       # One event of a stream. A `state` event is the node's row from now
       # on, and the end of any hold the own driver announced; a sub-plan's
       # `dispatch` names its driver; a `wait` of the board's own driver is
-      # where the build is until its next pass; a `tally` of the board's
-      # own driver ends the build. A child driver's hold and tally are
+      # where the build is until its next pass; a `pause` of the board's
+      # own driver is its flag from now on; a `tally` of the board's own
+      # driver ends the build. A child driver's hold, flag and tally are
       # that driver's, not this board's, and a `check` is said before the
       # board opens.
       #
@@ -88,6 +98,7 @@ module Dev
           @waiting = nil if own
         when "dispatch" then @sub_plan_dispatches[parse_ref(event.fetch("ref"))] = event.fetch("id") if event["sub_plan"]
         when "wait" then @waiting = event if own
+        when "pause" then @paused = event.fetch("paused") == true if own
         when "tally" then @tally = event if own
         end
       end

@@ -276,4 +276,21 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     state.row(from: DEV).lines(nil) == state.line(from: DEV).lines(chomp: true)
     blocked.row(from: DEV).lines(nil) == blocked.line(from: DEV).lines(chomp: true)
   end
+
+  test "a pause event says the flag as the pass read it — #{label} — with the scope and no ref, a glyph row (dev#1225)" do
+    Given
+    event = Dev::Plan::BuildEvent::Paused.new(plan: "d3mlabs/plans#1", paused: paused)
+
+    Expect
+    event.kind == "pause"
+    event.paused? == paused
+    JSON.parse(event.json) == { "schema" => "dev-plan-build/1", "event" => "pause", "plan" => "d3mlabs/plans#1", "paused" => paused }
+    event.line(from: DEV) == line
+    event.row(from: DEV).indent == 2
+
+    Where
+    label     | paused | line
+    "paused"  | true   | "{{i}} paused — every pass derives and reports, nothing dispatched"
+    "driving" | false  | "{{i}} driving — the ready nodes dispatch"
+  end
 end
