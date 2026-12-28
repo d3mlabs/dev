@@ -7,14 +7,8 @@ require "pathname"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::TemplatesTest < Minitest::Test
-  test "render_mirror wraps the bundle body in GitHub front matter and the dev marker" do
-    When "rendering the mirror"
-    rendered = Dev::Plan::Templates.render_mirror
-
-    Then "front matter leads, the marker follows, and the bundle body — both halves — is verbatim"
-    rendered.start_with?("---\nname: Tech design\n")
-    rendered.include?(Dev::Plan::Templates::MARKER)
-    rendered.end_with?(Dev::Plan::Templates.bundle_body)
+  test "bundle_body is the shipped tech-design document, both halves" do
+    Expect
     Dev::Plan::Templates.bundle_body.include?("## Problem / Opportunity")
     Dev::Plan::Templates.bundle_body.include?("## Tech design")
   end
@@ -35,7 +29,6 @@ class Dev::Plan::TemplatesTest < Minitest::Test
     Expect "In, Out, Provides, Consumes — the headings the Templates constants spell"
     scope.scan(/^#### .+$/) == Dev::Plan::Templates::SCOPE_SUBSECTIONS
     Dev::Plan::Templates::SCOPE_SUBSECTIONS == ["#### In", "#### Out", "#### Provides", "#### Consumes"]
-    Dev::Plan::Templates.missing_scope_subsections(Dev::Plan::Templates.bundle_body) == []
   end
 
   test "Provides guidance says what an entry is — something pinned, called, run or read at a release — and that a " \
@@ -98,55 +91,5 @@ class Dev::Plan::TemplatesTest < Minitest::Test
     items.include?("Release")
     rollout.include?("A plan that retires nothing writes \"none\"")
     rollout.include?("`## [Unreleased]` entries")
-  end
-
-  test "missing_scope_subsections names the headings a template lacks, in template order" do
-    Given "a template carrying only two of the four, and one carrying none"
-    partial = "### Scope\n\n#### Provides\n\n- `x`\n\n#### In\n\nSomething.\n"
-    none = "### Scope\n\nWhat this design must accomplish.\n"
-
-    Expect
-    Dev::Plan::Templates.missing_scope_subsections(partial) == ["#### Out", "#### Consumes"]
-    Dev::Plan::Templates.missing_scope_subsections(none) == Dev::Plan::Templates::SCOPE_SUBSECTIONS
-    Dev::Plan::Templates.missing_scope_subsections(Dev::Plan::Templates.render_mirror) == []
-  end
-
-  test "body_of round-trips a rendered mirror back to the bundle body" do
-    Expect
-    Dev::Plan::Templates.body_of(Dev::Plan::Templates.render_mirror) == Dev::Plan::Templates.bundle_body
-  end
-
-  test "body_of strips custom front matter from a repo-owned template" do
-    Given "a repo-owned template with its own front matter and no marker"
-    content = "---\nname: Custom plan\nabout: Repo flavor.\n---\n\n## Custom section\n\nGuidance.\n"
-
-    Expect
-    Dev::Plan::Templates.body_of(content) == "## Custom section\n\nGuidance.\n"
-  end
-
-  test "body_of returns front-matter-less content unchanged" do
-    Expect
-    Dev::Plan::Templates.body_of("## Bare section\n") == "## Bare section\n"
-  end
-
-  test "mirrored? detects the dev marker" do
-    Expect
-    Dev::Plan::Templates.mirrored?(Dev::Plan::Templates.render_mirror) == true
-    Dev::Plan::Templates.mirrored?("---\nname: Custom plan\n---\n\n## Custom section\n") == false
-  end
-
-  test "stale? flags a marker-carrying mirror that drifted from the bundle" do
-    Given "an outdated mirror still carrying the marker"
-    outdated = "---\nname: Tech design\n---\n#{Dev::Plan::Templates::MARKER}\n\n## Old section\n"
-
-    Expect "only the drifted mirror is stale — current mirrors and repo-owned templates are not"
-    Dev::Plan::Templates.stale?(outdated) == true
-    Dev::Plan::Templates.stale?(Dev::Plan::Templates.render_mirror) == false
-    Dev::Plan::Templates.stale?("## Repo-owned, no marker\n") == false
-  end
-
-  test "mirror_path is the conventional GitHub issue-template location" do
-    Expect
-    Dev::Plan::Templates.mirror_path("/repo") == Pathname("/repo/.github/ISSUE_TEMPLATE/plan.md")
   end
 end
