@@ -1046,20 +1046,25 @@ module Dev
       # one's. `json` is the plumbing form: the NDJSON stream alone on
       # `out`, the verb's own lines on `err`.
       #
-      # `local` runs the nodes on this machine instead, and the driver is
-      # then a process of its own (dev#1161): `dev plan build-driver`,
-      # started in a group it leads with its output in the record's
-      # `driver.log`, and this verb a watcher over the record it writes
-      # under the state home (dev#1155) — on a terminal, not `json`, not
-      # `dry`, the board (`q` leaves the driver building; `dev plan
-      # watch` re-attaches; the tally is printed when the driver ends),
-      # off one the driver's log tailed byte for byte, under `json` its
-      # stream. Ctrl-C at the watcher is forwarded to the driver, whose
-      # stop path ends the passes and writes the tally. The driver's
-      # flags are this verb's: every ready node runs at once unless
-      # `jobs` caps it — `--jobs N` first, else the machine's `plan.jobs`
-      # (dev#1153) — `dry` says which cap is in effect, and `local`
-      # implies `watch`.
+      # Under `watch` — on a laptop, not in a job, not `dry` — the driver
+      # is a process of its own (dev#1213): `dev plan build-driver
+      # --dispatched`, started in a group it leads with its output in the
+      # record's `driver.log`, and this verb a watcher over the record it
+      # writes under the state home (dev#1155) — on a terminal, not
+      # `json`, the board (`q` leaves the driver building; `dev plan
+      # watch` re-attaches; `dev plan stop` ends it; the tally is printed
+      # when the driver ends), off one the driver's log tailed byte for
+      # byte, under `json` its stream. Ctrl-C at the watcher is forwarded
+      # to the driver, whose tally names the runs left in flight: they
+      # are GitHub's and go on. The refusal of a driver already running
+      # comes before the driver is started, so it leaves no record.
+      #
+      # `local` runs the nodes on this machine instead, the driver a
+      # process of its own the same way (dev#1161), its stop path ending
+      # the passes. The driver's flags are this verb's: every ready node
+      # runs at once unless `jobs` caps it — `--jobs N` first, else the
+      # machine's `plan.jobs` (dev#1153) — `dry` says which cap is in
+      # effect, and `local` implies `watch`.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param reach [Boolean] follow the subtree's blockers into other plans
@@ -1093,7 +1098,7 @@ module Dev
       def build(ref, reach: false, dry: false, local: false, jobs: nil, watch: false,
         model: nil, json: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
-        return watch_local_driver(issue, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:) if local
+        return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:) if local
 
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
@@ -1101,6 +1106,11 @@ module Dev
         # The pools before anything is read or lifted: no pool is a refusal with nothing touched.
         runner = @settings.plan_runner
         driver_runner = @settings.plan_driver_runner
+        if watch && !dry && !driver.hosted?
+          refuse_running_driver(ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }, @executor_factory.call(false, nil, err, ui, nil), ui)
+          return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:)
+        end
+
         listener = T.let(json ? ->(event) { out.write(event.json) } : log_listener(issue, ui), Orchestrator::Listener)
         ui.frame("Building #{issue} (#{selection_name(reach)})") do
           graph = check_before_build(issue, listener, ui)
@@ -1118,25 +1128,29 @@ module Dev
         end
       end
 
-      # `dev plan build-driver <ref> --record <id> [--reach] [--dry]
-      # [--jobs N] [--watch] [--model <id>]` — the local driver itself
-      # (dev#1161): `build --local`'s loop, run by the process `build
-      # --local` starts for it and by the in-process executor for a
-      # sub-plan, never by hand. It writes its record under `record` —
-      # the id it was dispatched by, or the one its watcher minted — its
-      # facts first, every event onto the stream and onto its own output
-      # as the log (its stdout is the record's `driver.log`, or the
-      # parent driver's pipe), each pass's output to its log; every
-      # ready node runs at once unless capped (dev#1153); `watch` is
-      # implied, and said to be unless given. Stopped — Ctrl-C forwarded
-      # by its watcher, `dev plan stop` — the orchestrator ends the
-      # passes and writes the tally as the last pass left it, and the
-      # driver ends on it as on any tally. Before any of it, the stale
-      # records and the released locks on this machine are swept
-      # (dev#1196).
+      # `dev plan build-driver <ref> --record <id> [--dispatched] [--reach]
+      # [--dry] [--jobs N] [--watch] [--model <id>]` — the driver itself
+      # (dev#1161): `build`'s loop, run by the process `build` starts for
+      # it and by the in-process executor for a sub-plan, never by hand.
+      # It writes its record under `record` — the id it was dispatched
+      # by, or the one its watcher minted — its facts first, every event
+      # onto the stream and onto its own output as the log (its stdout is
+      # the record's `driver.log`, or the parent driver's pipe). Without
+      # `dispatched` it is `build --local`'s: the nodes run on this
+      # machine, each pass's output to its log, every ready node at once
+      # unless capped (dev#1153); `watch` is implied, and said to be
+      # unless given. Stopped — Ctrl-C forwarded by its watcher, `dev
+      # plan stop` — the orchestrator ends the passes and writes the
+      # tally as the last pass left it, and the driver ends on it as on
+      # any tally. Under `dispatched` it is `build --watch`'s (dev#1213):
+      # the nodes go to the pools as the in-process verb sends them, and
+      # a stop leaves the runs in flight to GitHub, the tally naming them
+      # as continuing. Before any of it, the stale records and the
+      # released locks on this machine are swept (dev#1196).
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
+      # @param dispatched [Boolean] run the nodes on the pools, not this machine
       # @param reach [Boolean] follow the subtree's blockers into other plans
       # @param dry [Boolean] derive and report, run nothing, lift nothing
       # @param jobs [Integer, nil] `--jobs N`; nil defers to `plan.jobs`, else no cap
@@ -1151,22 +1165,25 @@ module Dev
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [HoldError] the hold did not lift
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
+      # @raise [Dev::Settings::MissingSettingError] under `dispatched`, no pool configured to dispatch to
       # @raise [BuildStoppedError] stopped before the first pass
       sig do
         params(
-          ref: String, record: String, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
-          model: T.nilable(String), environment: T::Hash[String, T.nilable(String)],
+          ref: String, record: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
+          watch: T::Boolean, model: T.nilable(String), environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build_driver(ref, record:, reach: false, dry: false, jobs: nil, watch: false, model: nil, environment: ENV.to_h)
+      def build_driver(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, environment: ENV.to_h)
         issue = parse_ref(ref)
         driver = DriverJob.from_environment(environment)
         policy = ProjectPolicy.load(@project_root)
         cap = jobs_cap(jobs)
+        runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
+        driver_runner = dispatched ? @settings.plan_driver_runner : LOCAL_RUNNER
         sweep_records
         facts = BuildRecord::Driver.new(
-          ref: issue, pid: Process.pid, command: build_command(issue, reach:, dry:, jobs:, model:), started_at: Time.now,
-          checkout: @project_root,
+          ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:),
+          started_at: Time.now, checkout: @project_root,
         )
         written = build_records.create(id: record, driver: facts)
         log = log_listener(issue, @ui)
@@ -1178,15 +1195,15 @@ module Dev
           Orchestrator::Listener,
         )
         @ui.frame("Building #{issue} (#{selection_name(reach)})") do
-          @ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry
-          @ui.note("jobs: #{cap}") if dry
+          @ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry && !dispatched
+          @ui.note("jobs: #{cap}") if dry && !dispatched
           check_before_build(issue, listener, @ui)
-          executor = @executor_factory.call(true, cap.limit, $stderr, @ui, written)
+          executor = @executor_factory.call(!dispatched, cap.limit, $stderr, @ui, written)
           lift_hold(issue, @ui, dry:)
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: LOCAL_RUNNER, driver_runner: LOCAL_RUNNER, watch_tick: policy.watch_tick, reach: reach, model: model,
+            runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url,
           )
           note_departures(orchestrator, issue, @ui) if reach
@@ -1197,10 +1214,11 @@ module Dev
         raise BuildStoppedError, "#{issue}: stopped before its first pass — nothing ran"
       end
 
-      # `dev plan stop <ref> | <dispatch id>` — stop a local driver left
+      # `dev plan stop <ref> | <dispatch id>` — stop a driver left
       # building (dev#1161): the newest build of the ref, or the build
       # by id, sent the interrupt its watcher's Ctrl-C would be, its
-      # tally waited for and printed. A build whose driver is not
+      # tally waited for and printed — a dispatched driver's naming the
+      # runs it leaves to GitHub (dev#1213). A build whose driver is not
       # running — finished, or gone without a tally — is a refusal.
       #
       # @param ref [String] a ref as typed, or a dispatch id
@@ -1228,8 +1246,9 @@ module Dev
         end
       end
 
-      # `dev plan watch [<ref> | <dispatch id>]` — this machine's local
-      # builds, from the records every local driver leaves (dev#1155).
+      # `dev plan watch [<ref> | <dispatch id>]` — this machine's builds,
+      # from the records every driver started here leaves (dev#1155):
+      # `build --local`'s and `build --watch`'s alike (dev#1213).
       # Without an argument, the listing: one row per record, newest
       # first — the ref, when it started, whether it is running (its
       # passes counted as their run records stand, dev#1179), finished
@@ -1640,13 +1659,15 @@ module Dev
         node_locks.prune
       end
 
-      # `build --local`: the driver started as a process of its own and
-      # watched to its end, or to `q`. Its record is named by the id it
-      # was dispatched under when something dispatched it, else one
+      # `build --local` and `build --watch` (dev#1213): the driver started
+      # as a process of its own — the local one, or the dispatched one —
+      # and watched to its end, or to `q`. Its record is named by the id
+      # it was dispatched under when something dispatched it, else one
       # minted here, and lands under this accessor's records root, which
       # the driver is told.
       #
       # @param issue [IssueRef]
+      # @param local [Boolean] whether the driver runs the nodes here, else on the pools
       # @param reach [Boolean]
       # @param dry [Boolean]
       # @param jobs [Integer, nil]
@@ -1660,14 +1681,15 @@ module Dev
       # @raise [DriverFailedError] the driver ended without success
       sig do
         params(
-          issue: IssueRef, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean, model: T.nilable(String),
-          json: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO), environment: T::Hash[String, T.nilable(String)],
+          issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
+          model: T.nilable(String), json: T::Boolean, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
+          environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def watch_local_driver(issue, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:)
+      def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:)
         id = DriverJob.from_environment(environment).dispatch_id || Dispatch.mint_id
         driver = DriverProcess.spawn(
-          argv: driver_argv(issue, id, reach:, dry:, jobs:, watch:, model:),
+          argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:),
           env: ChildDev::SCRUBBED_ENV.merge(BuildRecords::DIR_ENV => build_records.root.to_s),
           dir: build_records.dir(id), chdir: @project_root,
         )
@@ -1682,24 +1704,28 @@ module Dev
       # @return [Array<String>] `dev plan build-driver <ref> --record <id> …`, the flags given carried
       sig do
         params(
-          issue: IssueRef, id: String, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), watch: T::Boolean,
-          model: T.nilable(String),
+          issue: IssueRef, id: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
+          watch: T::Boolean, model: T.nilable(String),
         ).returns(T::Array[String])
       end
-      def driver_argv(issue, id, reach:, dry:, jobs:, watch:, model:)
+      def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:)
         [
-          *@dev, "plan", "build-driver", issue.to_s, "--record", id,
+          *@dev, "plan", "build-driver", issue.to_s, "--record", id, *("--dispatched" if dispatched),
           *("--reach" if reach), *("--dry" if dry), *(["--jobs", jobs.to_s] if jobs), *("--watch" if watch),
           *(["--model", model] if model),
         ]
       end
 
-      # @return [String] `dev plan build <ref> --local …`, the build the
-      #   driver runs for, its flags spelled back — what the record says it ran as
-      sig { params(issue: IssueRef, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String)).returns(String) }
-      def build_command(issue, reach:, dry:, jobs:, model:)
+      # @return [String] `dev plan build <ref> --local …` or `dev plan build
+      #   <ref> --watch …`, the build the driver runs for, its flags spelled
+      #   back — what the record says it ran as
+      sig do
+        params(issue: IssueRef, local: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer), model: T.nilable(String))
+          .returns(String)
+      end
+      def build_command(issue, local:, reach:, dry:, jobs:, model:)
         [
-          "dev plan build #{issue} --local",
+          "dev plan build #{issue} #{local ? "--local" : "--watch"}",
           ("--reach" if reach),
           ("--dry" if dry),
           ("--jobs #{jobs}" if jobs),
@@ -1764,7 +1790,7 @@ module Dev
       def list_builds
         @ui.frame("Builds on this machine") do
           records = build_records.all
-          @ui.note("no local builds under #{build_records.root} — `dev plan build <ref> --local` leaves one") if records.empty?
+          @ui.note("no builds under #{build_records.root} — `dev plan build <ref> --local` or `--watch` leaves one") if records.empty?
           now = Time.now
           records.each { |record| @ui.note(build_row(record, now:)) }
         end

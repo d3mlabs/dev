@@ -7,30 +7,33 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan build-driver <ref> --record <id> [--reach] [--dry]
-      # [--jobs N] [--watch] [--model <id>]`: the local driver as its own
-      # process (dev#1161) — what `dev plan build --local` starts and
-      # watches, and what the in-process executor starts for a sub-plan.
-      # Plumbing, so hidden from the listings: the flags are `build`'s,
-      # `--record` the dispatch id its record is written under.
+      # `dev plan build-driver <ref> --record <id> [--dispatched] [--reach]
+      # [--dry] [--jobs N] [--watch] [--model <id>]`: the driver as its
+      # own process (dev#1161) — what `dev plan build --local` starts and
+      # watches, what `dev plan build --watch` starts under `--dispatched`
+      # (dev#1213), and what the in-process executor starts for a
+      # sub-plan. Plumbing, so hidden from the listings: the flags are
+      # `build`'s, `--record` the dispatch id its record is written under,
+      # `--dispatched` the nodes sent to the pools instead of run here.
       class PlanBuildDriverCommand < PlanVerbCommand
         extend T::Sig
 
         RECORD_FLAG = "--record"
+        DISPATCHED_FLAG = "--dispatched"
         REACH_FLAG = PlanBuildCommand::REACH_FLAG
         DRY_FLAG = PlanBuildCommand::DRY_FLAG
         JOBS_FLAG = PlanBuildCommand::JOBS_FLAG
         WATCH_FLAG = PlanBuildCommand::WATCH_FLAG
         MODEL_FLAG = PlanBuildCommand::MODEL_FLAG
         USAGE = T.let(
-          "usage: dev plan build-driver <ref> #{RECORD_FLAG} <dispatch id> [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] " \
-            "[#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]".freeze,
+          "usage: dev plan build-driver <ref> #{RECORD_FLAG} <dispatch id> [#{DISPATCHED_FLAG}] [#{REACH_FLAG}] [#{DRY_FLAG}] " \
+            "[#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]".freeze,
           String,
         )
 
         sig { override.returns(String) }
         def desc
-          "The local driver `dev plan build --local` starts as its own process: the build's loop over this machine's checkouts"
+          "The driver `dev plan build --local` or `--watch` starts as its own process: the build's loop, over this machine's checkouts or the pools"
         end
 
         sig { override.returns(T::Boolean) }
@@ -40,7 +43,7 @@ module Dev
 
         sig { override.returns(T.nilable(String)) }
         def synopsis
-          "<ref> #{RECORD_FLAG} <dispatch id> [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]"
+          "<ref> #{RECORD_FLAG} <dispatch id> [#{DISPATCHED_FLAG}] [#{REACH_FLAG}] [#{DRY_FLAG}] [#{JOBS_FLAG} N] [#{WATCH_FLAG}] [#{MODEL_FLAG} <id>]"
         end
 
         sig { override.returns(T::Array[Cli::Positional]) }
@@ -52,6 +55,7 @@ module Dev
         def flags
           [
             Cli::Flag.new(RECORD_FLAG, takes_value: true, desc: "the dispatch id the driver's record is written under"),
+            Cli::Flag.new(DISPATCHED_FLAG, desc: "send the nodes to the pools, as `build --watch` does, instead of running them here"),
             Cli::Flag.new(REACH_FLAG, desc: "build the ref's reach: its subtree plus every node it waits on, across plans"),
             Cli::Flag.new(DRY_FLAG, desc: "derive and report every node, run nothing, lift nothing"),
             Cli::Flag.new(JOBS_FLAG, takes_value: true, desc: "cap how many node passes run at once"),
@@ -71,6 +75,7 @@ module Dev
           accessor.build_driver(
             ref,
             record: record,
+            dispatched: args.flag?(DISPATCHED_FLAG),
             reach: args.flag?(REACH_FLAG),
             dry: args.flag?(DRY_FLAG),
             jobs: PlanBuildCommand.jobs_of(args),

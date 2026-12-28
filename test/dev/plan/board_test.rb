@@ -489,6 +489,26 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "Enter on a leaf whose run is GitHub's — a dispatched driver's node — opens the run's page, the board staying: there is no local log to view (dev#1213)" do
+    Given "a dispatched driver's record: its node's run a GitHub URL, no log beside it"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    run_url = "https://github.com/d3mlabs/demo/actions/runs/777"
+    stream = [state("demo#10", "running", plan: "plans#1", title: "Base", run: run_url)]
+    records, record = records_of(dir, parent: stream, child: nil)
+    screen = FakeScreen.new(keys: [Key::Enter, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.urls == [run_url]
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
+    screen.last_frame.fetch(1) == "❯   ⏳ running     demo#10  Base — #{run_url}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "Enter on a sub-plan row folds it, opening nothing" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")

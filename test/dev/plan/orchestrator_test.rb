@@ -134,7 +134,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
     tally.fields == {
       "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
-      "held" => [], "not_planned" => [], "manual" => [], "stopped" => [], "worktrees" => {}, "logs" => {}
+      "held" => [], "not_planned" => [], "manual" => [], "stopped" => [], "continuing" => [], "worktrees" => {}, "logs" => {}
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
@@ -236,6 +236,24 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     early_executor.stopped == []
     early_tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
     early_events == [early_tally]
+  end
+
+  test "an interrupt over an executor whose stop ends nothing — the dispatched one: the runs are GitHub's — tallies the runs still in flight under `continuing` (dev#1213)" do
+    Given "an executor whose runs are the forge's, whose wait is the interrupt and whose stop leaves every run where it is"
+    executor = FakePlanExecutor.new(run_url: "https://github.com/d3mlabs/dev/actions/runs/")
+    executor.define_singleton_method(:wait) { |timeout:| raise Interrupt }
+    executor.define_singleton_method(:stop) { [] }
+    orchestrator, events = build(linear_store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "nothing was stopped; the base's run continues and the tally says so; its dependent is still blocked"
+    tally.stopped == []
+    tally.continuing == refs("dev#10")
+    tally.line(from: PLANS) == "tally — continuing on GitHub: dev#10"
+    states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
+    events.last.equal?(tally)
   end
 
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do

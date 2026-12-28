@@ -175,7 +175,8 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     JSON.parse(full.json) == {
       "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
       "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "not_planned" => ["d3mlabs/dev#5"],
-      "manual" => ["d3mlabs/dev#6"], "stopped" => [], "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" },
+      "manual" => ["d3mlabs/dev#6"], "stopped" => [], "continuing" => [],
+      "worktrees" => { "d3mlabs/dev#2" => "/src/dev/.git/dev/worktrees/2" },
       "logs" => {
         "d3mlabs/dev#1" => "/state/dev/plan-builds/20261223T100000Z-ab12/1.log",
         "d3mlabs/dev#2" => "/state/dev/plan-builds/20261223T100000Z-ab12/2.log",
@@ -183,7 +184,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     }
     full.refs(State::Failed) == [ref("dev#2")]
     empty.line(from: DEV) == "tally: nothing built, failed, busy, held, not planned or manual"
-    JSON.parse(empty.json).values_at("stopped", "worktrees", "logs") == [[], {}, {}]
+    JSON.parse(empty.json).values_at("stopped", "continuing", "worktrees", "logs") == [[], [], {}, {}]
   end
 
   test "a stopped driver's tally names the nodes whose pass it ended under `stopped`, the kept worktree and log beside each, after the states; the line read back from the stream is the line (dev#1161)" do
@@ -207,6 +208,26 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     tally.stopped == [ref("dev#2")]
     JSON.parse(tally.json).values_at("built", "stopped") == [["d3mlabs/dev#1"], ["d3mlabs/dev#2"]]
     nothing_ran.line(from: DEV) == "tally — stopped: dev#2"
+    read_back.line(from: DEV) == tally.line(from: DEV)
+    read_back.to_h == tally.to_h
+    read_back_older.line(from: DEV) == "tally — built: dev#1"
+  end
+
+  test "a stopped dispatched driver's tally names the runs it left to GitHub under `continuing`, after `stopped`; the line read back from the stream is the line (dev#1213)" do
+    Given "a node built, one whose run GitHub keeps, and a tally written without the key by an earlier dev"
+    tally = Dev::Plan::BuildEvent::Tally.new(
+      plan: "d3mlabs/plans#1", states: { ref("dev#1") => State::Built, ref("dev#2") => State::Running }, continuing: [ref("dev#2")],
+    )
+    before_the_key = JSON.parse(tally.json).except("continuing")
+
+    When
+    read_back = Dev::Plan::BuildEvent::Tally.from_h(JSON.parse(tally.json))
+    read_back_older = Dev::Plan::BuildEvent::Tally.from_h(before_the_key)
+
+    Then
+    tally.line(from: DEV) == "tally — built: dev#1 · continuing on GitHub: dev#2"
+    tally.continuing == [ref("dev#2")]
+    JSON.parse(tally.json).values_at("built", "stopped", "continuing") == [["d3mlabs/dev#1"], [], ["d3mlabs/dev#2"]]
     read_back.line(from: DEV) == tally.line(from: DEV)
     read_back.to_h == tally.to_h
     read_back_older.line(from: DEV) == "tally — built: dev#1"

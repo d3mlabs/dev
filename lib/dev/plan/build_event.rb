@@ -259,7 +259,9 @@ module Dev
       # with the log its pass wrote beside it (dev#1155) — and, when the
       # driver was stopped (dev#1161), the nodes whose pass it ended
       # mid-flight, under `stopped`, the kept worktree and log beside
-      # each as for a failed one.
+      # each as for a failed one — or, for a dispatched driver whose
+      # runs are GitHub's, the nodes whose run continues there, under
+      # `continuing` (dev#1213).
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -277,8 +279,13 @@ module Dev
         # The key of the nodes a stopped driver ended mid-flight — not a
         # state: the node's state is what the last pass derived.
         STOPPED_KEY = "stopped"
+        # The key of the nodes a stopped dispatched driver left running on
+        # GitHub — not a state either: the run goes on without the driver.
+        CONTINUING_KEY = "continuing"
         # Every key naming refs, in the row's order.
-        REF_KEYS = T.let([*COUNTED.values, STOPPED_KEY].freeze, T::Array[String])
+        REF_KEYS = T.let([*COUNTED.values, STOPPED_KEY, CONTINUING_KEY].freeze, T::Array[String])
+        # What the row calls a key when not the key itself.
+        ROW_LABELS = T.let({ CONTINUING_KEY => "continuing on GitHub" }.freeze, T::Hash[String, String])
         # What the row opens with when something is counted.
         TALLY_PREFIX = "tally — "
         # What the row says when nothing is.
@@ -287,19 +294,21 @@ module Dev
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
         # @param stopped [Array<IssueRef>] the nodes whose pass the driver ended on a stop
+        # @param continuing [Array<IssueRef>] the nodes whose run a stopped driver left to GitHub
         # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed or stopped pass kept, by node
         # @param logs [Hash{IssueRef => Pathname}] the log each pass wrote on this machine, by node
         sig do
           params(
-            plan: String, states: T::Hash[IssueRef, State], stopped: T::Array[IssueRef], worktrees: T::Hash[IssueRef, Pathname],
-            logs: T::Hash[IssueRef, Pathname],
+            plan: String, states: T::Hash[IssueRef, State], stopped: T::Array[IssueRef], continuing: T::Array[IssueRef],
+            worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname],
           ).void
         end
-        def initialize(plan:, states:, stopped: [], worktrees: {}, logs: {})
+        def initialize(plan:, states:, stopped: [], continuing: [], worktrees: {}, logs: {})
           super()
           @plan = plan
           @states = states
           @stopped = stopped
+          @continuing = continuing
           @worktrees = worktrees
           @logs = logs
         end
@@ -318,7 +327,7 @@ module Dev
             states = COUNTED.flat_map { |state, key| refs_in(hash, key).map { |ref| [ref, state] } }.to_h
             new(
               plan: hash.fetch("plan").to_s, states: states, stopped: refs_in(hash, STOPPED_KEY),
-              worktrees: paths_in(hash, "worktrees"), logs: paths_in(hash, "logs"),
+              continuing: refs_in(hash, CONTINUING_KEY), worktrees: paths_in(hash, "worktrees"), logs: paths_in(hash, "logs"),
             )
           end
 
@@ -357,11 +366,16 @@ module Dev
         sig { returns(T::Array[IssueRef]) }
         attr_reader :stopped
 
+        # @return [Array<IssueRef>] the nodes whose run a stop left to GitHub
+        sig { returns(T::Array[IssueRef]) }
+        attr_reader :continuing
+
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
           { "plan" => @plan }
             .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
             .merge(STOPPED_KEY => @stopped.map(&:to_s))
+            .merge(CONTINUING_KEY => @continuing.map(&:to_s))
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
             .merge("logs" => @logs.to_h { |ref, path| [ref.to_s, path.to_s] })
         end
@@ -369,9 +383,9 @@ module Dev
         # The row hangs under the first state's refs.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
-          named = COUNTED.map { |state, key| [key, refs(state)] } << [STOPPED_KEY, @stopped]
+          named = COUNTED.map { |state, key| [key, refs(state)] } << [STOPPED_KEY, @stopped] << [CONTINUING_KEY, @continuing]
           parts = named.filter_map do |key, refs|
-            "#{key.tr("_", " ")}: #{refs.map { |ref| named_ref(ref, from) }.join(", ")}" unless refs.empty?
+            "#{ROW_LABELS.fetch(key, key.tr("_", " "))}: #{refs.map { |ref| named_ref(ref, from) }.join(", ")}" unless refs.empty?
           end
           return TerminalRow.new(text: NOTHING, indent: 0) if parts.empty?
 
