@@ -65,7 +65,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
   # ai-flow's agent role as its dev.yml declares it at 2.4.1 — read at its
   # series tag v2 by every address and reference in this test.
   AI_FLOW_AGENT = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"],
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow",
     confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   AI_FLOW_VERSION = "2.4.1"
@@ -80,22 +80,31 @@ class RunnerVerbsEndToEndTest < Minitest::Test
   AGENT_USER = Dev::RunnerRole::Confinement::USER
 
   # GitHub's Actions API as the verbs read and write it, with state:
-  # runners by scope and name, an org's runner groups, which group each
-  # runner sits in, each group's selected repositories, and the repos
-  # themselves (private, with a derived id). Every write is recorded in
-  # order; `enroll!` is config.sh's side of a registration.
+  # runners by scope and name, an org's runner groups — the ai-flow group
+  # as the fleet made it, pinned to ai-flow's workflow at v2 and selecting
+  # no repo yet (dev#1218: a role pins nothing; the group is its owner's)
+  # — which group each runner sits in, each group's selected repositories,
+  # and the repos themselves (private, with a derived id). Every write is
+  # recorded in order; `enroll!` is config.sh's side of a registration.
   class FakeGitHub
     attr_reader :writes
 
+    AI_FLOW_GROUP_ID = 7
+
     def initialize
       @runners = {}
-      @groups = {}
+      @groups = {
+        [ORG, "ai-flow"] => Dev::RunnerRegistry::Group.new(
+          id: AI_FLOW_GROUP_ID, name: "ai-flow", visibility: "selected", allows_public_repositories: false,
+          restricted_to_workflows: true, selected_workflows: AI_FLOW_PINS,
+        ),
+      }
       @placements = {}
       @selections = Hash.new { |hash, key| hash[key] = [] }
       @repositories = {}
       @writes = []
       @next_runner_id = 100
-      @next_group_id = 7
+      @next_group_id = AI_FLOW_GROUP_ID
     end
 
     def find(scope:, name:)
@@ -300,8 +309,8 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     def session!; end
   end
 
-  test "up, then register by address from no checkout: the host converged, two slots enrolled in the org pool register made, each slot's record naming the address and the tag it was read at" do
-    Given "a cold Mac and an org with no ai-flow group"
+  test "up, then register by address from no checkout: the host converged, two slots enrolled in the org pool the fleet made, each slot's record naming the address and the tag it was read at" do
+    Given "a cold Mac and an org whose ai-flow group the fleet made"
     box = build_box
 
     When "the operator converges the host, then enrolls it in ai-flow's agent role from ~"
@@ -311,9 +320,11 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     Then "up converged no identity (no checkout, no slot yet); register converged the confined identity, spawned from the operator, and told it of each slot"
     box.identities == [[AGENT_USER, nil, false]]
     box.identity_events == [[:converge, AGENT_USER], [:after_enroll, AGENT_USER, box.slot_dir(1), 1], [:after_enroll, AGENT_USER, box.slot_dir(2), 2]]
-    # GitHub holds the pool: the ai-flow group created pinned to ai-flow's
-    # workflow at v2, two online slots in it, ai-flow alone selected.
-    box.github.writes.first == [:create_group, ORG, "ai-flow", "selected", AI_FLOW_PINS]
+    # GitHub holds the pool as the fleet pinned it — register wrote nothing
+    # to the group but its selection: two online slots in it, ai-flow alone selected.
+    box.github.writes.first == [:select, ORG, FakeGitHub::AI_FLOW_GROUP_ID, [AI_FLOW.sum]]
+    box.github.writes.none? { |write| write.first == :create_group || write.first == :update_group }
+    box.github.group(org: ORG, name: "ai-flow").selected_workflows == AI_FLOW_PINS
     box.github.runner_names(ORG) == ["#{HOST}-agent", "#{HOST}-agent-2"]
     box.github.runner_groups(org: ORG).values.map(&:name).uniq == ["ai-flow"]
     box.github.selected(ORG, "ai-flow") == [AI_FLOW]
@@ -347,7 +358,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     box.ui.rows.count { |_kind, text, _depth| text.include?("already serves #{ORG}") } == 2
   end
 
-  test "grant from no checkout admits the adopter to the pool register made; status from the adopter's checkout reads granted, the family green, and the footer reaching the role" do
+  test "grant from no checkout admits the adopter to the pool; status from the adopter's checkout reads granted, the family green, and the footer reaching the role" do
     Given "a host enrolled in the agent role, the adopter not yet admitted"
     box = build_box
     box.register!(["--role", "#{AI_FLOW}:agent", "--slots", "2"])
@@ -431,7 +442,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     When
     box.grant!([], checkout: adopter)
 
-    Then "the pool the reference names, read at ai-flow's own series tag (the pool a host registers is pinned there); the adopter selected"
+    Then "the pool the reference names, read at ai-flow's own series tag; the adopter selected"
     box.github.selected(ORG, "ai-flow") == [AI_FLOW, ADOPTER]
     box.loader.loads.last == AGENT_ADDRESS
   end

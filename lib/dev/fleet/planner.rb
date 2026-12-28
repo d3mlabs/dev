@@ -4,6 +4,8 @@
 require "dev/runner_family/id"
 require "dev/runner_group_contract"
 require "dev/runner_role"
+require_relative "admitted_workflow"
+require_relative "pinned_project"
 require_relative "plan"
 require_relative "pool"
 require_relative "pools_file"
@@ -13,25 +15,30 @@ require_relative "role_source"
 module Dev
   module Fleet
     # Derives a fleet's Plan from its PoolsFile: each pool's role resolved
-    # — a pinned one read from the lock's roles archive (RoleSource) and
-    # placed where the pool puts it (RunnerRole::Declaration#place), an
+    # — a pinned one read from the lock's roles archive (RoleSource), an
     # inline one the build host it spells — then laid out per host (the
     # families each carries, with slots) and per runner group (the
-    # selection, and the workflow pins of every role in it). The
-    # generation is the fleet's version with each roles archive's pin.
+    # selection, and the group's admitted workflows pinned at their
+    # projects' series). The generation is the fleet's version with each
+    # roles archive's pin.
+    #
+    # A group's pins are the pools file's (`workflows:` under the group
+    # key), never a role's: each `<project>: <path>` entry is pinned at
+    # the series tag of the project's version as the lock pins it — or
+    # the running dev's, for `dev` — so the plan's `@refs/tags/v1`
+    # follows the lock (plans#105, plans#132).
     #
     # What the join refuses, the pools file alone could not: a `role:`
-    # the pin's archive lacks, a role pinning no workflow placed in a
-    # group (a declared role's group is pinned — RunnerRole.declared), and
-    # a public repo selected into a group no role pins to a workflow, the
-    # rule `dev runner register` holds at admit (RunnerGroups#admit!),
-    # held here at build so a fleet never ships a plan a host would
-    # refuse. The visibility port is asked only for that: a private repo
-    # in such a group is the owner's call.
+    # the pin's archive lacks, a `workflows:` entry naming a project the
+    # lock does not pin, and a public repo selected into a group that
+    # admits no workflow, the rule `dev runner register` holds at admit
+    # (RunnerGroups#admit!), held here at build so a fleet never ships a
+    # plan a host would refuse. The visibility port is asked only for
+    # that: a private repo in such a group is the owner's call.
     #
-    # The role source and the visibility port are fixed for a checkout
-    # and so are constructor-owned; the pools file and version are per
-    # call.
+    # The role source, the visibility port and the running dev are fixed
+    # for a checkout and so are constructor-owned; the pools file and
+    # version are per call.
     class Planner
       extend T::Sig
 
@@ -39,28 +46,31 @@ module Dev
       # not installed, role not published, not one declaration.
       class RoleUnreadableError < RuntimeError; end
 
-      # A pool's pinned role cannot be placed where the pool puts it: it
-      # pins no workflow and the pool is in a runner group, or it pins
-      # workflows and its project keeps no semver version.
-      class RolePlacementError < RuntimeError; end
+      # A group's `workflows:` entry names a project the lock does not pin.
+      class UnpinnedWorkflowProjectError < RuntimeError; end
 
-      # A public repo is selected into a group no role pins to a workflow.
+      # A group's `workflows:` entry names a project pinned at something
+      # that is not a version, so no series tag can be derived for it.
+      class WorkflowProjectNoSeriesError < RuntimeError; end
+
+      # A public repo is selected into a group that admits no workflow.
       class PublicRepoInUnpinnedGroupError < RuntimeError; end
 
-      # One pool's role, resolved: the runner role as dev's verbs know it,
-      # and — for a pinned role — the archive pin it was read from.
+      # One pool's role, resolved: the role as the plan carries it, and —
+      # for a pinned role — the archive pin it was read from.
       class Resolution < T::Struct
-        const :role, RunnerRole
-        const :address, T.nilable(RunnerRole::Address::Pinned), default: nil
+        const :role, Plan::Role
         const :pin, T.nilable(Plan::RolePin), default: nil
       end
 
-      # @param roles [RoleSource] where a `role:` is read from
+      # @param roles [RoleSource] where a `role:` and a project's pin are read from
       # @param repositories [RepositoryVisibility] who says whether a repo is public
-      sig { params(roles: RoleSource, repositories: RepositoryVisibility).void }
-      def initialize(roles:, repositories:)
+      # @param dev [PinnedProject] what a `dev:` entry is pinned at; the running dev by default
+      sig { params(roles: RoleSource, repositories: RepositoryVisibility, dev: PinnedProject).void }
+      def initialize(roles:, repositories:, dev: PinnedProject.running_dev)
         @roles = roles
         @repositories = repositories
+        @dev = dev
       end
 
       # @param pools_file [PoolsFile]
@@ -68,7 +78,8 @@ module Dev
       # @param version [String] the fleet's VERSION: the generation
       # @return [Plan]
       # @raise [RoleUnreadableError]
-      # @raise [RolePlacementError]
+      # @raise [UnpinnedWorkflowProjectError]
+      # @raise [WorkflowProjectNoSeriesError]
       # @raise [PublicRepoInUnpinnedGroupError]
       sig { params(pools_file: PoolsFile, fleet: String, version: String).returns(Plan) }
       def plan(pools_file, fleet:, version:)
@@ -76,7 +87,7 @@ module Dev
         Plan.new(
           generation: generation(fleet, version, resolutions),
           hosts: pools_file.hosts.values.map { |host| host_plan(pools_file, host, resolutions) },
-          groups: pools_file.groups.map { |id, pools| group(id, pools, resolutions) },
+          groups: pools_file.groups.map { |id, pools| group(id, pools, pools_file.workflows_of(id)) },
         )
       end
 
@@ -85,13 +96,12 @@ module Dev
       # @param pool [Pool]
       # @return [Resolution]
       # @raise [RoleUnreadableError]
-      # @raise [RolePlacementError]
       sig { params(pool: Pool).returns(Resolution) }
       def resolve(pool)
         role = pool.role
         case role
         when Pool::Role::Pinned then resolve_pinned(pool, role.address)
-        when Pool::Role::Inline then Resolution.new(role: RunnerRole.build_host(labels: role.labels, group: inline_group(pool)))
+        when Pool::Role::Inline then Resolution.new(role: Plan::Role.new(labels: role.labels, confined: false))
         else
           # simplecov:disable — the sealed role has no third form; T.absurd keeps the static proof.
           T.absurd(role)
@@ -103,27 +113,14 @@ module Dev
       # @param address [Dev::RunnerRole::Address::Pinned] the pool's `role:`
       # @return [Resolution]
       # @raise [RoleUnreadableError]
-      # @raise [RolePlacementError]
       sig { params(pool: Pool, address: RunnerRole::Address::Pinned).returns(Resolution) }
       def resolve_pinned(pool, address)
         read = @roles.read(address)
-        role = read.declaration.place(group: pool.id.group, visibility: pool.visibility, repo: read.repo, version: read.version)
-        Resolution.new(role: role, address: address.at(read.ref), pin: Plan::RolePin.new(repo: read.repo, version: read.ref))
+        declaration = read.declaration
+        role = Plan::Role.new(labels: declaration.labels, confined: declaration.confinement.confined?, address: address.at(read.ref))
+        Resolution.new(role: role, pin: Plan::RolePin.new(repo: read.repo, version: read.ref))
       rescue RoleSource::RoleError => e
         raise RoleUnreadableError, "pool #{pool}: `#{pool.role}` — #{e.message}"
-      rescue RunnerRole::DeclarationError => e
-        raise RolePlacementError, "pool #{pool}: `#{pool.role}` — #{e.message}"
-      end
-
-      # The group an inline pool's build host joins: a human's, pinned to
-      # nothing, at the pool's visibility; none at a repo.
-      #
-      # @param pool [Pool]
-      # @return [Dev::RunnerGroupContract, nil]
-      sig { params(pool: Pool).returns(T.nilable(RunnerGroupContract)) }
-      def inline_group(pool)
-        group = pool.id.group
-        group && RunnerGroupContract.new(name: group, visibility: pool.visibility)
       end
 
       # @param fleet [String] the fleet repo
@@ -133,7 +130,7 @@ module Dev
       sig { params(fleet: String, version: String, resolutions: T::Hash[RunnerFamily::Id, Resolution]).returns(Plan::Generation) }
       def generation(fleet, version, resolutions)
         roles = resolutions.values.each_with_object({}) do |resolution, pins|
-          address = resolution.address
+          address = resolution.role.address
           pins[address.project] = T.must(resolution.pin) if address
         end
         Plan::Generation.new(fleet: fleet, version: version, roles: roles)
@@ -146,25 +143,53 @@ module Dev
       sig { params(pools_file: PoolsFile, host: Host, resolutions: T::Hash[RunnerFamily::Id, Resolution]).returns(Plan::HostPlan) }
       def host_plan(pools_file, host, resolutions)
         families = pools_file.pools_on(host).map do |pool|
-          resolution = resolutions.fetch(pool.id)
-          role = Plan::Role.new(labels: resolution.role.labels, confined: resolution.role.confined?, address: resolution.address)
-          Plan::Family.new(id: pool.id, slots: pool.hosts.fetch(host.name), role: role)
+          Plan::Family.new(id: pool.id, slots: pool.hosts.fetch(host.name), role: resolutions.fetch(pool.id).role)
         end
         Plan::HostPlan.new(host: host, families: families)
       end
 
       # @param id [Dev::RunnerFamily::Id] the group's prefix
       # @param pools [Array<Pool>] its pools
-      # @param resolutions [Hash{Dev::RunnerFamily::Id => Resolution}]
+      # @param admitted [Array<AdmittedWorkflow>] the group's `workflows:`
       # @return [Plan::Group]
+      # @raise [UnpinnedWorkflowProjectError]
+      # @raise [WorkflowProjectNoSeriesError]
       # @raise [PublicRepoInUnpinnedGroupError]
-      sig { params(id: RunnerFamily::Id, pools: T::Array[Pool], resolutions: T::Hash[RunnerFamily::Id, Resolution]).returns(Plan::Group) }
-      def group(id, pools, resolutions)
-        workflows = pools.flat_map { |pool| resolutions.fetch(pool.id).role.group&.workflows || [] }.uniq.sort
+      sig { params(id: RunnerFamily::Id, pools: T::Array[Pool], admitted: T::Array[AdmittedWorkflow]).returns(Plan::Group) }
+      def group(id, pools, admitted)
+        workflows = admitted.map { |workflow| pin(id, workflow) }.uniq.sort
         contract = RunnerGroupContract.new(name: T.must(id.group), workflows: workflows, visibility: T.must(pools.first).visibility)
         repos = pools.flat_map(&:repos).uniq.sort
         refuse_public_repos!(id, pools, repos) unless contract.owned?
         Plan::Group.new(id: id, contract: contract, repos: repos)
+      end
+
+      # One admitted workflow's pin: at the series of its project as the
+      # fleet pins it.
+      #
+      # @param id [Dev::RunnerFamily::Id] the group's prefix, to name the line
+      # @param workflow [AdmittedWorkflow]
+      # @return [String] `<owner/repo>/<path>@refs/tags/v<major>`
+      # @raise [UnpinnedWorkflowProjectError]
+      # @raise [WorkflowProjectNoSeriesError]
+      sig { params(id: RunnerFamily::Id, workflow: AdmittedWorkflow).returns(String) }
+      def pin(id, workflow)
+        workflow.pin(pinned_project(workflow))
+      rescue RoleSource::UnpinnedProjectError => e
+        raise UnpinnedWorkflowProjectError,
+          "group #{id}: `#{PoolsFile::WORKFLOWS_KEY}: - #{workflow}` names #{workflow.project}, and #{e.message} — a group admits " \
+            "workflows of a project the fleet pins in dependencies.rb (`gh \"<owner>/#{workflow.project}\", \"^1\"`), or of " \
+            "#{PinnedProject::DEV} (the dev building the plan)"
+      rescue PinnedProject::NoSeriesError => e
+        raise WorkflowProjectNoSeriesError, "group #{id}: `#{PoolsFile::WORKFLOWS_KEY}: - #{workflow}` — #{e.message}"
+      end
+
+      # @param workflow [AdmittedWorkflow]
+      # @return [PinnedProject] the running dev for `dev`, else the lock's pin
+      # @raise [RoleSource::UnpinnedProjectError]
+      sig { params(workflow: AdmittedWorkflow).returns(PinnedProject) }
+      def pinned_project(workflow)
+        workflow.project == PinnedProject::DEV ? @dev : @roles.pinned(workflow.project)
       end
 
       # @param id [Dev::RunnerFamily::Id] the group's prefix
@@ -179,8 +204,9 @@ module Dev
 
           selecting = pools.select { |pool| pool.repos.include?(repo) }.join(", ")
           raise PublicRepoInUnpinnedGroupError,
-            "group #{id}: #{repo} is public and no role in the group pins a workflow — an approved fork PR's YAML could land on " \
-              "its runners. Give the group a `role:` that declares `workflows:`, or drop #{repo} from `repos:` of pool #{selecting}"
+            "group #{id}: #{repo} is public and the group admits no workflow — an approved fork PR's YAML could land on its " \
+              "runners. Give the group a `#{PoolsFile::WORKFLOWS_KEY}:` naming the workflows that may use it, or drop #{repo} " \
+              "from `repos:` of pool #{selecting}"
         end
       end
     end

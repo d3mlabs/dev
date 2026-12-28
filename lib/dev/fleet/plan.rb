@@ -166,8 +166,9 @@ module Dev
       end
 
       # One runner group the GitHub side converges: its prefix id, its
-      # contract (visibility and the workflow pins of every role in it)
-      # and the repos it selects, sorted.
+      # contract (visibility and the workflows the pools file admits to
+      # it, each pinned at its project's series) and the repos it
+      # selects, sorted.
       class Group < T::Struct
         extend T::Sig
         include Dev::ValueEquality::Derived

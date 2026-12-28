@@ -2,12 +2,14 @@
 # frozen_string_literal: true
 
 require "dev/runner_role"
+require_relative "pinned_project"
 
 module Dev
   module Fleet
-    # The port the planner reads a pool's pinned role through: the
-    # declaration a `role: <project>:<name>` names, as the fleet's lock
-    # pins it. LockedRoles answers from the lock and the store; a test
+    # The port the planner reads the fleet's lock through: the declaration
+    # a `role: <project>:<name>` names, as the lock pins it (#read), and
+    # the version a group's `workflows:` entry derives its ref from
+    # (#pinned). LockedRoles answers from the lock and the store; a test
     # answers from a table. NoLockRoles is what Ports holds until the
     # composition root wires one.
     #
@@ -36,6 +38,15 @@ module Dev
       # @raise [RoleError]
       sig { abstract.params(address: RunnerRole::Address::Pinned).returns(RunnerRole::AddressedDeclaration) }
       def read(address); end
+
+      # The project at the version the lock pins it: what a group's
+      # admitted workflow of that project is pinned at.
+      #
+      # @param project [String] the pin's name (`ai-flow`)
+      # @return [PinnedProject]
+      # @raise [UnpinnedProjectError] when the lock pins no gh release by that name
+      sig { abstract.params(project: String).returns(PinnedProject) }
+      def pinned(project); end
     end
   end
 end

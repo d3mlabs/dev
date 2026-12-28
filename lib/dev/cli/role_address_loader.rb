@@ -14,7 +14,7 @@ module Dev
     # (RunnerRole::Address::AtRepo): the declaring project's dev.yml, read
     # from its repo through gh at the address's ref — or, with none, at
     # the project's **series tag**, `v<major>` of the VERSION on its
-    # default branch, the ref the role's group pins its workflows at —
+    # default branch, the ref a caller workflow names —
     # parsed in the one `runner_roles:` grammar (RunnerRoleParser), its
     # entry of the address's name answered with the ref it was read at and
     # the project's version there (RunnerRole::AddressedDeclaration), for

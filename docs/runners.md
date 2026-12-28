@@ -81,7 +81,7 @@ project's `dev.yml`.
 | Role | Labels | Group | Jobs run as | Scope |
 |---|---|---|---|---|
 | build host (bare `register`, or `--labels`) | the repo's name, or the `--labels` set | none, or a human-made `--group` with `--org` | the enrolling user | the repo; `--org --labels` makes a human's pool at the org |
-| a declared role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared, pinned to the project's `workflows:` | `ai-agent` when `confined: true`, else the enrolling user | the declaring project's org, in the group, when the role declares one; the repo otherwise |
+| a declared role (`--role <name>` in its checkout, `--role owner/repo:<name>` anywhere) | as declared | `group:` when declared — a group the fleet made and pins ([The pools file](#the-pools-file)); the role pins nothing | `ai-agent` when `confined: true`, else the enrolling user | the declaring project's org, in the group, when the role declares one; the repo otherwise |
 | a referenced role (`--role <name>`, `from:` in dev.yml) | as the declaring project declares them at the series this repo's lock pins it at | none | `ai-agent` when the declaring project says `confined: true`, else the enrolling user | the repo |
 
 A repo declares its roles in `dev.yml`:
@@ -90,18 +90,17 @@ A repo declares its roles in `dev.yml`:
 runner_roles:
   ue-farm:                   # this repo's own fleet: repo-scoped, custom labels
     labels: [ue, gpu]
-  agent:                     # an org role: its own group, this repo's workflows, a confined work step
+  agent:                     # an org role: a confined work step, in the fleet's ai-flow group
     labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
     group: ai-flow
-    workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
     confined: true
 ```
 
 | Key | Meaning |
 |---|---|
 | `labels` | Required. The labels the role's runners advertise. |
-| `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). Needs `workflows`. Read for one release, with a notice: where a role's slots go — the group and its visibility — is the fleet owner's fact, declared in the fleet repo's pools file ([plans#105](https://github.com/d3mlabs/plans/issues/105)); a role says what its jobs need. |
-| `workflows` | Paths under this repo's `.github/workflows/`. The group placing the role's slots is restricted to them at the project's series tag, `v<major>` of the `VERSION` file: a project at `2.3.0` pins `owner/repo/.github/workflows/x.yml@refs/tags/v2`. May stand without `group:` — a pool supplies the group. A grouped role in a checkout with no `VERSION` is refused. |
+| `group` | The runner group the role's slots join at the org: a name, or `{ name: <name>, visibility: selected \| all }` (`selected` by default). The group must exist — it is its owner's to make, and what it pins is its owner's ([Runner groups](#runner-groups)). Read for one release, with a notice: where a role's slots go — the group and its visibility — is the fleet owner's fact, declared in the fleet repo's pools file ([plans#105](https://github.com/d3mlabs/plans/issues/105)); a role says what its jobs need. |
+| `workflows` | Retired: a role pins nothing. Which workflows may use a group's runners is the group owner's, declared as `workflows:` under the group in the fleet repo's pools file ([The pools file](#the-pools-file)). Read as nothing for one release, with a notice naming the pools file; then refused. |
 | `confined` | `true` when the role's work step runs as a separate non-admin identity rather than the enrolling user. The identity is `ai-agent` on every host ([Confined identities](#confined-identities)). `false` (the default) runs jobs as the enrolling user. The retired `job_identity:` key is refused when the dev.yml is read, naming `confined: true`. |
 
 `--role x` that nothing declares is refused naming the three ways to
@@ -124,18 +123,18 @@ dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent
 
 The declaration is read from that project's `dev.yml` at its **series
 tag** — `v<major>` of the `VERSION` on its default branch — through `gh`,
-and bound as the project's own role: its pins at the project's repo and
-series, its group, its `confined:`. A grouped role registers the org
-pool it declares, from wherever the command runs; a role without a group
-registers at the address's repo. `--repo a/b` makes either `a/b`'s own
-lane: repo-scoped at `a/b`, in the role's shape, with no group. A
+and bound as the project's own role: its labels, its group, its
+`confined:`, at the project's repo and version. A grouped role registers
+the org pool it names, from wherever the command runs; a role without a
+group registers at the address's repo. `--repo a/b` makes either `a/b`'s
+own lane: repo-scoped at `a/b`, in the role's shape, with no group. A
 project whose default branch keeps no `VERSION`, or whose series tag has
 no `dev.yml` yet, is refused naming the `@ref` form.
 
 `owner/repo:name@ref` reads the declaration at that ref instead — a
 branch, a tag, a commit — for a declaration not yet released
-(`d3mlabs/ai-flow:agent@main`). The pins still follow the `VERSION` at
-that ref. A spelling that names a repo but is not an address
+(`d3mlabs/ai-flow:agent@main`). The role binds at the `VERSION` at that
+ref. A spelling that names a repo but is not an address
 (`d3mlabs/ai-flow`, `d3mlabs/ai-flow:`) is refused naming the grammar
 before anything is read.
 
@@ -159,7 +158,7 @@ way binds to the same address.
 
 A roles archive holds one file per role at its root, `<name>.yml`, whose
 document is the role's mapping exactly as the project's `dev.yml` spells
-it under `runner_roles.<name>` — `labels:`, `workflows:`, `confined:`;
+it under `runner_roles.<name>` — `labels:`, `confined:`;
 a reference (`from:`) is not publishable, the role is the declaring
 project's to publish. The same grammar, and the same refusals, read a
 role file and a `dev.yml` entry. A pinned archive that publishes no file
@@ -425,12 +424,15 @@ fixes. `--role <address>` and `--org --labels` need no checkout; bare
    registration token through your `gh` auth, `config.sh --unattended`,
    service install. A repo-scoped runner whose role now registers at the
    org deregisters at its old scope first.
-3. **The org-side contract**, for a grouped role: the group created when
-   the org lacks it (the declared visibility, restricted to the role's
-   `workflows:` at the project's series tag), re-converged when the
-   console drifted, each slot placed in it, and the declaring project
-   admitted to it — no other repo; every other repo's access is
-   [`dev runner grant`](#dev-runner-grant).
+3. **The org-side contract**, for a grouped role: the group must exist —
+   a role pins nothing, so register makes none and re-converges none;
+   what a group pins is its owner's, the fleet's pools file ([The pools
+   file](#the-pools-file)) — each slot placed in it, and the declaring
+   project admitted to it — no other repo; every other repo's access is
+   [`dev runner grant`](#dev-runner-grant). A group the org lacks is
+   refused by name. (A family the fleet's plan declares is the one
+   registration that carries pins, the plan's: `dev runner apply`
+   creates the group as the plan pins it and re-converges a drifted one.)
 4. **The confined identity's per-slot facts**, when the role is confined:
    the `_work` tree as a group space and the runner service environment —
    umask 002, `AI_FLOW_AGENT_USER`, `AI_FLOW_AGENT_GROUP`,
@@ -478,7 +480,8 @@ terminal, and stops otherwise.
 
 Scope is the declaration's, never the directory's. A role that declares a
 `group:` registers at its project's org, in that group — the group
-carries the workflow pin that makes an org pool safe — whether named in
+carries the workflow pin that makes an org pool safe, its owner's
+([The pools file](#the-pools-file)) — whether named in
 the declaring checkout (`--role agent`) or by address from anywhere
 (`--role d3mlabs/ai-flow:agent`). A role without a group, and a
 [referenced role](#referenced-roles), register at the repo: only that
@@ -503,9 +506,8 @@ pool is never a registration: it is [`dev runner grant`](#dev-runner-grant).
 A repo owned by a **user account** has no runner groups, so there is no
 org to register at: a build host and an ungrouped role register at the
 repo, and a grouped role declared there is refused, since the declaration
-names an org that does not exist. Declare the role without `group:` and
-`workflows:` for the repo's own slots, or move the repo into an
-organization.
+names an org that does not exist. Declare the role without `group:` for
+the repo's own slots, or move the repo into an organization.
 
 Scope fixes the first clause of a family's reach. A registration at the
 org lets a group fix which repos and which workflows reach the slots; a
@@ -606,10 +608,12 @@ A runner group says which repos may use an org host's slots. Labels say
 what a host can do, slots how many jobs it runs at once, the group who
 may send them.
 
-- A declared role with `group:` sits in that group. `register` creates
-  it when the org lacks it — the declared visibility, restricted to the
-  role's `workflows:` at the project's series tag — and re-converges it
-  when the console drifted.
+- A declared role with `group:` sits in that group, which must already
+  exist. A role pins nothing: which workflows may use the group is its
+  owner's — the fleet's, as `workflows:` under the group in its pools
+  file ([The pools file](#the-pools-file)), which `dev runner apply`
+  creates and re-converges the group from. `register` from a checkout or
+  by address never creates a group nor touches its pins.
 - `--group <name>` is for human-made pools of build hosts (`--org
   --labels`); the group must already exist.
 
@@ -710,14 +714,14 @@ a group id is required, and the two together are refused. `--group
 <name>`, the group's former spelling, is refused naming the id form
 (one release).
 
-A role's group must already exist at the declaring project's org: a host
-makes it with `dev runner register --role <address>`, which also admits
-the declaring project. Grant refuses a group the org does not have yet,
-naming that command. A group whose pins or visibility drifted from the
-declaration is said, with the same register as its remedy; the access is
-still written, under the public-repo rule as the group stands. A named
-group the org lacks is refused naming the org's settings, where a human
-makes one. A group declared `visibility: all` is open to every repo:
+A role's group must already exist at the declaring project's org: it is
+its owner's to make — the fleet's, pinned from its pools file — and
+`dev runner register --role <address>` on a host admits the declaring
+project. Grant refuses a group the org does not have yet, naming both.
+What the group pins is not the role's to say, so grant says no drift
+and writes the access as the group stands, under the public-repo rule.
+A named group the org lacks is refused naming the org's settings, where
+a human makes one. A group declared `visibility: all` is open to every repo:
 there is nothing to grant, and `--revoke` is refused since a selection
 cannot narrow it. A role without a group has no access to grant, and a
 grouped role declared by a user account's project — or a group id at a
@@ -727,8 +731,8 @@ org's own repositories alone) and an id that is not a group's (a
 family's, a slot's).
 
 Both forms write through the same path and the same public-repo rule: a
-public repository may only join a group pinned to workflows. A role's
-group is pinned by its registration; a human-made group is pinned only
+public repository may only join a group pinned to workflows. A fleet's
+group is pinned by its pools file; a human-made group is pinned only
 if the human pinned it in the org's settings, so a public repo granted a
 human-made group is typically refused, the refusal naming where the pin
 is made.
@@ -944,9 +948,11 @@ another host: `✓ agent: d3mlabs/plans is selected into group ai-flow at
 d3mlabs (no slot of it on this host)`, or `✗ agent: d3mlabs/homebrew-d3mlabs
 is not selected into group ai-flow at d3mlabs — dev runner grant
 d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent admits it`; a pool
-the org has not got yet names the register that makes it (`dev runner
-register --role d3mlabs/ai-flow:agent on a host makes the pool, then dev
-runner grant …`); a role without a group, or whose pool is another org's,
+the org has not got yet names its owner as the one who makes it, then the
+register that admits (`the pool is its owner's to make (the fleet's pools
+file pins it, plans#105), then dev runner register --role
+d3mlabs/ai-flow:agent on a host admits d3mlabs/ai-flow and dev runner
+grant … this checkout`); a role without a group, or whose pool is another org's,
 is reached through a lane alone (`dev runner register --role
 d3mlabs/ai-flow:agent --repo JPDuchesne/snappy enrolls slots of it`); a
 pool GitHub could not answer for reads `?`. Then the footer: `this
@@ -1085,12 +1091,16 @@ never ships a plan a host would refuse.
 The file is a mapping nested by [family id](#family-ids): an org's pools
 sit under `<org>: <group>: <role>:`, a repo's under `<owner/repo>:
 <role>:`. Each leaf is one **pool** — where the owner runs slots for a
-role — and the `hosts:` block at the top level declares every machine
-the pools name, with its facts.
+role — a group carries, beside its pools, the workflows it admits, and
+the `hosts:` block at the top level declares every machine the pools
+name, with its facts.
 
 ```yaml
 d3mlabs:                              # an org: its pools sit in runner groups
   ai-flow:                            #   a group
+    workflows:                        #     the callers that may use its runners
+      - ai-flow: .github/workflows/ai-commands.yml    # a workflow of a project the lock pins
+      - dev: .github/workflows/dev-plan-body.yml      # one of dev's own
     agent:                            #     a role → the pool d3mlabs:ai-flow:agent
       role: ai-flow:agent             #       read from the roles archive the lock pins as `ai-flow`
       repos: [d3mlabs/dev, d3mlabs/plans]   # the group's selection
@@ -1117,6 +1127,18 @@ hosts:                                # every host a pool names
 | `visibility` | `selected` \| `all` | no | `selected` | The runner group's visibility. Every pool in one group says the same. Not for a repo-scoped pool. |
 | `hosts` | map of host → slots | yes | — | Which hosts carry the pool, with how many slots each (1 or more). Every name has a line under the top-level `hosts:`. |
 
+One key sits beside the pools, under the group rather than in a pool:
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `workflows` | list of `<project>: <path>` | no | none | The **admitted workflows** of the group — the only callers that may land jobs on its runners, as GitHub's "selected workflows" pins them. `<project>` is a project the lock pins (`ai-flow`, its `gh` row in `dependencies.rb`), or `dev` — the dev building the plan; `<path>` is under that project's `.github/workflows/`. The build derives each entry's ref from the pinned version: the **series tag**, `v<major>` — a lock pinning ai-flow at `1.3.0` writes `d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1`; `dev` at `0.9.x` writes `…@refs/tags/v0`. A group with no `workflows:` is an **unpinned** group, which no public repo may be selected into. Only under a group with a pool in it; each entry once. |
+
+Admission is the group's, not a role's: a role says what its jobs need
+([Roles](#roles)), the pools file says who may send them. A workflow
+named here is admitted at the series the fleet is locked on, so a
+caller's `uses: …@v1` matches the pin GitHub holds, and a lock moving to
+the next major moves every pin with it at the next build.
+
 A host's line carries its facts: `wsl_memory: <size>` for the WSL VM's
 memory on a Windows host (the `.wslconfig` ratchet of
 [plans#95](https://github.com/d3mlabs/plans/issues/95)), `{}` for none. A
@@ -1126,9 +1148,11 @@ leaves empty.
 What one pool cannot say — a `role:` with a version or of another name
 than its key, an inline role under a name other than `build-host`,
 `repos:` or `visibility: all` at a repo, a repo of another owner, a
-pool on no host — and what pools cannot say together — a host under
-no `hosts:` line, one id twice, one group with two visibilities — is
-refused when the file is read.
+pool on no host, a `workflows:` entry whose path is not under
+`.github/workflows/` — and what pools cannot say together — a host under
+no `hosts:` line, one id twice, one group with two visibilities, a
+`workflows:` under a group no pool is in or naming one workflow twice —
+is refused when the file is read.
 
 ### What the build refuses
 
@@ -1139,8 +1163,9 @@ The join adds what the file alone cannot know:
 | `role: ai-flow:planner` and the pinned archive publishes no `planner` | the pool's `role:`, or the pin (`dev deps update` after the project publishes it) |
 | `role: tools:agent` and the lock pins no `gh` release named `tools` | a `gh "owner/tools", "^1", assets: "tools-roles-*.zip"` row in `dependencies.rb` |
 | the archive is pinned but not in the store | `dev deps install` |
-| a pinned role in a group, pinning no `workflows:` | a declared role's group is pinned ([Runner groups](#runner-groups)); place it at a repo, or have the project declare `workflows:` |
-| a public repo in `repos:` of a group no role pins to a workflow | the rule `register` holds at admit: give the group a `role:` declaring `workflows:`, or drop the repo |
+| `workflows: - tools: .github/workflows/x.yml` and the lock pins no `gh` release named `tools` | a `gh "owner/tools", "^1"` row in `dependencies.rb`, or `dev` for a workflow of dev's own |
+| `workflows: - tools: …` and the lock pins `tools` at a version of no series (a commit, a tag that is not a release) | pin a release: a workflow's ref is the series tag of the pinned version |
+| a public repo in `repos:` of a group admitting no workflow | the rule `register` holds at admit: give the group a `workflows:` naming the workflows that may use it, or drop the repo |
 | no `VERSION` | a plan's generation is the fleet's version; declare one |
 
 ### The plan
@@ -1155,8 +1180,9 @@ d3mlabs/fleet@2.4.0` in `dev runner status`). Per host, the families it
 carries — each by id, with its slots and its role resolved: the labels
 its slots advertise, whether the work step runs confined, and for a
 pinned role the address at the version read. Per runner group, the
-selection and the workflow pins of every role in it, which the GitHub
-side converges.
+selection and the admitted workflows as the pools file names them, each
+at the series tag of its project's pinned version (`dev`'s at the
+building dev's), which the GitHub side converges.
 
 ```yaml
 schema: 1
@@ -1181,7 +1207,9 @@ groups:
   d3mlabs:ai-flow:
     visibility: selected
     repos: [d3mlabs/dev, d3mlabs/plans]
-    workflows: [d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1]
+    workflows:
+      - d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1
+      - d3mlabs/dev/.github/workflows/dev-plan-body.yml@refs/tags/v0
   d3mlabs:ue-hosted:
     visibility: all
     repos: []

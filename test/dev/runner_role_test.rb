@@ -14,15 +14,22 @@ class Dev::RunnerRoleTest < Minitest::Test
     d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2
     d3mlabs/ai-flow/.github/workflows/origin-firing.yml@refs/tags/v2
   ].freeze
+  # The group as the fleet's plan pins it (the pools file's `workflows:`),
+  # and as a dev.yml `group:` names it — unpinned, the pins the fleet's.
   AGENT_GROUP = Dev::RunnerGroupContract.new(name: "ai-flow", workflows: PINS)
+  UNPINNED_AGENT_GROUP = Dev::RunnerGroupContract.new(name: "ai-flow")
   OPEN_GROUP = Dev::RunnerGroupContract.new(name: "ai-orchestrator", workflows: PINS, visibility: Dev::RunnerGroupContract::ALL)
   CONFINED = Dev::RunnerRole::Confinement::CONFINED
 
-  # A role as ai-flow's dev.yml would declare it, bound to its repo — the
-  # address a bound declaration carries (plans#95) names where, the
-  # version (dev#1069) at which.
+  # A role as the fleet's plan places it in its pinned group, bound to
+  # its repo — the address a bound declaration carries (plans#95) names
+  # where, the version (dev#1069) at which.
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   AGENT = Dev::RunnerRole.declared(name: "agent", labels: AGENT_LABELS, group: AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS, version: "2.4.1")
+  # The same role as ai-flow's dev.yml declares it, still carrying `group:`.
+  AGENT_IN_UNPINNED_GROUP = Dev::RunnerRole.declared(
+    name: "agent", labels: AGENT_LABELS, group: UNPINNED_AGENT_GROUP, confinement: CONFINED, address: AGENT_ADDRESS, version: "2.4.1",
+  )
   ORCHESTRATOR = Dev::RunnerRole.declared(
     name: "orchestrator", labels: ["ai-orchestrator"], group: OPEN_GROUP, address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:orchestrator"),
     version: "2.0.0",
@@ -81,84 +88,49 @@ class Dev::RunnerRoleTest < Minitest::Test
     FARM.pool_name == "Default"
   end
 
-  test "a declared role may not take the builtin's name, declare no labels, or sit in an unpinned group" do
+  test "a declared role may not take the builtin's name or declare no labels" do
     Expect
     assert_raises(Dev::RunnerRole::DeclarationError) { Dev::RunnerRole.declared(name: "build-host", labels: ["x"]) }.is_a?(StandardError)
     assert_raises(Dev::RunnerRole::DeclarationError) { Dev::RunnerRole.declared(name: "farm", labels: []) }.is_a?(StandardError)
-    assert_raises(Dev::RunnerRole::DeclarationError) do
-      Dev::RunnerRole.declared(name: "farm", labels: ["ue"], group: Dev::RunnerGroupContract.new(name: "ue-hosted"))
-    end.message.include?("pins no workflows")
+  end
+
+  test "a declared role sits in an unpinned group as readily as in a pinned one: the pins are the group owner's, and the role is org-scoped either way" do
+    When
+    role = Dev::RunnerRole.declared(name: "farm", labels: ["ue"], group: Dev::RunnerGroupContract.new(name: "ue-hosted"))
+
+    Then
+    role.org_scoped?
+    role.pool_name == "ue-hosted"
+    !role.group.owned?
   end
 
   # --- a declaration bound to its project ------------------------------------
 
-  test "a declaration binds its workflow paths to the project's repo at its series tag, v<major>" do
+  test "a declaration binds to the project's repo and version; its `group:` is an unpinned contract — what the group pins is the fleet's" do
     Given
-    declaration = Dev::RunnerRole::Declaration.new(
-      name: "agent",
-      labels: AGENT_LABELS,
-      group: "ai-flow",
-      workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-      confinement: CONFINED,
-    )
+    declaration = Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: CONFINED)
 
     When
     role = declaration.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
 
     Then "the bound role carries the address it was declared at — what every remedy names — and the version it was read at"
-    role == AGENT
+    role == AGENT_IN_UNPINNED_GROUP
     role.address == AGENT_ADDRESS
     role.version == "2.4.1"
-    role.group.workflows == PINS
+    role.group == UNPINNED_AGENT_GROUP
     role.group.visibility == "selected"
-  end
-
-  test "place binds the role where a pool puts it: the pool's group and visibility over the declaration's own, its pins at the project's series (dev#1082)" do
-    Given "a declaration leaving its group, placed by a fleet in another"
-    declaration = Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-      confinement: CONFINED,
-    )
-
-    When
-    placed = declaration.place(group: "agents", visibility: "all", repo: "d3mlabs/ai-flow", version: "2.4.1")
-    at_repo = declaration.place(group: nil, visibility: "selected", repo: "d3mlabs/ai-flow", version: "2.4.1")
-
-    Then
-    placed.group.name == "agents"
-    placed.group.visibility == "all"
-    placed.group.workflows == PINS
-    placed.address == AGENT_ADDRESS
-    placed.version == "2.4.1"
-    at_repo.group.nil?
-    at_repo.labels == AGENT_LABELS
-    at_repo.confined?
-  end
-
-  test "place refuses a group for a declaration pinning no workflow: a declared role's group is pinned" do
-    When
-    Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]).place(group: "ue", visibility: "selected", repo: "d3mlabs/cellbound-3d", version: nil)
-
-    Then
-    error = raises(Dev::RunnerRole::DeclarationError)
-    error.message.include?("runner role 'ue-farm' names group 'ue' but pins no workflows")
+    role.org_scoped?
   end
 
   test "a declaration's group visibility is carried into the bound group" do
     Given
-    declaration = Dev::RunnerRole::Declaration.new(
-      name: "orchestrator",
-      labels: ["ai-orchestrator"],
-      group: "ai-orchestrator",
-      visibility: "all",
-      workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-    )
+    declaration = Dev::RunnerRole::Declaration.new(name: "orchestrator", labels: ["ai-orchestrator"], group: "ai-orchestrator", visibility: "all")
 
     Expect
-    declaration.bind(repo: "d3mlabs/ai-flow", version: "2.0.0") == ORCHESTRATOR
+    declaration.bind(repo: "d3mlabs/ai-flow", version: "2.0.0").group == Dev::RunnerGroupContract.new(name: "ai-orchestrator", visibility: "all")
   end
 
-  test "a declaration without workflows binds to a role in no group, whatever the version — nothing to pin; the version rides along as read" do
+  test "a declaration without a group binds to a role in no group, whatever the version — the version rides along as read" do
     Given
     declaration = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
 
@@ -168,31 +140,15 @@ class Dev::RunnerRoleTest < Minitest::Test
     declaration.bind(repo: "d3mlabs/cellbound-3d", version: "not-a-version").group.nil?
   end
 
-  test "a declaration pinning workflows refuses a project with #{description}" do
-    Given
-    declaration = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-build"], group: "ai-flow", workflows: [".github/workflows/x.yml"])
-
-    When
-    error = assert_raises(Dev::RunnerRole::DeclarationError) { declaration.bind(repo: "d3mlabs/ai-flow", version: version) }
-
-    Then
-    error.message.include?(fragment)
-
-    Where
-    description          | version   | fragment
-    "no VERSION"         | nil       | "keeps no VERSION"
-    "a pre-release"      | "2.0.0rc" | "is not major.minor.patch"
+  test "a declaration is a value of its name, labels, group, visibility and confinement" do
+    Expect
+    Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: CONFINED) == AGENT_DECLARATION
+    Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow") != AGENT_DECLARATION
   end
 
   # --- a reference to another project's declaration (dev#701) ------------------
 
-  AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent",
-    labels: AGENT_LABELS,
-    group: "ai-flow",
-    workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-    confinement: CONFINED,
-  )
+  AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: CONFINED)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
 
   class << self
@@ -405,8 +361,7 @@ class Dev::RunnerRoleTest < Minitest::Test
     read = Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
 
     Expect
-    read.bind == AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
-    read.bind.group.workflows == PINS
+    read.bind == AGENT_IN_UNPINNED_GROUP
     read.as_referenced == AGENT_DECLARATION.as_referenced
     read == Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
     read != Dev::RunnerRole::AddressedDeclaration.new(address: address, repo: address.repo, ref: "main", version: "2.4.1", declaration: AGENT_DECLARATION)
@@ -417,11 +372,10 @@ class Dev::RunnerRoleTest < Minitest::Test
     pinned = Dev::RunnerRole::Address.parse("ai-flow:agent@2.4.1")
     read = Dev::RunnerRole::AddressedDeclaration.new(address: pinned, repo: "d3mlabs/ai-flow", ref: "2.4.1", version: "2.4.1", declaration: AGENT_DECLARATION)
 
-    Expect "the bound role is the repo's: its address the repo form, its pins at the repo's series"
-    read.bind == AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
+    Expect "the bound role is the repo's: its address the repo form"
+    read.bind == AGENT_IN_UNPINNED_GROUP
     read.bind.address == AGENT_ADDRESS
     read.bind.version == "2.4.1"
-    read.bind.group.workflows == PINS
     read.address == pinned
     read != Dev::RunnerRole::AddressedDeclaration.new(address: pinned, repo: "d3mlabs/ai-flow-fork", ref: "2.4.1", version: "2.4.1", declaration: AGENT_DECLARATION)
   end
@@ -615,6 +569,18 @@ class Dev::RunnerRoleTest < Minitest::Test
     reach.repos == Dev::Reach::ALL
     reach.workflows == Set.new(PINS)
     reach.pinned?
+  end
+
+  test "a role in an unpinned group (a dev.yml `group:`) expects the target repo through whatever the group's owner pinned: nothing of its own to hold GitHub against" do
+    When
+    reach = AGENT_IN_UNPINNED_GROUP.expected_reach(Dev::Reach::Target.new(repo: "d3mlabs/snappy", public: false, org_scoped: true))
+
+    Then
+    reach.repos == Set["d3mlabs/snappy"]
+    reach.workflows == Dev::Reach::GROUPS
+    reach.defers_workflows?
+    !reach.pinned?
+    reach.labels == Set.new(AGENT_LABELS)
   end
 
   test "a build host's expected reach is its repo through any workflow — the one gate that cannot drift, since there is no group" do

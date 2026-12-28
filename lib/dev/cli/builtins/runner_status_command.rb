@@ -130,7 +130,7 @@ module Dev
           # @param repo [String, nil] the checkout's "owner/repo"; nil when unresolvable
           # @param resolve [Proc] the role a reference names
           # @return [Hash{String => Dev::RunnerRole}]
-          # @raise [Dev::RunnerRole::DeclarationError] a declaration pins workflows and the checkout keeps no semver VERSION
+          # @raise [Dev::RunnerRole::DeclarationError] a declaration that cannot be (RunnerRole.declared)
           sig do
             params(
               entries: T::Hash[String, Dev::RunnerRole::Entry], project_root: T.nilable(Pathname), repo: T.nilable(String),

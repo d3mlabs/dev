@@ -19,6 +19,10 @@ module Dev
     # Any workflow at all (no pin — the repo's own workflows, or an
     # unrestricted group).
     ANY = :any
+    # Whatever the runner group pins: its owner's to fix (the fleet's
+    # plan), so an expectation holding nothing against it — a role in a
+    # group whose contract at hand carries no pins.
+    GROUPS = :groups
 
     # The repo a registration is for, whether it is public, and whether
     # the registration is made at the repo's org — where a runner group
@@ -44,7 +48,7 @@ module Dev
     attr_reader :labels
 
     # @param repos [Symbol, Set<String>] ALL, or the repos that may send jobs
-    # @param workflows [Symbol, Set<String>] ANY, or the pinned workflows
+    # @param workflows [Symbol, Set<String>] ANY, GROUPS (an expectation only), or the pinned workflows
     # @param labels [Set<String>] the labels a job must ask for
     sig { params(repos: T.any(Symbol, T::Set[String]), workflows: T.any(Symbol, T::Set[String]), labels: T::Set[String]).void }
     def initialize(repos:, workflows:, labels:)
@@ -56,7 +60,14 @@ module Dev
     # Whether only named workflows may use the runner.
     sig { returns(T::Boolean) }
     def pinned?
-      @workflows != ANY
+      @workflows.is_a?(Set)
+    end
+
+    # Whether the workflows clause is the group owner's to fix rather
+    # than this reach's: nothing to hold an observed pin against.
+    sig { returns(T::Boolean) }
+    def defers_workflows?
+      @workflows == GROUPS
     end
 
     # Whether every repo in the org may send jobs.

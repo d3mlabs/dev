@@ -78,6 +78,24 @@ class Dev::ReachFactTest < Minitest::Test
     "both at once, in clause order"    | Dev::Reach::ANY                                              | Set["ai-ask"]                        | [:workflows, :labels]
   end
 
+  test "a role deferring the workflows clause to the group's owner holds nothing against GitHub's pin — #{what}" do
+    Given
+    expected = Dev::Reach.new(repos: Set["d3mlabs/dev"], workflows: Dev::Reach::GROUPS, labels: AGENT_LABELS)
+    observed = Dev::Reach.new(repos: Set["d3mlabs/dev"], workflows: workflows, labels: labels)
+    fact = Dev::ReachFact.compare(expected: expected, observed: observed, fixed_by: self.class.placement(name: "ai-flow"))
+
+    Expect
+    fact.drift == drift
+    fact.ok? == drift.empty?
+
+    Where
+    what                               | workflows       | labels                               | drift
+    "the fleet's pin"                  | PINS            | AGENT_LABELS                         | []
+    "no pin at all"                    | Dev::Reach::ANY | AGENT_LABELS                         | []
+    "restricted to nothing"            | Set[]           | AGENT_LABELS                         | []
+    "labels still compare"             | PINS            | Set.new(AGENT_LABELS.to_a + ["gpu"]) | [:labels]
+  end
+
   # --- the role's refusal ------------------------------------------------------
 
   test "a role that refused the target is a fact with no expected reach and never ok" do

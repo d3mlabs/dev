@@ -7,6 +7,7 @@ require "pathname"
 require "tmpdir"
 require "yaml"
 require "dev/fleet/builder"
+require "dev/fleet/pinned_project"
 require "dev/fleet/plan"
 require "dev/fleet/planner"
 require "dev/fleet/repository_visibility"
@@ -19,6 +20,7 @@ class Dev::Fleet::BuilderTest < Minitest::Test
   POOLS = <<~YAML
     d3mlabs:
       ai-flow:
+        workflows: [{ ai-flow: .github/workflows/ai-commands.yml }]
         agent:
           role: ai-flow:agent
           repos: [d3mlabs/dev]
@@ -32,8 +34,14 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     def read(address)
       raise RoleError, "ai-flow's roles archive publishes no runner role '#{address.name}'" unless address.name == "agent"
 
-      declaration = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], workflows: [".github/workflows/ai-commands.yml"])
+      declaration = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"])
       Dev::RunnerRole::AddressedDeclaration.new(address: address.at("1.3.0"), repo: "d3mlabs/ai-flow", ref: "1.3.0", version: "1.3.0", declaration: declaration)
+    end
+
+    def pinned(project)
+      raise UnpinnedProjectError, "the lock pins no gh release named #{project} (it pins: ai-flow)" unless project == "ai-flow"
+
+      Dev::Fleet::PinnedProject.new(name: "ai-flow", repo: "d3mlabs/ai-flow", version: "1.3.0")
     end
   end
 
@@ -91,6 +99,7 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     plan.hosts.map { |host| host.host.name } == ["JPSFF"]
     plan.hosts.first.families.map { |family| [family.id.to_s, family.slots] } == [["d3mlabs:ai-flow:agent", 2]]
     plan.groups.first.repos == ["d3mlabs/dev"]
+    plan.groups.first.contract.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"]
   end
 
   test "the pools file is read where the target names it" do

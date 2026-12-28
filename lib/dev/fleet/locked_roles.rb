@@ -4,7 +4,9 @@
 require "dev/deps/artifact_store"
 require "dev/deps/gh_integration"
 require "dev/deps/lockfile_store"
+require "dev/lifecycle/release_tag"
 require "dev/runner_role"
+require_relative "pinned_project"
 require_relative "role_archive_reader"
 require_relative "role_source"
 
@@ -39,7 +41,14 @@ module Dev
       # @raise [RoleSource::RoleError] what the reader refuses
       sig { override.params(address: RunnerRole::Address::Pinned).returns(RunnerRole::AddressedDeclaration) }
       def read(address)
-        pin = pin_of(address.project)
+        pins = gh_pins
+        pin = pins.find { |candidate| candidate.name == address.project }
+        if pin.nil?
+          raise UnpinnedProjectError,
+            "#{unpinned(address.project, pins)} — a pool's role is read from the project's roles archive, pinned in " \
+              "dependencies.rb (`gh \"<owner>/#{address.project}\", \"^1\", assets: \"#{address.project}-roles-*.zip\"`)"
+        end
+
         tree = @store.tree(Deps::GhIntegration.tree_key(pin))
         if tree.nil?
           raise NotInstalledError,
@@ -50,23 +59,48 @@ module Dev
         @reader.read(address, tree: tree, pin: pin)
       end
 
+      # @param project [String]
+      # @return [PinnedProject]
+      # @raise [RoleSource::UnpinnedProjectError]
+      sig { override.params(project: String).returns(PinnedProject) }
+      def pinned(project)
+        pins = gh_pins
+        pin = pins.find { |candidate| candidate.name == project }
+        raise UnpinnedProjectError, unpinned(project, pins) if pin.nil?
+
+        PinnedProject.new(name: project, repo: pin.metadata.fetch(RunnerRole::PIN_REPO_KEY), version: version_of(pin))
+      end
+
       private
 
-      # The lock's gh pin named as the address names its project.
+      # The lock's gh pins: the projects whose roles and workflows a
+      # pools file may name.
+      #
+      # @return [Array<Dev::Deps::Dependency>]
+      sig { returns(T::Array[Deps::Dependency]) }
+      def gh_pins
+        @lock_store.read.of(RunnerRole::PIN_INTEGRATION)
+      end
+
+      # The fact a missing pin is refused with: what the lock does pin.
       #
       # @param project [String] the pin's name
-      # @return [Dev::Deps::Dependency]
-      # @raise [RoleSource::UnpinnedProjectError]
-      sig { params(project: String).returns(Deps::Dependency) }
-      def pin_of(project)
-        pins = @lock_store.read.of(RunnerRole::PIN_INTEGRATION)
-        pin = pins.find { |candidate| candidate.name == project }
-        return pin if pin
-
+      # @param pins [Array<Dev::Deps::Dependency>] the lock's gh pins
+      # @return [String]
+      sig { params(project: String, pins: T::Array[Deps::Dependency]).returns(String) }
+      def unpinned(project, pins)
         pinned = pins.empty? ? "none" : pins.map(&:name).join(", ")
-        raise UnpinnedProjectError,
-          "the lock pins no gh release named #{project} (it pins: #{pinned}) — a pool's role is read from the project's roles " \
-            "archive, pinned in dependencies.rb (`gh \"<owner>/#{project}\", \"^1\", assets: \"#{project}-roles-*.zip\"`)"
+        "the lock pins no gh release named #{project} (it pins: #{pinned})"
+      end
+
+      # The version a gh pin holds, as a version word: a release pin's
+      # version is its tag (`v1.3.0`), and the series is the version's.
+      #
+      # @param pin [Dev::Deps::Dependency]
+      # @return [String]
+      sig { params(pin: Deps::Dependency).returns(String) }
+      def version_of(pin)
+        pin.version.to_s.delete_prefix(Lifecycle::ReleaseTag::PREFIX)
       end
     end
   end

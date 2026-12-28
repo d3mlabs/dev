@@ -3,21 +3,25 @@
 
 require "dev/runner_family/id"
 require "dev/value_equality"
+require_relative "admitted_workflow"
 require_relative "host"
 require_relative "pool"
 
 module Dev
   module Fleet
     # A fleet's declaration, whole: every pool an owner runs (Pool, keyed
-    # by family id) and every host they run on (Host, the `hosts:` block).
-    # The source the `fleet` target is built from; the plan is its
-    # derived, versioned form (Plan).
+    # by family id), every host they run on (Host, the `hosts:` block),
+    # and per runner group the workflows it admits (AdmittedWorkflow, the
+    # group's `workflows:`). The source the `fleet` target is built from;
+    # the plan is its derived, versioned form (Plan).
     #
     # Owns what spans pools. A pool is on a declared host or on none:
     # every name under a pool's `hosts:` has a line under the file's
     # `hosts:` block, which is where a host's facts live and the one
     # place a host is added to the fleet. One pool per id. Two pools in
     # one runner group agree on its visibility, since the group has one.
+    # A group's `workflows:` sits under a group that has a pool — the
+    # group exists for its pools — and names each workflow once.
     class PoolsFile
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -31,8 +35,18 @@ module Dev
       # Two pools in one group, one `selected` and one `all`.
       class GroupVisibilityConflictError < ArgumentError; end
 
+      # A group's `workflows:` under a group no pool is in.
+      class WorkflowsWithoutPoolError < ArgumentError; end
+
+      # One workflow twice in a group's `workflows:`.
+      class DuplicateWorkflowError < ArgumentError; end
+
       # The file's key of the hosts block, reserved: no org is named `hosts`.
       HOSTS_KEY = "hosts"
+
+      # A group's key of its admitted workflows, reserved: no role in a
+      # group is named `workflows`.
+      WORKFLOWS_KEY = "workflows"
 
       # In declaration order.
       sig { returns(T::Array[Pool]) }
@@ -44,16 +58,23 @@ module Dev
 
       # @param pools [Array<Pool>]
       # @param hosts [Array<Host>]
+      # @param workflows [Hash{Dev::RunnerFamily::Id => Array<AdmittedWorkflow>}] each group's
+      #   `workflows:`, by the group's prefix id; a group absent admits nothing of its own
       # @raise [UndeclaredHostError]
       # @raise [DuplicatePoolError]
       # @raise [GroupVisibilityConflictError]
-      sig { params(pools: T::Array[Pool], hosts: T::Array[Host]).void }
-      def initialize(pools:, hosts:)
+      # @raise [WorkflowsWithoutPoolError]
+      # @raise [DuplicateWorkflowError]
+      sig { params(pools: T::Array[Pool], hosts: T::Array[Host], workflows: T::Hash[RunnerFamily::Id, T::Array[AdmittedWorkflow]]).void }
+      def initialize(pools:, hosts:, workflows: {})
         @pools = T.let(pools.dup.freeze, T::Array[Pool])
         @hosts = T.let(hosts.to_h { |host| [host.name, host] }.freeze, T::Hash[String, Host])
+        @workflows = T.let(workflows.transform_values { |admitted| admitted.dup.freeze }.freeze, T::Hash[RunnerFamily::Id, T::Array[AdmittedWorkflow]])
         validate_unique!
         validate_hosts_declared!
         validate_group_visibility!
+        validate_workflows_in_pooled_groups!
+        validate_workflows_unique!
       end
 
       # The org pools by their group, in declaration order — what the
@@ -74,10 +95,20 @@ module Dev
         @pools.select { |pool| pool.hosts.key?(host.name) }
       end
 
+      # The workflows a group admits, in declaration order; none for a
+      # group whose key carries no `workflows:`.
+      #
+      # @param group [Dev::RunnerFamily::Id] the group's prefix id, one of #groups' keys
+      # @return [Array<AdmittedWorkflow>]
+      sig { params(group: RunnerFamily::Id).returns(T::Array[AdmittedWorkflow]) }
+      def workflows_of(group)
+        @workflows.fetch(group, [])
+      end
+
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@pools, @hosts]
+        [@pools, @hosts, @workflows]
       end
 
       private
@@ -117,6 +148,32 @@ module Dev
           raise GroupVisibilityConflictError,
             "group #{group}: its pools disagree on `visibility:` (#{pools.map { |pool| "#{pool.id.role}: #{pool.visibility}" }.join(", ")}) " \
               "— a runner group has one visibility"
+        end
+      end
+
+      # @return [void]
+      # @raise [WorkflowsWithoutPoolError]
+      sig { void }
+      def validate_workflows_in_pooled_groups!
+        pooled = groups.keys
+        @workflows.each_key do |group|
+          next if pooled.include?(group)
+
+          raise WorkflowsWithoutPoolError,
+            "group #{group}: `#{WORKFLOWS_KEY}:` admits callers to a group no pool is in — a runner group is its pools', so give " \
+              "it one (`#{group}: <role>: { … }`) or drop the key"
+        end
+      end
+
+      # @return [void]
+      # @raise [DuplicateWorkflowError]
+      sig { void }
+      def validate_workflows_unique!
+        @workflows.each do |group, admitted|
+          duplicates = admitted.tally.select { |_workflow, count| count > 1 }.keys
+          next if duplicates.empty?
+
+          raise DuplicateWorkflowError, "group #{group}: `#{WORKFLOWS_KEY}:` names `#{duplicates.join("`, `")}` more than once"
         end
       end
     end

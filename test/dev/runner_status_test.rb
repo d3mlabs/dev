@@ -180,6 +180,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   # The register run a family without a record is converged by.
   REGISTER_AGENT = "re-run `dev runner register --role d3mlabs/ai-flow:agent`"
   REGISTER_ORCHESTRATOR = "re-run `dev runner register --role d3mlabs/ai-flow:orchestrator`"
+  # The remedy for a pool the org has not got (dev#1218): the group is its
+  # owner's to make; register admits the declaring project once it is.
+  POOL_UNMADE = "the pool is its owner's to make (the fleet's pools file pins it, plans#105), then " \
+    "`dev runner register --role d3mlabs/ai-flow:agent` on a host admits d3mlabs/ai-flow"
 
   ALL_GREEN_PROBES = {
     ["id", "-u", "ai-agent"] => true,
@@ -521,7 +525,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     dir = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
     write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", role: "ue-farm")
     declaration = Dev::RunnerRole::Declaration.new(
-      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
     role = declaration.bind(repo: "d3mlabs/cellbound-3d", version: "3.1.0")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: %w[ue gpu], status: "online") }
@@ -560,7 +564,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # lane's borrowed shape alone — what register enrolls — carries no
   # address and no group.
   REFERENCED_AGENT = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   ).as_referenced
 
   test "a repo-scoped lane of a role referenced here is reported under that role, held at repo scope, with its identity's facts" do
@@ -736,8 +740,8 @@ class Dev::RunnerStatusTest < Minitest::Test
     "granted"                         | "d3mlabs/plans"            | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP }     | "{{v}} agent: {{bold:d3mlabs/plans}} is selected into group `ai-flow` at d3mlabs (no slot of it on this host)" | "this checkout (d3mlabs/plans) reaches: agent" | 0
     "not granted"                     | "d3mlabs/homebrew-d3mlabs" | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP }     | "{{x}} agent: d3mlabs/homebrew-d3mlabs is not selected into group `ai-flow` at d3mlabs — `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it"     | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (`dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` admits it)"           | 1
     "the pool open to every repo"     | "d3mlabs/homebrew-d3mlabs" | { "ai-flow" => CannedRegistry::ORCHESTRATOR_GROUP } | "{{v}} agent: group `ai-orchestrator` at d3mlabs is open to every d3mlabs repo, {{bold:d3mlabs/homebrew-d3mlabs}} among them (no slot of it on this host)"                      | "this checkout (d3mlabs/homebrew-d3mlabs) reaches: agent"                                                                                                               | 0
-    "the pool not registered yet"     | "d3mlabs/homebrew-d3mlabs" | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent`" | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent`)" | 1
-    "the declaring project, pool unregistered" | "d3mlabs/ai-flow" | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool" | "this checkout (d3mlabs/ai-flow) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool)" | 1
+    "the pool not made yet"           | "d3mlabs/homebrew-d3mlabs" | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — #{POOL_UNMADE} and `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` this checkout" | "this checkout (d3mlabs/homebrew-d3mlabs) reaches no family — not agent (#{POOL_UNMADE} and `dev runner grant d3mlabs/homebrew-d3mlabs --role d3mlabs/ai-flow:agent` this checkout)" | 1
+    "the declaring project, pool unmade" | "d3mlabs/ai-flow"       | {}                                                | "{{x}} agent: no runner group `ai-flow` at d3mlabs — #{POOL_UNMADE}" | "this checkout (d3mlabs/ai-flow) reaches no family — not agent (#{POOL_UNMADE})" | 1
     "a repo of another org" | "JPDuchesne/snappy" | { "ai-flow" => CannedRegistry::AI_FLOW_GROUP } | "{{x}} agent: the pool `ai-flow` is d3mlabs's and JPDuchesne/snappy is not — `dev runner register --role d3mlabs/ai-flow:agent --repo JPDuchesne/snappy` enrolls slots of it" | "this checkout (JPDuchesne/snappy) reaches no family — not agent (`dev runner register --role d3mlabs/ai-flow:agent --repo JPDuchesne/snappy` enrolls slots of it)" | 1
   end
 
@@ -1227,7 +1231,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = write_registration(dir)
     agent = Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+      name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
     ).bind(repo: "d3mlabs/plans", version: "1.0.0")
     recorded = RecordedRolesFake.new("agent" => agent)
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, _name|
@@ -1287,7 +1291,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   # moved to 1.2.6 since the slot was registered at 1.2.4.
   def agent_at(version, labels: AGENT_LABELS)
     Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: labels, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+      name: "agent", labels: labels, group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
     ).bind(repo: "d3mlabs/ai-flow", version: version)
   end
 
@@ -1618,8 +1622,8 @@ class Dev::RunnerStatusTest < Minitest::Test
       ✓ granted: group `ai-orchestrator` is open to every d3mlabs repo, d3mlabs/dev among them
       ✓ slot 1: box-orchestrator · ~/actions-runner-orchestrator — online · service installed · runs as #{ME}
       ✗ slot 2: box-orchestrator-2 · ~/actions-runner-orchestrator-2 — offline on GitHub — the registration is not being run (#{REGISTER_ORCHESTRATOR} to repair, or `dev runner unregister d3mlabs:ai-orchestrator:orchestrator:2` to retire it)
-      ✗ agent: no runner group `ai-flow` at d3mlabs — `dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`
-      this checkout (d3mlabs/dev) reaches: orchestrator — not agent (`dev runner register --role d3mlabs/ai-flow:agent` on a host makes the pool, then `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent`)
+      ✗ agent: no runner group `ai-flow` at d3mlabs — #{POOL_UNMADE} and `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent` this checkout
+      this checkout (d3mlabs/dev) reaches: orchestrator — not agent (#{POOL_UNMADE} and `dev runner grant d3mlabs/dev --role d3mlabs/ai-flow:agent` this checkout)
       posture: 2 slots · 6 facts · 2 drifted
     TEXT
     !out.string.include?("{{")

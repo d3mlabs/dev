@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require_relative "fleet/host"
+require_relative "fleet/pinned_project"
+require_relative "fleet/admitted_workflow"
 require_relative "fleet/pool"
 require_relative "fleet/pools_file"
 require_relative "fleet/pools_parser"

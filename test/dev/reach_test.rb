@@ -32,6 +32,22 @@ class Dev::ReachTest < Minitest::Test
     "labels"    | Dev::Reach.new(repos: Set["d3mlabs/snappy"], workflows: Set["ai-flow"], labels: Set["snappy"])
   end
 
+  test "pinned when named workflows alone may use the runner; deferred when the group's owner pins, not this reach — #{workflows.inspect}" do
+    Given
+    reach = Dev::Reach.new(repos: Set["d3mlabs/snappy"], workflows: workflows, labels: Set["x"])
+
+    Expect
+    reach.pinned? == pinned
+    reach.defers_workflows? == deferred
+
+    Where
+    workflows          | pinned | deferred
+    Set["ai-flow"]     | true   | false
+    Set[]              | true   | false
+    Dev::Reach::ANY    | false  | false
+    Dev::Reach::GROUPS | false  | true
+  end
+
   test "open when every repo may send jobs, else a selection" do
     Expect
     Dev::Reach.new(repos: Dev::Reach::ALL, workflows: Dev::Reach::ANY, labels: Set["x"]).open?

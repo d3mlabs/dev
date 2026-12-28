@@ -6,6 +6,7 @@ require "pathname"
 require "tmpdir"
 require "dev/cli/role_archive_loader"
 require "dev/deps/dependency"
+require "dev/runner_group_contract"
 require "dev/runner_role"
 
 transform!(RSpock::AST::Transformation)
@@ -18,12 +19,10 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
   # the role's mapping as its dev.yml declares it, nothing about placement.
   AGENT_YML = <<~YAML
     labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
-    workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
     confined: true
   YAML
   ORCHESTRATOR_YML = <<~YAML
     labels: [ai-orchestrator]
-    workflows: [.github/workflows/ai-commands.yml]
   YAML
 
   class << self
@@ -64,7 +63,6 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     read.declaration.labels == AGENT_LABELS
     read.declaration.confinement.confined?
     read.declaration.group.nil?
-    read.declaration.workflows == %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml]
     read.bind.declared?
     read.bind.address == Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
     read.bind.version == "1.3.0"
@@ -87,15 +85,13 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
 
   test "a role file still carrying its group reads as the dev.yml would: bound with the group, the placement notice to print" do
     Given
-    tree = unpacked("orchestrator.yml" => "labels: [ai-orchestrator]\ngroup: { name: ai-orchestrator, visibility: all }\nworkflows: [.github/workflows/ai-commands.yml]\n")
+    tree = unpacked("orchestrator.yml" => "labels: [ai-orchestrator]\ngroup: { name: ai-orchestrator, visibility: all }\n")
 
     When
     role = build_loader.read(ORCHESTRATOR, tree: tree, pin: gh_pin).bind
 
     Then
-    role.group.name == "ai-orchestrator"
-    role.group.open?
-    role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"]
+    role.group == Dev::RunnerGroupContract.new(name: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL)
     role.placement_notice.include?("declares `group: { name: ai-orchestrator, visibility: all }`")
   end
 
@@ -142,7 +138,7 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     Where
     what                                  | text                            | fragment
     "a reference to another project"      | "from: d3mlabs/upstream\n"      | "references another project's role (from d3mlabs/upstream) — a roles archive publishes declarations alone; the role is d3mlabs/upstream:agent's to publish"
-    "a list"                              | "- ai-ask\n"                    | "is not a runner role — one role's mapping (labels:, workflows:, confined:)"
+    "a list"                              | "- ai-ask\n"                    | "is not a runner role — one role's mapping (labels:, confined:)"
     "a scalar"                            | "agent\n"                       | "is not a runner role"
     "empty"                               | ""                              | "is not a runner role"
   end

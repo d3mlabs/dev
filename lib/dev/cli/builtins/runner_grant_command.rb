@@ -36,8 +36,9 @@ module Dev
       # reference aliases — the pool the lane's `from:` names, which is why
       # a checkout referencing exactly one role needs no `--role` at all.
       # The group is then the declaring project's org's, and must exist:
-      # the pool is made by `dev runner register --role <address>` on a
-      # host, which also admits the declaring project. A group id
+      # the pool is its owner's to make — the fleet's, which pins it from
+      # its pools file (plans#105) — and `dev runner register --role
+      # <address>` on a host admits the declaring project. A group id
       # (`<org>:<group>`, the prefix of a family id — RunnerFamily::Id —
       # as `dev runner status` titles it) names a runner group directly: a
       # human's pool (`register --org --labels … --group <name>`), which
@@ -45,8 +46,8 @@ module Dev
       # the org's. The repo defaults to the enclosing checkout's. Either
       # way `grant` admits (or, `--revoke`, excludes) through the one
       # place the public-repo rule lives (RunnerGroups#admit!: a public
-      # repo may use a pinned group alone — a role's group is pinned by
-      # its declaration, a human's rarely is). The operator's login is
+      # repo may use a pinned group alone — a fleet's group is pinned by
+      # its pools file, a human's rarely is). The operator's login is
       # probed first — the org's runner groups, an org admin's — before
       # anything is read or written. `--group <name>`, the group's former
       # spelling, is refused naming the id (one release). The operator's
@@ -89,9 +90,9 @@ module Dev
         # user account has no runner groups, so the group cannot exist.
         class UserAccountError < ArgumentError; end
 
-        # The group the role declares does not exist at the org: no host
-        # has registered the pool yet. A RuntimeError so the CLI boundary
-        # prints the message and exits 1.
+        # The group the role declares does not exist at the org: the pool
+        # is not made yet. A RuntimeError so the CLI boundary prints the
+        # message and exits 1.
         class PoolNotRegisteredError < RuntimeError; end
 
         ROLE_FLAG = "--role"
@@ -406,15 +407,15 @@ module Dev
           group = @registry.group(org: org, name: contract.name)
           if group.nil?
             raise PoolNotRegisteredError,
-              "#{org} has no runner group '#{contract.name}' — the #{role.name} pool is not registered yet. " \
-                "`dev runner register #{ROLE_FLAG} #{address}` on a host makes it (and admits #{address.repo}); then grant"
+              "#{org} has no runner group '#{contract.name}' — the #{role.name} pool is not made yet. The group is its owner's " \
+                "to make, pinned from the fleet's pools file (plans#105); `dev runner register #{ROLE_FLAG} #{address}` on a " \
+                "host then admits #{address.repo}, and grant the rest"
           end
 
-          drift = contract.drift(group)
-          unless drift.empty?
-            context.ui.note("{{!}} group '#{contract.name}' drifted from its declaration (#{drift.join("; ")}) — " \
-              "`dev runner register #{ROLE_FLAG} #{address}` re-converges it")
-          end
+          # What the group pins is its owner's (the fleet's pools file),
+          # not the role's: a role's contract names the group and nothing
+          # of its pins, so there is no drift to say here — the access is
+          # written as the group stands, under admit!'s public-repo rule.
           Pool.new(org: org, group: group)
         end
 
