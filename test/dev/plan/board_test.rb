@@ -10,6 +10,7 @@ require "test_helper"
 require "dev/plan"
 require "support/fake_plan_executor"
 require "support/fake_plan_store"
+require "support/fake_label_store"
 require "support/fake_screen"
 require "support/recording_ui"
 
@@ -107,8 +108,26 @@ class Dev::Plan::BoardTest < Minitest::Test
     Dev::Plan::BoardRenderer.new
   end
 
-  def lines(board_state, board, width: 100, height: 10, status: Status::Running)
-    renderer.lines(board_state, board, from: PLANS, title: "plans#1 · running · 20261223T100000Z-0001", status: status, width: width, height: height)
+  def lines(board_state, board, width: 100, height: 10, status: Status::Running, paused: board_state.paused?, notice: nil)
+    renderer.lines(
+      board_state, board, from: PLANS, title: "plans#1 · running · 20261223T100000Z-0001", status: status, paused: paused, notice: notice,
+      width: width, height: height,
+    )
+  end
+
+  # The board's keys line on a leaf row that is not held, the driver driving.
+  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
+  PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · o open link · q detach"
+  LOG_KEYS = "esc back · q detach"
+
+  # A `check` event as the driver's `check_before_build` writes it (dev#1224's stream).
+  def check(level, message, ref_text: nil, plan: "plans#1")
+    { "schema" => "dev-plan-build/1", "event" => "check", "plan" => ref(plan).to_s, "level" => level, "ref" => ref_text && ref(ref_text).to_s, "message" => message }
+  end
+
+  # A `pause` event as the driver writes it at each pass's head (dev#1225).
+  def pause_event(paused, plan: "plans#1")
+    { "schema" => "dev-plan-build/1", "event" => "pause", "plan" => ref(plan).to_s, "paused" => paused }
   end
 
   test "a BoardState keeps each node's last state event, the tree by `plan`, a sub-plan's driver by its dispatch, and the own driver's tally alone" do
@@ -174,7 +193,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       "",
       "",
       "driving",
-      "↑↓ move · ⏎ open · ← → fold · o open link · q detach",
+      LEAF_KEYS,
     ]
     drawn.size == 10
     lines(tree, Dev::Plan::Board.new, width: 30).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 30 }
@@ -359,7 +378,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     stream = (1..5).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
     stream << state("demo#6", "blocked", plan: "plans#1", title: "N6", reason: "blocked by demo#5 (ready)")
     tree = board_state(parent: stream, child: [])
-    heights = ->(entry) { renderer.entry_height(entry) }
+    heights = ->(entry) { renderer.entry_height(tree, entry) }
 
     When
     at_bottom = (1..5).reduce(Dev::Plan::Board.new) { |board, _| board.press(Key::Down, tree) }
@@ -404,8 +423,8 @@ class Dev::Plan::BoardTest < Minitest::Test
     lines(tree, Dev::Plan::Board.new).fetch(3).include?("Sub-plan — 0 of 3 —")
     lines(abandoned, Dev::Plan::Board.new, status: Status::Abandoned).fetch(-2) == "abandoned — the driver died without a tally"
     renderer.log_lines(title: "demo#10  Base — /tmp/10.log", text: "", width: 40, height: 5) ==
-      ["demo#10  Base — /tmp/10.log", "(no output yet)", "", "", "esc back to the board · q detach"]
-    renderer.log_lines(title: "t", text: "one\ntwo\nthree\rthree!\nfour\n", width: 40, height: 5) == ["t", "three!", "four", "", "esc back to the board · q detach"]
+      ["demo#10  Base — /tmp/10.log", "(no output yet)", "", "", LOG_KEYS]
+    renderer.log_lines(title: "t", text: "one\ntwo\nthree\rthree!\nfour\n", width: 40, height: 5) == ["t", "three!", "four", "", LOG_KEYS]
   end
 
   test "the footer says a hold the own driver announced until its next pass speaks, and names the error a tally ended on (dev#1222)" do
@@ -430,8 +449,8 @@ class Dev::Plan::BoardTest < Minitest::Test
 
   test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise; a child driver's flag is its own (dev#1225)" do
     Given "a driver that said it is paused; one that said so then lifted it; one whose sub-plan's driver is paused; one that never said"
-    pause = { "schema" => "dev-plan-build/1", "event" => "pause", "plan" => "#{PLANS}#1", "paused" => true }
-    drive = pause.merge("paused" => false)
+    pause = pause_event(true)
+    drive = pause_event(false)
     paused = board_state(child: [])
     paused.apply(pause, own: true)
     lifted = board_state(child: [])
@@ -469,8 +488,219 @@ class Dev::Plan::BoardTest < Minitest::Test
     "\e"    | Key::Escape
     "q"     | Key::Quit
     "o"     | Key::Open
+    "O"     | Key::OpenPullRequest
+    "h"     | Key::Hold
+    "r"     | Key::Resume
+    "p"     | Key::Pause
+    "b"     | Key::Build
+    "l"     | Key::Log
     "x"     | nil
     "\e[Z"  | nil
+  end
+
+  # The findings, as the board keeps the stream's `check` events (dev#1226).
+  test "a BoardState keeps the stream's check findings: a node's under its ref, the plan's and the graph's unplaced; a scope's next batch replaces its last whole" do
+    Given "a first batch under the plan; then a second, one finding fewer, as a re-deriving driver would write it"
+    tree = board_state(child: [])
+    first = [
+      check("failure", "depends on #demo#99, which is not a node of the plan", ref_text: "demo#10"),
+      check("notice", "the PR is open", ref_text: "demo#10"),
+      check("failure", "a cycle: demo#10 → demo#11 → demo#10"),
+      check("notice", "plan has no milestone", ref_text: "plans#1"),
+    ]
+    second = [check("notice", "the PR is open", ref_text: "demo#10")]
+
+    When
+    first.each { |event| tree.apply(event, own: true) }
+    after_first = [tree.findings.size, tree.failures, tree.findings_of(ref("demo#10")).map(&:message), tree.unplaced_findings.map(&:message)]
+    tree.apply(parent_stream.fetch(0), own: true)
+    second.each { |event| tree.apply(event, own: true) }
+
+    Then
+    after_first == [
+      4, 2, ["depends on #demo#99, which is not a node of the plan", "the PR is open"],
+      ["a cycle: demo#10 → demo#11 → demo#10", "plan has no milestone"],
+    ]
+    tree.findings.map(&:message) == ["the PR is open"]
+    tree.failures == 0
+    tree.findings_of(ref("demo#10")).fetch(0).glyph == "i"
+    tree.unplaced_findings == []
+  end
+
+  test "a sub-plan driver's findings live under its own scope: its batch leaves the parent's standing" do
+    Given
+    tree = board_state
+    tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
+
+    When
+    tree.apply(check("notice", "a note of the sub-plan's", ref_text: "demo#21", plan: "plans#2"), own: false)
+
+    Then
+    tree.findings.map(&:message) == ["orphan dependency", "a note of the sub-plan's"]
+    tree.failures == 1
+  end
+
+  test "findings are sublines under their rows, ✗ or i at the title column; the plan's and the graph's under the title; the title counts them (plans#133: rows, not a pane)" do
+    Given
+    stream = [
+      state("demo#10", "blocked", plan: "plans#1", title: "Base", reason: "blocked by demo#9 (ready)"),
+      state("demo#11", "ready", plan: "plans#1", title: "Next"),
+    ]
+    tree = board_state(parent: stream, child: [])
+    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan", ref_text: "demo#10"), own: true)
+    tree.apply(check("notice", "its PR targets main", ref_text: "demo#11"), own: true)
+    tree.apply(check("failure", "a cycle: demo#10 → demo#11 → demo#10"), own: true)
+    tree.apply(check("notice", "no milestone", ref_text: "plans#1"), own: true)
+
+    When
+    drawn = lines(tree, Dev::Plan::Board.new, height: 11)
+    narrow = lines(tree, Dev::Plan::Board.new, height: 11, width: 50)
+
+    Then "the reason's subline first, the findings' after it; the unplaced ones take rows off the page"
+    drawn == [
+      "plans#1 · running · 20261223T100000Z-0001 · 4 findings (2 failures)",
+      "  ✗ a cycle: demo#10 → demo#11 → demo#10",
+      "  i plans#1 no milestone",
+      "❯   ⛔ blocked     demo#10  Base",
+      "                            ↳ blocked by demo#9 (ready)",
+      "                            ✗ depends on demo#99, which is not a node of the plan",
+      "    🟢 ready       demo#11  Next",
+      "                            i its PR targets main",
+      "",
+      "driving",
+      LEAF_KEYS,
+    ]
+    narrow.fetch(5) == "                            ✗ depends on demo#99,…"
+    narrow.all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 50 }
+    renderer.entry_height(tree, Dev::Plan::Board.new.entries(tree).fetch(0)) == 3
+    renderer.page_height(tree, 11) == 6
+  end
+
+  test "one finding reads singular: `1 finding (1 failure)`; none leaves the title alone" do
+    Given
+    tree = board_state(child: [])
+    tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
+
+    Expect
+    lines(tree, Dev::Plan::Board.new).fetch(0) == "plans#1 · running · 20261223T100000Z-0001 · 1 finding (1 failure)"
+    lines(board_state(child: []), Dev::Plan::Board.new).fetch(0) == "plans#1 · running · 20261223T100000Z-0001"
+  end
+
+  # The keys line follows the focused row and the driver (dev#1226).
+  test "the keys line: #{label}" do
+    Given "one row in the named state — a sub-plan's, a built node's with its PR row focused — or none"
+    stream = case row
+    when nil then []
+    when "sub-plan" then [state("plans#2", "running", plan: "plans#1", sub_plan: true, nodes: 2)]
+    when "pr" then [state("demo#10", "built", plan: "plans#1", pull_request: pull_request(110, title: "PR"))]
+    else [state("demo#10", row, plan: "plans#1")]
+    end
+    tree = board_state(parent: stream, child: [])
+    focused = row == "pr" ? Dev::Plan::Board.new.press(Key::Down, tree) : Dev::Plan::Board.new
+
+    Expect
+    lines(tree, focused, status: status, paused: paused).fetch(-1) == keys
+
+    Where
+    label                                   | row        | status            | paused | keys
+    "h on a node not held, p while driving" | "ready"    | Status::Running   | false  | LEAF_KEYS
+    "r on a held row"                       | "held"     | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
+    "r on a failed row"                     | "failed"   | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
+    "b while paused"                        | "ready"    | Status::Running   | true   | "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
+    "neither p nor b once the driver ended" | "ready"    | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    "nor for an abandoned one"              | "ready"    | Status::Abandoned | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
+    "a PR row: Enter opens, no mark"        | "pr"       | Status::Running   | false  | PULL_REQUEST_KEYS
+    "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · o open link · q detach"
+  end
+
+  test "a notice takes the footer in place of the driver's state; the pressed flag the footer shows is the caller's, not the stream's" do
+    Given
+    tree = board_state(child: [])
+
+    Expect
+    lines(tree, Dev::Plan::Board.new, notice: "held demo#10").fetch(-2) == "held demo#10"
+    lines(tree, Dev::Plan::Board.new, paused: true).fetch(-2) == "paused — nothing dispatched until b"
+  end
+
+  # The details view (dev#1226): one node whole.
+  test "the details view: the node's state and reason, plan, PR with its standing, last run from the record, and findings in full; its keys" do
+    Given "a built node with a PR and two findings, its run record as the driver wrote it"
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base", reason: "its PR awaits review", pull_request: pull_request(110, title: "Base: the PR")),
+    ]
+    tree = board_state(parent: stream, child: [])
+    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan and will never be, the ref being in another org's repo", ref_text: "demo#10"), own: true)
+    tree.apply(check("notice", "its PR targets main", ref_text: "demo#10"), own: true)
+    run = Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref("demo#10"), dispatch_id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success,
+      exit_status: 0, pid: 4242, dispatched_at: Time.utc(2026, 12, 23, 10, 0, 0), ended_at: Time.utc(2026, 12, 23, 10, 5, 0),
+      worktree: Pathname("/tmp/wt/10"), log: Pathname("/tmp/builds/0001/10.log"),
+    )
+
+    When
+    drawn = renderer.details_lines(tree, tree.row(ref("demo#10")), run: run, from: PLANS, width: 100, height: 18)
+
+    Then "a line wraps under its label, not cut as the board's rows are"
+    drawn == [
+      "demo#10  Base",
+      "state:     🛠️ built — its PR awaits review",
+      "plan:      plans#1",
+      "pr:        ✋ mergeable  demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "           mergeable: mergeable · checks: success · workflows patch: no",
+      "run:       completed · success · exit 0 · local:20261223T100000Z-0010",
+      "           dispatched 2026-12-23T10:00:00Z · ended 2026-12-23T10:05:00Z",
+      "log:       /tmp/builds/0001/10.log",
+      "worktree:  /tmp/wt/10",
+      "findings:  2 findings (1 failure)",
+      "  ✗ depends on demo#99, which is not a node of the plan and will never be, the ref being in another",
+      "    org's repo",
+      "  i its PR targets main",
+      "",
+      "",
+      "",
+      "",
+      "l log · o open issue · O open PR · esc back · q detach",
+    ]
+  end
+
+  test "the details of a 🧩 node say its workflow patch awaits an operator push (dev#1181)" do
+    Given
+    stream = [state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: patched_pull_request(110, title: "Base: the PR"))]
+    tree = board_state(parent: stream, child: [])
+
+    Expect
+    renderer.details_lines(tree, tree.row(ref("demo#10")), run: nil, from: PLANS, width: 140, height: 8)[3..4] == [
+      "pr:        🧩 patch  demo#110  Base: the PR — workflow patch awaits an operator push — https://github.com/d3mlabs/demo/pull/110",
+      "           mergeable: mergeable · checks: success · workflows patch: awaiting an operator push",
+    ]
+  end
+
+  test "the details of a node without a PR, a run record or findings say `none`, name the stream's run, and offer no `O`; a merged PR is its link alone" do
+    Given
+    stream = [
+      state("demo#10", "running", plan: "plans#1", title: "Base", run: "https://github.com/d3mlabs/demo/actions/runs/777"),
+      state("demo#11", "done", plan: "plans#1", title: "Done", pr: "https://github.com/d3mlabs/demo/pull/111"),
+    ]
+    tree = board_state(parent: stream, child: [])
+
+    When
+    running = renderer.details_lines(tree, tree.row(ref("demo#10")), run: nil, from: PLANS, notice: "a notice", width: 80, height: 8)
+    done = renderer.details_lines(tree, tree.row(ref("demo#11")), run: nil, from: PLANS, width: 80, height: 8)
+
+    Then
+    running == [
+      "demo#10  Base",
+      "state:     ⏳ running",
+      "plan:      plans#1",
+      "pr:        none",
+      "run:       https://github.com/d3mlabs/demo/actions/runs/777",
+      "findings:  none",
+      "a notice",
+      "l log · o open issue · esc back · q detach",
+    ]
+    done[3..4] == ["pr:        https://github.com/d3mlabs/demo/pull/111", "run:       none"]
+    done.fetch(-1) == "l log · o open issue · O open PR · esc back · q detach"
   end
 
   # A session over real record files under `dir`: the parent's record
@@ -493,23 +723,23 @@ class Dev::Plan::BoardTest < Minitest::Test
     [records, record]
   end
 
-  test "a session tails the parent's stream and the sub-plan driver's by dispatch id, Enter on a leaf opens its log from the right record, Esc returns, o opens the page, q detaches naming `dev plan watch`" do
+  test "a session tails the parent's stream and the sub-plan driver's by dispatch id, Enter on a leaf opens its details, l its log from the right record, Esc returns twice, o opens the page, q detaches naming `dev plan watch`" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir)
     ui = RecordingUi.new
     keys = [
-      Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, nil, Key::Escape,
+      Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Log, nil, Key::Escape, Key::Escape,
       Key::Up, Key::Open, Key::Up, Key::Open, Key::Quit,
     ]
     screen = FakeScreen.new(keys: keys, size: [12, 120])
-    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01)
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01)
 
     When
     outcome = session.run
 
-    Then "the frames: the collapsed board, the expanded one with the child's rows, the log view following demo#22's log, the board again; " \
-         "`o` on a PR row opens the PR, on a node row the issue (dev#1180); the screen restored"
+    Then "the frames: the collapsed board, the expanded one with the child's rows, demo#22's details, the log view following its log, " \
+         "the details again, the board again; `o` on a PR row opens the PR, on a node row the issue (dev#1180); the screen restored"
     outcome == Dev::Plan::BoardSession::Outcome::Detached
     screen.opened == 1
     !screen.open?
@@ -518,14 +748,24 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen.frames.fetch(0).fetch(3) == "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
     screen.frames.fetch(3).fetch(4) == "      🛠️ built       demo#21   First of sub"
     screen.frames.fetch(3).fetch(5) == "        ✋ mergeable   demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121"
-    screen.frames.fetch(7).size == 12
-    screen.frames.fetch(7).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
-    screen.frames.fetch(7)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]
-    screen.frames.fetch(7).fetch(-1) == "esc back to the board · q detach"
-    screen.frames.fetch(8) == screen.frames.fetch(7)
-    screen.frames.fetch(9).fetch(6).start_with?("❯     ⏳ running     demo#22")
-    screen.frames.fetch(10).fetch(5).start_with?("❯       ✋ mergeable   demo#121")
-    screen.frames.fetch(12).fetch(4).start_with?("❯     🛠️ built       demo#21")
+    screen.frames.fetch(7)[0..5] == [
+      "demo#22  Second of sub",
+      "state:     ⏳ running",
+      "plan:      plans#2",
+      "pr:        none",
+      "run:       local:20261223T100100Z-0022",
+      "findings:  none",
+    ]
+    screen.frames.fetch(7).fetch(-1) == "l log · o open issue · esc back · q detach"
+    screen.frames.fetch(8).size == 12
+    screen.frames.fetch(8).fetch(0) == Dev::Plan::DisplayWidth.fit("demo#22  Second of sub — #{Pathname(dir) / "builds" / "20261223T100000Z-0002" / "22.log"}", 120)
+    screen.frames.fetch(8)[1..-2] == ["second pass begins", "still going", "", "", "", "", "", "", "", ""]
+    screen.frames.fetch(8).fetch(-1) == LOG_KEYS
+    screen.frames.fetch(9) == screen.frames.fetch(8)
+    screen.frames.fetch(10) == screen.frames.fetch(7)
+    screen.frames.fetch(11).fetch(6).start_with?("❯     ⏳ running     demo#22")
+    screen.frames.fetch(12).fetch(5).start_with?("❯       ✋ mergeable   demo#121")
+    screen.frames.fetch(14).fetch(4).start_with?("❯     🛠️ built       demo#21")
     screen.urls == ["https://github.com/d3mlabs/demo/pull/121", "https://github.com/d3mlabs/demo/issues/21"]
     ui.rows == [[:note, "{{i}} detached — the driver keeps building; `dev plan watch #{PLANS}#1` re-attaches, `dev plan watch` lists this machine's builds.", 0]]
 
@@ -533,21 +773,209 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "Enter on a leaf whose run is GitHub's — a dispatched driver's node — opens the run's page, the board staying: there is no local log to view (dev#1213)" do
+  test "in the details view, o opens the issue and O the PR; O on a node without one says so on the footer; a run's own page stands in for the log (dev#1213)" do
+    Given "a built node with a PR, a running one whose run is the forge's"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    run_url = "https://github.com/d3mlabs/demo/actions/runs/777"
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: pull_request(110, title: "Base: the PR")),
+      state("demo#11", "running", plan: "plans#1", title: "Next", run: run_url),
+    ]
+    records, record = records_of(dir, parent: stream, child: nil)
+    keys = [Key::Enter, Key::Open, Key::OpenPullRequest, Key::Escape, Key::Down, Key::Down, Key::Enter, Key::OpenPullRequest, Key::Log, Key::Quit]
+    screen = FakeScreen.new(keys: keys, size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.urls == ["https://github.com/d3mlabs/demo/issues/10", "https://github.com/d3mlabs/demo/pull/110", run_url]
+    screen.frames.fetch(1).fetch(-1) == "l log · o open issue · O open PR · esc back · q detach"
+    screen.frames.fetch(4).fetch(-1) == LEAF_KEYS
+    screen.frames.fetch(8).fetch(-2) == "demo#11 has no PR"
+    screen.frames.fetch(9).fetch(-2) == ""
+    screen.frames.fetch(9).fetch(0) == "demo#11  Next"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The board's acts (dev#1226): the store's writes and the record's flag.
+  test "h puts `held` on the focused node through the store and says so on the footer until the next key; the row follows the stream, not the key" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil)
+    issues = FakeLabelStore.new
+    screen = FakeScreen.new(keys: [Key::Hold, nil, Key::Down, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    issues.writes == [[:add, "#{REPO}#10", ["held"]]]
+    screen.frames.fetch(1).fetch(-2) == "held demo#10 — the row follows at the driver's next pass"
+    screen.frames.fetch(2).fetch(-2) == "held demo#10 — the row follows at the driver's next pass"
+    screen.frames.fetch(3).fetch(-2) == "driving"
+    screen.frames.fetch(3).fetch(1) == "❯   🟢 ready       demo#10  Base"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "r takes every mark the node carries off it — #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", row_state, plan: "plans#1", title: "Base")], child: nil)
+    issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
+    screen = FakeScreen.new(keys: [Key::Resume, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    issues.writes == removed.map { |name| [:remove, "#{REPO}#10", name] }
+    issues.labels(ref("demo#10")) == left
+    screen.frames.fetch(1).fetch(-2) == footer
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                   | row_state | carried             | removed            | left     | footer
+    "held"                  | "held"    | ["held", "ai"]      | ["held"]           | ["ai"]   | "resumed demo#10 — lifted held; the row follows at the driver's next pass"
+    "failed"                | "failed"  | ["failed"]          | ["failed"]         | []       | "resumed demo#10 — cleared failed; the row follows at the driver's next pass"
+    "held and failed"       | "failed"  | ["failed", "held"]  | ["held", "failed"] | []       | "resumed demo#10 — lifted held and cleared failed; the row follows at the driver's next pass"
+    "neither: no write"     | "ready"   | ["ai"]              | []                 | ["ai"]   | "demo#10 is neither held nor failed"
+  end
+
+  test "a refused label write is the footer's line for the redraw, never a crash: #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "held", plan: "plans#1", title: "Base")], child: nil)
+    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    posture.call(issues)
+    screen = FakeScreen.new(keys: [key, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.frames.fetch(1).fetch(-2) == footer
+    screen.frames.fetch(1).fetch(1) == "❯   ⏸️ held        demo#10  Base"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                           | key         | posture                     | footer
+    "gh refuses the hold"           | Key::Hold   | ->(store) { store.refuse! } | "gh api repos/d3mlabs/demo/issues/10/labels failed (POST): HTTP 403"
+    "gh refuses the resume"         | Key::Resume | ->(store) { store.refuse! } | "gh api repos/d3mlabs/demo/issues/10/labels failed (DELETE): HTTP 403"
+    "the readback still carries it" | Key::Resume | ->(store) { store.stick! }  | "demo#10 still carries `held` after the write"
+  end
+
+  test "h and r on a PR row write nothing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, child: nil)
+    issues = FakeLabelStore.new
+    screen = FakeScreen.new(keys: [Key::Down, Key::Hold, Key::Resume, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    issues.writes == []
+    screen.last_frame.fetch(-1) == PULL_REQUEST_KEYS
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "p sets the record's flag and the footer reads paused at once; b lifts it; the stream's `pause` event then confirms what the key set" do
+    Given "a driver that has said it drives; the stream confirms each press on the next tick, as a pass would"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base"), pause_event(false)], child: nil)
+    confirm = lambda { |_screen|
+      record.append(Dev::Plan::BuildEvent::Paused.new(plan: "#{PLANS}#1", paused: record.paused?))
+      nil
+    }
+    screen = FakeScreen.new(keys: [Key::Pause, confirm, Key::Build, confirm, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.frames.fetch(1).fetch(-2) == "paused — nothing dispatched until b"
+    screen.frames.fetch(1).fetch(-1) == "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
+    screen.frames.fetch(2).fetch(-2) == "paused — nothing dispatched until b"
+    screen.frames.fetch(3).fetch(-2) == "driving"
+    screen.frames.fetch(3).fetch(-1) == LEAF_KEYS
+    screen.frames.fetch(4).fetch(-2) == "driving"
+    !record.paused?
+    records.record("20261223T100000Z-0001").events_after(0).fetch(0).select { |event| event["event"] == "pause" }.map { |event| event["paused"] } == [false, true, false]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "b with a failure finding standing is refused: the footer counts the failures and points at the ✗ rows; the flag stays" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    stream = [
+      check("failure", "depends on demo#99, which is not a node of the plan", ref_text: "demo#10"),
+      check("failure", "a cycle: demo#10 → demo#11 → demo#10"),
+      state("demo#10", "ready", plan: "plans#1", title: "Base"),
+      pause_event(true),
+    ]
+    records, record = records_of(dir, parent: stream, child: nil)
+    record.pause
+    screen = FakeScreen.new(keys: [Key::Build, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.frames.fetch(1).fetch(-2) == "cannot build — 2 failures, ✗ rows"
+    screen.frames.fetch(1).fetch(0) == "plans#1 · running · 20261223T100000Z-0001 · 2 findings (2 failures)"
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "b with one failure reads singular" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    stream = [check("failure", "orphan dependency", ref_text: "demo#10"), state("demo#10", "ready", plan: "plans#1", title: "Base")]
+    records, record = records_of(dir, parent: stream, child: nil)
+    screen = FakeScreen.new(keys: [Key::Build, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    screen.frames.fetch(1).fetch(-2) == "cannot build — 1 failure, ✗ rows"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "l in the details of a leaf whose run is GitHub's — a dispatched driver's node — opens the run's page, the details staying: there is no local log to view (dev#1213)" do
     Given "a dispatched driver's record: its node's run a GitHub URL, no log beside it"
     dir = Dir.mktmpdir("dev-plan-board-")
     run_url = "https://github.com/d3mlabs/demo/actions/runs/777"
     stream = [state("demo#10", "running", plan: "plans#1", title: "Base", run: run_url)]
     records, record = records_of(dir, parent: stream, child: nil)
-    screen = FakeScreen.new(keys: [Key::Enter, Key::Quit], size: [12, 120])
+    screen = FakeScreen.new(keys: [Key::Enter, Key::Log, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.urls == [run_url]
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
-    screen.last_frame.fetch(1) == "❯   ⏳ running     demo#10  Base — #{run_url}"
+    screen.frames.fetch(0).fetch(1) == "❯   ⏳ running     demo#10  Base — #{run_url}"
+    screen.last_frame.fetch(-1) == "l log · o open issue · esc back · q detach"
+    screen.last_frame.fetch(4) == "run:       #{run_url}"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -560,7 +988,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(3).fetch(3) == "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
@@ -579,10 +1007,10 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
+    screen.last_frame.fetch(-1) == PULL_REQUEST_KEYS
     screen.last_frame.fetch(2).start_with?("❯     ✋ mergeable   demo#110")
     screen.urls == ["https://github.com/d3mlabs/demo/pull/110"]
 
@@ -598,7 +1026,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Open, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(2).start_with?("❯     🧩 patch       demo#110")
@@ -616,7 +1044,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Quit])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
@@ -637,7 +1065,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Quit])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(0) == "plans#1 · abandoned · 20261223T100000Z-0001"
@@ -652,14 +1080,14 @@ class Dev::Plan::BoardTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir)
     ui = RecordingUi.new
-    screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Quit], size: [12, 120])
+    screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Log, Key::Quit], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Detached
-    screen.last_frame.fetch(-1) == "esc back to the board · q detach"
+    screen.last_frame.fetch(-1) == LOG_KEYS
     ui.rows.size == 1
 
     Cleanup
@@ -678,7 +1106,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       nil
     })
     ended = -> { !record.tally.nil? }
-    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, ui: ui, ended: ended, poll_interval: 0.01)
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, ended: ended, poll_interval: 0.01)
 
     When
     outcome = session.run

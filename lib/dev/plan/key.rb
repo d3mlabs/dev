@@ -5,8 +5,10 @@ module Dev
   module Plan
     # What a board answers to, read off the bytes a raw terminal delivers
     # for one press (dev#1155): the arrows as CSI or SS3 sequences, Enter
-    # as CR or LF, Space, Escape alone, and the letters `q` and `o`.
-    # Anything else is no key.
+    # as CR or LF, Space, Escape alone, and the letters: `q` and `o`, and
+    # the acts dev#1226 gave the board — `h` holds, `r` resumes, `p`
+    # pauses, `b` builds, `l` opens a log, `O` a PR. Anything else is no
+    # key.
     class Key < T::Enum
       extend T::Sig
 
@@ -20,6 +22,12 @@ module Dev
         Escape = new("escape")
         Quit = new("q")
         Open = new("o")
+        Hold = new("h")
+        Resume = new("r")
+        Pause = new("p")
+        Build = new("b")
+        Log = new("l")
+        OpenPullRequest = new("O")
       end
 
       # The bytes each key arrives as. A terminal sends an arrow as
@@ -35,6 +43,12 @@ module Dev
           "\e" => Escape,
           "q" => Quit,
           "o" => Open,
+          "h" => Hold,
+          "r" => Resume,
+          "p" => Pause,
+          "b" => Build,
+          "l" => Log,
+          "O" => OpenPullRequest,
         }.freeze,
         T::Hash[String, Key],
       )

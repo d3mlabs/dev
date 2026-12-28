@@ -7,8 +7,11 @@ require_relative "board_renderer"
 require_relative "board_state"
 require_relative "build_record"
 require_relative "build_records"
+require_relative "github_issues"
 require_relative "issue_ref"
 require_relative "key"
+require_relative "node"
+require_relative "resumable_mark"
 require_relative "run"
 require_relative "screen"
 
@@ -19,7 +22,8 @@ module Dev
     # driver's own stream, found by the dispatch id among the records —
     # into a `BoardState`, redraws the board on the screen, and answers
     # the keys: the arrows, Space and Enter fold and move (`Board`),
-    # Enter on a leaf opens the pass's log and Escape closes it, `o`
+    # Enter on a leaf opens the node's details and Escape closes them,
+    # `l` there opens the pass's log (Escape back to the details), `o`
     # opens the row's page, `q` detaches. The same sitting serves a
     # driver in this process (`build --local` on a terminal) and one
     # elsewhere (`dev plan watch`): it knows the driver by its record
@@ -29,6 +33,16 @@ module Dev
     # watcher `build --local` attaches does (dev#1161): the sitting then
     # leaves on the tick it reads so, everything the driver wrote before
     # it ended drawn, for the caller to print the tally on the terminal.
+    #
+    # The board acts (dev#1226; plans#133): it holds the store for two
+    # label writes and their readbacks — `h` puts `held` on the focused
+    # node, `r` takes `held` and `failed` off it, the writes `hold` and
+    # `resume` make — and the record for the driver's flag — `p` pauses
+    # the driver, `b` lifts the pause, refused while a failure finding
+    # stands. The row follows at the driver's next pass; what a key did,
+    # or why it was refused, is the footer until the next key. A failing
+    # write is that footer line, never a crash. Everything else is the
+    # record's.
     class BoardSession
       extend T::Sig
 
@@ -62,6 +76,7 @@ module Dev
       # @param screen [Screen] the terminal
       # @param records [BuildRecords] where a sub-plan's record is found by its dispatch id
       # @param record [BuildRecord] the driver watched
+      # @param issues [GithubIssues] the store: where `h` and `r` write their labels
       # @param ui [Dev::Ui] where the line on detaching goes, once the screen is given back
       # @param ended [Proc] answers whether the driver is done, asked every
       #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
@@ -69,13 +84,15 @@ module Dev
       # @param poll_interval [Float] seconds between looks at the streams
       sig do
         params(
-          screen: Screen, records: BuildRecords, record: BuildRecord, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer, poll_interval: Float,
+          screen: Screen, records: BuildRecords, record: BuildRecord, issues: T.untyped, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
+          poll_interval: Float,
         ).void
       end
-      def initialize(screen:, records:, record:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
+      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
         @screen = screen
         @records = records
         @record = record
+        @issues = issues
         @ui = ui
         @ended = ended
         @renderer = renderer
@@ -84,7 +101,14 @@ module Dev
         @board = T.let(Board.new, Board)
         @tails = T.let([Tail.new(record: record, own: true)], T::Array[Tail])
         @children = T.let({}, T::Hash[IssueRef, BuildRecord])
+        # The node whose details are open, and the one whose log is.
+        @detailing = T.let(nil, T.nilable(IssueRef))
         @viewing = T.let(nil, T.nilable(IssueRef))
+        # The flag as the last `p` or `b` set it, shown until the stream
+        # says the same; nil while the stream's word is the board's.
+        @pressed_paused = T.let(nil, T.nilable(T::Boolean))
+        # What the last key left for the footer, until the next key.
+        @notice = T.let(nil, T.nilable(String))
       end
 
       # The sitting: until `q`, or until the driver `ended`.
@@ -115,7 +139,8 @@ module Dev
           key = @screen.read_key(@poll_interval)
           next if key.nil?
 
-          outcome = @viewing ? press_in_log(key) : press_on_board(key)
+          @notice = nil
+          outcome = press(key)
           return outcome if outcome
         end
       end
@@ -123,7 +148,7 @@ module Dev
       # Every stream's new events into the state — and, when the state
       # newly names a sub-plan driver whose record exists, that stream
       # too, in the same tick, so the sub-plan's rows appear with its
-      # dispatch.
+      # dispatch. A `pause` that says what a key set ends the key's word.
       #
       # @return [void]
       sig { void }
@@ -136,6 +161,7 @@ module Dev
           end
           break unless follow_new_children
         end
+        @pressed_paused = nil if @pressed_paused == @state.paused?
       end
 
       # @return [Boolean] whether a sub-plan driver's stream was newly followed
@@ -153,18 +179,25 @@ module Dev
         !found.empty?
       end
 
-      # The board, or the log being viewed, at the screen's size now.
+      # The board, the details being read, or the log being viewed, at the screen's size now.
       #
       # @return [void]
       sig { void }
       def draw
         rows, columns = @screen.size
         viewing = @viewing
+        detailing = @detailing
         lines = if viewing
           log_lines(viewing, rows, columns)
+        elsif detailing
+          details_lines(detailing, rows, columns)
         else
-          @board = @board.scrolled_to_focus(@state, height: @renderer.rows_height(rows), height_of: ->(entry) { @renderer.entry_height(entry) })
-          @renderer.lines(@state, @board, from: from, title: title, status: status, width: columns, height: rows)
+          @board = @board.scrolled_to_focus(
+            @state, height: @renderer.page_height(@state, rows), height_of: ->(entry) { @renderer.entry_height(@state, entry) },
+          )
+          @renderer.lines(
+            @state, @board, from: from, title: title, status: status, paused: paused?, notice: @notice, width: columns, height: rows,
+          )
         end
         @screen.draw(lines)
       end
@@ -172,21 +205,38 @@ module Dev
       # @param key [Key]
       # @return [Outcome, nil] set when the key ends the sitting
       sig { params(key: Key).returns(T.nilable(Outcome)) }
-      def press_on_board(key)
-        entry = @board.current(@state)
-        case key
-        when Key::Quit then return Outcome::Detached
-        when Key::Enter then press_enter(entry, key)
-        when Key::Open then open_page(entry)
-        else @board = @board.press(key, @state)
+      def press(key)
+        return Outcome::Detached if key == Key::Quit
+
+        if @viewing
+          press_in_log(key)
+        elsif @detailing
+          press_in_details(key)
+        else
+          press_on_board(key)
         end
         nil
       end
 
-      # Enter: a leaf node's log — or its run's page when the run is on
-      # the forge, a dispatched driver's node having no log here
-      # (dev#1213); a PR row's detail — the comment holding its workflow
-      # patch while one waits (dev#1181), else the PR; a sub-plan's fold.
+      # @param key [Key]
+      # @return [void]
+      sig { params(key: Key).void }
+      def press_on_board(key)
+        entry = @board.current(@state)
+        case key
+        when Key::Enter then press_enter(entry, key)
+        when Key::Open then open_page(entry)
+        when Key::Hold then hold(entry)
+        when Key::Resume then resume(entry)
+        when Key::Pause then pause
+        when Key::Build then build
+        else @board = @board.press(key, @state)
+        end
+      end
+
+      # Enter: a leaf node's details; a PR row's detail — the comment
+      # holding its workflow patch while one waits (dev#1181), else the
+      # PR; a sub-plan's fold.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @param key [Key] Enter
@@ -195,8 +245,7 @@ module Dev
       def press_enter(entry, key)
         pull_request = entry&.pull_request
         if entry && leaf?(entry)
-          run = forge_run(entry)
-          run ? @screen.open_in_browser(run) : @viewing = entry.row.ref
+          @detailing = entry.row.ref
         elsif pull_request
           @screen.open_in_browser(pull_request.detail_page)
         else
@@ -204,31 +253,59 @@ module Dev
         end
       end
 
+      # The details view's keys: `l` the pass's log — or its run's page
+      # when the run is on the forge, a dispatched driver's node having
+      # no log here (dev#1213) — `o` the issue, `O` the PR when it has
+      # one, Escape back to the board.
+      #
       # @param key [Key]
-      # @return [Outcome, nil] set when the key ends the sitting
-      sig { params(key: Key).returns(T.nilable(Outcome)) }
-      def press_in_log(key)
+      # @return [void]
+      sig { params(key: Key).void }
+      def press_in_details(key)
+        ref = T.must(@detailing)
+        row = @state.row(ref)
         case key
-        when Key::Quit then return Outcome::Detached
-        when Key::Escape then @viewing = nil
+        when Key::Escape then @detailing = nil
+        when Key::Log then open_log(ref, row)
+        when Key::Open then @screen.open_in_browser(ref.url)
+        when Key::OpenPullRequest then open_pull_request(ref, row)
         end
-        nil
+      end
+
+      # @param ref [IssueRef] the node whose details are open
+      # @param row [BoardState::Row, nil] its row
+      # @return [void]
+      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row)).void }
+      def open_pull_request(ref, row)
+        pr = row&.pr
+        if pr
+          @screen.open_in_browser(pr)
+        else
+          @notice = "#{ref.relative_to(from)} has no PR"
+        end
+      end
+
+      # @param key [Key]
+      # @return [void]
+      sig { params(key: Key).void }
+      def press_in_log(key)
+        @viewing = nil if key == Key::Escape
+      end
+
+      # @param ref [IssueRef] the node whose details are open
+      # @param row [BoardState::Row, nil] its row
+      # @return [void]
+      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row)).void }
+      def open_log(ref, row)
+        run = row&.run
+        run && Run.page?(run) ? @screen.open_in_browser(run) : @viewing = ref
       end
 
       # @param entry [Board::Entry] the focused row
-      # @return [Boolean] whether Enter opens its log: a leaf node's row — not a sub-plan's, not a PR's
+      # @return [Boolean] whether Enter opens its details: a leaf node's row — not a sub-plan's, not a PR's
       sig { params(entry: Board::Entry).returns(T::Boolean) }
       def leaf?(entry)
         !entry.row.sub_plan && !entry.pull_request?
-      end
-
-      # @param entry [Board::Entry] a leaf's row
-      # @return [String, nil] its run's page when the run is on the forge;
-      #   nil for a run on this machine, whose `local:` record is no page
-      sig { params(entry: Board::Entry).returns(T.nilable(String)) }
-      def forge_run(entry)
-        run = entry.row.run
-        run if run && Run.page?(run)
       end
 
       # `o`: the focused row's page — the node's issue, or the PR's on its
@@ -241,6 +318,95 @@ module Dev
         @screen.open_in_browser(entry.page) if entry
       end
 
+      # `h`: `held` onto the focused node, the write `dev plan hold`
+      # makes, judged by the labels read back; the row follows at the
+      # driver's next pass. Nothing on a PR row.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry)).void }
+      def hold(entry)
+        return if entry.nil? || entry.pull_request?
+
+        ref = entry.row.ref
+        @notice = written do
+          after = @issues.add_labels(ref, [Node::HELD_LABEL])
+          next "#{ref.relative_to(from)} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
+
+          "held #{ref.relative_to(from)} — the row follows at the driver's next pass"
+        end
+      end
+
+      # `r`: `held` and `failed` off the focused node, whichever it
+      # carries, the writes `dev plan resume` makes, each judged by the
+      # labels read back; the row follows at the driver's next pass.
+      # Nothing on a PR row.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry)).void }
+      def resume(entry)
+        return if entry.nil? || entry.pull_request?
+
+        ref = entry.row.ref
+        @notice = written do
+          labels = @issues.labels(ref)
+          marks = ResumableMark::ALL.select { |mark| labels.include?(mark.label) }
+          next "#{ref.relative_to(from)} is neither held nor failed" if marks.empty?
+
+          stuck = marks.find { |mark| @issues.remove_label(ref, mark.label).include?(mark.label) }
+          next "#{ref.relative_to(from)} still carries `#{stuck.label}` after the write" if stuck
+
+          "resumed #{ref.relative_to(from)} — #{marks.map(&:resumed).join(" and ")}; the row follows at the driver's next pass"
+        end
+      end
+
+      # A label write's word for the footer: the block's, or the store's
+      # refusal — a failing write is a footer line, never a crash.
+      #
+      # @yieldreturn [String] what the write came to
+      # @return [String]
+      sig { params(block: T.proc.returns(String)).returns(String) }
+      def written(&block)
+        block.call
+      rescue GithubIssues::Error => e
+        e.message
+      end
+
+      # `p`: the driver's flag set — the next pass derives and reports and
+      # starts nothing — shown at once; the stream's `pause` confirms it.
+      #
+      # @return [void]
+      sig { void }
+      def pause
+        @record.pause
+        @pressed_paused = true
+      end
+
+      # `b`: the driver's flag lifted — the next pass dispatches what is
+      # ready — unless a failure finding stands: the plan does not build
+      # until fixed, and the `✗` rows say where.
+      #
+      # @return [void]
+      sig { void }
+      def build
+        failures = @state.failures
+        if failures.positive?
+          @notice = "cannot build — #{failures} failure#{failures == 1 ? "" : "s"}, #{BoardState::Finding::FAILURE_GLYPH} rows"
+          return
+        end
+
+        @record.unpause
+        @pressed_paused = false
+      end
+
+      # @return [Boolean] the flag as the last key set it, until the stream says the same; else as the stream said
+      sig { returns(T::Boolean) }
+      def paused?
+        pressed = @pressed_paused
+        pressed.nil? ? @state.paused? : pressed
+      end
+
       # @param ref [IssueRef] the leaf whose log is viewed
       # @param rows [Integer]
       # @param columns [Integer]
@@ -248,10 +414,31 @@ module Dev
       sig { params(ref: IssueRef, rows: Integer, columns: Integer).returns(T::Array[String]) }
       def log_lines(ref, rows, columns)
         row = @state.row(ref)
-        record = (row && @children[row.plan]) || @record
-        path = record.log_path(ref.number)
+        path = record_of(row).log_path(ref.number)
         text = path.file? ? path.read : ""
         @renderer.log_lines(title: "#{ref.relative_to(from)}  #{row&.title} — #{path}", text: text, width: columns, height: rows)
+      end
+
+      # The node's details: its row, its run record from the record of
+      # the driver that dispatched it, its findings.
+      #
+      # @param ref [IssueRef] the leaf whose details are read
+      # @param rows [Integer]
+      # @param columns [Integer]
+      # @return [Array<String>]
+      sig { params(ref: IssueRef, rows: Integer, columns: Integer).returns(T::Array[String]) }
+      def details_lines(ref, rows, columns)
+        # The state keeps every row the stream ever named: a row Enter opened stays one.
+        row = T.must(@state.row(ref))
+        run = record_of(row).runs.find { |candidate| candidate.ref == ref }
+        @renderer.details_lines(@state, row, run: run, from: from, notice: @notice, width: columns, height: rows)
+      end
+
+      # @param row [BoardState::Row, nil] a node's row
+      # @return [BuildRecord] the record of the driver that dispatched it: its sub-plan's, else the board's own
+      sig { params(row: T.nilable(BoardState::Row)).returns(BuildRecord) }
+      def record_of(row)
+        (row && @children[row.plan]) || @record
       end
 
       # @return [String] "owner/repo" refs are shortened against: the driver's ref's

@@ -68,6 +68,7 @@ module Dev
       # @param driver [DriverProcess] the driver started for this watcher
       # @param records [BuildRecords] where the driver's record lands
       # @param id [String] the driver's dispatch id: its record's name
+      # @param issues [GithubIssues] the store the board's `h` and `r` write their labels through (dev#1226)
       # @param ui [Dev::Ui] where the tally and the detach line go, on a terminal
       # @param out [IO, StringIO] the watcher's stdout: the log off a terminal, the stream under `json`
       # @param err [IO, StringIO] where the log goes under `json`
@@ -76,14 +77,15 @@ module Dev
       # @param poll_interval [Float] seconds between looks
       sig do
         params(
-          driver: DriverProcess, records: BuildRecords, id: String, ui: Dev::Ui, out: T.any(IO, StringIO), err: T.any(IO, StringIO),
-          screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float,
+          driver: DriverProcess, records: BuildRecords, id: String, issues: T.untyped, ui: Dev::Ui, out: T.any(IO, StringIO),
+          err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float,
         ).void
       end
-      def initialize(driver:, records:, id:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL)
+      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL)
         @driver = driver
         @records = records
         @id = id
+        @issues = issues
         @ui = ui
         @out = out
         @err = err
@@ -159,7 +161,9 @@ module Dev
           return @driver.wait
         end
 
-        session = BoardSession.new(screen: screen, records: @records, record: record, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval)
+        session = BoardSession.new(
+          screen: screen, records: @records, record: record, issues: @issues, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
+        )
         return nil if session.run == BoardSession::Outcome::Detached
 
         say_tally(record)

@@ -95,7 +95,8 @@ module Dev
 
       # The board after a key: the arrows move the focus or fold the
       # sub-plan under it, Space toggles it, Enter on a sub-plan toggles
-      # it too (on a leaf, Enter is the session's: it opens the log). On
+      # it too (on a leaf, Enter is the session's: it opens the node's
+      # details). On
       # a PR row, Left goes to its node and nothing folds. Any other key
       # leaves the board as it is.
       #
