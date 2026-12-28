@@ -819,10 +819,33 @@ module Dev
             report_drift(header, before: remote_body, after: plan.body, force:)
             updated = @ui.spin("Updating #{header.issue_ref}") { update_issue(header, plan, issue) }
             record_sync(path, plan, updated)
-            @ui.note("{{v}} pushed #{path} to #{header.issue_ref} (#{updated.html_url})")
-            report_checks(IssueRef.new(owner_repo: header.owner_repo, number: header.number))
+            ref = IssueRef.new(owner_repo: header.owner_repo, number: header.number)
+            placed = place_consumed_edges(ref, updated, plan.body)
+            @ui.note("{{v}} pushed #{path} to #{header.issue_ref} (#{updated.html_url})#{placed}")
+            report_checks(ref)
           end
         end
+      end
+
+      # A Consumes entry rides a `blocked_by` edge; the edges the pushed
+      # body's well-formed entries name and the issue lacks are written
+      # here, so the check that follows judges the body, not the author's
+      # memory of `gh api`. An entry with no leading name is the check's
+      # failure, its ref not an edge yet; an edge no Consumes rides is
+      # left, the check names it.
+      #
+      # @param ref [IssueRef] the pushed issue
+      # @param issue [GithubIssues::Issue] as updated
+      # @param body [String] the pushed body
+      # @return [String] what the result line says of the edges
+      # @raise [PlacementError] when an edge write is refused
+      sig { params(ref: IssueRef, issue: GithubIssues::Issue, body: String).returns(String) }
+      def place_consumed_edges(ref, issue, body)
+        named = Body.parse(body, owner_repo: ref.owner_repo).consumes.reject { |consumption| consumption.name.nil? }.flat_map(&:refs).uniq
+        return "" if named.empty?
+
+        had = @ui.spin("Reading #{ref}'s edges") { @store.fetch(ref).root.blocked_by }
+        place(ref.owner_repo, issue, Placement.new(parent: nil, blocked_by: named - had))
       end
 
       # `graph --check` over the pushed ref's reach, read off GitHub after
@@ -2030,7 +2053,7 @@ module Dev
         drafts.each { |draft| refs[draft.basename] = T.must(draft.node) if draft.node }
         pending = T.let([], T::Array[[NodeDraft, GithubIssues::Issue]])
         drafts.each do |draft|
-          issue = draft.node ? rewrite_node(draft, refs) : create_node(plan, draft, refs, champion)
+          issue = draft.node ? rewrite_node(plan, draft, refs) : create_node(plan, draft, refs, champion)
           refs[draft.basename] = IssueRef.new(owner_repo: draft.repo, number: issue.number)
           pending << [draft, issue] unless draft.resolvable?(refs)
           stage.remove(draft)
@@ -2066,10 +2089,15 @@ module Dev
         raise PlacementError, "#{ref} is created and linked, but marking it manual failed: #{e.message}"
       end
 
+      # A rewrite's Consumes ride edges like a creation's: the edges the
+      # draft derives and the node lacks are added, the ones it has are
+      # kept (an edge no Consumes rides is the check's to name, not this
+      # verb's to drop).
+      #
       # @return [GithubIssues::Issue] the rewritten issue
-      # @raise [StaleStageError]
-      sig { params(draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(GithubIssues::Issue) }
-      def rewrite_node(draft, refs)
+      # @raise [StaleStageError, PlacementError]
+      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(GithubIssues::Issue) }
+      def rewrite_node(plan, draft, refs)
         node = T.must(draft.node)
         issue = @ui.spin("Fetching #{node}") { @issues.get(node.owner_repo, node.number) }
         if issue.updated_at != draft.node_synced_at
@@ -2079,7 +2107,9 @@ module Dev
         body = draft.issue_body(refs, pending: true)
         updated = @ui.spin("Rewriting #{node}") { @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body)) }
         write_linked_plan(node.owner_repo, updated, body, path: find_linked_plan(node))
-        @ui.note("{{v}} rewrote #{node} — #{draft.title}")
+        had = plan.nodes.find { |candidate| candidate.ref == node }&.blocked_by || []
+        placed = place(node.owner_repo, updated, Placement.new(parent: nil, blocked_by: draft.blocked_by(refs) - had))
+        @ui.note("{{v}} rewrote #{node} — #{draft.title}#{placed}")
         updated
       end
 

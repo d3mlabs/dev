@@ -95,6 +95,18 @@ class Dev::Plan::ChecksTest < Minitest::Test
     "a manual node with no assignee" | ->(s) { s.add("dev#3", title: "Flip", parent: "plans#1", labels: ["manual"], body: "# Flip\n\nRun `gh label add held`.\n") } | "notice d3mlabs/dev#3: is manual and has no assignee"
     "an edge to an issue outside the plan" | ->(s) { s.add("plans#9", title: "Other").add("ai-flow#4", title: "Elsewhere", parent: "plans#9").add("dev#1", title: "Port", parent: "plans#1", blocked_by: ["ai-flow#4"], body: BODY.call("Port", provides: ["`port` — p"])) } | "notice d3mlabs/dev#1: waits on d3mlabs/ai-flow#4 outside d3mlabs/plans#1 (plan d3mlabs/plans#9) — an external blocker"
     "a node closed as completed with no PR" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", closure: Dev::Plan::Closure::Completed, body: BODY.call("Port", provides: ["`port` — p"])) } | "notice d3mlabs/dev#1: was closed as completed with no PR — a human did it"
+    "an edge no Consumes entry rides, on a node that names its other waits" | ->(s) { s.add("dev#4", title: "Other", parent: "plans#1", body: BODY.call("Other", provides: ["`other` — o"])).add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1", "dev#4"], body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["`port` — dev#1"])) } | "notice d3mlabs/dev#2: waits on d3mlabs/dev#4, which no Consumes entry names — write the entry or drop the edge"
+  end
+
+  test "an edge is ridden by a Consumes entry that names it, or by a ref-less one its target's Provides matches; a node with no Consumes entry waits by edge unremarked" do
+    Given
+    store = valid_store
+    store.add("dev#4", title: "Other", parent: "plans#1", body: BODY.call("Other", provides: ["`other` — o"]))
+    store.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1", "dev#4"], body: BODY.call("Adapter", provides: ["`adapter` — a"], consumes: ["`port` — dev#1", "`other` — the other, wherever it lands"]))
+    store.add("dev#5", title: "Gate", parent: "plans#1", blocked_by: ["dev#1", "dev#4"], body: BODY.call("Gate", provides: ["`gate` — g"], consumes: []))
+
+    Expect
+    findings(store, "plans#1").none? { |finding| finding.include?("no Consumes entry names") }
   end
 
   test "a node closed as not planned is out of the split: its Provides realizes nothing and it is no sink" do

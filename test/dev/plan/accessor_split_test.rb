@@ -408,6 +408,31 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a rewrite adds the blocked_by edges its Consumes ride and lacked, and keeps the ones it had" do
+    Given "Dependent to be rewritten, consuming `thing` from Base with no edge to it, blocked on an unrelated issue"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
+    issues.seed("#{REPO}#7", title: "Elsewhere", body: "# Elsewhere\n\nAn issue outside the plan.\n")
+    issues.seed("#{REPO}#10", title: "Base", parent: PLAN, body: FakePlanStore.templated_body(title: "Base"))
+    issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, blocked_by: ["#{REPO}#7"],
+      body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"], consumes: ["`thing` — #10"],
+        extra: "Rests on [Rollout](https://github.com/#{REPO}/issues/1#rollout)."))
+
+    When
+    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
+
+    Then "the rewrite is blocked by Base as well, the unrelated edge kept, the check clean, the note naming the edge"
+    dependent = issues.store.fetch(Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)).nodes.find { |node| node.title == "Dependent" }
+    T.must(dependent).blocked_by.map(&:to_s).sort == ["#{REPO}#10", "#{REPO}#7"]
+    notes(ui).include?("{{v}} rewrote d3mlabs/demo#11 — Dependent — blocked by d3mlabs/demo#10")
+    issues.updates.map(&:number) == [11]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a node that is closed or has a PR is kept whatever its anchors" do
     Given
     dir = Dir.mktmpdir("split-acc-")
