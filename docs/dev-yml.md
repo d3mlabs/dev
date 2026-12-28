@@ -116,7 +116,7 @@ map has its own section and table.
 
 | key | type | required | default | meaning |
 |---|---|---|---|---|
-| `watch_tick` | positive integer | no | `30` | Seconds between a watching driver's re-derivations: `dev plan build --watch` (and `--local`, which implies it) re-reads the plan off GitHub and says every node's state again at least this often, whether or not a pass ended, so a PR merged or an issue closed by hand shows on the board within a tick. Each tick is one reach read against GitHub's API per driver; a plan with many external blockers raises it. Read from the checkout the driver runs from. |
+| `watch_tick` | positive integer | no | `30` | Seconds between a watching driver's re-derivations while something moves: `dev plan build --watch` (and `--local`, which implies it) re-reads the plan off GitHub and says every node's state again this often, whether or not a pass ended, so a PR merged or an issue closed by hand shows on the board within a tick. A pass that changed nothing and started nothing doubles the next wait, up to eight ticks; a change brings it back to one. Each pass is one reach read against GitHub's API per driver; a plan with many external blockers raises it. Read from the checkout the driver runs from. |
 
 ### coverage
 

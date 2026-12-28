@@ -1135,7 +1135,8 @@ module Dev
       # It writes its record under `record` — the id it was dispatched
       # by, or the one its watcher minted — its facts first, every event
       # onto the stream and onto its own output as the log (its stdout is
-      # the record's `driver.log`, or the parent driver's pipe). Without
+      # the record's `driver.log`, opened by whoever started it — the
+      # watcher, or the parent driver's executor). Without
       # `dispatched` it is `build --local`'s: the nodes run on this
       # machine, each pass's output to its log, every ready node at once
       # unless capped (dev#1153); `watch` is implied, and said to be

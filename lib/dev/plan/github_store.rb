@@ -37,6 +37,12 @@ module Dev
 
       PAGE = 100
       UNREADABLE_TYPES = T.let(%w[NOT_FOUND FORBIDDEN].freeze, T::Array[String])
+      # How gh says the hour's GraphQL budget is spent: the error type
+      # when the query ran, the stderr line when gh refused before it did.
+      RATE_LIMITED_TYPE = "RATE_LIMITED"
+      RATE_LIMITED_TEXT = "API rate limit exceeded"
+      # Seconds a rate-limited read is held when the reset cannot be read.
+      RATE_LIMIT_FALLBACK = 60
 
       NODE_FIELDS = T.let(<<~GRAPHQL.freeze, String)
         fragment NodeFields on Issue {
@@ -147,12 +153,12 @@ module Dev
       end
 
       # Name a failed call: a missing or unauthenticated gh, an issue the
-      # caller cannot read, or whatever gh said.
+      # caller cannot read, the hour's budget spent, or whatever gh said.
       #
       # @param out [String] gh's stdout — GraphQL errors as JSON, when the query ran
       # @param err [String] gh's stderr
       # @return [void]
-      # @raise [Store::UnreadableError, Error]
+      # @raise [Store::UnreadableError, Store::RateLimitedError, Error]
       sig { params(out: String, err: String).void }
       def refuse(out, err)
         raise Error, "gh CLI not found — install it with: brew install gh" if err.include?("No such file")
@@ -162,7 +168,25 @@ module Dev
         messages = errors.map { |error| error["message"] }.join("; ")
         raise Store::UnreadableError, messages if errors.any? { |error| UNREADABLE_TYPES.include?(error["type"]) }
 
-        raise Error, "gh api graphql failed: #{err.strip.empty? ? messages : err.strip}"
+        said = err.strip.empty? ? messages : err.strip
+        rate_limited = err.include?(RATE_LIMITED_TEXT) || errors.any? { |error| error["type"] == RATE_LIMITED_TYPE }
+        raise Store::RateLimitedError.new(said, resets_at: rate_limit_reset) if rate_limited
+
+        raise Error, "gh api graphql failed: #{said}"
+      end
+
+      # When GraphQL's budget is whole again, as the REST `rate_limit`
+      # resource says — a read that costs no GraphQL point; a minute
+      # from now when it cannot be read either.
+      #
+      # @return [Time]
+      sig { returns(Time) }
+      def rate_limit_reset
+        out, _err, ok = @executor.capture("gh", "api", "rate_limit")
+        reset = ok ? JSON.parse(out).dig("resources", "graphql", "reset") : nil
+        reset.is_a?(Integer) ? Time.at(reset).utc : Time.now + RATE_LIMIT_FALLBACK
+      rescue JSON::ParserError
+        Time.now + RATE_LIMIT_FALLBACK
       end
 
       # @param out [String] gh's stdout on a failed call

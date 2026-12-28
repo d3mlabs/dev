@@ -22,6 +22,11 @@ module Dev
       # Where the locks live under the state home (`StateHome`).
       DIR_NAME = "plan-locks"
       SUFFIX = ".lock"
+      # What a driver sets on a pass it starts: the number of the lock's
+      # descriptor the pass inherits, so the pass holds its node as long
+      # as it runs, with or without its driver (dev#1222), and so it can
+      # keep the descriptor from its own children (`keep_inherited`).
+      FD_ENV = "DEV_PLAN_LOCK_FD"
 
       sig { returns(Pathname) }
       attr_reader :dir
@@ -40,6 +45,29 @@ module Dev
         sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
         def default_dir(env:)
           StateHome.dir(env:) / DIR_NAME
+        end
+
+        # Keep the node lock a driver handed this process with this
+        # process alone: the descriptor `FD_ENV` names is marked
+        # close-on-exec, so the agent, git and every other child of the
+        # pass start without it, and the lock lets go when the pass ends
+        # — not when its last descendant does. A `flock` is held by
+        # every open descriptor of the file; closing on exec is what
+        # keeps it one.
+        #
+        # @param env [Hash{String => String, nil}] the process environment
+        # @return [Boolean] whether a descriptor was named and kept
+        sig { params(env: T::Hash[String, T.nilable(String)]).returns(T::Boolean) }
+        def keep_inherited(env:)
+          named = env[FD_ENV]
+          return false if named.nil? || !named.match?(/\A\d+\z/)
+
+          # Sorbet's IO.for_fd signature predates `autoclose:`; the IO is
+          # a handle on a descriptor this process keeps, never closed here.
+          T.unsafe(IO).for_fd(named.to_i, autoclose: false).close_on_exec = true
+          true
+        rescue Errno::EBADF
+          false
         end
       end
 

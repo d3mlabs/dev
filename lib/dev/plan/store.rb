@@ -23,12 +23,33 @@ module Dev
       # the ref as unreadable and the check names it; it is not a crash.
       class UnreadableError < RuntimeError; end
 
+      # The store refused the read for the hour's budget, not for the
+      # issue: the same read answers once `resets_at` has passed. A
+      # driver holds until then (dev#1222); a one-shot read refuses with
+      # the instant.
+      class RateLimitedError < RuntimeError
+        extend T::Sig
+
+        # @return [Time] when the budget is whole again
+        sig { returns(Time) }
+        attr_reader :resets_at
+
+        # @param message [String] what the store said
+        # @param resets_at [Time]
+        sig { params(message: String, resets_at: Time).void }
+        def initialize(message, resets_at:)
+          super(message)
+          @resets_at = resets_at
+        end
+      end
+
       # The plan by its ref: the issue and its direct sub-issues, each with
       # its marks and edges.
       #
       # @param ref [IssueRef]
       # @return [Plan]
       # @raise [UnreadableError] when the caller cannot read the issue
+      # @raise [RateLimitedError] when the store's budget is spent until a known instant
       sig { abstract.params(ref: IssueRef).returns(Plan) }
       def fetch(ref); end
 

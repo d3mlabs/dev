@@ -64,4 +64,28 @@ class Dev::Plan::NodeLocksTest < Minitest::Test
     Cleanup
     FileUtils.rm_rf(dir)
   end
+
+  test "keep_inherited marks the lock descriptor the environment names close-on-exec, so a pass's own children do not carry its lock; no name, or no such descriptor, and nothing is done (dev#1222)" do
+    Given "a lock held here whose descriptor a driver would hand the pass"
+    dir = Dir.mktmpdir("dev-plan-locks-")
+    locks = Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks")
+    lock = locks.acquire(ref("demo#7"))
+    lock.close_on_exec = false
+
+    When
+    kept = Dev::Plan::NodeLocks.keep_inherited(env: { Dev::Plan::NodeLocks::FD_ENV => lock.fileno.to_s })
+    unnamed = Dev::Plan::NodeLocks.keep_inherited(env: {})
+    absent = Dev::Plan::NodeLocks.keep_inherited(env: { Dev::Plan::NodeLocks::FD_ENV => "4095" })
+
+    Then "the named descriptor is kept by this process and closed on exec; the lock is still held"
+    kept
+    lock.close_on_exec?
+    !lock.closed?
+    !unnamed
+    !absent
+
+    Cleanup
+    lock.close
+    FileUtils.rm_rf(dir)
+  end
 end
