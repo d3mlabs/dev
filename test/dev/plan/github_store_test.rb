@@ -266,9 +266,9 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     "a RATE_LIMITED GraphQL error"   | JSON.generate("errors" => [{ "type" => "RATE_LIMITED", "message" => "API rate limit exceeded" }]) | "" | "API rate limit exceeded"
   end
 
-  test "a rate limit whose reset cannot be read is one minute from now (dev#1222)" do
-    Given "a refused query, and a REST read that fails too"
-    executor = RecordingGraphqlExecutor.new([["", "gh: API rate limit exceeded for user ID 1.", false], ["", "gh: API rate limit exceeded", false]])
+  test "a rate limit whose reset cannot be read — #{label} — is one minute from now (dev#1222)" do
+    Given "a refused query, and a REST read that answers nothing usable"
+    executor = RecordingGraphqlExecutor.new([["", "gh: API rate limit exceeded for user ID 1.", false], rest])
     before = Time.now
 
     When
@@ -276,6 +276,12 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
 
     Then
     (error.resets_at - before).between?(Dev::Plan::GitHubStore::RATE_LIMIT_FALLBACK, Dev::Plan::GitHubStore::RATE_LIMIT_FALLBACK + 5)
+
+    Where
+    label                    | rest
+    "the REST read refused"  | ["", "gh: API rate limit exceeded", false]
+    "a non-JSON answer"      | ["<html>", "", true]
+    "no reset in the answer" | [JSON.generate("resources" => {}), "", true]
   end
 
   test "a response of an unexpected shape (#{label}) is the store's Error naming the surprise" do

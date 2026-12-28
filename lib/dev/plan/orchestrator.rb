@@ -58,6 +58,9 @@ module Dev
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
+      # The clock and sleeper a driver runs on; a test hands its own.
+      DEFAULT_CLOCK = T.let(-> { Time.now }, Clock)
+      DEFAULT_SLEEPER = T.let(->(seconds) { sleep(seconds) }, Sleeper)
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -174,7 +177,7 @@ module Dev
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil, clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) })
+        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
