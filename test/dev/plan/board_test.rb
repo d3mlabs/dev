@@ -408,6 +408,26 @@ class Dev::Plan::BoardTest < Minitest::Test
     renderer.log_lines(title: "t", text: "one\ntwo\nthree\rthree!\nfour\n", width: 40, height: 5) == ["t", "three!", "four", "", "esc back to the board · q detach"]
   end
 
+  test "the footer says a hold the own driver announced until its next pass speaks, and names the error a tally ended on (dev#1222)" do
+    Given "a driver holding for GitHub's reset; one whose hold a pass then ended; one whose tally carries an error"
+    wait = { "schema" => "dev-plan-build/1", "event" => "wait", "plan" => "#{PLANS}#1", "until" => "2026-12-28T11:59:29Z", "reason" => "gh: API rate limit exceeded" }
+    holding = board_state(child: [])
+    holding.apply(wait, own: true)
+    resumed = board_state(child: [])
+    resumed.apply(wait, own: true)
+    resumed.apply(parent_stream.find { |event| event["event"] == "state" }, own: true)
+    child_holding = board_state(child: [])
+    child_holding.apply(wait, own: false)
+    errored = board_state(child: [])
+    errored.apply(tally(built: ["demo#10"]).merge("error" => "gh api graphql failed: 502"), own: true)
+
+    Expect
+    lines(holding, Dev::Plan::Board.new).fetch(-2) == "waiting until 2026-12-28T11:59:29Z — gh: API rate limit exceeded"
+    lines(resumed, Dev::Plan::Board.new).fetch(-2) == "building…"
+    lines(child_holding, Dev::Plan::Board.new).fetch(-2) == "building…"
+    lines(errored, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 — error: gh api graphql failed: 502"
+  end
+
   test "Key.parse: #{bytes.inspect} is #{key.inspect}" do
     Expect
     Dev::Plan::Key.parse(bytes) == key

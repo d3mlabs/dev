@@ -244,8 +244,38 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     label                       | out                                                        | err                                | hint
     "a missing gh"              | ""                                                         | "No such file or directory - gh"   | "brew install gh"
     "an unauthenticated gh"     | ""                                                         | "To get started, run: gh auth login" | "gh auth login"
-    "any other gh failure"      | JSON.generate("errors" => [{ "type" => "RATE_LIMITED", "message" => "slow down" }]) | "" | "slow down"
+    "any other gh failure"      | JSON.generate("errors" => [{ "type" => "SERVICE_UNAVAILABLE", "message" => "slow down" }]) | "" | "slow down"
     "a non-JSON answer"         | "<html>" | "502" | "502"
+  end
+
+  test "#{label} is the store's RateLimitedError, with the reset gh's rate_limit resource names (dev#1222)" do
+    Given "a refused query, then the REST rate_limit answer"
+    executor = RecordingGraphqlExecutor.new([[out, err, false], [JSON.generate("resources" => { "graphql" => { "reset" => 1_798_545_569 } }), "", true]])
+
+    When
+    error = assert_raises(Dev::Plan::Store::RateLimitedError) { Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#1")) }
+
+    Then "the reset is the resource's instant; the message is gh's; the second call was the REST read"
+    error.resets_at == Time.at(1_798_545_569).utc
+    error.message == message
+    executor.calls.fetch(1).fetch(:argv) == ["gh", "api", "rate_limit"]
+
+    Where
+    label                            | out                                                                       | err                                                  | message
+    "gh's stderr saying so"          | ""                                                                        | "gh: API rate limit exceeded for user ID 2636122."   | "gh: API rate limit exceeded for user ID 2636122."
+    "a RATE_LIMITED GraphQL error"   | JSON.generate("errors" => [{ "type" => "RATE_LIMITED", "message" => "API rate limit exceeded" }]) | "" | "API rate limit exceeded"
+  end
+
+  test "a rate limit whose reset cannot be read is one minute from now (dev#1222)" do
+    Given "a refused query, and a REST read that fails too"
+    executor = RecordingGraphqlExecutor.new([["", "gh: API rate limit exceeded for user ID 1.", false], ["", "gh: API rate limit exceeded", false]])
+    before = Time.now
+
+    When
+    error = assert_raises(Dev::Plan::Store::RateLimitedError) { Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#1")) }
+
+    Then
+    (error.resets_at - before).between?(Dev::Plan::GitHubStore::RATE_LIMIT_FALLBACK, Dev::Plan::GitHubStore::RATE_LIMIT_FALLBACK + 5)
   end
 
   test "a response of an unexpected shape (#{label}) is the store's Error naming the surprise" do

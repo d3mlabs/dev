@@ -17,6 +17,7 @@ class FakePlanStore < Dev::Plan::Store
     super
     @issues = {}
     @fetched = []
+    @refusals = []
   end
 
   class << self
@@ -97,8 +98,20 @@ class FakePlanStore < Dev::Plan::Store
     self
   end
 
+  # Script the next `fetch` to raise `error` instead of answering — GitHub
+  # refusing the read: its rate limit spent, or anything else.
+  #
+  # @param error [Exception]
+  # @return [FakePlanStore] self
+  def refuse_next(error)
+    @refusals << error
+    self
+  end
+
   def fetch(ref)
     @fetched << ref
+    refusal = @refusals.shift
+    raise refusal if refusal
     raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read" unless @issues.key?(ref)
 
     Dev::Plan::Plan.new(root: node(ref), nodes: children_of(ref).map { |child| node(child) })

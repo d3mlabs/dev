@@ -100,6 +100,7 @@ module Dev
 
         sig { override.params(args: Cli::ParsedArgs, context: ExecutionContext).void }
         def call(args:, context:)
+          Dev::Plan::NodeLocks.keep_inherited(env: ENV.to_h)
           calibrate_glyphs if draws?
           accessor = @accessor_factory.call(context.ui)
           accessor.refresh_host

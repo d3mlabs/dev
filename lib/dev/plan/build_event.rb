@@ -19,12 +19,13 @@ module Dev
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal row otherwise, wrapped under its title column when the
-    # terminal is narrower (`TerminalRow`, dev#1152). Four kinds: `check`
+    # terminal is narrower (`TerminalRow`, dev#1152). Five kinds: `check`
     # (a finding of the validity rules), `dispatch` (a node's run started,
     # with its id and the driver's run when known), `state` (a node's
-    # derived state with its `glyph`, and its `plan`), `tally` (what the
-    # driver ends on). A surface refuses a schema it does not know rather
-    # than guessing.
+    # derived state with its `glyph`, and its `plan`), `wait` (the driver
+    # holding until an instant, dev#1222), `tally` (what the driver ends
+    # on). A surface refuses a schema it does not know rather than
+    # guessing.
     class BuildEvent
       extend T::Sig
       extend T::Helpers
@@ -158,6 +159,45 @@ module Dev
         end
       end
 
+      # The driver holding still until an instant — GitHub's budget spent
+      # (dev#1222): no pass until then, the runs in flight attended
+      # meanwhile. Not a node's event: no `ref`.
+      class Waiting < BuildEvent
+        # @param plan [String] the scope the driver builds
+        # @param until_at [Time] when the driver passes again
+        # @param reason [String] what the driver was told
+        sig { params(plan: String, until_at: Time, reason: String).void }
+        def initialize(plan:, until_at:, reason:)
+          super()
+          @plan = plan
+          @until_at = until_at
+          @reason = reason
+        end
+
+        sig { override.returns(String) }
+        def kind
+          "wait"
+        end
+
+        sig { override.returns(T::Hash[String, T.untyped]) }
+        def fields
+          { "plan" => @plan, "until" => instant, "reason" => @reason }
+        end
+
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          TerminalRow.new(text: "{{i}} waiting until #{instant} — #{@reason}", indent: GLYPH_INDENT)
+        end
+
+        private
+
+        # @return [String] the instant in UTC, to the second
+        sig { returns(String) }
+        def instant
+          @until_at.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end
+      end
+
       # A node's derived state on one pass, with the plan it belongs to —
       # and, for a `built` node, its open PR as a `pull_request` object
       # (dev#1180): ref, page, head, title, the mergeability and checks
@@ -261,7 +301,9 @@ module Dev
       # mid-flight, under `stopped`, the kept worktree and log beside
       # each as for a failed one — or, for a dispatched driver whose
       # runs are GitHub's, the nodes whose run continues there, under
-      # `continuing` (dev#1213).
+      # `continuing` (dev#1213) — and, when the driver ends on an error
+      # it did not expect, the error's message under `error`, so the
+      # build's last word is never missing (dev#1222).
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -290,6 +332,8 @@ module Dev
         TALLY_PREFIX = "tally — "
         # What the row says when nothing is.
         NOTHING = "tally: nothing built, failed, busy, held, not planned or manual"
+        # The key of the error a driver ended on, present only then.
+        ERROR_KEY = "error"
 
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
@@ -297,13 +341,14 @@ module Dev
         # @param continuing [Array<IssueRef>] the nodes whose run a stopped driver left to GitHub
         # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed or stopped pass kept, by node
         # @param logs [Hash{IssueRef => Pathname}] the log each pass wrote on this machine, by node
+        # @param error [String, nil] the message of the error the driver ended on; nil when it ended on its own
         sig do
           params(
             plan: String, states: T::Hash[IssueRef, State], stopped: T::Array[IssueRef], continuing: T::Array[IssueRef],
-            worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname],
+            worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname], error: T.nilable(String),
           ).void
         end
-        def initialize(plan:, states:, stopped: [], continuing: [], worktrees: {}, logs: {})
+        def initialize(plan:, states:, stopped: [], continuing: [], worktrees: {}, logs: {}, error: nil)
           super()
           @plan = plan
           @states = states
@@ -311,6 +356,7 @@ module Dev
           @continuing = continuing
           @worktrees = worktrees
           @logs = logs
+          @error = error
         end
 
         class << self
@@ -328,6 +374,7 @@ module Dev
             new(
               plan: hash.fetch("plan").to_s, states: states, stopped: refs_in(hash, STOPPED_KEY),
               continuing: refs_in(hash, CONTINUING_KEY), worktrees: paths_in(hash, "worktrees"), logs: paths_in(hash, "logs"),
+              error: T.cast(hash[ERROR_KEY], T.nilable(String)),
             )
           end
 
@@ -370,26 +417,34 @@ module Dev
         sig { returns(T::Array[IssueRef]) }
         attr_reader :continuing
 
+        # @return [String, nil] the error the driver ended on, when it did
+        sig { returns(T.nilable(String)) }
+        attr_reader :error
+
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
-          { "plan" => @plan }
+          counted = { "plan" => @plan }
             .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
             .merge(STOPPED_KEY => @stopped.map(&:to_s))
             .merge(CONTINUING_KEY => @continuing.map(&:to_s))
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
             .merge("logs" => @logs.to_h { |ref, path| [ref.to_s, path.to_s] })
+          error = @error
+          error ? counted.merge(ERROR_KEY => error) : counted
         end
 
-        # The row hangs under the first state's refs.
+        # The row hangs under the first state's refs; the error, when
+        # one, closes it.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
           named = COUNTED.map { |state, key| [key, refs(state)] } << [STOPPED_KEY, @stopped] << [CONTINUING_KEY, @continuing]
           parts = named.filter_map do |key, refs|
             "#{ROW_LABELS.fetch(key, key.tr("_", " "))}: #{refs.map { |ref| named_ref(ref, from) }.join(", ")}" unless refs.empty?
           end
-          return TerminalRow.new(text: NOTHING, indent: 0) if parts.empty?
+          ended = @error ? " — #{ERROR_KEY}: #{@error}" : ""
+          return TerminalRow.new(text: "#{NOTHING}#{ended}", indent: 0) if parts.empty?
 
-          TerminalRow.new(text: "#{TALLY_PREFIX}#{parts.join(" · ")}", indent: TALLY_PREFIX.size)
+          TerminalRow.new(text: "#{TALLY_PREFIX}#{parts.join(" · ")}#{ended}", indent: TALLY_PREFIX.size)
         end
 
         private

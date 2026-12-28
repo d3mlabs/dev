@@ -325,6 +325,22 @@ module Dev
           "the driver of build #{id} (pid #{@driver.pid}) is gone before it ended; no run read from it"
       end
 
+      # What a reader says of a run record of this build whose driver is
+      # gone while the pass still holds its node (dev#1222): the pass
+      # goes on, and its end is read off GitHub, since no driver will
+      # write it here.
+      #
+      # @param ref [IssueRef] the node whose pass outlived the driver
+      # @param from [String, nil] "owner/repo" to shorten the ref against
+      # @return [String] the notice
+      sig { params(ref: IssueRef, from: T.nilable(String)).returns(String) }
+      def orphaned_notice(ref, from: nil)
+        pid = runs.find { |run| run.ref == ref }&.pid
+        "{{!}} #{from ? ref.relative_to(from) : ref}: its pass under #{@dir} outlived its driver — " \
+          "the driver of build #{id} (pid #{@driver.pid}) is gone; the pass#{pid ? " (pid #{pid})" : ""} holds the node until it ends, " \
+          "and what it leaves on GitHub is then the node's state"
+      end
+
       # Every pass this driver recorded, in no particular order.
       #
       # @return [Array<RunRecord>]

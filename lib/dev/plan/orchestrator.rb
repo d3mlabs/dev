@@ -52,6 +52,12 @@ module Dev
 
       # What the stream is told: one callable per event.
       Listener = T.type_alias { T.proc.params(event: BuildEvent).void }
+      # The instant now, for a hold's remainder.
+      Clock = T.type_alias { T.proc.returns(Time) }
+      # Holding still for seconds with nothing in flight to attend.
+      Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
+      # The most ticks an idle loop stretches its wait to (dev#1222).
+      IDLE_TICKS = 8
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -138,14 +144,18 @@ module Dev
       # @param listener [Proc] told every event
       # @param requester [String] the login the dispatches carry
       # @param runner [String] the runner label a node's dispatch carries
-      # @param watch_tick [Integer] the most seconds a watching loop waits
-      #   on the executor before it derives again — the project's `plan: watch_tick:`
+      # @param watch_tick [Integer] the seconds a watching loop waits on
+      #   the executor before it derives again, while something moves —
+      #   the project's `plan: watch_tick:`; stretched up to IDLE_TICKS
+      #   ticks while nothing does (dev#1222)
       # @param reach [Boolean] `--reach`: follow the subtree's blockers into other plans
       # @param model [String, nil] `--model`, passed to every node built
       # @param dry [Boolean] derive and report, start nothing
       # @param driver_run [String, nil] this driver's run URL; nil on a laptop
       # @param driver_runner [String, nil] the runner label a sub-plan's
       #   driver dispatch carries — the orchestrator pool; the node's label when nil
+      # @param clock [Proc] the instant now — what a hold measures its remainder against
+      # @param sleeper [Proc] how the loop holds still for seconds with no run in flight
       sig do
         params(
           graph_reader: GraphReader,
@@ -159,10 +169,12 @@ module Dev
           dry: T::Boolean,
           driver_run: T.nilable(String),
           driver_runner: T.nilable(String),
+          clock: Clock,
+          sleeper: Sleeper,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil)
+        driver_run: nil, driver_runner: nil, clock: -> { Time.now }, sleeper: ->(seconds) { sleep(seconds) })
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -174,6 +186,8 @@ module Dev
         @dry = dry
         @driver_run = driver_run
         @driver_runner = T.let(driver_runner || runner, String)
+        @clock = clock
+        @sleeper = sleeper
       end
 
       # The plans a `reach` build enters beyond the ref's subtree, each
@@ -225,6 +239,21 @@ module Dev
       # not ready — a node still running is `running`. Without `watch`
       # (or under `dry`) one pass and the tally.
       #
+      # The wait is one tick while something moves; a pass that derived
+      # every state as the pass before did and started nothing doubles
+      # the next wait, up to IDLE_TICKS ticks, and a pass that changed
+      # anything brings it back — a reach read per pass is the loop's
+      # cost against GitHub's hourly budget, and a plan waiting on its
+      # passes has nothing to learn from the budget (dev#1222). A read
+      # GitHub refuses for that budget mid-loop holds the driver until
+      # the reset the store names — said as a `wait` event; the executor
+      # attended meanwhile, so a pass that ends during the hold is read
+      # when the loop passes again — then the loop goes on. Any other
+      # error out of a pass after the first writes the tally as the last
+      # pass left it, the error on it, and propagates: a driver that has
+      # passed once never ends without its last word. The first pass's
+      # errors are the caller's: nothing to tally.
+      #
       # A stop (Ctrl-C at the driver, `dev plan stop`; dev#1161) lands as
       # an Interrupt wherever the loop is: the executor ends the runs in
       # flight it can — a dispatched run is GitHub's and goes on — and
@@ -237,19 +266,16 @@ module Dev
       # @param plan [IssueRef]
       # @param watch [Boolean]
       # @return [BuildEvent::Tally] what the build ended on, already emitted
+      # @raise [StandardError] the first pass's error as it came; a later pass's once the tally is emitted
       sig { params(plan: IssueRef, watch: T::Boolean).returns(BuildEvent::Tally) }
       def run(plan, watch:)
         pass = T.let(nil, T.nilable(Pass))
         stopped = T.let([], T::Array[IssueRef])
         continuing = T.let([], T::Array[IssueRef])
+        error = T.let(nil, T.nilable(StandardError))
         begin
           pass = reconcile(plan)
-          if watch && !@dry
-            while !pass.dispatched.empty? || @executor.in_flight?
-              @executor.wait(timeout: @watch_tick)
-              pass = reconcile(plan)
-            end
-          end
+          loop_until_done(plan, pass) { |last| pass = last } if watch && !@dry
         rescue Interrupt
           stopped = @executor.stop
           if pass
@@ -257,13 +283,82 @@ module Dev
             continuing = runs.select { |_ref, run| run.in_flight? && run.page? }.keys
             pass = pass.with_runs(runs)
           end
+        rescue StandardError => e
+          raise if pass.nil?
+
+          error = e
         end
-        tally = tally_of(plan, pass, stopped, continuing)
+        tally = tally_of(plan, pass, stopped, continuing, error)
         emit(tally)
+        raise error if error
+
         tally
       end
 
       private
+
+      # The watching loop after the first pass: while something is left
+      # to run — the last pass started something, or a run is in flight —
+      # wait, then pass again; each pass handed to the block as it ends.
+      #
+      # @param plan [IssueRef]
+      # @param first [Pass] the first pass
+      # @yieldparam pass [Pass] each later pass
+      # @return [void]
+      sig { params(plan: IssueRef, first: Pass, block: T.proc.params(pass: Pass).void).void }
+      def loop_until_done(plan, first, &block)
+        pass = first
+        tick = @watch_tick
+        while !pass.dispatched.empty? || @executor.in_flight?
+          @executor.wait(timeout: tick)
+          last = pass
+          pass = pass_or_hold(plan, last)
+          tick = idle?(last, pass) ? [tick * 2, @watch_tick * IDLE_TICKS].min : @watch_tick
+          yield pass
+        end
+      end
+
+      # One pass — or, when GitHub refuses the read for its budget, the
+      # hold it asks for, said once, and the pass after it.
+      #
+      # @param plan [IssueRef]
+      # @param last [Pass] the pass before, whose scope the wait names
+      # @return [Pass]
+      sig { params(plan: IssueRef, last: Pass).returns(Pass) }
+      def pass_or_hold(plan, last)
+        reconcile(plan)
+      rescue Store::RateLimitedError => e
+        emit(BuildEvent::Waiting.new(plan: last.reach.scope, until_at: e.resets_at, reason: e.message))
+        hold_until(e.resets_at)
+        retry
+      end
+
+      # Hold still until the instant: on the executor while a run is in
+      # flight, so a pass that ends is reaped as it would be at a tick;
+      # asleep otherwise.
+      #
+      # @param instant [Time]
+      # @return [void]
+      sig { params(instant: Time).void }
+      def hold_until(instant)
+        loop do
+          remaining = (instant - @clock.call).ceil
+          break if remaining <= 0
+
+          @executor.in_flight? ? @executor.wait(timeout: remaining) : @sleeper.call(remaining)
+        end
+      end
+
+      # Whether a pass moved nothing: every state as the pass before
+      # derived it, and nothing started.
+      #
+      # @param last [Pass]
+      # @param pass [Pass]
+      # @return [Boolean]
+      sig { params(last: Pass, pass: Pass).returns(T::Boolean) }
+      def idle?(last, pass)
+        pass.dispatched.empty? && pass.states == last.states
+      end
 
       # The tally: each node under the state the last derivation left it
       # in — a node whose pass the stop ended was running, which no
@@ -275,16 +370,18 @@ module Dev
       # @param pass [Pass, nil] the last pass; none when the stop came before the first ended
       # @param stopped [Array<IssueRef>] the nodes whose pass the stop ended
       # @param continuing [Array<IssueRef>] the nodes whose run on the forge the stop left in flight
+      # @param error [StandardError, nil] the error the loop ended on, when it did
       # @return [BuildEvent::Tally]
       sig do
-        params(plan: IssueRef, pass: T.nilable(Pass), stopped: T::Array[IssueRef], continuing: T::Array[IssueRef])
+        params(plan: IssueRef, pass: T.nilable(Pass), stopped: T::Array[IssueRef], continuing: T::Array[IssueRef], error: T.nilable(StandardError))
           .returns(BuildEvent::Tally)
       end
-      def tally_of(plan, pass, stopped, continuing)
+      def tally_of(plan, pass, stopped, continuing, error)
         return BuildEvent::Tally.new(plan: plan.to_s, states: {}, stopped: stopped) if pass.nil?
 
         BuildEvent::Tally.new(
           plan: pass.reach.scope, states: pass.states, stopped: stopped, continuing: continuing, worktrees: pass.worktrees, logs: pass.logs,
+          error: error&.message,
         )
       end
 

@@ -193,16 +193,19 @@ module Dev
       # @param state [BoardState]
       # @param status [BuildRecord::Status]
       # @param from [String]
-      # @return [String] the tally once written; else where the driver is
+      # @return [String] the tally once written; else where the driver is — held, dead, or building
       sig { params(state: BoardState, status: BuildRecord::Status, from: String).returns(String) }
       def footer(state, status, from)
         tally = state.tally
         return tally_line(tally, from) if tally
+        return ABANDONED if status == BuildRecord::Status::Abandoned
 
-        status == BuildRecord::Status::Abandoned ? ABANDONED : BUILDING
+        waiting = state.waiting
+        waiting ? "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" : BUILDING
       end
 
-      # The tally as the log prints it, the kept worktrees aside.
+      # The tally as the log prints it, the kept worktrees aside; the
+      # error it ended on, when one, closes it.
       #
       # @param tally [Hash] the tally event
       # @param from [String]
@@ -213,7 +216,9 @@ module Dev
           refs = T.cast(tally.fetch(key, []), T::Array[String])
           "#{key.tr("_", " ")}: #{refs.map { |ref| IssueRef.parse(ref, default_repo: "").relative_to(from) }.join(", ")}" unless refs.empty?
         end
-        parts.empty? ? BuildEvent::Tally::NOTHING : "#{BuildEvent::Tally::TALLY_PREFIX}#{parts.join(" · ")}"
+        error = tally[BuildEvent::Tally::ERROR_KEY]
+        ended = error ? " — #{BuildEvent::Tally::ERROR_KEY}: #{error}" : ""
+        "#{parts.empty? ? BuildEvent::Tally::NOTHING : "#{BuildEvent::Tally::TALLY_PREFIX}#{parts.join(" · ")}"}#{ended}"
       end
     end
   end

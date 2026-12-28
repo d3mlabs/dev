@@ -180,8 +180,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     tally = orchestrator.run(ref("plans#1"), watch: true)
 
-    Then "four waits at the tick; both nodes said at each tick as they were; each node dispatched once"
-    executor.waits == [TICK] * 4
+    Then "four waits — the second idle tick stretched (dev#1222); both nodes said at each tick as they were; each node dispatched once"
+    executor.waits == [TICK, TICK, TICK * 2, TICK]
     sequence_of(events).first(7) == [
       ["state", "d3mlabs/dev#10", "ready"],
       ["state", "d3mlabs/dev#11", "blocked"],
@@ -254,6 +254,125 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.line(from: PLANS) == "tally — continuing on GitHub: dev#10"
     states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
     events.last.equal?(tally)
+  end
+
+  # A clock the loop reads and the fake sleeper and executor advance.
+  class FakeClock
+    attr_reader :now
+
+    def initialize(now)
+      @now = now
+    end
+
+    def advance(seconds)
+      @now += seconds
+    end
+
+    def to_proc
+      -> { @now }
+    end
+  end
+
+  T0 = Time.utc(2026, 12, 28, 11, 30, 0)
+
+  test "a reach read GitHub refuses for its rate limit mid-loop holds the driver until the reset — attending the executor while a pass is in flight — then derives again: the build ends on its tally (dev#1222)" do
+    Given "one node in flight; the second pass is refused until 90 s from now; the pass ends during the hold and GitHub then shows its PR"
+    clock = FakeClock.new(T0)
+    sleeps = []
+    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new
+      .tick { store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 90)) }
+      .finish(ref("dev#10")) do
+        clock.advance(90)
+        store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
+      end
+    orchestrator, events = build(store, executor, clock: clock.to_proc, sleeper: ->(seconds) { sleeps << seconds })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "the hold was said with its instant, waited on the executor for what remained, and the tally is the build's last word"
+    executor.waits == [TICK, 90]
+    sleeps == []
+    waits = events.select { |event| event.kind == "wait" }
+    waits.size == 1
+    waits.fetch(0).fields == { "plan" => "d3mlabs/plans#1", "until" => "2026-12-28T11:31:30Z", "reason" => "gh: API rate limit exceeded" }
+    waits.fetch(0).line(from: PLANS) == "{{i}} waiting until 2026-12-28T11:31:30Z — gh: API rate limit exceeded"
+    tally.refs(State::Built) == refs("dev#10")
+    events.last.equal?(tally)
+  end
+
+  test "a rate limit met with nothing in flight is slept through, then the loop goes on; one on the first pass is a plain refusal (dev#1222)" do
+    Given "the only pass ends at the first wait; the pass after is refused for 60 s; and a second driver whose first read is refused"
+    clock = FakeClock.new(T0)
+    sleeps = []
+    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new.finish(ref("dev#10")) do
+      store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
+      store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
+    end
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      clock.advance(seconds)
+    end
+    orchestrator, events = build(store, executor, clock: clock.to_proc, sleeper: sleeper)
+    refused = FakePlanStore.new.add("plans#1", title: "Plan")
+    refused.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
+    early, early_events = build(refused, FakePlanExecutor.new, clock: clock.to_proc, sleeper: ->(seconds) { sleeps << seconds })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "one sleep of the remaining 60 s, the wait said once, the node built; the refused driver raised and said nothing"
+    sleeps == [60]
+    events.count { |event| event.kind == "wait" } == 1
+    tally.refs(State::Built) == refs("dev#10")
+    events.last.equal?(tally)
+    assert_raises(Dev::Plan::Store::RateLimitedError) { early.run(ref("plans#1"), watch: true) }.resets_at == T0 + 60
+    early_events == []
+  end
+
+  test "any other error mid-loop writes the tally as the last pass left it, carrying the error, before it propagates; one on the first pass is a plain refusal (dev#1222)" do
+    Given "a pass in flight whose second read raises; and a driver whose first read raises"
+    store = linear_store
+    executor = FakePlanExecutor.new.tick { store.refuse_next(RuntimeError.new("gh api graphql failed: 502")) }
+    orchestrator, events = build(store, executor)
+    refused = linear_store.refuse_next(RuntimeError.new("gh api graphql failed: 502"))
+    early, early_events = build(refused, FakePlanExecutor.new)
+
+    When
+    error = assert_raises(RuntimeError) { orchestrator.run(ref("plans#1"), watch: true) }
+
+    Then "the error is the caller's; the tally was emitted last, naming it, the node still running under no count"
+    error.message == "gh api graphql failed: 502"
+    tally = events.last
+    tally.kind == "tally"
+    tally.fields.fetch("error") == "gh api graphql failed: 502"
+    tally.fields.fetch("built") == []
+    tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual — error: gh api graphql failed: 502"
+    Dev::Plan::BuildEvent::Tally.from_h(JSON.parse(tally.json)).line(from: PLANS) == tally.line(from: PLANS)
+    executor.stopped == []
+    assert_raises(RuntimeError) { early.run(ref("plans#1"), watch: true) }.message == "gh api graphql failed: 502"
+    early_events == []
+  end
+
+  test "the tick stretches while nothing moves — doubled per pass that changed no state and started nothing, to eight ticks — and comes back to one tick on a change (dev#1222)" do
+    Given "a pass in flight over five ticks that change nothing, then ending with a PR; the dependent's pass ends at the next wait"
+    store = linear_store
+    executor = FakePlanExecutor.new
+      .tick.tick.tick.tick.tick
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+      .finish(ref("dev#11")) do
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+      end
+    orchestrator, _events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "the pass after the dispatch read the node running — a change; each idle pass after doubled the wait up to the cap; the pass that built the base and started the dependent brought it back"
+    executor.waits == [TICK, TICK, TICK * 2, TICK * 4, TICK * 8, TICK * 8, TICK]
+    tally.refs(State::Built) == refs("dev#10", "dev#11")
   end
 
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do

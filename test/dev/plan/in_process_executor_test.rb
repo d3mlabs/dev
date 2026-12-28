@@ -45,7 +45,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # is a Ruby, which dies on one): the trap, because a shell waiting on a
   # foreground child defers the signal to the child's end and then
   # carries on unless told.
-  def build_env(dir, jobs: nil, ui: RecordingUi.new, script: nil)
+  def build_env(dir, jobs: nil, ui: RecordingUi.new, script: nil, id: BUILD_ID)
     project = Pathname(dir) / "repo"
     search_root = Pathname(dir) / "src"
     other = search_root / "github.com" / "d3mlabs" / "other"
@@ -70,17 +70,20 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     checkouts = Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
     executor = Dev::Plan::InProcessExecutor.new(
       checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks"), poll_interval: POLL,
-      record: build_record(dir),
+      record: build_record(dir, id: id),
     )
     [executor, fake]
   end
 
+  # The id of the driver's own build record, unless a test stands up a second driver.
+  BUILD_ID = "20261223T100000Z-ab12"
+
   # The driver's record under `dir`, where the executor writes each pass's log.
-  def build_record(dir)
+  def build_record(dir, id: BUILD_ID)
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.now, checkout: Pathname(dir) / "repo",
     )
-    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261223T100000Z-ab12", driver: facts)
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: id, driver: facts)
   end
 
   def echoes(ui)
@@ -132,11 +135,12 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     !executor.in_flight?
     recorded(fake, "argv", dispatched) == "plan build-node d3mlabs/demo#1 d3mlabs/other#7\n"
     recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "src", "github.com", "d3mlabs", "other"))
-    recorded(fake, "env", dispatched) == <<~ENV
+    recorded(fake, "env", dispatched).sub(/^DEV_PLAN_LOCK_FD=\d+$/, "DEV_PLAN_LOCK_FD=<fd>") == <<~ENV
       DEV_PLAN_BASES=ai/5-base
       DEV_PLAN_BUILDS_DIR=#{Pathname(dir) / "builds"}
       DEV_PLAN_DISPATCH_ID=#{dispatched.id}
       DEV_PLAN_DRIVER_RUN=
+      DEV_PLAN_LOCK_FD=<fd>
       DEV_PLAN_MODEL=
       DEV_PLAN_NODE=d3mlabs/other#7
       DEV_PLAN_PLAN=d3mlabs/demo#1
@@ -861,6 +865,62 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Cleanup
     foreign&.close
     FileUtils.rm_rf(dir)
+  end
+
+  test "a pass holds its node's lock itself, so it outlives a driver that dies: another driver reads the node running off the dead driver's record, says so once, starts nothing, and reads the node as unrun once the pass ends (dev#1222)" do
+    Given "a driver in a child process that dispatches demo#7 and dies mid-pass, the pass held; the lock's descriptor named on the pass's environment"
+    dir = Dir.mktmpdir("dev-plan-exec-")
+    fake = Pathname(dir) / "fake"
+    FileUtils.mkdir_p(fake)
+    (fake / "hold").write("")
+    driver = fork do
+      executor, _fake = build_env(dir)
+      dispatched = dispatch(node: "demo#7")
+      executor.dispatch(dispatched)
+      sleep(POLL) until (fake / "argv.#{dispatched.id}").exist?
+      exit!(0)
+    end
+    Process.wait(driver)
+    dead_record = Dev::Plan::BuildRecord.open(Pathname(dir) / "builds" / "20261223T100000Z-ab12")
+    pass_pid = dead_record.runs.fetch(0).pid
+    locks = Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks")
+    ui = RecordingUi.new
+    second, _fake = build_env(dir, ui: ui, id: "20261223T100100Z-cd34")
+
+    When "the second driver reads the node while the pass runs on; then the pass is let end"
+    lock_while_orphaned = locks.acquire(ref("demo#7"))
+    dispatched_again = second.dispatch(dispatch(node: "demo#7"))
+    while_orphaned = second.status([ref("demo#7")]).fetch(ref("demo#7"))
+    second.status([ref("demo#7")])
+    FileUtils.rm_f(fake / "hold")
+    second.wait(timeout: TICK)
+    after = second.status([ref("demo#7")])
+
+    Then "the pass held the lock after its driver died and was handed the descriptor's number; the node read running, said once; once ended, the executor knows no run — GitHub says what it became"
+    !dead_record.alive?
+    lock_while_orphaned.nil?
+    recorded(fake, "env", dead_record_dispatch(dead_record)).lines.one? { |line| line.match?(/\A#{Dev::Plan::NodeLocks::FD_ENV}=\d+\n\z/) }
+    dispatched_again.url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
+    while_orphaned.status == Run::Status::InProgress
+    ui.rows == [
+      [
+        :note,
+        "{{!}} demo#7: its pass under #{dead_record.dir} outlived its driver — the driver of build 20261223T100000Z-ab12 (pid #{driver}) is gone; " \
+          "the pass (pid #{pass_pid}) holds the node until it ends, and what it leaves on GitHub is then the node's state",
+        0,
+      ],
+    ]
+    !second.in_flight?
+    after == {}
+
+    Cleanup
+    FileUtils.rm_f(fake / "hold")
+    FileUtils.rm_rf(dir)
+  end
+
+  # The dispatch a dead driver's only run record was of, by its id alone — enough for `recorded`.
+  def dead_record_dispatch(record)
+    Struct.new(:id).new(record.runs.fetch(0).dispatch_id)
   end
 
   test "dispatching a node already in flight answers its run without a second child" do

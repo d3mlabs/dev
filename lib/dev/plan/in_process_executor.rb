@@ -388,8 +388,13 @@ module Dev
         job.log = File.open(@record.log_path(node.number), File::WRONLY | File::CREAT | File::TRUNC, 0o644).tap { |log| log.sync = true } if node
         argv = argv_of(job.dispatch)
         reader, writer = IO.pipe
-        options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => writer }
-        job.pid = T.unsafe(Process).spawn(environment_of(job.dispatch), *argv, **options)
+        # The lock's descriptor goes to the child as itself: the pass
+        # holds its node as long as it runs, whatever becomes of this
+        # driver (dev#1222). The pass keeps it from its own children
+        # (`NodeLocks.keep_inherited`).
+        options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => writer, job.lock => job.lock }
+        env = environment_of(job.dispatch).merge(NodeLocks::FD_ENV => job.lock.fileno.to_s)
+        job.pid = T.unsafe(Process).spawn(env, *argv, **options)
         writer.close
         job.output = reader
         @record.write_run(job.run_record)
@@ -652,8 +657,12 @@ module Dev
         recorded[ref] || (foreign_run if @foreign.key?(ref) || foreign_held?(ref))
       end
 
-      # An abandoned record, said once: the node reads as if never run,
-      # and the operator knows which build dir left the record.
+      # A record in flight whose driver is gone, said once. While the
+      # pass itself still holds the node's lock it outlived its driver
+      # (dev#1222): the node reads as running off the lock, and the
+      # operator is told the pass goes on. Lock free, the record is
+      # abandoned: the node reads as if never run, and the operator
+      # knows which build dir left the record.
       #
       # @param ref [IssueRef]
       # @param record [BuildRecord] the build whose driver left it
@@ -662,7 +671,8 @@ module Dev
       def say_abandoned(ref, record)
         return unless @abandoned_said.add?([record.id, ref])
 
-        @ui.note(record.abandoned_notice(ref, from: @record.driver.ref.owner_repo))
+        from = @record.driver.ref.owner_repo
+        @ui.note(foreign_held?(ref) ? record.orphaned_notice(ref, from: from) : record.abandoned_notice(ref, from: from))
       end
 
       sig { returns(Run) }

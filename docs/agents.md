@@ -609,8 +609,19 @@ finished. A tick that ended nothing is a pass like any other — every
 node's `state` said again as GitHub now shows it, `running` for a node
 still running, never a second dispatch — so the board, the log and a
 `--json` consumer see a hand-made change within the tick. One reach
-read per tick per driver is the cost; a plan with many external
-blockers raises `watch_tick`.
+read per pass per driver is the cost against GitHub's hourly budget,
+so the tick stretches while nothing moves: a pass that derived every
+state as the pass before did and started nothing doubles the next
+wait, up to eight ticks (four minutes unset), and a pass that changed
+anything, or a run ending, brings it back to one. A read GitHub
+refuses for that budget holds the driver until the reset GitHub
+names, said as a `wait` event (the board's footer reads `waiting until
+<instant> — <reason>`); the runs in flight are attended meanwhile, and
+the loop goes on from the reset. Any other error out of a pass after
+the first writes the tally as the last pass left it, with the error
+under `error`, before it propagates — a driver that has passed once
+never ends without its last word; the first pass's errors are the
+verb's refusal.
 
 ```bash
 dev plan build 106                  # the plan: its nodes in edge order; a blocker outside it waits in place
@@ -946,13 +957,23 @@ build dir here, so a sub-plan's node whose pass failed in the
 sub-plan's driver reads ❌ on the parent's graph — and still does after
 a restart. Memory wins over records (a driver's own pass is the run it
 holds), and records are never read from GitHub: a dispatched pass's
-record is its GitHub run. A run record still `in_progress` whose
-driver's pid is gone is *abandoned*: nothing reads a run from it, the
-node derives `ready` again, and the surface that read it says which
-build dir left it — `{{!}} ai-flow#231: its pass under
-~/.local/state/dev/plan-builds/20261222T080311Z-c1f0 was abandoned — the
-driver of build 20261222T080311Z-c1f0 (pid 4242) is gone before it
-ended; no run read from it`.
+record is its GitHub run. A pass holds its node's lock itself — the
+driver hands the pass the lock's descriptor, `DEV_PLAN_LOCK_FD` naming
+it, and the pass keeps it from its own children — so a driver that
+dies leaves its passes running under their locks: a run record still
+`in_progress` whose driver's pid is gone reads as `running` while the
+pass holds the lock, said once as `{{!}} ai-flow#231: its pass under
+~/.local/state/dev/plan-builds/20261222T080311Z-c1f0 outlived its driver
+— the driver of build 20261222T080311Z-c1f0 (pid 4242) is gone; the
+pass (pid 4251) holds the node until it ends, and what it leaves on
+GitHub is then the node's state`; no driver starts the node again
+meanwhile. Once the lock is free the record is *abandoned*: nothing
+reads a run from it, the node derives from what GitHub shows — `built`
+on the PR the pass left, `ready` when it left nothing — and the surface
+that read it says which build dir left it — `{{!}} ai-flow#231: its
+pass under ~/.local/state/dev/plan-builds/20261222T080311Z-c1f0 was
+abandoned — the driver of build 20261222T080311Z-c1f0 (pid 4242) is
+gone before it ended; no run read from it`.
 
 ```json
 {
@@ -1042,13 +1063,18 @@ more `state` for that node as its run now is — `running` under
 `--local`, `queued` or `running` when dispatched — so a node's last
 `state` never reads `ready` while its pass is in flight (a surface
 renders the last `state`, and infers nothing from a `dispatch`);
-`tally` closes the stream with the refs that ended built, failed, busy,
+`wait` is the driver holding still until `until` (UTC, to the second)
+for `reason` — GitHub's rate limit spent — with no node's `ref`: the
+next `state` is the pass after the hold; `tally` closes the stream
+with the refs that ended built, failed, busy,
 held, not planned or manual, under `stopped` the refs whose pass a stop
 ended (empty on a build that ran to its end; a reader of an older
-stream treats the key as absent), and under `worktrees` and `logs` the
+stream treats the key as absent), under `worktrees` and `logs` the
 worktree each failed or stopped pass kept on this machine and the log
 the driver wrote of it, by ref (the terminal line reads `failed:
-ai-flow#253 (worktree: <path>, log: <path>)`). `--dry` emits the same
+ai-flow#253 (worktree: <path>, log: <path>)`), and — only on a driver
+that ended on an error it did not expect — the error's message under
+`error` (the line ends `— error: <message>`). `--dry` emits the same
 events with `"dry":true` on each dispatch and `run` null, and no second
 `state` after it: nothing started, so there is no run to say.
 
