@@ -132,7 +132,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Then "the run is local, named by the dispatch id, its log under the driver's record, its worktree the node's, and ends in success"
     run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", worktree: worktree, log: log)
     executor.status([dispatched.node]) ==
-      { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}", log: log) }
+      { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}", log: log, exit_status: 0) }
     !executor.in_flight?
     recorded(fake, "argv", dispatched) == "plan build-node d3mlabs/demo#1 d3mlabs/other#7\n"
     recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "src", "github.com", "d3mlabs", "other"))
@@ -285,7 +285,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     status == {
       ref("demo#9") => Run.new(
         status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:20261223T090100Z-1111",
-        worktree: Pathname("/src/demo/.git/dev/worktrees/9"), log: other.dir / "9.log",
+        worktree: Pathname("/src/demo/.git/dev/worktrees/9"), log: other.dir / "9.log", exit_status: 1,
       ),
     }
 
@@ -342,7 +342,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.status([dispatched.node]).fetch(dispatched.node) ==
       Run.new(
         status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}",
-        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log",
+        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log", exit_status: 0,
       )
 
     Cleanup
@@ -620,7 +620,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.status([dispatched.node]).fetch(dispatched.node) ==
       Run.new(
         status: Run::Status::Completed, outcome: outcome, url: "local:#{dispatched.id}", worktree: nil,
-        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log",
+        log: Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log", exit_status: code,
       )
 
     Cleanup

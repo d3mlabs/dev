@@ -21,7 +21,7 @@ module Dev
     # built; a run in progress / queued → running / queued; the `held`
     # label on it or its plan's root → held; the `failed` label on it
     # (plans#133, *the failure is a mark on the node*) or a run that
-    # failed / exited busy → failed / busy; a blocker that is not done,
+    # failed without exiting / exited busy → failed / busy; a blocker that is not done,
     # not built, not closed as not planned → blocked, naming each; the
     # `manual` label → manual; a repo the executor cannot run →
     # placeholder; else ready. A sub-plan derives from its nodes: done
@@ -221,14 +221,21 @@ module Dev
       end
 
       # The label the pass wrote is the failure; the run record's outcome
-      # stands for a pass that died before it could write one.
+      # stands for a pass that died before it could write one — killed,
+      # or gone with its driver — and for a run elsewhere, which says
+      # nothing of how its pass ended. A pass that exited wrote its label
+      # or never had one to write, so its record does not fail a node
+      # `resume` lifted (dev#1240).
       #
       # @param node [Node]
       # @param run [Run, nil] the node's latest run
       # @return [Boolean]
       sig { params(node: Node, run: T.nilable(Run)).returns(T::Boolean) }
       def failed?(node, run)
-        node.failed? || run&.outcome == Run::Outcome::Failure
+        return true if node.failed?
+        return false if run.nil? || run.exited?
+
+        run.outcome == Run::Outcome::Failure
       end
 
       # @param node [Node]

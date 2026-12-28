@@ -160,7 +160,7 @@ module Dev
         # @return [Run] the run as the executor answers it from memory
         sig { returns(Run) }
         def run
-          Run.new(status: status, outcome: outcome, url: "#{Run::LOCAL_SCHEME}#{dispatch_id}", worktree: worktree, log: log)
+          Run.new(status: status, outcome: outcome, url: "#{Run::LOCAL_SCHEME}#{dispatch_id}", worktree: worktree, log: log, exit_status: exit_status)
         end
 
         # @return [Hash] JSON-ready

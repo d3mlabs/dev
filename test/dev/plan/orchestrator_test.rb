@@ -678,6 +678,28 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "manual"           | ["manual"] | nil                            | nil             | nil                   | "manual"
   end
 
+  # dev#1240: the label is the failure of a pass that finished. A record
+  # that says `failure` with an exit status and no label is a pass that
+  # was resumed — or one from before the label — and the node runs again.
+  test "a node whose last pass failed and exited, with no `failed` label, is dispatched: the record does not fail it again (dev#1240)" do
+    Given "a resumed node: the label gone, the record of its failed pass still on the machine, and a killed sibling whose record has no exit status"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Resumed", parent: "plans#1")
+      .add("dev#11", title: "Killed", parent: "plans#1")
+    executor = FakePlanExecutor.new
+    executor.seed(ref("dev#10"), Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:a", exit_status: 1))
+    executor.seed(ref("dev#11"), Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: "local:b", exit_status: nil))
+    orchestrator, events = build(store, executor)
+
+    When
+    orchestrator.reconcile(ref("plans#1"))
+
+    Then "the resumed node ran; the killed one reads failed until someone resumes it"
+    dispatched_refs(executor) == [ref("dev#10")]
+    states_of(events).fetch("d3mlabs/dev#11") == "failed"
+  end
+
   test "a failed node whose run kept its worktree is tallied with it and the log its pass wrote; a failed run that kept none is not" do
     Given
     store = FakePlanStore.new
