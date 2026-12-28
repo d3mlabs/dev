@@ -794,13 +794,17 @@ refusal `stopped before its first pass — nothing ran`, and the record
 has no tally.
 
 **The terminal, under `--local`.** The driver's terminal reads as one
-frame. A child's stdout and stderr go through a pipe the driver drains
-while it waits, and every line lands through the driver's own UI, as
-written, one level under the driver's frame inside a frame titled with
-the node's ref and title — the child's `dev up`, its agent stream, its
-notes, none at column 0 — while the driver's own lines (the state rows,
-`dispatched`, the tally) stay at the driver's depth. The child's lines
-arrive as it writes them, not at its exit. Rows the driver prints wrap
+frame. A child's stdout and stderr are its log file — `<n>.log` under
+the driver's record; a sub-plan driver's the `driver.log` of its own —
+which the driver follows while it waits, and every line lands through
+the driver's own UI, as written, one level under the driver's frame
+inside a frame titled with the node's ref and title — the child's `dev
+up`, its agent stream, its notes, none at column 0 — while the driver's
+own lines (the state rows, `dispatched`, the tally) stay at the
+driver's depth. The child's lines arrive as it writes them, within the
+driver's poll (two seconds), not at its exit; and because the file is
+the child's, not a pipe to the driver, a pass whose driver died writes
+on to its end. Rows the driver prints wrap
 at the terminal's width with a hanging indent at the title column, and a
 link moves whole to its own line rather than being cut:
 

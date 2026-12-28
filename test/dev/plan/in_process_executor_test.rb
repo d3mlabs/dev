@@ -175,21 +175,23 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a sub-plan's driver has no log of its own under the parent's record — its passes' logs are under its own — but its run record is there, with no log named" do
+  test "a sub-plan's driver writes its output to its own record's driver.log, under the id it is dispatched by — no log under the parent's record — and its run record there names it (dev#1222)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     executor, _fake = build_env(dir)
     dispatched = dispatch(node: nil, plan: "demo#4")
+    driver_log = Pathname(dir) / "builds" / dispatched.id / "driver.log"
 
     When
     executor.dispatch(dispatched)
     executor.wait(timeout: TICK)
 
     Then
-    executor.status([dispatched.plan]).fetch(dispatched.plan).log.nil?
+    executor.status([dispatched.plan]).fetch(dispatched.plan).log == driver_log
     (Pathname(dir) / "builds" / "20261223T100000Z-ab12").children.map { |path| path.basename.to_s }.sort == ["4.json", "driver.json", "stream.ndjson"]
-    recorded_run(dir, 4).fetch("log").nil?
+    recorded_run(dir, 4).fetch("log") == driver_log.to_s
     recorded_run(dir, 4).fetch("outcome") == "success"
+    driver_log.read == "pass of d3mlabs/demo#4 begins\npass of d3mlabs/demo#4 ends\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -896,9 +898,11 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     second.wait(timeout: TICK)
     after = second.status([ref("demo#7")])
 
-    Then "the pass held the lock after its driver died and was handed the descriptor's number; the node read running, said once; once ended, the executor knows no run — GitHub says what it became"
+    Then "the pass held the lock after its driver died and was handed the descriptor's number; the node read running, said once; once ended, the executor knows no run — GitHub says what it became; " \
+         "what the pass wrote after its driver died is in its log — its output is the file, not the driver"
     !dead_record.alive?
     lock_while_orphaned.nil?
+    (dead_record.dir / "7.log").read == "pass of d3mlabs/demo#7 begins\npass of d3mlabs/demo#7 ends\n"
     recorded(fake, "env", dead_record_dispatch(dead_record)).lines.one? { |line| line.match?(/\A#{Dev::Plan::NodeLocks::FD_ENV}=\d+\n\z/) }
     dispatched_again.url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
     while_orphaned.status == Run::Status::InProgress

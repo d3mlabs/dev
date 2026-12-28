@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "fileutils"
 require "pathname"
 require "set"
 require_relative "../lifecycle/git"
@@ -38,25 +39,25 @@ module Dev
     # kept — read back from the checkout, for the tally to name.
     #
     # The child never inherits the terminal (dev#1152): its stdout and
-    # stderr are one pipe the driver drains on `wait`, each line echoed
-    # through the driver's Ui inside a frame opened for the passes running
-    # — titled `<ref>  <title>`, so the pass's `dev up`, its agent stream
-    # and its notes all render nested under the driver's frame, none at
-    # column 0 — and, in a frame holding several passes, prefixed
-    # `<ref> │ ` so a reader can tell two interleaved passes apart; a
-    # frame of one pass has no prefix, its title names the pass. A frame
-    # holds the passes running when `wait` opened it and closes when one
-    # of them ends — or when the driver's tick runs out (dev#1178), the
-    # passes still running, so the driver re-derives what GitHub shows by
-    # hand; the next `wait` opens the next frame and the relay goes on. A
-    # child that never closes its pipe (a grandchild holding it) is
-    # drained until its process exits; the outcome path is the exit
-    # status as before.
+    # stderr are its log — the file itself, under the driver's build
+    # record (dev#1155), so the pass's output outlives the driver as the
+    # pass does (dev#1222) — which the driver follows on `wait`, each
+    # line echoed through the driver's Ui inside a frame opened for the
+    # passes running — titled `<ref>  <title>`, so the pass's `dev up`,
+    # its agent stream and its notes all render nested under the
+    # driver's frame, none at column 0 — and, in a frame holding several
+    # passes, prefixed `<ref> │ ` so a reader can tell two interleaved
+    # passes apart; a frame of one pass has no prefix, its title names
+    # the pass. A frame holds the passes running when `wait` opened it
+    # and closes when one of them ends — or when the driver's tick runs
+    # out (dev#1178), the passes still running, so the driver re-derives
+    # what GitHub shows by hand; the next `wait` opens the next frame
+    # and the relay goes on. The frame ends with the child's exit; a
+    # grandchild it left writing adds to the file, which the board's log
+    # view reads whole.
     #
-    # Everything the pipe delivers is also written, as delivered, to the
-    # pass's log under the driver's build record (dev#1155) — what the
-    # board's log view follows and the tally names beside a kept
-    # worktree — and a sub-plan's driver is started with the records'
+    # The log is what the board's log view follows and the tally names
+    # beside a kept worktree, and a sub-plan's driver is started with the records'
     # root on its environment, so its own record lands beside this one.
     #
     # Each pass also leaves a run record beside its log (dev#1179): a
@@ -78,7 +79,7 @@ module Dev
       class NoCheckoutError < RuntimeError; end
 
       # How often a driver waiting on another driver's lock looks again,
-      # and the longest a pass's line waits in the pipe before it is shown.
+      # and the longest a pass's line waits in its log before it is shown.
       POLL_INTERVAL = 2.0
       # The dev a child runs as: this one, as every plan verb spawns it.
       OWN_DEV = ChildDev::OWN_DEV
@@ -93,7 +94,7 @@ module Dev
       TITLE_SEPARATOR = "  "
       # What separates two passes' labels in one frame's title.
       FRAME_SEPARATOR = " · "
-      # How much of a child's pipe is read at once.
+      # How much of a child's log is read at once.
       READ_CHUNK = 65_536
       # The line end looked for in the byte buffer — as bytes, so the
       # search runs on a BINARY string.
@@ -124,8 +125,8 @@ module Dev
         sig { returns(T.nilable(Integer)) }
         attr_accessor :pid
 
-        # @return [IO, nil] the read end of the child's output, until it closes
-        sig { returns(T.nilable(IO)) }
+        # @return [File, nil] this driver's reader on the child's log, from its start to its finish
+        sig { returns(T.nilable(File)) }
         attr_accessor :output
 
         # @return [String] what the child wrote since its last newline
@@ -136,10 +137,11 @@ module Dev
         sig { returns(T.nilable(Process::Status)) }
         attr_accessor :exit_status
 
-        # @return [File, nil] the pass's log, written while the child runs
-        #   and closed with it; a driver's job has none
-        sig { returns(T.nilable(File)) }
-        attr_accessor :log
+        # @return [Pathname, nil] the child's log — its stdout and stderr,
+        #   the file itself — once started: a pass's under this record, a
+        #   sub-plan driver's `driver.log` under its own
+        sig { returns(T.nilable(Pathname)) }
+        attr_accessor :log_path
 
         # @return [Time] when the dispatch was accepted
         sig { returns(Time) }
@@ -161,10 +163,10 @@ module Dev
           @outcome = T.let(nil, T.nilable(Run::Outcome))
           @worktree = T.let(nil, T.nilable(Pathname))
           @pid = T.let(nil, T.nilable(Integer))
-          @output = T.let(nil, T.nilable(IO))
+          @output = T.let(nil, T.nilable(File))
           @pending = T.let((+"").b, String)
           @exit_status = T.let(nil, T.nilable(Process::Status))
-          @log = T.let(nil, T.nilable(File))
+          @log_path = T.let(nil, T.nilable(Pathname))
           @ended_at = T.let(nil, T.nilable(Time))
         end
 
@@ -195,12 +197,6 @@ module Dev
           )
         end
 
-        # @return [Pathname, nil] the pass's log; a driver's job has none
-        sig { returns(T.nilable(Pathname)) }
-        def log_path
-          log && Pathname(T.must(log).path)
-        end
-
         # @return [IssueRef] what the job runs: the node, or the plan for a driver
         sig { returns(IssueRef) }
         def ref
@@ -227,7 +223,7 @@ module Dev
       #   default, starts every queued one (dev#1153)
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks [NodeLocks] the per-node locks; this machine's, under the state home, by default
-      # @param poll_interval [Float] seconds between looks at the pipes and at another driver's lock
+      # @param poll_interval [Float] seconds between looks at the logs and at another driver's lock
       sig do
         params(
           checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: NodeLocks,
@@ -311,7 +307,7 @@ module Dev
       end
 
       # Each running child is interrupted and reaped — what it left in
-      # the pipe drained into its log and echoed, its outcome the exit's
+      # its log echoed, its outcome the exit's
       # (a pass the signal ended is a failure), its lock let go — the
       # queued ones never start, their run records taken back, and a
       # foreign lock is forgotten: the driver that holds it goes on.
@@ -371,12 +367,15 @@ module Dev
         startable.each { |job| start(job) }
       end
 
-      # Spawn the job's child with one pipe for both its streams; the
-      # write end is the child's alone once spawned, so the read end sees
-      # EOF when the child (and whatever it left holding it) is gone. A
-      # node's pass gets its log opened first, unbuffered, so a reader
-      # following it sees each chunk as the pipe delivered it; the run
-      # record says in progress, with the child's pid, once it is.
+      # Spawn the job's child with its log as both its streams — the
+      # file itself, opened fresh, so the child's output outlives this
+      # driver as the child does (dev#1222): a pass whose driver died
+      # writes on, and a watcher reads the whole of it. This driver
+      # follows the file from its start, echoing each line as it lands.
+      # A pass's log is `<n>.log` under this record; a sub-plan
+      # driver's is the `driver.log` of its own record, under the id it
+      # is dispatched by, as a top-level driver's is (`DriverProcess`).
+      # The run record says in progress, with the child's pid, once it is.
       #
       # @param job [Job]
       # @return [void]
@@ -384,20 +383,31 @@ module Dev
       sig { params(job: Job).void }
       def start(job)
         job.status = Run::Status::InProgress
-        node = job.dispatch.node
-        job.log = File.open(@record.log_path(node.number), File::WRONLY | File::CREAT | File::TRUNC, 0o644).tap { |log| log.sync = true } if node
+        path = log_path_of(job.dispatch)
+        FileUtils.mkdir_p(path.dirname)
+        job.log_path = path
         argv = argv_of(job.dispatch)
-        reader, writer = IO.pipe
         # The lock's descriptor goes to the child as itself: the pass
         # holds its node as long as it runs, whatever becomes of this
         # driver (dev#1222). The pass keeps it from its own children
         # (`NodeLocks.keep_inherited`).
-        options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => writer, job.lock => job.lock }
         env = environment_of(job.dispatch).merge(NodeLocks::FD_ENV => job.lock.fileno.to_s)
-        job.pid = T.unsafe(Process).spawn(env, *argv, **options)
-        writer.close
-        job.output = reader
+        File.open(path, File::WRONLY | File::CREAT | File::TRUNC, 0o644) do |log|
+          options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => log, job.lock => job.lock }
+          job.pid = T.unsafe(Process).spawn(env, *argv, **options)
+        end
+        job.output = File.open(path, "rb")
         @record.write_run(job.run_record)
+      end
+
+      # @param dispatch [Dispatch]
+      # @return [Pathname] where the child's output goes
+      sig { params(dispatch: Dispatch).returns(Pathname) }
+      def log_path_of(dispatch)
+        node = dispatch.node
+        return @record.log_path(node.number) if node
+
+        @records.dir(dispatch.id) / BuildRecord::DRIVER_LOG_FILE
       end
 
       # Nothing of this driver's runs: look at the foreign locks until one
@@ -439,22 +449,20 @@ module Dev
         end
       end
 
-      # One look at the pipes still open, for at most the poll interval
-      # and never past the deadline: each that has something is read and
-      # its whole lines echoed. With every pipe closed the look is the
-      # interval's sleep, so a child that closed its output early is
-      # still polled for its exit.
+      # One look at the logs: each that has grown is read and its whole
+      # lines echoed; with nothing new anywhere, the poll interval's
+      # sleep, never past the deadline. A regular file has no readiness
+      # to wait on, so the look is a poll.
       #
       # @param running [Array<Job>]
       # @param deadline [Float] the monotonic instant the wait gives up at
       # @return [void]
       sig { params(running: T::Array[Job], deadline: Float).void }
       def relay(running, deadline)
-        # Keyed before any read: a read that meets EOF drops the job's pipe.
-        by_pipe = running.filter_map { |job| [T.must(job.output), job] if job.output }.to_h
+        return if running.map { |job| read_some(job) }.any?
+
         look = [[@poll_interval, deadline - monotonic_now].min, 0.0].max
-        readable, = IO.select(by_pipe.keys, nil, nil, look)
-        (readable || []).each { |io| read_some(by_pipe.fetch(io)) }
+        sleep(look) if look.positive?
       end
 
       # @return [Float] monotonic seconds, immune to the wall clock moving under a long wait
@@ -463,29 +471,22 @@ module Dev
         Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f
       end
 
-      # Read what the child has written, write it to the pass's log as it
-      # came, echo the whole lines of it, and keep the rest for the next
-      # read. EOF closes the pipe's read end. The pending buffer holds
-      # bytes: a read can end inside a codepoint, and a line is decoded
-      # only once its newline has arrived (`echo_lines`).
+      # Read what the child has written to its log since the last read,
+      # echo the whole lines of it, and keep the rest for the next read.
+      # The pending buffer holds bytes: a read can end inside a
+      # codepoint, and a line is decoded only once its newline has
+      # arrived (`echo_lines`).
       #
       # @param job [Job]
-      # @return [Boolean] whether anything was read (false at EOF or with nothing ready)
+      # @return [Boolean] whether anything was read (false with nothing new)
       sig { params(job: Job).returns(T::Boolean) }
       def read_some(job)
         output = job.output
         return false if output.nil?
 
-        begin
-          chunk = output.read_nonblock(READ_CHUNK)
-        rescue IO::WaitReadable
-          return false
-        rescue EOFError
-          output.close
-          job.output = nil
-          return false
-        end
-        job.log&.write(chunk)
+        chunk = output.read(READ_CHUNK)
+        return false if chunk.nil? || chunk.empty?
+
         job.pending << chunk
         echo_lines(job)
         true
@@ -504,7 +505,7 @@ module Dev
         end
       end
 
-      # The child's bytes as the UTF-8 they are. The pipe hands over
+      # The child's bytes as the UTF-8 they are. The file hands over
       # BINARY, and a BINARY line cannot join the UTF-8 prefix (`│`);
       # a byte sequence that is not UTF-8 — a child writing another
       # encoding, a codepoint cut by the child's own exit — is shown
@@ -544,10 +545,10 @@ module Dev
         !status.nil?
       end
 
-      # The child exited: echo what it left in the pipe — to its EOF, or
-      # to what is there now when a grandchild still holds the write end
-      # — then the log closed, the run's outcome, its kept worktree, the
-      # run record written as ended, and the lock let go.
+      # The child exited: echo what it left in its log — everything it
+      # wrote; a grandchild it left writing adds to the file, not to
+      # this frame — then the run's outcome, its kept worktree, the run
+      # record written as ended, and the lock let go.
       #
       # @param job [Job]
       # @return [void]
@@ -558,7 +559,6 @@ module Dev
         job.pending.clear
         job.output&.close
         job.output = nil
-        job.log&.close
         job.status = Run::Status::Completed
         job.outcome = outcome_of(T.must(job.exit_status))
         job.worktree = kept_worktree(job.dispatch)

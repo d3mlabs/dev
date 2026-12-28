@@ -18,8 +18,8 @@ module Dev
     # operator started — holding `driver.json` (the ref, the pid, the
     # command, when it started, the checkout), `stream.ndjson` (the
     # driver's own `--json` stream, every event, appended as emitted),
-    # one `<node number>.log` per pass, the pass's combined output as the
-    # executor's pipe delivered it, one `<node number>.json` per pass —
+    # one `<node number>.log` per pass, the pass's combined output — the
+    # file is the pass's stdout and stderr — one `<node number>.json` per pass —
     # the run record: how the pass stands and how it ended, the local
     # executor's fact any driver or board on the machine reads back
     # (dev#1179) — and `driver.log`, the driver's own stdout and stderr
@@ -135,7 +135,7 @@ module Dev
         const :ended_at, T.nilable(Time)
         # The worktree the pass kept, read back once it ended; nil for one that left none, or a driver's.
         const :worktree, T.nilable(Pathname)
-        # The pass's log beside this file; nil for a driver's, which has none here.
+        # The pass's log beside this file; a sub-plan driver's is the `driver.log` of its own record.
         const :log, T.nilable(Pathname)
 
         # @return [Boolean] whether the pass has ended
