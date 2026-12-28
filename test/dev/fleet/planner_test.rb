@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/fleet/host"
+require "dev/fleet/pinned_project"
 require "dev/fleet/plan"
 require "dev/fleet/planner"
 require "dev/fleet/pools_parser"
@@ -16,7 +17,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Fleet::PlannerTest < Minitest::Test
   PLAN = Dev::Fleet::Plan
   AGENT_LABELS = %w[ai-ask ai-edit].freeze
-  AGENT_WORKFLOWS = %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml].freeze
+  DEV = Dev::Fleet::PinnedProject.new(name: "dev", repo: "d3mlabs/dev", version: "0.9.52")
 
   # A roles archive as a table: what the fleet's lock would have pinned.
   class TableRoles < Dev::Fleet::RoleSource
@@ -38,6 +39,12 @@ class Dev::Fleet::PlannerTest < Minitest::Test
 
       Dev::RunnerRole::AddressedDeclaration.new(address: address.at(@version), repo: @repo, ref: @version, version: @version, declaration: declaration)
     end
+
+    def pinned(project)
+      raise UnpinnedProjectError, "the lock pins no gh release named #{project} (it pins: #{@project})" unless project == @project
+
+      Dev::Fleet::PinnedProject.new(name: @project, repo: @repo, version: @version)
+    end
   end
 
   # GitHub's answer, as a table; records what was asked.
@@ -57,24 +64,19 @@ class Dev::Fleet::PlannerTest < Minitest::Test
   end
 
   def agent
-    Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, workflows: AGENT_WORKFLOWS, confinement: Dev::RunnerRole::Confinement::CONFINED)
+    Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, confinement: Dev::RunnerRole::Confinement::CONFINED)
   end
 
   def reviewer
-    Dev::RunnerRole::Declaration.new(name: "reviewer", labels: ["ai-review"], workflows: [".github/workflows/ai-commands.yml"])
-  end
-
-  # A role pinning no workflow: a tool's runner, placeable at a repo only.
-  def builder
-    Dev::RunnerRole::Declaration.new(name: "builder", labels: ["ue-build"])
+    Dev::RunnerRole::Declaration.new(name: "reviewer", labels: ["ai-review"])
   end
 
   def roles(**declarations)
-    TableRoles.new({ "agent" => agent, "reviewer" => reviewer, "builder" => builder }.merge(declarations))
+    TableRoles.new({ "agent" => agent, "reviewer" => reviewer }.merge(declarations))
   end
 
-  def planner(roles: self.roles, public_repos: [])
-    Dev::Fleet::Planner.new(roles: roles, repositories: TableVisibility.new(public_repos))
+  def planner(roles: self.roles, public_repos: [], dev: DEV)
+    Dev::Fleet::Planner.new(roles: roles, repositories: TableVisibility.new(public_repos), dev: dev)
   end
 
   def pools(text)
@@ -85,11 +87,15 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     Dev::RunnerFamily::Id.parse(text)
   end
 
-  test "the plan joins each pool with its role: pinned roles placed in the pool's group with their pins, inline ones build hosts; groups and generation follow" do
+  test "the plan joins each pool with its role, pinned roles read from the archive and inline ones build hosts; a group's pins are its `workflows:` at each project's series" do
     Given
     file = pools(<<~YAML)
       d3mlabs:
         ai-flow:
+          workflows:
+            - ai-flow: .github/workflows/origin-firing.yml
+            - ai-flow: .github/workflows/ai-commands.yml
+            - dev: .github/workflows/dev-plan-body.yml
           agent:
             role: ai-flow:agent
             repos: [d3mlabs/plans, d3mlabs/dev]
@@ -117,8 +123,8 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     plan = planner.plan(file, fleet: "d3mlabs/fleet", version: "2.4.0")
 
     Then "the generation is the fleet repo, its version and the one archive pin; every host is in the plan, families sorted, each " \
-      "with its slots and the role resolved; a group unions its pools' selections and its roles' pins at the archive's repo " \
-      "and series, and an inline group pins nothing"
+      "with its slots and the role resolved; a group unions its pools' selections and pins its admitted workflows at the lock's " \
+      "series for ai-flow and the running dev's for dev, sorted; a group admitting nothing pins nothing"
     plan.generation == PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "2.4.0", roles: { "ai-flow" => PLAN::RolePin.new(repo: "d3mlabs/ai-flow", version: "1.3.0") })
     agent_role = PLAN::Role.new(labels: AGENT_LABELS, confined: true, address: Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0"))
     plan.hosts == [
@@ -150,6 +156,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
           workflows: [
             "d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1",
             "d3mlabs/ai-flow/.github/workflows/origin-firing.yml@refs/tags/v1",
+            "d3mlabs/dev/.github/workflows/dev-plan-body.yml@refs/tags/v0",
           ],
         ),
         repos: ["d3mlabs/dev", "d3mlabs/plans"],
@@ -163,6 +170,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     one = pools(<<~YAML)
       d3mlabs:
         ai-flow:
+          workflows: [{ ai-flow: .github/workflows/ai-commands.yml }, { dev: .github/workflows/dev-plan-body.yml }]
           agent: { role: ai-flow:agent, repos: [d3mlabs/plans, d3mlabs/dev], hosts: { mac1: 1, JPSFF: 3 } }
           reviewer: { role: ai-flow:reviewer, hosts: { mac1: 1 } }
       hosts: { mac1: {}, JPSFF: {} }
@@ -173,13 +181,36 @@ class Dev::Fleet::PlannerTest < Minitest::Test
         ai-flow:
           reviewer: { role: ai-flow:reviewer, hosts: { mac1: 1 } }
           agent: { role: ai-flow:agent, repos: [d3mlabs/dev, d3mlabs/plans], hosts: { JPSFF: 3, mac1: 1 } }
+          workflows: [{ dev: .github/workflows/dev-plan-body.yml }, { ai-flow: .github/workflows/ai-commands.yml }]
     YAML
 
     Expect
     planner.plan(one, fleet: "d3mlabs/fleet", version: "2.4.0").render == planner.plan(other, fleet: "d3mlabs/fleet", version: "2.4.0").render
   end
 
-  test "a pinned role placed at a repo joins no group, and its pins stay the role's" do
+  test "a group's pins follow the lock: the same pools file at ai-flow 2.1.0 and dev 1.0.0 pins v2 and v1" do
+    Given
+    file = pools(<<~YAML)
+      d3mlabs:
+        ai-flow:
+          workflows: [{ ai-flow: .github/workflows/ai-commands.yml }, { dev: .github/workflows/dev-plan-body.yml }]
+          agent: { role: ai-flow:agent, hosts: { JPSFF: 1 } }
+      hosts: { JPSFF: {} }
+    YAML
+    roles = TableRoles.new({ "agent" => agent }, version: "2.1.0")
+    dev = Dev::Fleet::PinnedProject.new(name: "dev", repo: "d3mlabs/dev", version: "1.0.0")
+
+    When
+    plan = planner(roles: roles, dev: dev).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
+
+    Then
+    plan.groups.first.contract.workflows == [
+      "d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2",
+      "d3mlabs/dev/.github/workflows/dev-plan-body.yml@refs/tags/v1",
+    ]
+  end
+
+  test "a pinned role placed at a repo joins no group" do
     Given
     file = pools(<<~YAML)
       d3mlabs/dev:
@@ -230,12 +261,13 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     e.message == "pool d3mlabs:tools:agent: `role: tools:agent` — the lock pins no gh release named tools (it pins: ai-flow)"
   end
 
-  test "a pinned role pinning no workflow cannot sit in a runner group: a declared role's group is pinned" do
+  test "a `workflows:` entry naming a project the lock does not pin is refused at build, naming the line and the manifest" do
     Given
     file = pools(<<~YAML)
       d3mlabs:
-        ue:
-          builder: { role: ai-flow:builder, hosts: { JPSFF: 1 } }
+        ai-flow:
+          workflows: [{ ai-flow: .github/workflows/ai-commands.yml }, { tools: .github/workflows/build.yml }]
+          agent: { role: ai-flow:agent, hosts: { JPSFF: 1 } }
       hosts: { JPSFF: {} }
     YAML
 
@@ -243,11 +275,34 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     planner.plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
-    e = raises(Dev::Fleet::Planner::RolePlacementError)
-    e.message.start_with?("pool d3mlabs:ue:builder: `role: ai-flow:builder` — runner role 'builder' names group 'ue' but pins no workflows")
+    e = raises(Dev::Fleet::Planner::UnpinnedWorkflowProjectError)
+    e.message == "group d3mlabs:ai-flow: `workflows: - tools: .github/workflows/build.yml` names tools, and the lock pins no gh " \
+      "release named tools (it pins: ai-flow) — a group admits workflows of a project the fleet pins in dependencies.rb " \
+      "(`gh \"<owner>/tools\", \"^1\"`), or of dev (the dev building the plan)"
   end
 
-  test "a public repo selected into a group no role pins to a workflow is refused at build, naming the pool whose line selects it" do
+  test "a `workflows:` entry of a project pinned at no version is refused at build, naming the line" do
+    Given "a lock pinning ai-flow at a branch"
+    file = pools(<<~YAML)
+      d3mlabs:
+        ai-flow:
+          workflows: [{ ai-flow: .github/workflows/ai-commands.yml }]
+          agent: { role: ai-flow:agent, hosts: { JPSFF: 1 } }
+      hosts: { JPSFF: {} }
+    YAML
+    roles = TableRoles.new({ "agent" => agent }, version: "main")
+
+    When
+    planner(roles: roles).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
+
+    Then
+    e = raises(Dev::Fleet::Planner::WorkflowProjectNoSeriesError)
+    e.message == "group d3mlabs:ai-flow: `workflows: - ai-flow: .github/workflows/ai-commands.yml` — ai-flow is pinned at \"main\", " \
+      "which is not a version — a workflow's ref is the series tag (v<major>) of the project's pinned version, and \"main\" " \
+      "belongs to no series"
+  end
+
+  test "a public repo selected into a group admitting no workflow is refused at build, naming the pool whose line selects it" do
     Given "an inline group selecting a public and a private repo"
     file = pools(<<~YAML)
       d3mlabs:
@@ -261,9 +316,9 @@ class Dev::Fleet::PlannerTest < Minitest::Test
 
     Then
     e = raises(Dev::Fleet::Planner::PublicRepoInUnpinnedGroupError)
-    e.message == "group d3mlabs:ue-hosted: d3mlabs/dev is public and no role in the group pins a workflow — an approved fork PR's " \
-      "YAML could land on its runners. Give the group a `role:` that declares `workflows:`, or drop d3mlabs/dev from `repos:` of " \
-      "pool d3mlabs:ue-hosted:build-host"
+    e.message == "group d3mlabs:ue-hosted: d3mlabs/dev is public and the group admits no workflow — an approved fork PR's " \
+      "YAML could land on its runners. Give the group a `workflows:` naming the workflows that may use it, or drop d3mlabs/dev " \
+      "from `repos:` of pool d3mlabs:ue-hosted:build-host"
   end
 
   test "GitHub is asked only for repos in an unpinned group: a pinned group's selection and an unselected group ask nothing" do
@@ -272,6 +327,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     file = pools(<<~YAML)
       d3mlabs:
         ai-flow:
+          workflows: [{ ai-flow: .github/workflows/ai-commands.yml }]
           agent: { role: ai-flow:agent, repos: [d3mlabs/dev], hosts: { JPSFF: 1 } }
         ue-hosted:
           build-host: { labels: [ue-hosted], repos: [d3mlabs/private-game], hosts: { JPSFF: 1 } }
@@ -281,7 +337,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     YAML
 
     When
-    plan = Dev::Fleet::Planner.new(roles: roles, repositories: visibility).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
+    plan = Dev::Fleet::Planner.new(roles: roles, repositories: visibility, dev: DEV).plan(file, fleet: "d3mlabs/fleet", version: "1.0.0")
 
     Then
     visibility.asked == ["d3mlabs/private-game"]

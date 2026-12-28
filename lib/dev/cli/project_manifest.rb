@@ -57,11 +57,11 @@ module Dev
       const :engine, T.nilable(Dev::EngineResources::Hint), default: nil
       # The runner roles this repo states (`runner_roles:`), which `dev
       # runner register --role <name>` may enroll: a declaration — name and
-      # labels, and optionally a group pinned to this project's own
-      # workflows and a job identity — or a reference to another project's
-      # declaration (`from:`). Entries, not roles: a declaration's pins bind
-      # to the repo and the series at register, a reference is read from
-      # the declaring repo then. Empty when the project states none.
+      # labels, whether its work step runs confined, and for one release
+      # a group — or a reference to another project's declaration
+      # (`from:`). Entries, not roles: a declaration binds to the repo and
+      # the version at register, a reference is read from the declaring
+      # repo then. Empty when the project states none.
       const :runner_roles, T::Hash[String, Dev::RunnerRole::Entry], default: {}
       # The coverage reports `dev coverage` judges a patch by (`coverage:`):
       # the one `dev test` writes over everything when the key is absent,

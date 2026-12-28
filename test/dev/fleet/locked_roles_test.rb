@@ -13,6 +13,7 @@ require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/fleet/locked_roles"
 require "dev/fleet/no_lock_roles"
+require "dev/fleet/pinned_project"
 require "dev/runner_role"
 
 # The lock's roles end to end: a real lock in a temp checkout, a real
@@ -23,7 +24,6 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
   AGENT = Dev::RunnerRole::Address.parse("ai-flow:agent")
   AGENT_YML = <<~YAML
     labels: [ai-ask, ai-edit]
-    workflows: [.github/workflows/ai-commands.yml]
     confined: true
   YAML
 
@@ -121,6 +121,27 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
     e.message.include?("publishes no runner role 'agent'")
   end
 
+  test "a project is pinned as the lock pins it: the pin's repo, and its tag read as a version" do
+    Given
+    lock(gh_pin(name: "other", repo: "d3mlabs/other", version: "v2.0.1"), gh_pin)
+
+    Expect
+    roles.pinned("ai-flow") == Dev::Fleet::PinnedProject.new(name: "ai-flow", repo: "d3mlabs/ai-flow", version: "1.3.0")
+    roles.pinned("other") == Dev::Fleet::PinnedProject.new(name: "other", repo: "d3mlabs/other", version: "2.0.1")
+  end
+
+  test "a project the lock pins no gh release of is not pinned, naming what it does pin" do
+    Given
+    lock(gh_pin(name: "other", repo: "d3mlabs/other"))
+
+    When
+    roles.pinned("ai-flow")
+
+    Then
+    e = raises(Dev::Fleet::RoleSource::UnpinnedProjectError)
+    e.message == "the lock pins no gh release named ai-flow (it pins: other)"
+  end
+
   test "the source Ports holds until wired reads nothing, and says what is missing" do
     When
     Dev::Fleet::NoLockRoles.new.read(AGENT)
@@ -129,5 +150,15 @@ class Dev::Fleet::LockedRolesTest < Minitest::Test
     e = raises(Dev::Fleet::NoLockRoles::NotWiredError)
     e.message == "`role: ai-flow:agent` needs the lock's roles, and this Ports was built without one — the composition root wires " \
       "Fleet::LockedRoles as `roles:`"
+  end
+
+  test "the source Ports holds until wired pins nothing either" do
+    When
+    Dev::Fleet::NoLockRoles.new.pinned("ai-flow")
+
+    Then
+    e = raises(Dev::Fleet::NoLockRoles::NotWiredError)
+    e.message == "a group's `workflows:` entry naming ai-flow needs the lock's pins, and this Ports was built without one — the " \
+      "composition root wires Fleet::LockedRoles as `roles:`"
   end
 end

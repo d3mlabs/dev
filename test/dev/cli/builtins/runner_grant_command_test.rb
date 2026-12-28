@@ -96,7 +96,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
   # it once a host registered the pool; and an adopter's reference to it.
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
@@ -268,7 +268,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     registry.writes == [[:update, "d3mlabs", 7, nil, true, PINS], [:select, "d3mlabs", 7, [100]]]
   end
 
-  test "a public repo into a group the console unpinned is refused — the one rule, in RunnerGroups — after the drift is said with register as its remedy" do
+  test "a public repo into a group the console unpinned is refused — the one rule, in RunnerGroups — and no drift is said: what the group pins is its owner's, not the role's" do
     Given
     registry = GroupRegistry.new(
       groups: { ["d3mlabs", "ai-flow"] => self.class.ai_flow_group(pinned: false) },
@@ -283,10 +283,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     error = raises Dev::RunnerGroups::UnpinnedGroupError
     error.message.include?("d3mlabs/dev is public and group 'ai-flow' is not pinned to any workflow")
     registry.writes == []
-    harness.ui.rows.any? do |kind, text, _depth|
-      kind == :note && text.include?("{{!}} group 'ai-flow' drifted from its declaration (not restricted to workflows)") &&
-        text.include?("`dev runner register --role d3mlabs/ai-flow:agent` re-converges it")
-    end
+    harness.ui.rows.none? { |_kind, text, _depth| text.include?("drifted") }
   end
 
   test "--revoke takes the repo out of the selection, written whole" do
@@ -544,8 +541,8 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     registry.writes == [[:select, "d3mlabs", 7, ["d3mlabs/plans".sum]]]
   end
 
-  test "a group the org does not have yet is refused naming the register that makes it; nothing written" do
-    Given "ai-flow's declaration, but no host has registered the pool"
+  test "a group the org does not have yet is refused naming its owner as the one who makes it, and the register that admits; nothing written" do
+    Given "ai-flow's declaration, but the fleet has not made the pool"
     registry = GroupRegistry.new
     harness = build_harness(registry: registry, loader: CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT))
 
@@ -554,8 +551,9 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
     Then
     error = raises Dev::Cli::Builtins::RunnerGrantCommand::PoolNotRegisteredError
-    error.message.include?("d3mlabs has no runner group 'ai-flow' — the agent pool is not registered yet")
-    error.message.include?("`dev runner register --role d3mlabs/ai-flow:agent` on a host makes it (and admits d3mlabs/ai-flow)")
+    error.message == "d3mlabs has no runner group 'ai-flow' — the agent pool is not made yet. The group is its owner's to make, pinned " \
+      "from the fleet's pools file (plans#105); `dev runner register --role d3mlabs/ai-flow:agent` on a host then admits " \
+      "d3mlabs/ai-flow, and grant the rest"
     registry.writes == []
   end
 

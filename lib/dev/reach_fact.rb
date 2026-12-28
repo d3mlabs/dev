@@ -16,7 +16,9 @@ module Dev
   # repo at all — never by membership: which repos a selection admits is
   # each checkout's `register` run, and whether *this* checkout is among
   # them is the invocation's line, not a drift of the family. Workflows
-  # and labels compare as sets.
+  # and labels compare as sets — except where the role defers the
+  # workflows clause to the group's owner (Reach::GROUPS), which no pin
+  # GitHub holds can drift from.
   #
   # What fixes the observed reach — a repo registration, or the org
   # group the slots sit in — is carried as provenance and printed only
@@ -159,7 +161,7 @@ module Dev
 
       drifted = []
       drifted << :repos if repos_drifted?(expected, @observed)
-      drifted << :workflows unless expected.workflows == @observed.workflows
+      drifted << :workflows unless expected.defers_workflows? || expected.workflows == @observed.workflows
       drifted << :labels unless expected.labels == @observed.labels
       drifted
     end

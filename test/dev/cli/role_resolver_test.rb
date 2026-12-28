@@ -10,6 +10,7 @@ require "dev/cli/role_address_loader"
 require "dev/cli/role_resolver"
 require "dev/deps/dependency"
 require "dev/lifecycle/project_version"
+require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/runner_setup"
 
@@ -47,11 +48,11 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
   AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
-  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED)
+  FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", confinement: Dev::RunnerRole::Confinement::CONFINED)
   NO_CHECKOUT = -> { raise "the checkout's repo was asked for" }
   # The lock's seam: a resolver over a lock the test states, no file read.
   NO_LOCK = ->(root) { raise "the lock at #{root} was asked for" }
@@ -114,7 +115,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     Then
     resolution.address == at_main
     resolution.ref == "main"
-    resolution.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
+    resolution.role.version == "3.0.0"
   end
 
   test "the pinned form (<project>:<name>[@<version>]) is refused by #{verb} naming the repo form: a pinned role is the fleet plan's to read, and nothing is loaded" do
@@ -273,12 +274,12 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     When
     resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: project, checkout_repo: NO_CHECKOUT)
 
-    Then "ai-flow's role, its group pinned at ai-flow's series; the same address, ref and version as #resolve reports"
+    Then "ai-flow's role, bound at ai-flow's version; the same address, ref and version as #resolve reports"
     resolution == Dev::Cli::RoleResolver::Resolution.new(
       role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2", version: "2.4.1",
     )
     resolution.role.declared?
-    resolution.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]
+    resolution.role.group == Dev::RunnerGroupContract.new(name: "ai-flow")
     loader.loads == [AGENT_ADDRESS]
   end
 

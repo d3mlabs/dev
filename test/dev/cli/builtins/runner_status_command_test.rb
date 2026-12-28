@@ -12,6 +12,7 @@ require "dev/environment_image"
 require "dev/lifecycle/project_version"
 require "dev/runner_discovery"
 require "dev/runner_family/id"
+require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/runner_user"
 require "dev/slot_registration"
@@ -29,7 +30,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
   # The same role grouped and pinned to the project's own workflow, its jobs as ue-builder.
   GROUPED_FARM = Dev::RunnerRole::Declaration.new(
-    name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   # A checkout's reference to ai-flow's agent role (dev#701) — an alias
   # for the address d3mlabs/ai-flow:agent — the lock pin of ai-flow at
@@ -43,7 +44,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: "SHA256=#{"b" * 64}", source: "c0ffee", metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, repo: AGENT_AT_V2.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   # ai-flow's own agent role, as its address reads it (plans#95): what a
@@ -295,7 +296,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     1 * status.report
   end
 
-  test "roles_at_hand binds the checkout's declarations to its repo at v<major>" do
+  test "roles_at_hand binds the checkout's declarations to its repo at its VERSION, the group unpinned — its pins are the fleet's" do
     Given "a checkout at 3.4.1"
     root = Pathname.new(Dir.mktmpdir)
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "3.4.1\n")
@@ -307,7 +308,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
     Then
     roles.keys == ["ue-farm"]
-    roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
+    roles.fetch("ue-farm") == GROUPED_FARM.bind(repo: "d3mlabs/cellbound-3d", version: "3.4.1")
+    roles.fetch("ue-farm").group == Dev::RunnerGroupContract.new(name: "ue-farm")
     roles.fetch("ue-farm").confined?
   end
 

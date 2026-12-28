@@ -30,7 +30,9 @@ require "dev/fleet/plan"
 require "dev/fleet/repository_visibility"
 require "dev/host_environment"
 require "dev/lifecycle"
+require "dev/lifecycle/series"
 require "dev/settings"
+require "dev/version"
 require "support/scripted_remote"
 
 # `dev build fleet` end to end through the LifecycleExecutor: a fixture
@@ -45,6 +47,9 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
   POOLS = <<~YAML
     d3mlabs:
       ai-flow:
+        workflows:
+          - ai-flow: .github/workflows/ai-commands.yml
+          - dev: .github/workflows/dev-plan-body.yml
         agent:
           role: ai-flow:agent
           repos: [d3mlabs/dev, d3mlabs/plans]
@@ -65,11 +70,13 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
   AGENT_YML = <<~YAML
     labels: [ai-ask, ai-edit]
-    workflows: [.github/workflows/ai-commands.yml]
     confined: true
   YAML
 
-  EXPECTED_PLAN = <<~YAML
+  # The running dev's series: what a `dev:` entry is pinned at.
+  DEV_SERIES = Dev::Lifecycle::Series.of(Dev::Version.current)
+
+  EXPECTED_PLAN = <<~YAML.freeze
     ---
     schema: 1
     generation:
@@ -121,6 +128,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
         - d3mlabs/plans
         workflows:
         - d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1
+        - d3mlabs/dev/.github/workflows/dev-plan-body.yml@refs/tags/#{DEV_SERIES}
       d3mlabs:ue-hosted:
         visibility: selected
         repos:
@@ -260,7 +268,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
   test "a pool naming a role the pin lacks is refused at build with the line to fix" do
     Given "the archive publishes the orchestrator, not the agent"
-    install_archive("orchestrator.yml" => "labels: [ai-orchestrator]\nworkflows: [.github/workflows/ai-commands.yml]\n")
+    install_archive("orchestrator.yml" => "labels: [ai-orchestrator]\n")
 
     When
     build
@@ -280,8 +288,23 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
     Then
     e = raises(Dev::Fleet::Planner::PublicRepoInUnpinnedGroupError)
-    e.message.include?("group d3mlabs:ue-hosted: d3mlabs/private-game is public and no role in the group pins a workflow")
+    e.message.include?("group d3mlabs:ue-hosted: d3mlabs/private-game is public and the group admits no workflow")
     e.message.end_with?("drop d3mlabs/private-game from `repos:` of pool d3mlabs:ue-hosted:build-host")
+  end
+
+  test "a `workflows:` entry naming a project the lock does not pin is refused at build, naming the line and dependencies.rb" do
+    Given
+    install_archive("agent.yml" => AGENT_YML)
+    (@project / "pools.yml").write(POOLS.sub("- dev: .github/workflows/dev-plan-body.yml", "- plans: .github/workflows/plan.yml"))
+
+    When
+    build
+
+    Then
+    e = raises(Dev::Fleet::Planner::UnpinnedWorkflowProjectError)
+    e.message == "group d3mlabs:ai-flow: `workflows: - plans: .github/workflows/plan.yml` names plans, and the lock pins no gh release " \
+      "named plans (it pins: ai-flow) — a group admits workflows of a project the fleet pins in dependencies.rb " \
+      "(`gh \"<owner>/plans\", \"^1\"`), or of dev (the dev building the plan)"
   end
 
   test "a host with no line under hosts: is refused at build with the line to fix" do

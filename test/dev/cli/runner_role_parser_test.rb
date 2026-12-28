@@ -2,8 +2,10 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "stringio"
 require "yaml"
 require "dev/cli/runner_role_parser"
+require "dev/runner_group_contract"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::RunnerRoleParserTest < Minitest::Test
@@ -17,43 +19,25 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     entries == { "ue-farm" => Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]) }
   end
 
-  test "a declaration carries its group (a bare name), its workflows and its confinement" do
+  test "a declaration carries its group (a bare name) and its confinement, and says nothing on err" do
+    Given
+    err = StringIO.new
+
     When
-    entries = build_parser.parse_all(yaml(<<~YAML))
+    entries = build_parser(err: err).parse_all(yaml(<<~YAML))
       agent:
         labels: [ai-ask, ai-edit]
         group: ai-flow
-        workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
         confined: true
     YAML
 
     Then
     entries == {
       "agent" => Dev::RunnerRole::Declaration.new(
-        name: "agent",
-        labels: %w[ai-ask ai-edit],
-        group: "ai-flow",
-        visibility: "selected",
-        workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
-        confinement: Dev::RunnerRole::Confinement::CONFINED,
+        name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", visibility: "selected", confinement: Dev::RunnerRole::Confinement::CONFINED,
       ),
     }
-  end
-
-  test "workflows without a group are a role as the fleet shapes it (plans#105): the pins are the role's, the group a pool's; it binds with no group of its own" do
-    When
-    declaration = build_parser.parse_all(yaml(<<~YAML)).fetch("agent")
-      agent:
-        labels: [ai-ask, ai-edit]
-        workflows: [.github/workflows/ai-commands.yml]
-        confined: true
-    YAML
-
-    Then
-    declaration.group.nil?
-    declaration.workflows == [".github/workflows/ai-commands.yml"]
-    declaration.bind(repo: "d3mlabs/ai-flow", version: "2.4.1").group.nil?
-    declaration.bind(repo: "d3mlabs/ai-flow", version: nil).labels == %w[ai-ask ai-edit]
+    err.string.empty?
   end
 
   test "a group as a mapping carries its visibility" do
@@ -62,14 +46,62 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
       orchestrator:
         labels: [ai-orchestrator]
         group: { name: ai-orchestrator, visibility: all }
-        workflows: [.github/workflows/ai-commands.yml]
     YAML
 
     Then
     declaration.group == "ai-orchestrator"
     declaration.visibility == "all"
-    declaration.workflows == [".github/workflows/ai-commands.yml"]
     declaration.confinement == Dev::RunnerRole::Confinement::NONE
+  end
+
+  test "a group without workflows is a role in a group the fleet pins: nothing to refuse" do
+    When
+    declaration = build_parser.parse_all(yaml("farm:\n  labels: [ue]\n  group: ue-hosted")).fetch("farm")
+
+    Then
+    declaration.group == "ue-hosted"
+    declaration.bind(repo: "d3mlabs/cellbound-3d", version: nil).group == Dev::RunnerGroupContract.new(name: "ue-hosted")
+  end
+
+  # --- `workflows:`, read as nothing for one release (plans#105, dev#1218) ----
+
+  test "a declaration carrying `workflows:` (#{what}) is read without it, under a notice on err naming the pools file" do
+    Given
+    err = StringIO.new
+
+    When
+    declaration = build_parser(err: err).parse_all(yaml("agent:\n  labels: [ai-ask]\n  #{body}")).fetch("agent")
+
+    Then "the key pins nothing: the declaration is the same as without it"
+    declaration == Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], group: group)
+    err.string == "dev: runner role 'agent' declares `workflows:`, which pins nothing — which workflows may use a group's runners is " \
+      "the group owner's, declared in the fleet repo's pools file (`workflows:` under the group key, plans#105); the key is " \
+      "ignored for one release — delete it\n"
+
+    Where
+    what                    | body                                                               | group
+    "a list, with a group"  | "group: ai-flow\n  workflows: [.github/workflows/ai-commands.yml]" | "ai-flow"
+    "a list, no group"      | "workflows: [.github/workflows/ai-commands.yml]"                   | nil
+    "not even a list"       | "workflows: .github/workflows/ai-commands.yml"                     | nil
+    "a path anywhere"       | "workflows: [ci/x.yml]"                                            | nil
+  end
+
+  test "the notice is per declaration carrying the key: one role's key says nothing of another's" do
+    Given
+    err = StringIO.new
+
+    When
+    build_parser(err: err).parse_all(yaml("agent:\n  labels: [a]\n  workflows: [.github/workflows/a.yml]\nfarm:\n  labels: [ue]"))
+
+    Then
+    err.string.lines.length == 1
+    err.string.start_with?("dev: runner role 'agent' declares `workflows:`")
+  end
+
+  test "the notice goes to the process's stderr unless told otherwise" do
+    Expect
+    Dev::Cli::RunnerRoleParser.new == Dev::Cli::RunnerRoleParser.new(err: $stderr)
+    Dev::Cli::RunnerRoleParser.new != Dev::Cli::RunnerRoleParser.new(err: StringIO.new)
   end
 
   # --- confinement (plans#95) ------------------------------------------------------
@@ -199,19 +231,16 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     "without labels"                        | "farm"       | "needs a `labels:` list"        | "farm: {}"
     "with labels not a list"                | "farm"       | "needs a `labels:` list"        | "farm:\n  labels: ue"
     "not a mapping"                         | "farm"       | "needs a mapping"               | "farm: ue"
-    "a group without workflows"             | "farm"       | "pins no `workflows:`"          | "farm:\n  labels: [ue]\n  group: ue-hosted"
-    "a group that is neither name nor map"  | "farm"       | "neither a name nor"            | "farm:\n  labels: [ue]\n  group: [x]\n  workflows: [.github/workflows/x.yml]"
-    "a group with an unknown visibility"    | "farm"       | "one of selected | all"         | "farm:\n  labels: [ue]\n  group: { name: g, visibility: public }\n  workflows: [.github/workflows/x.yml]"
-    "workflows not a list"                  | "farm"       | "needs `workflows:` as a list"  | "farm:\n  labels: [ue]\n  group: g\n  workflows: .github/workflows/x.yml"
-    "a workflow outside .github/workflows"  | "farm"       | "under .github/workflows/"      | "farm:\n  labels: [ue]\n  group: g\n  workflows: [ci/x.yml]"
+    "a group that is neither name nor map"  | "farm"       | "neither a name nor"            | "farm:\n  labels: [ue]\n  group: [x]"
+    "a group with an unknown visibility"    | "farm"       | "one of selected | all"         | "farm:\n  labels: [ue]\n  group: { name: g, visibility: public }"
     "the retired job_identity key"          | "farm"       | "a retired key"                 | "farm:\n  labels: [ue]\n  job_identity: ai-agent"
     "confined: not a boolean"               | "farm"       | "not true or false"             | "farm:\n  labels: [ue]\n  confined: ai-agent"
   end
 
   private
 
-  def build_parser
-    Dev::Cli::RunnerRoleParser.new
+  def build_parser(err: StringIO.new)
+    Dev::Cli::RunnerRoleParser.new(err: err)
   end
 
   # The `runner_roles:` block as YAML hands it to the parser.

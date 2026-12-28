@@ -4,7 +4,6 @@
 require "set"
 require "dev/deps/dependency"
 require "dev/enrolled_runner"
-require "dev/lifecycle/project_version"
 require "dev/lifecycle/release_tag"
 require "dev/lifecycle/series"
 require "dev/reach"
@@ -19,21 +18,26 @@ module Dev
   #
   # One role is builtin: `build-host` — a repo's own label or `--labels`,
   # no group, not confined. Every other role is **declared** in a
-  # project's dev.yml (`runner_roles:`), which may give it a runner group
-  # pinned to the project's own workflows (`group:` + `workflows:`) and
-  # say its work step runs **confined** (`confined: true`, Confinement):
-  # as a separate non-admin identity, one name on every host
-  # (Confinement::USER; JobIdentity converges it at register). A declared
-  # role's pins are at the
-  # project's series — `v<major>` from its VERSION — so the declaration
-  # names workflow paths and is bound to the project's repo and version
-  # at register (Declaration#bind). Which project declares which roles
-  # is that project's business: dev knows none by name.
+  # project's dev.yml (`runner_roles:`): what its jobs need — labels, and
+  # whether its work step runs **confined** (`confined: true`,
+  # Confinement): as a separate non-admin identity, one name on every
+  # host (Confinement::USER; JobIdentity converges it at register). A
+  # declaration is bound to the project's repo and version at register
+  # (Declaration#bind), so a bound role knows where it is declared and
+  # what version it was read at. Which project declares which roles is
+  # that project's business: dev knows none by name.
+  #
+  # Which workflows may land on a role's slots is not the role's: a
+  # runner group's pins are its owner's, declared in the fleet repo's
+  # pools file (`workflows:` under the group, plans#105) and written
+  # into the fleet's plan as the group's contract (RunnerGroupContract);
+  # a role in a group obliges the group, and the group's pins are what
+  # GitHub holds (#expected_reach).
   #
   # A declared role is **addressed** from any directory as
   # `owner/repo:name[@ref]` (Address::AtRepo): the declaring project's
-  # dev.yml is read at its series tag — the ref the role's group pins its
-  # workflows at — and the declaration bound there (AddressedDeclaration);
+  # dev.yml is read at its series tag — `v<major>` from its VERSION —
+  # and the declaration bound there (AddressedDeclaration);
   # a bound declared role carries its address (#address), so a remedy
   # names the run that converges it from any directory, and the project's
   # version it was read at (#version), so a slot's record can say what it
@@ -46,7 +50,9 @@ module Dev
   # the pin's repo and version. A role's placement — `group:` and its
   # `visibility:` — is moving out of the declaration into the fleet
   # owner's pools file; a declaration still carrying it is read for one
-  # release with a notice (#placement_notice). A
+  # release with a notice (#placement_notice), and one carrying
+  # `workflows:` — the group's pins, which left the role — is read with
+  # the key discarded under a notice (Cli::RunnerRoleParser). A
   # project may instead **reference** a role another project declares
   # (`runner_roles: agent: { from: d3mlabs/ai-flow }`, Reference), an
   # alias for the address `d3mlabs/ai-flow:agent` read at the series the
@@ -62,8 +68,8 @@ module Dev
   # deployed tool among it — is its lock's, installed by the job's own
   # `dev up`. The role's verbs are enrollment acts.
   #
-  # A role whose group carries a workflow pin is org-scoped, since only a
-  # group can carry the pin; a build host is its repo's.
+  # A declared role in a group is org-scoped, since only an org has
+  # groups; a build host is its repo's.
   #
   # Family identity is `(scope, host, role)`: a host plays each role at
   # most once per scope. An enrollment GitHub lists is matched to a role
@@ -75,10 +81,7 @@ module Dev
     extend T::Sig
     include Dev::ValueEquality::Derived
 
-    # A dev.yml role that cannot be: the builtin's name, no labels, a group
-    # without the pin that makes it dev's to converge, a pin without a
-    # group to carry it, a workflow path outside `.github/workflows/`, or
-    # a project version no series can be read from.
+    # A dev.yml role that cannot be: the builtin's name, or no labels.
     class DeclarationError < RuntimeError; end
 
     BUILD_HOST_NAME = "build-host"
@@ -106,8 +109,9 @@ module Dev
     PIN_INTEGRATION = :gh
     PIN_REPO_KEY = "repo"
 
-    # Where a project's reusable workflows live; a declared role pins paths
-    # under it. GitHub's spelling of a pin is `<owner/repo>/<path>@<ref>`.
+    # Where a project's reusable workflows live; a group's admitted
+    # workflows (Fleet::AdmittedWorkflow) are paths under it. GitHub's
+    # spelling of a pin is `<owner/repo>/<path>@<ref>`.
     WORKFLOWS_DIR = ".github/workflows/"
 
     # How a role came to be: the builtin build host, a dev.yml declaration,
@@ -198,9 +202,9 @@ module Dev
     #   project's repo, the role's name under its `runner_roles:`, and
     #   optionally the ref its dev.yml is read at. With no ref the
     #   declaration is read at the project's series tag (`v<major>` of its
-    #   VERSION), the ref the role's group pins its workflows at, so a host
-    #   is held against the released contract; `@ref` reads an unreleased
-    #   one (`@main`).
+    #   VERSION), the ref a fleet's pools file admits its workflows at, so
+    #   a host is held against the released contract; `@ref` reads an
+    #   unreleased one (`@main`).
     # - **pinned** (Pinned): `<project>:<name>[@<version>]` — a role inside
     #   the roles archive a project publishes (`<project>-roles-<version>.zip`,
     #   plans#105) and a consumer's lock pins: the pin's name, the role's
@@ -452,11 +456,10 @@ module Dev
         @declaration = declaration
       end
 
-      # The project's own role: bound to the declaring project's repo at
-      # its series (Declaration#bind).
+      # The project's own role: bound to the declaring project's repo and
+      # version (Declaration#bind).
       #
       # @return [Dev::RunnerRole]
-      # @raise [DeclarationError] when the role pins workflows and the project keeps no semver VERSION
       sig { returns(RunnerRole) }
       def bind
         @declaration.bind(repo: @repo, version: @version)
@@ -478,9 +481,10 @@ module Dev
     end
 
     # A role as dev.yml states it, before the project it belongs to is
-    # known: the workflow pins name paths in the project and are bound to
-    # the project's repo and series at register (#bind). Everything else
-    # is the role's as declared.
+    # known: what its jobs need (labels, confinement), bound to the
+    # project's repo and version at register (#bind). A declaration still
+    # carrying its placement (`group:`, `visibility:`) names a group the
+    # role joins as the group owner pinned it — the role pins nothing.
     class Declaration
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -499,10 +503,6 @@ module Dev
       sig { returns(String) }
       attr_reader :visibility
 
-      # The project's own workflow paths the group is pinned to.
-      sig { returns(T::Array[String]) }
-      attr_reader :workflows
-
       # Whether the role's work step runs confined (`confined: true`).
       sig { returns(Confinement) }
       attr_reader :confinement
@@ -511,7 +511,6 @@ module Dev
       # @param labels [Array<String>]
       # @param group [String, nil]
       # @param visibility [String]
-      # @param workflows [Array<String>]
       # @param confinement [Confinement]
       sig do
         params(
@@ -519,53 +518,30 @@ module Dev
           labels: T::Array[String],
           group: T.nilable(String),
           visibility: String,
-          workflows: T::Array[String],
           confinement: Confinement,
         ).void
       end
-      def initialize(name:, labels:, group: nil, visibility: RunnerGroupContract::SELECTED, workflows: [], confinement: Confinement::NONE)
+      def initialize(name:, labels:, group: nil, visibility: RunnerGroupContract::SELECTED, confinement: Confinement::NONE)
         @name = name
         @labels = labels
         @group = group
         @visibility = visibility
-        @workflows = workflows
         @confinement = confinement
       end
 
-      # The role bound to its project: each workflow path pinned at the
-      # project's repo and series tag (`<repo>/<path>@refs/tags/v<major>`),
+      # The role bound to its project: its address at the project's repo,
       # the version carried on the role (RunnerRole#version) as the one
-      # the declaration was read at.
+      # the declaration was read at. A declared group is an unpinned
+      # contract — the pins are the group owner's (the fleet's plan).
       #
       # @param repo [String] the project's "owner/repo"
-      # @param version [String, nil] the project's VERSION; needed only
-      #   when the role pins workflows
+      # @param version [String, nil] the project's VERSION, when it keeps one
       # @return [Dev::RunnerRole]
-      # @raise [DeclarationError] when the role pins workflows and the
-      #   project declares no semver version to take the series from
+      # @raise [DeclarationError]
       sig { params(repo: String, version: T.nilable(String)).returns(RunnerRole) }
       def bind(repo:, version:)
-        place(group: group, visibility: visibility, repo: repo, version: version)
-      end
-
-      # The role bound to its project and placed where a pool puts it
-      # (plans#105): the pool's group and visibility stand in for the
-      # declaration's own, which is leaving the role; no group places it
-      # at repo scope. The pins are the role's, at the project's repo and
-      # series, whichever group carries them.
-      #
-      # @param group [String, nil] the pool's runner group; nil for a repo-scoped pool
-      # @param visibility [String] the group's visibility (RunnerGroupContract)
-      # @param repo [String] the project's "owner/repo"
-      # @param version [String, nil] the project's VERSION; needed only
-      #   when the role pins workflows
-      # @return [Dev::RunnerRole]
-      # @raise [DeclarationError] when the role pins workflows and the
-      #   project declares no semver version, or is placed in a group
-      #   while pinning no workflows — a declared role's group is pinned
-      sig { params(group: T.nilable(String), visibility: String, repo: String, version: T.nilable(String)).returns(RunnerRole) }
-      def place(group:, visibility:, repo:, version:)
-        contract = group && RunnerGroupContract.new(name: group, workflows: pins(repo, version), visibility: visibility)
+        group = @group
+        contract = group && RunnerGroupContract.new(name: group, visibility: visibility)
         RunnerRole.declared(
           name: name, labels: labels, group: contract, confinement: confinement, address: Address::AtRepo.new(repo: repo, name: name), version: version,
         )
@@ -588,41 +564,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@name, @labels, @group, @visibility, @workflows, @confinement]
-      end
-
-      private
-
-      # @param repo [String]
-      # @param version [String, nil]
-      # @return [Array<String>] GitHub's spelling of each pin
-      # @raise [DeclarationError]
-      sig { params(repo: String, version: T.nilable(String)).returns(T::Array[String]) }
-      def pins(repo, version)
-        return [] if workflows.empty?
-
-        series = series(version)
-        workflows.map { |path| "#{repo}/#{path}@refs/tags/#{series}" }
-      end
-
-      # The project's series, from its VERSION — a release's
-      # `major.minor.patch`, as every pin and deploy of the project reads it.
-      #
-      # @param version [String, nil] the project's VERSION
-      # @return [Lifecycle::Series]
-      # @raise [DeclarationError] when there is no semver version to take it from
-      sig { params(version: T.nilable(String)).returns(Lifecycle::Series) }
-      def series(version)
-        if version.nil?
-          raise DeclarationError,
-            "runner role '#{name}' pins its workflows at the project's series (v<major>), but the project keeps no " \
-              "#{Lifecycle::ProjectVersion::FILE_NAME} — declare one"
-        end
-
-        Lifecycle::ProjectVersion.series_tag(version)
-        Lifecycle::Series.of(version)
-      rescue Lifecycle::ProjectVersion::NotSemverError => e
-        raise DeclarationError, "runner role '#{name}' pins its workflows at the project's series, but #{e.message}"
+        [@name, @labels, @group, @visibility, @confinement]
       end
     end
 
@@ -747,9 +689,8 @@ module Dev
     attr_reader :address
 
     # The declaring project's VERSION the role was bound at
-    # (Declaration#bind): the version whose series the pins name, and the
-    # side `dev runner status` holds a slot's recorded version against
-    # (SlotRegistration#role_version). nil for the build host, a role
+    # (Declaration#bind): the side `dev runner status` holds a slot's
+    # recorded version against (SlotRegistration#role_version). nil for the build host, a role
     # known by its pool alone, a lane's borrowed shape, and a declaration
     # bound to a project that keeps no VERSION.
     sig { returns(T.nilable(String)) }
@@ -796,10 +737,10 @@ module Dev
         new(name: BUILD_HOST_NAME, labels: labels, group: group, confinement: confined ? Confinement::CONFINED : Confinement::NONE, kind: Kind::BuildHost)
       end
 
-      # A role a project declares (Declaration#bind, or a shipped alias).
-      # Its group, when it has one, is dev's to converge, so it carries a
-      # pin: an unpinned group is a human's, and a role in one is a build
-      # host with `--group`.
+      # A role a project declares (Declaration#bind, or a shipped alias),
+      # in the group a pool or its declaration puts it in. The group's
+      # contract is the fleet plan's: pinned to the group's admitted
+      # workflows, or unpinned for a group whose pools file admits none.
       #
       # @param name [String]
       # @param labels [Array<String>]
@@ -818,11 +759,6 @@ module Dev
       def declared(name:, labels:, group: nil, confinement: Confinement::NONE, address: nil, version: nil)
         raise DeclarationError, "runner role '#{name}' is builtin — a dev.yml role needs another name" if name == BUILD_HOST_NAME
         raise DeclarationError, "runner role '#{name}' declares no labels" if labels.empty?
-        if group && !group.owned?
-          raise DeclarationError,
-            "runner role '#{name}' names group '#{group.name}' but pins no workflows — a declared role's group is pinned to the " \
-              "project's own workflows (workflows: [.github/workflows/<file>.yml]); a human's group is a build host's (--group)"
-        end
 
         new(name: name, labels: labels, group: group, confinement: confinement, kind: Kind::Declared, address: address, version: version)
       end
@@ -933,7 +869,7 @@ module Dev
       return nil unless declared? && group
 
       spelled = group.open? ? "group: { name: #{group.name}, visibility: #{group.visibility} }" : "group: #{group.name}"
-      "runner role '#{@name}' declares `#{spelled}` — a role says what its jobs need (labels, workflows, confined); where " \
+      "runner role '#{@name}' declares `#{spelled}` — a role says what its jobs need (labels, confined); where " \
         "its slots go, the group and its visibility, is the fleet owner's, declared in the fleet repo's pools file " \
         "(#{FLEET_PLAN}); read from the role for one release"
     end
@@ -952,15 +888,15 @@ module Dev
       self.class.new(name: @name, labels: @labels, group: nil, confinement: @confinement, kind: @kind, address: @address, version: @version)
     end
 
-    # Whether the role has a pinned runner group of its own — the scope a
-    # declaration fixes: such a role registers at its project's org, its
-    # runners join that group and the group's pin fixes which workflows
-    # reach them. Registered at a repo (a lane), the role is that repo's
-    # like any other.
+    # Whether the role is a declared one in a runner group — the scope its
+    # placement fixes: such a role registers at its project's org, its
+    # runners join that group and the group's pins (the group owner's)
+    # fix which workflows reach them. Registered at a repo (a lane), the
+    # role is that repo's like any other. A build host in a human's group
+    # and a role known by its pool alone are placed, not scoped.
     sig { returns(T::Boolean) }
     def org_scoped?
-      group = @group
-      !group.nil? && group.owned?
+      declared? && !@group.nil?
     end
 
     # The runner group the role's slots record in `.runner` (`poolName`):
@@ -1008,10 +944,12 @@ module Dev
     end
 
     # Who may land a job on a slot of this role, for a registration made
-    # for `target`. Scope fixes the first clause: a pinned role registered
-    # at its org reaches through its group's workflows — from the group's
-    # selected repos, or from every repo when the group is open. Any role
-    # registered at a repo — a build host always, a pinned role when the
+    # for `target`. Scope fixes the first clause: a grouped role
+    # registered at its org reaches through its group's workflows — the
+    # contract's pins when the contract carries them, else whatever the
+    # group's owner pinned (Reach::GROUPS) — from the group's selected
+    # repos, or from every repo when the group is open. Any role
+    # registered at a repo — a build host always, a grouped role when the
     # repo keeps slots of its own — reaches that repo through any of its
     # workflows, and is refused for a public repo: an approved fork PR's
     # workflow could then run on the host.
@@ -1025,7 +963,8 @@ module Dev
       if target.org_scoped && org_scoped?
         group = T.must(@group)
         repos = group.open? ? Reach::ALL : Set[target.repo]
-        return Reach.new(repos: repos, workflows: Set.new(group.workflows), labels: labels)
+        workflows = group.owned? ? Set.new(group.workflows) : Reach::GROUPS
+        return Reach.new(repos: repos, workflows: workflows, labels: labels)
       end
 
       if target.public

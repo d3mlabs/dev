@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/fleet/admitted_workflow"
 require "dev/fleet/host"
 require "dev/fleet/pool"
 require "dev/fleet/pools_file"
@@ -16,6 +17,9 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
   FLEET = <<~YAML
     d3mlabs:
       ai-flow:
+        workflows:
+          - ai-flow: .github/workflows/ai-commands.yml
+          - dev: .github/workflows/dev-plan-body.yml
         agent:
           role: ai-flow:agent
           repos: [d3mlabs/dev, d3mlabs/plans]
@@ -49,11 +53,17 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     Dev::Fleet::Pool::Role::Pinned.new(address: Dev::RunnerRole::Address.parse(text))
   end
 
-  test "a pools file parses to its pools by id path and its hosts with their facts" do
+  def admitted(project, path)
+    Dev::Fleet::AdmittedWorkflow.new(project: project, path: path)
+  end
+
+  test "a pools file parses to its pools by id path, each group's admitted workflows, and its hosts with their facts" do
     When
     file = parse(FLEET)
 
     Then
+    file.workflows_of(id("d3mlabs:ai-flow")) == [admitted("ai-flow", ".github/workflows/ai-commands.yml"), admitted("dev", ".github/workflows/dev-plan-body.yml")]
+    file.workflows_of(id("d3mlabs:ue-hosted")) == []
     file.pools == [
       Dev::Fleet::Pool.new(
         id: id("d3mlabs:ai-flow:agent"), role: pinned("ai-flow:agent"), repos: ["d3mlabs/dev", "d3mlabs/plans"], hosts: { "JPSFF" => 3, "mac1" => 1 },
@@ -93,7 +103,13 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     text                                                                               | error | said
     "- a"                                                                              | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "the pools file is a mapping of scopes to pools (`<org>: <group>: <role>:`, `<owner/repo>: <role>:`) and a `hosts:` block, got [\"a\"]"
     "d3mlabs: [agent]"                                                                 | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs: is a mapping of its runner groups (`<group>: <role>: { … }`), got [\"agent\"]"
-    "d3mlabs: { ai-flow: agent }"                                                      | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs: ai-flow: is a mapping of the group's roles (`<role>: { … }`), got \"agent\""
+    "d3mlabs: { ai-flow: agent }"                                                      | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs:ai-flow: is a mapping of the group's roles (`<role>: { … }`) and its `workflows:`, got \"agent\""
+    "d3mlabs: { ai-flow: { workflows: ai-flow, agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "group d3mlabs:ai-flow: `workflows:` is a list of `<project>: <path>` entries, the project a pin of the lock or dev (`workflows: [ai-flow: .github/workflows/ai-commands.yml]`), got \"ai-flow\""
+    "d3mlabs: { ai-flow: { workflows: [.github/workflows/ai-commands.yml], agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "group d3mlabs:ai-flow: `workflows:` is a list of `<project>: <path>` entries, the project a pin of the lock or dev (`workflows: [ai-flow: .github/workflows/ai-commands.yml]`); \".github/workflows/ai-commands.yml\" is not one"
+    "d3mlabs: { ai-flow: { workflows: [{ ai-flow: a.yml, dev: b.yml }], agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "group d3mlabs:ai-flow: `workflows:` is a list of `<project>: <path>` entries, the project a pin of the lock or dev (`workflows: [ai-flow: .github/workflows/ai-commands.yml]`); {\"ai-flow\" => \"a.yml\", \"dev\" => \"b.yml\"} is not one"
+    "d3mlabs: { ai-flow: { workflows: [{ ai-flow: ai-commands.yml }], agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "group d3mlabs:ai-flow: `workflows:` `ai-flow: ai-commands.yml` names no reusable workflow — a workflow's path is under .github/workflows/ (`ai-flow: .github/workflows/<file>.yml`)"
+    "d3mlabs: { ai-flow: { workflows: [{ ai-flow: .github/workflows/a.yml }, { ai-flow: .github/workflows/a.yml }], agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { a: {} }" | Dev::Fleet::PoolsFile::DuplicateWorkflowError | "group d3mlabs:ai-flow: `workflows:` names `ai-flow: .github/workflows/a.yml` more than once"
+    "d3mlabs: { ai-flow: { workflows: [{ ai-flow: .github/workflows/a.yml }] } }"      | Dev::Fleet::PoolsFile::WorkflowsWithoutPoolError | "group d3mlabs:ai-flow: `workflows:` admits callers to a group no pool is in — a runner group is its pools', so give it one (`d3mlabs:ai-flow: <role>: { … }`) or drop the key"
     "d3mlabs/dev: [build-host]"                                                        | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs/dev: is a mapping of its roles (`<role>: { … }`), got [\"build-host\"]"
     "d3mlabs: { ai-flow: { agent: 3 } }"                                               | Dev::Fleet::PoolsParser::MalformedPoolsFileError         | "d3mlabs:ai-flow:agent: is a mapping of the pool (`role:` or `labels:`, `repos:`, `visibility:`, `hosts:`), got 3"
     "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, slots: 3, hosts: { a: 1 } } } }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError      | "pool d3mlabs:ai-flow:agent: takes role, labels, repos, visibility, hosts, not slots"

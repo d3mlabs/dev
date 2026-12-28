@@ -149,7 +149,7 @@ class Dev::Cli::PlanRoleResolverTest < Minitest::Test
     Given
     addressed = Dev::RunnerRole::AddressedDeclaration.new(
       address: Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent"), repo: "d3mlabs/ai-flow", ref: "v1", version: "1.3.0",
-      declaration: Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"]),
+      declaration: Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS, group: "ai-flow"),
     )
     loader = UnreachedLoader.new(answer: addressed)
 

@@ -50,7 +50,8 @@ module Dev
       #
       # Scope is the declaration's (plans#95), never the directory's: a
       # role with a `group:` registers at its project's org, in that group
-      # — pinned to the project's own workflows at its series — from the
+      # — pinned as the group's owner pinned it, the fleet's pools file
+      # (plans#105) — from the
       # declaring checkout or by address from anywhere; a reference is the
       # referencing repo's own lane; a role without a group, and a build
       # host, are the repo's. `--repo a/b` makes any role a/b's lane. `--org`
@@ -289,18 +290,19 @@ module Dev
                             --labels a custom set; no group, not confined. The repo's,
                             unless --org makes --labels a human's pool (--group).
               <dev.yml>     a role this repo declares under runner_roles:, enrolled with
-                            --role <name>. Its labels; optionally a runner `group:` pinned
-                            to this project's own `workflows:` at the project's series
-                            (v<major>, read from VERSION — never typed), and
-                            `confined: true` — its work step runs as a separate non-admin
-                            identity, `#{RunnerRole::Confinement::USER}` on every host. A
-                            role with a group is the org's pool, in that group; one
-                            without is the repo's.
+                            --role <name>. Its labels, and `confined: true` — its work
+                            step runs as a separate non-admin identity,
+                            `#{RunnerRole::Confinement::USER}` on every host. Which
+                            workflows may use a pool's runners is the fleet owner's, in
+                            the fleet repo's pools file (`workflows:` under the group),
+                            never the role's. A role with a `group:` (read for one
+                            release) is the org's pool, in that group; one without is
+                            the repo's.
               <address>     any project's declared role, from any directory, enrolled
                             with --role owner/repo:<name> (d3mlabs/ai-flow:agent). The
                             declaration is read from that repo's dev.yml at its series
                             tag — v<major> of the VERSION on its default branch, the ref
-                            the role's group pins its workflows at — so the slots are
+                            a caller workflow names — so the slots are
                             held against the released contract; @<ref> on the address
                             reads an unreleased one (d3mlabs/ai-flow:agent@main). A
                             grouped role's pool is its project's org's, wherever the
@@ -378,8 +380,8 @@ module Dev
             project's for a grouped role, the checkout's for a human's pool — is
             admitted to it; every other repo's access is `dev runner grant <owner/repo>
             --role <address>` (`<org>:<group>`, the group's id, for a human's pool), from anywhere. A
-            declared role's group is dev's: created when missing, pinned to the
-            project's workflows at its series, healed when the console drifted — nothing
+            role's group is the fleet's: pinned to the workflows its pools file admits,
+            at their projects' series — nothing
             to remember; a selected group's selection is each repo's build concurrency
             on the host, so admission is deliberate, and
             a group declared `visibility: all` is open to every repo (nothing to gate;
@@ -1160,8 +1162,8 @@ module Dev
             return false unless flagged
 
             raise ScopeContradictionError,
-              "runner role '#{role.name}' is its repo's — a role registers at the org only in a group pinned to its " \
-                "project's workflows (group: + workflows: in dev.yml) — drop #{ORG_FLAG}"
+              "runner role '#{role.name}' is its repo's — a role registers at the org only in a runner group (a pool of the " \
+                "fleet's pools file; `group:` in dev.yml for one release) — drop #{ORG_FLAG}"
           end
 
           if flagged
@@ -1259,7 +1261,7 @@ module Dev
 
           raise UserAccountGroupError,
             "#{owner} is a user account: it has no runner groups to hold '#{T.must(role.group).name}', so the #{role.name} role " \
-              "cannot register at the org its declaration names — declare the role without group: and workflows: for " \
+              "cannot register at the org its declaration names — declare the role without group: for " \
               "#{repository.full_name}'s own slots, or move the repo into an organization (#{RunnerRole::SCOPE_DOC_URL})"
         end
 
@@ -1304,7 +1306,7 @@ module Dev
         # @raise [ArgumentError] on an underivable or contradictory request
         # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo (`--repo`) is not an owner/repo
         # @raise [Dev::RunnerSetup::Error] when gh cannot resolve the checkout
-        # @raise [Dev::RunnerRole::DeclarationError] when a declared role pins workflows and its project keeps no semver VERSION
+        # @raise [Dev::RunnerRole::DeclarationError] when a declared role cannot be (RunnerRole.declared)
         # @raise [Dev::RunnerRole::Reference::PinNamesNoSeriesError] a reference whose project the lock pins at a version of no series
         # @raise [RoleAddressLoader::NoSeriesError] an address of a project with no series tag to read at
         # @raise [RoleAddressLoader::QueryError] an address or reference whose declaration cannot be read
@@ -1369,7 +1371,7 @@ module Dev
             end
             if !role.build_host? && group != T.must(role.group).name
               raise ArgumentError,
-                "the #{role.name} role sits in the '#{T.must(role.group).name}' runner group (pinned to its project's workflows) — drop #{GROUP_FLAG} #{group}"
+                "the #{role.name} role sits in the '#{T.must(role.group).name}' runner group (its pool) — drop #{GROUP_FLAG} #{group}"
             end
           end
 

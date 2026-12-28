@@ -7,6 +7,7 @@ require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/value_equality"
 require "dev/wsl_config"
+require_relative "admitted_workflow"
 require_relative "host"
 require_relative "pool"
 require_relative "pools_file"
@@ -20,6 +21,9 @@ module Dev
     #
     #   d3mlabs:                       # an org: its pools sit in runner groups
     #     ai-flow:                     #   a group
+    #       workflows:                 #     the workflows the group admits, `<project>: <path>`
+    #         - ai-flow: .github/workflows/ai-commands.yml    # a project the lock pins, at its series
+    #         - dev: .github/workflows/dev-plan-body.yml      # dev, at the running dev's series
     #       agent:                     #     a role → the pool d3mlabs:ai-flow:agent
     #         role: ai-flow:agent      #       from the roles archive the lock pins from `ai-flow`
     #         repos: [d3mlabs/dev]     #       the group's selection
@@ -40,9 +44,11 @@ module Dev
     # alone — a repo address is refused, since a pool's role is read from
     # the lock, never from GitHub), `labels:` and `repos:` as lists of
     # strings, `visibility:` as GitHub's word, `hosts:` as name → slots,
-    # a host's `wsl_memory:` as WSL spells it (WslConfig). What one pool
-    # can say is Pool's and what spans pools is PoolsFile's; both surface
-    # from their constructors.
+    # a host's `wsl_memory:` as WSL spells it (WslConfig), a group's
+    # `workflows:` as a list of `<project>: <path>` entries
+    # (AdmittedWorkflow — the ref is the planner's, from the lock). What
+    # one pool can say is Pool's and what spans pools is PoolsFile's;
+    # both surface from their constructors.
     #
     # Stateless: reusable across files, inputs arrive as method arguments.
     class PoolsParser
@@ -64,21 +70,28 @@ module Dev
 
       Mapping = T.type_alias { T::Hash[T.untyped, T.untyped] }
 
+      # What one scope's subtree declares: its pools, and for an org
+      # scope, each group's `workflows:`.
+      class Scope < T::Struct
+        const :pools, T::Array[Pool]
+        const :workflows, T::Hash[RunnerFamily::Id, T::Array[AdmittedWorkflow]], default: {}
+      end
+
       # @param text [String] the pools file's bytes
       # @return [PoolsFile]
       # @raise [MalformedPoolsFileError]
       # @raise [Pool::NotAFamilyError, Pool::RoleVersionError, Pool::RoleNameError, Pool::LabelsError,
       #   Pool::ReposError, Pool::VisibilityError, Pool::HostsError] what one pool cannot say
-      # @raise [PoolsFile::UndeclaredHostError, PoolsFile::DuplicatePoolError,
-      #   PoolsFile::GroupVisibilityConflictError] what the pools cannot say together
+      # @raise [PoolsFile::UndeclaredHostError, PoolsFile::DuplicatePoolError, PoolsFile::GroupVisibilityConflictError,
+      #   PoolsFile::WorkflowsWithoutPoolError, PoolsFile::DuplicateWorkflowError] what the pools cannot say together
       # @raise [Dev::RunnerFamily::Id::MalformedIdError] a key that cannot be an id's segment
       # @raise [Host::InvalidHostError]
       sig { params(text: String).returns(PoolsFile) }
       def parse(text)
         document = load(text)
         hosts = parse_hosts(document.fetch(PoolsFile::HOSTS_KEY, {}))
-        pools = document.except(PoolsFile::HOSTS_KEY).flat_map { |scope, body| parse_scope(scope.to_s, body) }
-        PoolsFile.new(pools: pools, hosts: hosts)
+        scopes = document.except(PoolsFile::HOSTS_KEY).map { |scope, body| parse_scope(scope.to_s, body) }
+        PoolsFile.new(pools: scopes.flat_map(&:pools), hosts: hosts, workflows: scopes.map(&:workflows).reduce({}, :merge))
       end
 
       # The grammar keeps no state: any two parsers are the same parser.
@@ -108,20 +121,61 @@ module Dev
       #
       # @param scope [String] "owner" or "owner/repo"
       # @param body [Object] the value under it
-      # @return [Array<Pool>]
-      sig { params(scope: String, body: T.untyped).returns(T::Array[Pool]) }
+      # @return [Scope]
+      sig { params(scope: String, body: T.untyped).returns(Scope) }
       def parse_scope(scope, body)
         if scope.include?("/")
-          mapping(body, at: scope, holds: "its roles (`<role>: { … }`)").flat_map do |role, pool|
-            [parse_pool(RunnerFamily::Id.new(scope: scope, role: role.to_s), pool)]
+          pools = mapping(body, at: scope, holds: "its roles (`<role>: { … }`)").map do |role, pool|
+            parse_pool(RunnerFamily::Id.new(scope: scope, role: role.to_s), pool)
           end
+          Scope.new(pools: pools)
         else
-          mapping(body, at: scope, holds: "its runner groups (`<group>: <role>: { … }`)").flat_map do |group, roles|
-            mapping(roles, at: "#{scope}: #{group}", holds: "the group's roles (`<role>: { … }`)").map do |role, pool|
-              parse_pool(RunnerFamily::Id.new(scope: scope, group: group.to_s, role: role.to_s), pool)
-            end
+          groups = mapping(body, at: scope, holds: "its runner groups (`<group>: <role>: { … }`)").map do |group, members|
+            parse_group(RunnerFamily::Id.new(scope: scope, group: group.to_s), members)
           end
+          Scope.new(pools: groups.flat_map(&:pools), workflows: groups.map(&:workflows).reduce({}, :merge))
         end
+      end
+
+      # One group's subtree: its roles' pools, and its `workflows:` if it
+      # carries the key.
+      #
+      # @param id [Dev::RunnerFamily::Id] the group's prefix id
+      # @param body [Object] the value under the group key
+      # @return [Scope] the group's pools; its workflows keyed by +id+ when declared
+      sig { params(id: RunnerFamily::Id, body: T.untyped).returns(Scope) }
+      def parse_group(id, body)
+        members = mapping(body, at: id.to_s, holds: "the group's roles (`<role>: { … }`) and its `#{PoolsFile::WORKFLOWS_KEY}:`")
+        pools = members.except(PoolsFile::WORKFLOWS_KEY).map do |role, pool|
+          parse_pool(RunnerFamily::Id.new(scope: id.scope, group: id.group, role: role.to_s), pool)
+        end
+        return Scope.new(pools: pools) unless members.key?(PoolsFile::WORKFLOWS_KEY)
+
+        Scope.new(pools: pools, workflows: { id => parse_workflows(id, members[PoolsFile::WORKFLOWS_KEY]) })
+      end
+
+      # A group's `workflows:`: a list of `<project>: <path>` entries.
+      #
+      # @param id [Dev::RunnerFamily::Id] the group's prefix id
+      # @param raw [Object] the key's value
+      # @return [Array<AdmittedWorkflow>]
+      # @raise [MalformedPoolsFileError]
+      sig { params(id: RunnerFamily::Id, raw: T.untyped).returns(T::Array[AdmittedWorkflow]) }
+      def parse_workflows(id, raw)
+        shape = "`#{PoolsFile::WORKFLOWS_KEY}:` is a list of `<project>: <path>` entries, the project a pin of the lock or dev " \
+          "(`#{PoolsFile::WORKFLOWS_KEY}: [ai-flow: #{RunnerRole::WORKFLOWS_DIR}ai-commands.yml]`)"
+        raise MalformedPoolsFileError, "group #{id}: #{shape}, got #{raw.inspect}" unless raw.is_a?(Array)
+
+        raw.map do |entry|
+          unless entry.is_a?(Hash) && entry.one? && entry.keys.all?(String) && entry.values.all?(String)
+            raise MalformedPoolsFileError, "group #{id}: #{shape}; #{entry.inspect} is not one"
+          end
+
+          project, path = entry.first
+          AdmittedWorkflow.new(project: project, path: path)
+        end
+      rescue AdmittedWorkflow::PathOutsideWorkflowsError => e
+        raise MalformedPoolsFileError, "group #{id}: `#{PoolsFile::WORKFLOWS_KEY}:` #{e.message}"
       end
 
       # @param id [Dev::RunnerFamily::Id] the pool's family id, from its path

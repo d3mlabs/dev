@@ -984,10 +984,14 @@ module Dev
     end
 
     # @param workflows [Symbol, Set<String>]
-    # @return [String] "any workflow", "no workflow", or the pins, `only`
+    # @return [String] "any workflow", "the group's pins", "no workflow", or the pins, `only`
     sig { params(workflows: T.any(Symbol, T::Set[String])).returns(String) }
     def workflows_clause(workflows)
       return "any workflow" if workflows == Reach::ANY
+      # simplecov:disable — a deferred clause never drifts (ReachFact#drift), so it is never printed as an expectation; the
+      # line keeps the clause total.
+      return "whatever the group pins" if workflows == Reach::GROUPS
+      # simplecov:enable
 
       pins = T.cast(workflows, T::Set[String])
       return "no workflow (restricted to none)" if pins.empty?
@@ -1498,9 +1502,9 @@ module Dev
     # slots may be on another host, so the grant is a fact here too. A
     # role without a group has no pool, and the repo reaches it only
     # through slots of its own; a pool at another org's never admits the
-    # repo, and a lane is the way; a pool the org has not got is
-    # register's to make. The line is the fact; the return is what the
-    # footer repeats.
+    # repo, and a lane is the way; a pool the org has not got is its
+    # owner's to make — the fleet's, which pins it. The line is the fact;
+    # the return is what the footer repeats.
     #
     # @param role [Dev::RunnerRole] a role at hand
     # @param repo [String] "owner/repo"
@@ -1510,7 +1514,7 @@ module Dev
       enroll = enroll_remedy(role, repo)
       address = role.address
       contract = role.group
-      if address.nil? || contract.nil? || !contract.owned?
+      if address.nil? || contract.nil?
         line(false, "#{role.name}: no slot of it on this host — #{enroll}")
         return Admission.missing(enroll)
       end
@@ -1521,8 +1525,8 @@ module Dev
 
       group = @registry.group(org: address.org, name: contract.name)
       if group.nil?
-        make = "`#{REGISTER} --role #{address}` on a host makes the pool"
-        make += ", then `#{GRANT} #{repo} --role #{address}`" unless repo.casecmp?(address.repo)
+        make = "the pool is its owner's to make (the fleet's pools file pins it, plans#105), then `#{REGISTER} --role #{address}` on a host admits #{address.repo}"
+        make += " and `#{GRANT} #{repo} --role #{address}` this checkout" unless repo.casecmp?(address.repo)
         line(false, "#{role.name}: no runner group `#{contract.name}` at #{address.org} — #{make}")
         return Admission.missing(make)
       end

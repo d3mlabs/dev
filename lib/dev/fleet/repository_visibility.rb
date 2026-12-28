@@ -4,8 +4,8 @@
 module Dev
   module Fleet
     # The port the planner asks one question of GitHub through: is this
-    # repo public? Asked only for a repo a pool selects into a group no
-    # role pins to a workflow — the one fact of the plan that is not the
+    # repo public? Asked only for a repo a pool selects into a group that
+    # admits no workflow — the one fact of the plan that is not the
     # pools file's or the lock's, and the one `dev runner register`
     # refuses on the same grounds (RunnerGroups#admit!): an approved fork
     # PR's YAML could land on the runners. GithubRepositoryVisibility asks

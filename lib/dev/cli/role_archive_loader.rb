@@ -18,7 +18,7 @@ module Dev
     # project publishes beside its releases (`<project>-roles-<version>.zip`,
     # plans#105) holding one file per role, `<name>.yml`, whose document is
     # the role's mapping exactly as it sits under `runner_roles.<name>` in
-    # the project's dev.yml — `labels:`, `workflows:`, `confined:`, and for
+    # the project's dev.yml — `labels:`, `confined:`, and for
     # one release `group:` (RunnerRole#placement_notice). A consumer pins
     # the archive through its lock (`gh "d3mlabs/ai-flow", "^1", assets:
     # "ai-flow-roles-*.zip"`), the gh integration unpacks it into the
@@ -157,7 +157,7 @@ module Dev
         return document if document.is_a?(Hash)
 
         raise NotADeclarationError,
-          "#{file} is not a runner role — one role's mapping (labels:, workflows:, confined:), as its dev.yml declares it"
+          "#{file} is not a runner role — one role's mapping (labels:, confined:), as its dev.yml declares it"
       end
 
       # @param address [Dev::RunnerRole::Address::Pinned]

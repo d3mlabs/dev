@@ -7,6 +7,7 @@ require "dev/cli/role_address_loader"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
+require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/slot_registration"
 
@@ -31,7 +32,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
   AGENT_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
@@ -48,7 +49,6 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
       ue-farm:
         labels: [ue, gpu]
         group: ue-farm
-        workflows: [.github/workflows/build.yml]
         confined: true
       agent:
         from: d3mlabs/ai-flow
@@ -77,7 +77,8 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
     Then "the declaration is bound as the record's repo spells it — gh not asked — and the reference as ai-flow's own role, read at d3mlabs/ai-flow:agent@v1"
     roles.keys == %w[ue-farm agent]
-    roles.fetch("ue-farm").group.workflows == ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"]
+    roles.fetch("ue-farm").group == Dev::RunnerGroupContract.new(name: "ue-farm")
+    roles.fetch("ue-farm").version == "3.4.1"
     roles.fetch("ue-farm").confined?
     roles.fetch("agent") == AI_FLOW_AGENT
     roles.fetch("agent").address == AGENT_ADDRESS

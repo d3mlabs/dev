@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/fleet/admitted_workflow"
 require "dev/fleet/host"
 require "dev/fleet/pool"
 require "dev/fleet/pools_file"
@@ -27,10 +28,18 @@ class Dev::Fleet::PoolsFileTest < Minitest::Test
     def host(name, wsl_memory_gib: nil)
       Dev::Fleet::Host.new(name: name, wsl_memory_gib: wsl_memory_gib)
     end
+
+    def admitted(project, path)
+      Dev::Fleet::AdmittedWorkflow.new(project: project, path: path)
+    end
   end
 
   def pool(...)
     self.class.pool(...)
+  end
+
+  def admitted(...)
+    self.class.admitted(...)
   end
 
   def build_host(...)
@@ -90,6 +99,49 @@ class Dev::Fleet::PoolsFileTest < Minitest::Test
     Then
     e = raises(Dev::Fleet::PoolsFile::GroupVisibilityConflictError)
     e.message == "group d3mlabs:ai-flow: its pools disagree on `visibility:` (agent: selected, reviewer: all) — a runner group has one visibility"
+  end
+
+  test "a group's admitted workflows are answered by its prefix id, in declaration order; a group declaring none admits nothing" do
+    Given
+    admitted = [admitted("dev", ".github/workflows/dev-plan-body.yml"), admitted("ai-flow", ".github/workflows/ai-commands.yml")]
+
+    When
+    file = Dev::Fleet::PoolsFile.new(
+      pools: [pool("d3mlabs:ai-flow:agent"), build_host("d3mlabs:ue-hosted:build-host")], hosts: [host("JPSFF")],
+      workflows: { Dev::RunnerFamily::Id.parse("d3mlabs:ai-flow") => admitted },
+    )
+
+    Then
+    file.workflows_of(Dev::RunnerFamily::Id.parse("d3mlabs:ai-flow")) == admitted
+    file.workflows_of(Dev::RunnerFamily::Id.parse("d3mlabs:ue-hosted")) == []
+  end
+
+  test "`workflows:` under a group no pool is in is refused: a runner group is its pools'" do
+    When
+    Dev::Fleet::PoolsFile.new(
+      pools: [pool("d3mlabs:ai-flow:agent")], hosts: [host("JPSFF")],
+      workflows: { Dev::RunnerFamily::Id.parse("d3mlabs:ue-hosted") => [admitted("ai-flow", ".github/workflows/ai-commands.yml")] },
+    )
+
+    Then
+    e = raises(Dev::Fleet::PoolsFile::WorkflowsWithoutPoolError)
+    e.message == "group d3mlabs:ue-hosted: `workflows:` admits callers to a group no pool is in — a runner group is its pools', so " \
+      "give it one (`d3mlabs:ue-hosted: <role>: { … }`) or drop the key"
+  end
+
+  test "one workflow twice in a group's `workflows:` is refused" do
+    Given
+    twice = admitted("ai-flow", ".github/workflows/ai-commands.yml")
+
+    When
+    Dev::Fleet::PoolsFile.new(
+      pools: [pool("d3mlabs:ai-flow:agent")], hosts: [host("JPSFF")],
+      workflows: { Dev::RunnerFamily::Id.parse("d3mlabs:ai-flow") => [twice, admitted("dev", ".github/workflows/dev-plan-body.yml"), twice] },
+    )
+
+    Then
+    e = raises(Dev::Fleet::PoolsFile::DuplicateWorkflowError)
+    e.message == "group d3mlabs:ai-flow: `workflows:` names `ai-flow: .github/workflows/ai-commands.yml` more than once"
   end
 
   test "a host declared but carrying no pool is a host of the fleet: a machine the plan leaves empty" do

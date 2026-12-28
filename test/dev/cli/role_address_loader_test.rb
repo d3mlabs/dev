@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/cli/role_address_loader"
+require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/runner_setup"
 
@@ -35,12 +36,10 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
       agent:
         labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
         group: ai-flow
-        workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
         confined: true
       orchestrator:
         labels: [ai-orchestrator]
         group: { name: ai-orchestrator, visibility: all }
-        workflows: [.github/workflows/ai-commands.yml]
     commands:
       build:
         run: ./bin/build.sh
@@ -79,17 +78,15 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     When
     read = build_loader(gh).load(AGENT)
 
-    Then "the declaration as stated there, the ref read and the version the pins' series is taken from"
+    Then "the declaration as stated there, the ref read and the version read beside it; the group unpinned — its pins are the fleet's"
     read.address == AGENT
     read.ref == "v2"
     read.version == "2.4.1"
     read.declaration.labels == AGENT_LABELS
     read.declaration.confinement.confined?
     read.bind.declared?
-    read.bind.group.workflows == %w[
-      d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2
-      d3mlabs/ai-flow/.github/workflows/origin-firing.yml@refs/tags/v2
-    ]
+    read.bind.version == "2.4.1"
+    read.bind.group == Dev::RunnerGroupContract.new(name: "ai-flow")
     read.as_referenced.referenced?
     read.as_referenced.group.nil?
     gh.calls == [VERSION_AT_HEAD, DEV_YML_AT_V2]
@@ -102,11 +99,11 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     When
     read = build_loader(gh).load(AGENT_AT_MAIN)
 
-    Then "the pins name the series main is at"
+    Then "the role is bound at the version main is at"
     read.address == AGENT_AT_MAIN
     read.ref == "main"
     read.version == "3.0.0"
-    read.bind.group.workflows.all? { |pin| pin.end_with?("@refs/tags/v3") }
+    read.bind.version == "3.0.0"
     gh.calls == [VERSION_AT_MAIN, DEV_YML_AT_MAIN]
   end
 
@@ -179,7 +176,7 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     error.message == "d3mlabs/ai-flow has no dev.yml at main, or the repo is not visible to this gh login"
   end
 
-  test "a named ref whose project keeps no VERSION reads a role that pins nothing; one that pins is refused at bind, as from a checkout" do
+  test "a named ref whose project keeps no VERSION reads its roles, grouped or not, bound at no version — a role pins nothing, so no series is needed" do
     Given
     dev_yml = <<~YAML
       runner_roles:
@@ -188,7 +185,6 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
         agent:
           labels: [ai-ask]
           group: ai-flow
-          workflows: [.github/workflows/ai-commands.yml]
     YAML
     gh = CannedGh.new(VERSION_AT_MAIN => missing, DEV_YML_AT_MAIN => found(dev_yml))
     loader = build_loader(gh)
@@ -200,8 +196,8 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     Then "the VERSION's absence is remembered like a read: two roles cost two gh reads"
     farm.version.nil?
     farm.bind.labels == ["ue"]
-    error = assert_raises(Dev::RunnerRole::DeclarationError) { agent.bind }
-    error.message.include?("keeps no VERSION")
+    agent.bind.version.nil?
+    agent.bind.group == Dev::RunnerGroupContract.new(name: "ai-flow")
     gh.calls == [VERSION_AT_MAIN, DEV_YML_AT_MAIN]
   end
 

@@ -75,7 +75,8 @@ module Dev
       # @raise [NoVersionError]
       # @raise [NoOriginError]
       # @raise [PoolsParser::MalformedPoolsFileError] and the Pool, PoolsFile and Host refusals
-      # @raise [Planner::RoleUnreadableError, Planner::RolePlacementError, Planner::PublicRepoInUnpinnedGroupError]
+      # @raise [Planner::RoleUnreadableError, Planner::UnpinnedWorkflowProjectError, Planner::WorkflowProjectNoSeriesError,
+      #   Planner::PublicRepoInUnpinnedGroupError]
       sig { override.params(target: Lifecycle::Target, stage: Pathname).void }
       def fill(target, stage)
         _ = target

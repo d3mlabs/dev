@@ -33,8 +33,9 @@ require "tmpdir"
 
 # The GitHub-side registry seam: answers find from a canned map and
 # records amends; knows an org's runner groups ([org, name] => Group;
-# every org has an unpinned Default open to all repos unless a test says
-# otherwise), which group each runner id sits in, each group's selected
+# every org has the standing groups — an unpinned Default open to all
+# repos, and the fleet's pinned ai-flow groups unless `fleet: false` —
+# unless a test says otherwise), which group each runner id sits in, each group's selected
 # repos, and the repos themselves (private, with a derived id, unless
 # named) — and records every group write.
 class FakeRegistry
@@ -52,11 +53,31 @@ class FakeRegistry
       Dev::RunnerRegistry::Group.new(id: id, name: name, visibility: visibility, allows_public_repositories: allows_public,
         restricted_to_workflows: pinned, selected_workflows: pinned ? pins : [])
     end
+
+    # The groups every org has unless a test says otherwise: an unpinned
+    # Default open to all repos, and — at a `fleet:` org — ai-flow's two
+    # groups as the fleet made them, pinned (dev#1218: a role's `group:`
+    # names a group it pins nothing of — the pins are the fleet's pools
+    # file's — so register joins a group that is there and makes none).
+    def standing_groups(fleet:)
+      standing = { "Default" => group(id: 1, name: "Default", visibility: "all") }
+      return standing unless fleet
+
+      standing.merge(
+        "ai-flow" => group(id: 7, name: "ai-flow", pinned: true),
+        "ai-orchestrator" => group(id: 8, name: "ai-orchestrator", visibility: "all", pinned: true, allows_public: true),
+      )
+    end
   end
 
-  def initialize(runners: {}, groups: {}, placements: {}, selections: {}, repositories: {}, refused: [])
+  # The ids the fleet's standing groups carry, for a test's selection or placement.
+  AI_FLOW_GROUP_ID = 7
+  AI_ORCHESTRATOR_GROUP_ID = 8
+
+  def initialize(runners: {}, groups: {}, placements: {}, selections: {}, repositories: {}, refused: [], fleet: true)
     @runners = runners
     @groups = groups
+    @standing = self.class.standing_groups(fleet: fleet)
     @placements = placements
     @selections = selections
     @repositories = repositories
@@ -81,7 +102,7 @@ class FakeRegistry
 
   def group(org:, name:)
     refuse!(org)
-    @groups[[org, name]] || (name == "Default" ? self.class.group(id: 1, name: "Default", visibility: "all") : nil)
+    @groups[[org, name]] || @standing[name]
   end
 
   def refuse!(scope)
@@ -138,10 +159,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # declarations bound there — pins at @v2 (FakeRegistry::PINS).
   AI_FLOW_WORKFLOWS = %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml].freeze
   AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", workflows: AI_FLOW_WORKFLOWS, confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: %w[ai-ask ai-edit ai-split ai-build ai-learn], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ORCHESTRATOR_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "orchestrator", labels: ["ai-orchestrator"], group: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL, workflows: AI_FLOW_WORKFLOWS,
+    name: "orchestrator", labels: ["ai-orchestrator"], group: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL,
   )
   AI_FLOW_ROLES = { "agent" => AGENT_DECLARATION, "orchestrator" => ORCHESTRATOR_DECLARATION }.freeze
   AI_FLOW_CHECKOUT = Dir.mktmpdir("ai-flow-checkout").tap { |root| File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.0.0\n") }
@@ -180,7 +201,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     name: "ai-flow", integration: :gh, group: :app, version: "2.4.1", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" },
   )
   AI_FLOW_AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: AGENT_LABELS, group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+    name: "agent", labels: AGENT_LABELS, group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
   ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
   ADDRESSED_AGENT_AT_V2 = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_AT_V2, repo: AGENT_AT_V2.repo, ref: "v2", version: "2.4.1", declaration: AI_FLOW_AGENT_DECLARATION)
@@ -368,19 +389,19 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     "an address from no checkout"            | "d3mlabs/ai-flow:agent"  | ->(harness) { harness.projectless_context }
   end
 
-  test "--role orchestrator --slots 2: a thin pool in its own open group — created when missing, nothing admitted — with no job identity (plans#53, dev#495)" do
-    Given "an org with the pinned ai-flow group and no orchestrator group yet"
-    registry = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) })
+  test "--role orchestrator --slots 2: a thin pool in its own open group — the fleet's, joined as it is, nothing admitted — with no job identity (plans#53, dev#495)" do
+    Given "an org with the fleet's groups"
+    registry = FakeRegistry.new
     harness = build_harness(registry: registry, scope: "d3mlabs")
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "orchestrator", "--slots", "2"]), context: harness.agent_context)
 
-    Then "two slots named <host>-orchestrator[-n] carrying the label, in the ai-orchestrator group, which was created open to every repo and pinned; no selection written; the only identity converged is the checkout's agent declaration's (the host step), none the orchestrator's — no slot is told of one"
+    Then "two slots named <host>-orchestrator[-n] carrying the label, in the ai-orchestrator group, which is open to every repo; nothing written to any group; the only identity converged is the checkout's agent declaration's (the host step), none the orchestrator's — no slot is told of one"
     harness.wirings.drop(1).map { |config, _repo, _org| config.labels } == ["ai-orchestrator", "ai-orchestrator"]
     harness.wirings.drop(1).map { |config, _repo, _org| config.group } == ["ai-orchestrator", "ai-orchestrator"]
     harness.wirings.drop(1).map { |config, _repo, _org| config.name } == ["mac1-orchestrator", "mac1-orchestrator-2"]
-    registry.group_writes == [[:create, "d3mlabs", "ai-orchestrator", "all", true, FakeRegistry::PINS]]
+    registry.group_writes == []
     harness.out.string.include?("may use group 'ai-orchestrator' (open to every repo at d3mlabs)")
     harness.identities.map(&:first) == ["ai-agent"]
     harness.events == [[:converge], [:run], [:run]]
@@ -1114,22 +1135,35 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   AI_FLOW_SET = AGENT_LABELS.join(",")
 
-  test "ai-flow labels oblige the ai-flow group: a fresh org registration creates it — selected, pinned to ai-flow's workflows — hands it to config.sh, and admits the checkout's repo" do
-    Given "an org with no ai-flow group yet, registering from the cellbound checkout"
+  test "a role's group: names the fleet's group: register hands it to config.sh as the org has it, pins nothing, and admits the checkout's repo" do
+    Given "an org with the fleet's pinned ai-flow group, registering from the cellbound checkout"
     registry = FakeRegistry.new
     harness = build_harness(registry: registry, scope: "d3mlabs", repo: "d3mlabs/cellbound")
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
 
-    Then "created before the enrollment, the slot's config names it, the repo is selected into it (private: no public flag)"
-    registry.group_writes == [
-      [:create, "d3mlabs", "ai-flow", "selected", false, self.class.pins_at("d3mlabs/cellbound")],
-      [:select, "d3mlabs", 99, ["d3mlabs/cellbound".sum]],
-    ]
+    Then "no group written but the selection: the slot's config names the group, the repo is selected into it (private: no public flag)"
+    registry.group_writes == [[:select, "d3mlabs", FakeRegistry::AI_FLOW_GROUP_ID, ["d3mlabs/cellbound".sum]]]
     harness.wirings.first.first == Dev::RunnerSetupConfig.new(role: self.class.agent_at("d3mlabs/cellbound"))
-    harness.out.string.include?("Creating runner group 'ai-flow' at d3mlabs")
+    !harness.out.string.include?("Creating runner group")
     harness.out.string.include?("Admitting d3mlabs/cellbound to group 'ai-flow'")
+  end
+
+  test "a role's group: the org lacks is refused by name before anything enrolls — a group is its owner's to make, never register's from a role" do
+    Given "an org where the fleet made no group yet"
+    registry = FakeRegistry.new(fleet: false)
+    harness = build_harness(registry: registry, scope: "d3mlabs")
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
+
+    Then "refused after the host step, before any slot: nothing written to any group, nothing enrolled"
+    error = raises Dev::RunnerGroups::NoSuchGroupError
+    error.message.include?("d3mlabs has no runner group named 'ai-flow'")
+    registry.group_writes == []
+    harness.events == [[:converge]]
+    harness.registrations == []
   end
 
   test "a --labels subset of the agent vocabulary is a custom set, not the alias: Default group, no identity, no warning" do
@@ -1147,8 +1181,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
 
-  test "an existing ai-flow group that satisfies its contract is left alone; one the console unpinned is healed before anything enrolls" do
-    Given "two orgs' worth of state: a sound group already seeing the checkout's repo, and one the console opened to every repo and unpinned"
+  test "an existing ai-flow group is joined as the org has it: pinned and already seeing the repo, nothing is written; unpinned and open, nothing is healed — what the group pins is the fleet's, not the role's" do
+    Given "two orgs' worth of state: a pinned group already seeing the checkout's repo, and one the console opened to every repo and unpinned"
     already = [Dev::RunnerRegistry::GroupRepository.new(id: 100, full_name: "d3mlabs/cellbound-3d")]
     sound = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: true) }, selections: { ["d3mlabs", 7] => already })
     drifted = FakeRegistry.new(groups: { ["d3mlabs", "ai-flow"] => FakeRegistry.group(id: 7, name: "ai-flow", pinned: false, visibility: "all") })
@@ -1159,11 +1193,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     sound_harness.command.call(args: parsed_args(sound_harness.command, ["--role", "agent"]), context: sound_harness.agent_context)
     drifted_harness.command.call(args: parsed_args(drifted_harness.command, ["--role", "agent"]), context: drifted_harness.agent_context)
 
-    Then "the sound group needs no write at all; the drifted one is re-pinned and re-selected, then the repo admitted"
+    Then "neither group is written: the open one needs no selection, and its pins are not register's to set"
     sound.group_writes == []
-    drifted.group_writes.first == [:update, "d3mlabs", 7, "selected", nil, FakeRegistry::PINS]
-    drifted.group_writes.last.first == :select
-    drifted_harness.out.string.include?("drifted: visibility is 'all', not 'selected'; not restricted to workflows")
+    drifted.group_writes == []
+    !drifted_harness.out.string.include?("drifted")
+    drifted_harness.out.string.include?("may use group 'ai-flow' (open to every repo at d3mlabs)")
   end
 
   test "an amended slot sitting in another group is moved into the ai-flow group; one already there is not touched" do
@@ -1299,7 +1333,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Then
     error = raises Dev::Cli::Builtins::RunnerRegisterCommand::UserAccountGroupError
     error.message.include?("JPDuchesne is a user account: it has no runner groups to hold 'ai-flow'")
-    error.message.include?("declare the role without group: and workflows:")
+    error.message.include?("declare the role without group:")
     error.message.include?("move the repo into an organization")
     registry.group_writes == []
     harness.events == []
@@ -1452,11 +1486,11 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "d3mlabs/ai-flow:agent", "--slots", "2"]), context: harness.projectless_context)
 
-    Then "the address's repo is the registration's; the role is ai-flow's own, pins at ai-flow's v2; two slots named from the role; ai-flow admitted to its group"
+    Then "the address's repo is the registration's; the role is ai-flow's own, bound at 2.4.1, its group the org's as it is; two slots named from the role; ai-flow admitted to its group"
     loader.loads == [AGENT_ADDRESS]
     expected_role = AI_FLOW_AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1")
     harness.wirings.first.first.role == expected_role
-    harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v2"]
+    harness.wirings.first.first.role.group == Dev::RunnerGroupContract.new(name: "ai-flow")
     harness.wirings.map { |wiring| wiring[2] }.uniq == [true]
     harness.wirings.drop(1).map { |wiring| wiring.first.name } == ["mac1-agent", "mac1-agent-2"]
     harness.identities == [["ai-agent", nil, harness.ui, false]]
@@ -1477,7 +1511,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.command.call(args: parsed_args(harness.command, argv), context: harness.projectless_context)
 
     Then "the notice is printed once, before the work, whichever scope the slots land at"
-    harness.ui.rows.first == [:note, "{{!}} runner role 'agent' declares `group: ai-flow` — a role says what its jobs need (labels, workflows, " \
+    harness.ui.rows.first == [:note, "{{!}} runner role 'agent' declares `group: ai-flow` — a role says what its jobs need (labels, " \
                                      "confined); where its slots go, the group and its visibility, is the fleet owner's, declared in the fleet " \
                                      "repo's pools file (plans#105); read from the role for one release", 0]
     harness.ui.rows.count { |kind, text, _depth| kind == :note && text.include?("pools file") } == 1
@@ -1517,7 +1551,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
     Then
     loader.loads == [at_main]
-    harness.wirings.first.first.role.group.workflows == ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v3"]
+    harness.wirings.first.first.role.version == "3.0.0"
     harness.registrations.map(&:last) == [Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent@main", repo_given: false,
       confined_as: "ai-agent", dev_version: Dev::Version.current, role_address: AGENT_ADDRESS, role_ref: "main", role_version: "3.0.0",
@@ -1869,39 +1903,55 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   end
 
   # dev#657: a role is what a project's dev.yml declares — `--role <name>`
-  # from the declaring checkout converges all of it: the group, pinned to
-  # the project's own workflows at its series, the labels, the
-  # confinement. plans#95: the group is what puts it at the org.
-  test "--role <grouped> from the declaring checkout enrolls at the org in the role's group, pinned to the project's workflows at v<major>, with its confinement" do
-    Given "a checkout at 2.3.0 declaring a grouped, confined ue-farm with its own workflow; an org with no such group yet"
+  # from the declaring checkout converges the labels and the confinement,
+  # and joins the role's group. plans#95: the group is what puts it at the
+  # org; dev#1218: what the group pins is its owner's (the fleet's pools
+  # file), so register creates no group and pins nothing — the group must
+  # be there, and the repo is admitted to it.
+  test "--role <grouped> from the declaring checkout enrolls at the org in the role's group as the org has it, with its confinement, pinning nothing" do
+    Given "a checkout at 2.3.0 declaring a grouped, confined ue-farm; an org whose ue-farm group the fleet already made"
     farm = Dev::RunnerRole::Declaration.new(
-      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+      name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
-    registry = FakeRegistry.new
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ue-farm"] => FakeRegistry.group(id: 4, name: "ue-farm", pinned: true) })
     harness = build_harness(registry: registry, scope: "d3mlabs", hostname: "mac1")
     context = harness.build_context(name: "Cellbound3D", root: declaring_checkout(version: "2.3.0"), runner_roles: { "ue-farm" => farm })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
-    Then "the role bound to this repo's series; the group created selected and pinned there; the repo admitted; the identity converged; no alias warning"
+    Then "the role bound to this repo, its group unpinned (the pins are the group's); the group neither created nor re-converged; the repo admitted; the identity converged; no alias warning"
     config, _repo, org = harness.wirings.fetch(0)
     org == true
     config.role == farm.bind(repo: "d3mlabs/cellbound-3d", version: "2.3.0")
-    config.role.group == Dev::RunnerGroupContract.new(name: "ue-farm", workflows: ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v2"])
+    config.role.group == Dev::RunnerGroupContract.new(name: "ue-farm")
     harness.wirings.last.first.name == "mac1-ue-farm"
-    registry.group_writes.fetch(0) == [:create, "d3mlabs", "ue-farm", "selected", false, ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v2"]]
-    harness.out.string.include?("Creating runner group 'ue-farm' at d3mlabs")
+    registry.group_writes == [[:select, "d3mlabs", 4, ["d3mlabs/cellbound-3d".sum]]]
     harness.out.string.include?("Admitting d3mlabs/cellbound-3d to group 'ue-farm'")
     harness.identities == [["ai-agent", nil, harness.ui, false]]
     harness.events == [[:converge], [:run], [:after_enroll, "/tmp/runner-dir", 1]]
     harness.ui.rows.none? { |_kind, text, _depth| text.include?("alias") }
   end
 
+  test "--role <grouped> from the declaring checkout is refused by name when the org lacks the group: a group is the fleet's to make, not register's" do
+    Given
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm")
+    harness = build_harness(registry: FakeRegistry.new, scope: "d3mlabs", hostname: "mac1")
+    context = harness.build_context(name: "Cellbound3D", root: declaring_checkout(version: "2.3.0"), runner_roles: { "ue-farm" => farm })
+
+    When
+    harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
+
+    Then
+    error = raises Dev::RunnerGroups::NoSuchGroupError
+    error.message.include?("no runner group named 'ue-farm'")
+    harness.events == []
+  end
+
   test "--role <grouped> --repo a/b enrolls a/b's own lane at the repo with no runner group — a repo has none for config.sh to find — keeping the role's labels and identity" do
     Given "ai-flow's grouped agent role, registered for another repo's own lane (--repo), from the ai-flow checkout"
     agent = Dev::RunnerRole::Declaration.new(
-      name: "agent", labels: %w[ai-ask ai-build], group: "ai-flow", workflows: [".github/workflows/ai-commands.yml"], confinement: Dev::RunnerRole::Confinement::CONFINED,
+      name: "agent", labels: %w[ai-ask ai-build], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
     )
     registry = FakeRegistry.new(refused: ["d3mlabs"])
     harness = build_harness(registry: registry, scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/ai-flow", hostname: "mac1")
@@ -2063,20 +2113,21 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness.token_ensured == []
   end
 
-  test "a grouped role whose checkout keeps no VERSION is refused before anything converges: the pin has no series to take" do
+  test "a grouped role whose checkout keeps no VERSION enrolls all the same: the role pins nothing, so no series is needed (dev#1218)" do
     Given
-    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", workflows: [".github/workflows/build.yml"])
-    harness = build_harness(scope: "d3mlabs")
+    farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm")
+    registry = FakeRegistry.new(groups: { ["d3mlabs", "ue-farm"] => FakeRegistry.group(id: 4, name: "ue-farm", pinned: true) })
+    harness = build_harness(registry: registry, scope: "d3mlabs")
     context = harness.build_context(name: "Cellbound3D", root: Dir.mktmpdir, runner_roles: { "ue-farm" => farm })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
 
     Then
-    error = raises Dev::RunnerRole::DeclarationError
-    error.message.include?("keeps no VERSION")
-    harness.events == []
-    harness.wirings == []
+    config, _repo, org = harness.wirings.fetch(0)
+    org == true
+    config.role == farm.bind(repo: "d3mlabs/cellbound-3d", version: nil)
+    config.role.version.nil?
   end
 
   test "--role #{name} outside a project is refused: agent and orchestrator are no longer builtins, a role is a dev.yml declaration" do

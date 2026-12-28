@@ -1195,7 +1195,7 @@ class ProjectManifestLoaderTest < Minitest::Test
     tmp.close!
   end
 
-  test "#load reads a role's group, its workflows and its job identity — the group as a bare name" do
+  test "#load reads a role's group and its confinement — the group as a bare name" do
     Given "ai-flow's dev.yml"
     tmp = write_dev_yml(<<~YAML)
       name: ai-flow
@@ -1203,7 +1203,6 @@ class ProjectManifestLoaderTest < Minitest::Test
         agent:
           labels: [ai-ask, ai-edit, ai-split, ai-build, ai-learn]
           group: ai-flow
-          workflows: [.github/workflows/ai-commands.yml, .github/workflows/origin-firing.yml]
           confined: true
       commands:
         build:
@@ -1220,7 +1219,6 @@ class ProjectManifestLoaderTest < Minitest::Test
         labels: %w[ai-ask ai-edit ai-split ai-build ai-learn],
         group: "ai-flow",
         visibility: "selected",
-        workflows: %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml],
         confinement: Dev::RunnerRole::Confinement::CONFINED,
       ),
     }
@@ -1237,7 +1235,6 @@ class ProjectManifestLoaderTest < Minitest::Test
         orchestrator:
           labels: [ai-orchestrator]
           group: { name: ai-orchestrator, visibility: all }
-          workflows: [.github/workflows/ai-commands.yml]
       commands:
         build:
           run: ./bin/build.sh
@@ -1249,7 +1246,6 @@ class ProjectManifestLoaderTest < Minitest::Test
     Then
     declaration.group == "ai-orchestrator"
     declaration.visibility == "all"
-    declaration.workflows == [".github/workflows/ai-commands.yml"]
     !declaration.confinement.confined?
 
     Cleanup
