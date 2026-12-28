@@ -508,6 +508,50 @@ class Dev::HostServiceTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # dev#1219: five `dev up`s at once (one per node worktree) each saw the
+  # kept copy and raced for the one move; the losers raised out of `dev
+  # up`. Hygiene is warn-only: a move that cannot happen is a warning, and
+  # the Brewfile still converges.
+  test "a kept copy that cannot be moved is a warning, not a failure, and the Brewfile still converges" do
+    Given "a stale Brewfile, the fresh copy beside it, in a payload directory the caller cannot write"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    brewfile = write_brewfile(dir, %(cask "cursor-cli"\n))
+    kept = write_payload(dir, "Brewfile.default", "# Empty for now\n")
+    File.chmod(0o555, File.dirname(brewfile))
+    executor = RecordingExecutor.new
+    service = build_service(dir, brew_executor: executor)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then "the adoption is a warning naming both paths, nothing moved, and brew bundle ran last"
+    stderr.include?("dev: warning: could not adopt #{kept} as #{brewfile}")
+    File.exist?(kept)
+    File.read(brewfile) == %(cask "cursor-cli"\n)
+    executor.commands.last == ["brew", "bundle", "install", "--file=#{brewfile}"]
+
+    Cleanup
+    File.chmod(0o755, File.dirname(brewfile))
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a kept copy another `dev up` adopted first is nothing to adopt and nothing to say" do
+    Given "a Brewfile and no .default beside it — the kept copy already moved by a concurrent converge"
+    dir = Dir.mktmpdir("dev-host-service-test-")
+    brewfile = write_brewfile(dir, "# Empty for now\n")
+    service = build_service(dir, brew_executor: RecordingExecutor.new)
+
+    When "converging the tooling"
+    stderr = capture_stderr { service.converge_tooling }
+
+    Then "the file is as it was and nothing about adoption was said"
+    File.read(brewfile) == "# Empty for now\n"
+    !stderr.include?("adopt")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a failed scoped upgrade warns and still converges the Brewfile" do
     Given "a named deployment whose upgrade fails"
     dir = Dir.mktmpdir("dev-host-service-test-")

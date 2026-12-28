@@ -145,8 +145,11 @@ org's. On every `dev up`, before project provisioning, dev:
    settings live in the user `config.yml`);
 4. runs `brew bundle install` against the Brewfile when one exists.
 
-The step is warn-only: offline machines and failed upgrades never block
-project provisioning. There is no throttle beyond brew's own
+The step is warn-only: offline machines, failed upgrades and a payload
+file the host refuses to move never block project provisioning. Several
+`dev up`s at once (a local plan build runs one per node worktree) adopt
+the payload once between them; the one that moved it says so. There is
+no throttle beyond brew's own
 `HOMEBREW_AUTO_UPDATE_SECS`. A deployment fix therefore reaches every
 machine on its next `dev up`.
 
