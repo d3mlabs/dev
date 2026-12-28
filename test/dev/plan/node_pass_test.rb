@@ -23,9 +23,10 @@ class RecordingNodeIssues
   #   GitHub refuses them; nil for all
   # @param editable [Boolean] whether an edit finds its comment; false
   #   answers every edit as GitHub answers one for a deleted comment
-  # @param labels_stick [Boolean] whether a label write changes nothing,
-  #   as one GitHub swallowed would: the readback is the verdict
-  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true, labels_stick: false)
+  # @param labels_stick [Array<String>] the issues and PRs (`owner/repo#n`)
+  #   whose label writes change nothing, as ones GitHub swallowed would:
+  #   the readback is the verdict
+  def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true, labels_stick: [])
     @permissions = permissions
     @default_branch = default_branch
     @viewer = viewer
@@ -53,7 +54,7 @@ class RecordingNodeIssues
 
   def add_labels(ref, names)
     @writes << [:add_labels, ref.to_s, names]
-    @label_sets[ref.to_s] = (labels(ref) + names).uniq unless @labels_stick
+    @label_sets[ref.to_s] = (labels(ref) + names).uniq unless @labels_stick.include?(ref.to_s)
     labels(ref)
   end
 
@@ -61,7 +62,7 @@ class RecordingNodeIssues
     raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{name} failed: HTTP 404" unless labels(ref).include?(name)
 
     @writes << [:remove_label, ref.to_s, name]
-    @label_sets[ref.to_s] = labels(ref) - [name] unless @labels_stick
+    @label_sets[ref.to_s] = labels(ref) - [name] unless @labels_stick.include?(ref.to_s)
     labels(ref)
   end
 
@@ -583,7 +584,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
   test "a label write whose readback disagrees is the typed error — #{label}: the label is the fact dependents derive from" do
     Given
     dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: true)
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: ["d3mlabs/demo#39"])
     issues.seed_label(ref("d3mlabs/demo#39"), "workflows-patch") if seeded
     pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
 
@@ -670,7 +671,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a failure after the start comment edits it into the one ❌ mark with the reason's first line and the kept worktree, notes the tree, and re-raises; the clone is untouched" do
+  test "a failure after the start comment edits it into the one ❌ mark with the reason's first line and the kept worktree, labels the node `failed` beside it, notes the tree, and re-raises; the clone is untouched" do
     Given "an agent whose turn ends without completing, after editing"
     dir, _origin, clone = fixture
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
@@ -684,7 +685,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Then
     error = raises(Dev::Plan::NodePass::AgentStoppedError)
     error.message.include?("refusal")
-    issues.writes.map(&:first) == [:comment, :edit_comment]
+    issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
+    issues.writes.fetch(2) == [:add_labels, NODE, ["failed"]]
+    issues.labels(ref(NODE)) == ["failed"]
     issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
       "> the agent stopped without completing (refusal)\n> worktree: #{worktree_of(clone)}"]
     ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
@@ -696,6 +699,60 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # plans#133: a node that is running again never reads failed. The label
+  # is on GitHub alone here — set after the driver's read, as a hand or a
+  # racing pass would — so the preflight, which reads the store, lets the
+  # pass through and the ⏳ step finds it.
+  test "the ⏳ step takes a `failed` label off the node, so a node running again never reads failed; a node without one gets no label write" do
+    Given
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    issues.seed_label(ref(NODE), "failed") if labelled
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
+      .call(job(bases: []))
+
+    Then
+    issues.writes.map(&:first) == writes
+    issues.labels(ref(NODE)) == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    labelled | writes
+    true     | [:comment, :remove_label, :edit_comment]
+    false    | [:comment, :edit_comment]
+  end
+
+  test "a `failed` label write whose readback disagrees is the typed error — #{label}: the label is what every surface derives from" do
+    Given "a labels API whose writes change nothing"
+    dir, _origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: [NODE])
+    issues.seed_label(ref(NODE), "failed") if seeded
+
+    When
+    error = assert_raises(Dev::Plan::NodePass::LabelError) do
+      node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }, stop: stop), clone: clone)
+        .call(job(bases: []))
+    end
+
+    Then "the ❌ mark names the failure the pass ended on; a failure under the label write is its cause"
+    error.message == "#{NODE} #{message}"
+    error.cause.class == cause
+    issues.comments.fetch(0).start_with?("> ❌ Failed – ")
+    issues.comments.fetch(0).include?(reason)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label         | seeded | stop       | message                                   | cause                                  | reason
+    "not added"   | false  | "refusal"  | "does not carry `failed` after the write" | Dev::Plan::NodePass::AgentStoppedError | "the agent stopped without completing (refusal)"
+    "not removed" | true   | "end_turn" | "still carries `failed` after the write"  | NilClass                               | "still carries `failed` after the write"
   end
 
   test "a worktree git refuses to remove after the PR is open is noted, never a failure: the PR is the mark" do
@@ -874,9 +931,10 @@ class Dev::Plan::NodePassTest < Minitest::Test
     node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(stop: "refusal"), clone: clone, ui: ui)
       .call(job(bases: []))
 
-    Then
+    Then "the label is still written: the comment is the reason, the label the state"
     raises Dev::Plan::NodePass::AgentStoppedError
-    issues.writes.map(&:first) == [:comment]
+    issues.writes.map(&:first) == [:comment, :add_labels]
+    issues.labels(ref(NODE)) == ["failed"]
     issues.comments.size == 1
     ui.events.any? { |event| event.kind == :note && event.text.include?("could not edit the ⏳ comment on d3mlabs/demo#12") }
     ui.events.any? { |event| event.kind == :note && event.text.include?("could not leave the mark on d3mlabs/demo#12") }
@@ -907,6 +965,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     label                    | error_class                           | words
     "a manual node"          | Dev::Plan::NodePass::ManualNodeError  | "`manual` label"
     "a held node"            | Dev::Plan::NodePass::NotReadyError    | "is held"
+    "a failed node"          | Dev::Plan::NodePass::NotReadyError    | "carries the `failed` label — `dev plan resume d3mlabs/demo#12` clears it"
     "a blocked node"         | Dev::Plan::NodePass::NotReadyError    | "blocked by demo#11 (ready)"
     "a built node"           | Dev::Plan::NodePass::NotReadyError    | "is built (https://github.com/d3mlabs/demo/pull/5)"
     "a done node"            | Dev::Plan::NodePass::NotReadyError    | "is done"
@@ -918,6 +977,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     case label
     when "a manual node" then store(node_labels: ["manual"])
     when "a held node" then store(node_labels: ["held"])
+    when "a failed node" then store(node_labels: ["failed"], blocker: :done)
     when "a blocked node" then store(blocker: :ready)
     when "a built node"
       store.add(NODE, title: "Second thing", parent: PLAN,

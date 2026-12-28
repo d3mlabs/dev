@@ -24,6 +24,11 @@ module Dev
       # node or on its plan's root (plans#104, *readiness and holds are one
       # flag*).
       HELD_LABEL = "held"
+      # The mark a failed pass leaves beside its ❌ comment (plans#133, *the
+      # failure is a mark on the node*): read everywhere under `held`,
+      # lifted by `resume` or by `build` on the node's own ref, and taken
+      # off by the next pass at its ⏳ mark.
+      FAILED_LABEL = "failed"
       # The head branch a node's pass opens its PR from: `ai/<n>-<slug>`.
       BRANCH_PREFIX = "ai/"
       # What the branch's slug is bounded to.
@@ -158,6 +163,12 @@ module Dev
       sig { returns(T::Boolean) }
       def held?
         labels.include?(HELD_LABEL)
+      end
+
+      # Whether a pass of the node failed and nothing cleared it since.
+      sig { returns(T::Boolean) }
+      def failed?
+        labels.include?(FAILED_LABEL)
       end
 
       # @return [Boolean] whether the issue is a plan of its own (has sub-issues)
