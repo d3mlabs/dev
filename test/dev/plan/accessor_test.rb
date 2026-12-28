@@ -3565,8 +3565,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.driver_log_path.read.start_with?("driver #{record.driver.pid}: building #{REPO}#1\n")
     screen.opened == 1
     !screen.open?
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id}"
-    screen.frames.fetch(0).fetch(-1) == "↑↓ move · ⏎ open · ← → fold · o open link · q detach"
+    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
+    # The focused row is demo#10, whose pass the scenario's executor failed: `r`, not `h` (dev#1226).
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
     screen.last_frame.any? { |line| line.include?("demo#10  Base") }
     notes(ui) == [DETACHED_LINE]
 
@@ -3597,7 +3598,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --dispatched --watch\n"
     (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
     screen.opened == 1
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id}"
+    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
@@ -3664,7 +3665,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Finished
     screen.opened == 1
     !screen.open?
-    screen.last_frame.fetch(0) == "demo#1 · finished · #{record.id}"
+    screen.last_frame.fetch(0) == "demo#1 · finished · #{record.id} · 3 findings (0 failures)"
     screen.last_frame.fetch(-2) == "tally — failed: demo#10"
     notes(ui) == ["tally — failed: demo#10"]
     record.driver_log_path.read.end_with?("tally\n")

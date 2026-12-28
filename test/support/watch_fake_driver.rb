@@ -25,7 +25,8 @@ driver = Dev::Plan::DriverProcess.spawn(
   dir: records.dir(id),
   chdir: Pathname(Dir.pwd),
 )
+# Off a terminal no board sits, so no key writes a label: the store is never asked.
 watcher = Dev::Plan::DriverWatcher.new(
-  driver: driver, records: records, id: id, ui: Dev::NoUi.new(out: $stdout), out: $stdout, err: $stderr, screen: nil, json: false,
+  driver: driver, records: records, id: id, issues: nil, ui: Dev::NoUi.new(out: $stdout), out: $stdout, err: $stderr, screen: nil, json: false,
 )
 exit(watcher.run.exitstatus)

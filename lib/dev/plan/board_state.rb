@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require_relative "check"
 require_relative "issue_ref"
 require_relative "pull_request"
 require_relative "state"
@@ -14,11 +15,40 @@ module Dev
     # `plan`; the dispatch id of each sub-plan's driver, by which a board
     # finds the child's own stream; the hold the driver announced, until
     # its next pass speaks (dev#1222); whether the driver is paused, as
-    # its last `pause` event said (dev#1225); and the driver's tally
-    # once written. Events are the `dev-plan-build/1` objects as the
-    # stream holds them: the board has no vocabulary of its own.
+    # its last `pause` event said (dev#1225); the check findings each
+    # driver said, by the node each names (dev#1226); and the driver's
+    # tally once written. Events are the `dev-plan-build/1` objects as
+    # the stream holds them: the board has no vocabulary of its own.
     class BoardState
       extend T::Sig
+
+      # One finding of the validity rules, as a `check` event carried it
+      # (dev#1226; plans#133, *findings are rows, not a pane*): drawn as
+      # a subline under the row its ref names, and in full on that node's
+      # details.
+      class Finding < T::Struct
+        extend T::Sig
+
+        # What a failure and a notice are drawn with on the board.
+        FAILURE_GLYPH = "✗"
+        NOTICE_GLYPH = "i"
+
+        const :level, Check::Level
+        # The issue the finding is about; nil for one about the graph.
+        const :ref, T.nilable(IssueRef)
+        const :message, String
+
+        sig { returns(T::Boolean) }
+        def failure?
+          level == Check::Level::Failure
+        end
+
+        # @return [String] `✗` for a failure, `i` for a notice
+        sig { returns(String) }
+        def glyph
+          failure? ? FAILURE_GLYPH : NOTICE_GLYPH
+        end
+      end
 
       # One node as the stream last described it.
       class Row < T::Struct
@@ -58,6 +88,12 @@ module Dev
         @waiting = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         # A driver is driving until its stream says otherwise.
         @paused = T.let(false, T::Boolean)
+        # Each driver's findings by the scope its `check` events name —
+        # one driver, one scope — as its last run of them said; and the
+        # scope whose run the last event applied belongs to, nil once
+        # another event ended it.
+        @checks = T.let({}, T::Hash[String, T::Array[Finding]])
+        @checks_open = T.let(nil, T.nilable(String))
       end
 
       # @return [Hash, nil] the driver's tally event, once it wrote one
@@ -84,15 +120,21 @@ module Dev
       # where the build is until its next pass; a `pause` of the board's
       # own driver is its flag from now on; a `tally` of the board's own
       # driver ends the build. A child driver's hold, flag and tally are
-      # that driver's, not this board's, and a `check` is said before the
-      # board opens.
+      # that driver's, not this board's. A `check` is one finding of the
+      # run its driver says before a pass: the run's findings stand,
+      # whichever driver said them, until that driver says a run again —
+      # the next replaces the last whole, so a fixed finding goes with
+      # it.
       #
       # @param event [Hash] one object of the stream
       # @param own [Boolean] whether the event is the board's own driver's (else a sub-plan driver's)
       # @return [void]
       sig { params(event: T::Hash[String, T.untyped], own: T::Boolean).void }
       def apply(event, own:)
-        case event["event"]
+        kind = event["event"]
+        apply_check(event) if kind == "check"
+        @checks_open = nil unless kind == "check"
+        case kind
         when "state"
           apply_state(event)
           @waiting = nil if own
@@ -101,6 +143,37 @@ module Dev
         when "pause" then @paused = event.fetch("paused") == true if own
         when "tally" then @tally = event if own
         end
+      end
+
+      # @return [Array<Finding>] every finding standing, in the order said
+      sig { returns(T::Array[Finding]) }
+      def findings
+        @checks.values.flatten
+      end
+
+      # @param ref [IssueRef] a row's ref
+      # @return [Array<Finding>] the findings about that node
+      sig { params(ref: IssueRef).returns(T::Array[Finding]) }
+      def findings_of(ref)
+        findings.select { |finding| finding.ref == ref }
+      end
+
+      # The findings no row carries — a plan's root, which is no row of
+      # its own build, and one about the graph: drawn under the title.
+      #
+      # @return [Array<Finding>]
+      sig { returns(T::Array[Finding]) }
+      def unplaced_findings
+        findings.reject do |finding|
+          ref = finding.ref
+          ref && @rows.key?(ref)
+        end
+      end
+
+      # @return [Integer] how many findings standing are failures
+      sig { returns(Integer) }
+      def failures
+        findings.count(&:failure?)
       end
 
       # @return [Array<Row>] every row, in the order the stream first named it
@@ -160,6 +233,24 @@ module Dev
         return pull_request.base? if pull_request
 
         children(row.ref).all? { |child| satisfies_dependents?(child) }
+      end
+
+      # A finding onto its driver's run: the first of a run replaces the
+      # run before.
+      #
+      # @param event [Hash] a `check` event
+      # @return [void]
+      sig { params(event: T::Hash[String, T.untyped]).void }
+      def apply_check(event)
+        scope = event.fetch("plan").to_s
+        @checks[scope] = [] unless @checks_open == scope
+        @checks_open = scope
+        ref = event["ref"]
+        T.must(@checks[scope]) << Finding.new(
+          level: Check::Level.deserialize(event.fetch("level")),
+          ref: ref.nil? ? nil : parse_ref(ref),
+          message: event.fetch("message").to_s,
+        )
       end
 
       # @param event [Hash] a `state` event

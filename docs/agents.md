@@ -916,24 +916,44 @@ fixed — 🧩 `patch` while it carries `workflows-patch`, with the notice
 `workflow patch awaits an operator push`), then the PR's `owner/repo#n`,
 title and page; a merged PR has no row, the node reads `done`. A
 sub-plan's `N of M` counts a built node only when its PR can merge.
-`↑`/`↓` move the cursor, Enter on a leaf opens its pass log following
-the file (Esc back) — or, when the leaf's run is GitHub's, a dispatched
-driver's node having no log here, the run's page — Enter on a PR row
-opens the PR — on a 🧩 row the comment holding its patch — Enter on a
-sub-plan folds it, `o` opens the
-row's page in the browser — the issue on a node's row, the PR on a PR's
-row (`←` on a PR row goes to its node) — and `q` detaches: the command
-exits (0), the driver keeps
-building in its own process, and the one line printed says how to come
-back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>` ends
-it. Ctrl-C at the board is the driver's: forwarded to it, the passes
-end, the tally lands as the footer and then on the terminal, and the
-command exits. A board taller than the screen scrolls to keep the
-cursor in view, a row's reason line with it; the fold state and the
-cursor are keyed by ref, so a redraw never moves them.
+The check findings the driver wrote as `check` events (`graph --check`'s,
+said before its first pass) are sublines under their nodes — `✗` a
+failure, `i` a notice, each cut to the width — a finding about the plan
+itself or about the graph (a cycle) under the title, and the title ends
+`· N findings (M failures)` while any stand; a failure refuses the
+build, so the `✗` rows say where (plans#133: findings are rows, not a
+pane). `↑`/`↓` move the cursor; Enter on a leaf opens its details (below),
+Enter on a PR row opens the PR — on a 🧩 row the comment holding its
+patch — Enter on a sub-plan folds it; `o` opens the row's page in the
+browser — the issue on a node's row, the PR on a PR's row (`←` on a PR
+row goes to its node) — and `q` detaches: the command exits (0), the
+driver keeps building in its own process, and the one line printed says
+how to come back — `dev plan watch <ref>` re-attaches, `dev plan stop
+<ref>` ends it. Ctrl-C at the board is the driver's: forwarded to it,
+the passes end, the tally lands as the footer and then on the terminal,
+and the command exits. A board taller than the screen scrolls to keep
+the cursor in view, a row's reason and finding lines with it; the fold
+state and the cursor are keyed by ref, so a redraw never moves them.
+
+The board acts (dev#1226), through the two things it holds: the store,
+for the label writes `hold` and `resume` make, and the driver's record,
+for its flag — never through the driver. `h` puts `held` on the focused
+node, `r` takes `held` and `failed` off it, whichever it carries; each
+write is judged by the labels GitHub answers with, and the footer says
+what it came to (`held demo#10 — the row follows at the driver's next
+pass`) until the next key — a write GitHub refuses is that footer line,
+never a crash — and the row itself re-derives at the driver's next pass,
+not at the key. `p` sets the record's `paused` flag and `b` lifts it:
+the footer shows the pressed state at once and the stream's next
+`pause` event confirms it; `b` while a failure finding stands is refused
+(`cannot build — 2 failures, ✗ rows`). The keys line names what the
+focused row and the driver answer: `h` on a node row that is not held,
+`r` on a `held` or `failed` one, nothing of the kind on a PR row; `p`
+while a running driver drives, `b` while it is paused, neither once the
+driver ended; always `↑↓ ⏎ ←→ o q`.
 
 ```
-plans#105 · running · 20261223T101502Z-1f3a
+plans#105 · running · 20261223T101502Z-1f3a · 2 findings (1 failure)
   🛠️ built       ai-flow#252  Executor port
       ✋ mergeable   ai-flow#260  Executor port: the Plan::Executor port — https://github.com/d3mlabs/ai-flow/pull/260
 ❯ ▾ ⏳ running     plans#106    Drive a plan — 0 of 3 — local:20261223T101502Z-7c21
@@ -942,18 +962,49 @@ plans#105 · running · 20261223T101502Z-1f3a
       ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
       ⛔ blocked     ai-flow#255  Resume
                                   ↳ blocked by ai-flow#253 (built, PR checks failed — https://github.com/d3mlabs/ai-flow/pull/261)
+                                  ✗ depends on ai-flow#9, which is not a node of the plan
   ⛔ blocked     ai-flow#256  Docs
                               ↳ blocked by plans#106 (running)
+                              i is opaque (no `### Scope` subsections) — no contract to check
 
 driving
-↑↓ move · ⏎ open · ← → fold · o open link · q detach
+↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach
+```
+
+**The details view.** Enter on a leaf opens the node whole, a third
+screen beside the board and the log: its state and reason, its plan,
+its PR with the standing the board shows and the facts under it
+(`mergeable: … · checks: … · workflows patch: …`; a merged PR its link
+alone), its last pass as the run record holds it — status, outcome,
+exit status, the run's `local:<id>`, when it was dispatched and ended,
+its log and worktree; the run's page when the run is GitHub's — and its
+findings in full, each wrapped under its label rather than cut. `l`
+opens the pass log following the file (Esc back to the details) — or,
+when the run is GitHub's, a dispatched driver's node having no log
+here, the run's page; `o` opens the issue and `O` the PR (the footer
+says `has no PR` when there is none); Esc returns to the board; `q`
+detaches from any screen.
+
+```
+ai-flow#254  Tally
+state:     ⏳ running
+plan:      plans#106
+pr:        none
+run:       running · local:20261223T101631Z-0b4e
+           dispatched 2026-12-23T10:16:31Z
+log:       /Users/me/.local/state/dev/plan-builds/20261223T101502Z-7c21/254.log
+worktree:  none
+findings:  none
+
+l log · o open issue · esc back · q detach
 ```
 
 `--json` never draws the board (its stdout is the stream), nor does
 `--dry`; a build in a job has no TTY and prints the log. The board
-renders what it reads from `stream.ndjson` and nothing else — a fact the
-terminal shows is a fact the stream carries, and nothing the driver
-prints is a fact a watcher cannot reproduce from the record.
+renders what it reads from `stream.ndjson`, the run records beside it
+and nothing else — a fact the terminal shows is a fact the record
+carries, and nothing the driver prints is a fact a watcher cannot
+reproduce from it.
 
 **The record.** Every driver started on this machine — the local one
 you start, the dispatched one `--watch` starts, and each sub-plan
@@ -1092,7 +1143,10 @@ frame, spins and notes go to stderr). Every line carries `schema`
 ```
 
 `check` is one finding of the validity rules, before anything runs (a
-failure ends the verb: `ChecksFailedError`); `state` is one node's
+failure ends the verb: `ChecksFailedError`) — the board keeps them by
+`ref` under the scope's `plan`, a consecutive run of them from one scope
+replacing that scope's set whole, and draws them under their rows;
+`state` is one node's
 derived state on one pass, every node of the reach including a
 sub-plan's descendants, each with its `plan`, the state's `glyph`
 (the one [the graph](#the-graph) prints — a surface prints it, never

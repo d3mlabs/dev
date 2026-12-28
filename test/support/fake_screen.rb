@@ -5,7 +5,9 @@ require "dev/plan/screen"
 
 # A terminal for a board test: no console, a scripted key per tick and
 # every frame drawn kept. `keys` is read one entry per `read_key` — a
-# `Dev::Plan::Key`, or nil for a tick with no key — and once it runs out
+# `Dev::Plan::Key`, nil for a tick with no key, or a proc for a tick
+# that does something between two keys (a driver writing its stream),
+# handed the screen and answering the tick's key — and once it runs out
 # `then` answers each tick, handed the screen so it may read what was
 # drawn (nil by default: the board keeps ticking until something else
 # ends it). A tick without a key sleeps the timeout it was given, as a
@@ -14,7 +16,7 @@ require "dev/plan/screen"
 class FakeScreen < Dev::Plan::Screen
   attr_reader :frames, :urls, :opened
 
-  # @param keys [Array<Dev::Plan::Key, nil>] one per tick
+  # @param keys [Array<Dev::Plan::Key, Proc, nil>] one per tick
   # @param size [Array(Integer, Integer)] rows, columns
   # @param then [Proc] answers a tick once the keys ran out, given the screen
   def initialize(keys: [], size: [12, 80], then: ->(_screen) { nil })
@@ -51,6 +53,7 @@ class FakeScreen < Dev::Plan::Screen
 
   def read_key(timeout)
     key = @keys.empty? ? @then.call(self) : @keys.shift
+    key = key.call(self) if key.respond_to?(:call)
     sleep(timeout) if key.nil?
     key
   end

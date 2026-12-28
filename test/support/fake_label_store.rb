@@ -1,0 +1,59 @@
+# typed: false
+# frozen_string_literal: true
+
+require "dev/plan/github_issues"
+
+# The label slice of GithubIssues the board writes through (dev#1226):
+# labels per ref, each write recorded and answered with the labels
+# after it, as GitHub answers. `refuse!` makes every write fail as gh
+# does for an issue the token cannot write; `stick!` makes a removal
+# answer with the label still on, as a readback that disagrees.
+class FakeLabelStore
+  attr_reader :writes
+
+  def initialize
+    @labels = Hash.new { |hash, key| hash[key] = [] }
+    @writes = []
+    @refuse = false
+    @stick = false
+  end
+
+  def seed(ref, *names)
+    @labels[ref.to_s].concat(names)
+    self
+  end
+
+  def refuse!
+    @refuse = true
+    self
+  end
+
+  def stick!
+    @stick = true
+    self
+  end
+
+  def labels(ref)
+    @labels[ref.to_s].dup
+  end
+
+  def add_labels(ref, names)
+    refuse(ref, "POST") if @refuse
+    @writes << [:add, ref.to_s, names]
+    @labels[ref.to_s] |= names
+    labels(ref)
+  end
+
+  def remove_label(ref, name)
+    refuse(ref, "DELETE") if @refuse
+    @writes << [:remove, ref.to_s, name]
+    @labels[ref.to_s].delete(name) unless @stick
+    labels(ref)
+  end
+
+  private
+
+  def refuse(ref, method)
+    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels failed (#{method}): HTTP 403"
+  end
+end

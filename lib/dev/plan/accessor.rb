@@ -1285,7 +1285,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, ui: @ui).run
+        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui).run
       end
 
       # `dev plan hold <ref>` — put the `held` label on an issue: a held
@@ -1723,7 +1723,9 @@ module Dev
           dir: build_records.dir(id), chdir: @project_root,
         )
         screen = json || dry ? nil : @screen_factory.call
-        status = DriverWatcher.new(driver: driver, records: build_records, id: id, ui: @ui, out: out, err: err, screen: screen, json: json).run
+        status = DriverWatcher.new(
+          driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
+        ).run
         return if status.nil? || status.success?
 
         how = status.signaled? ? "on signal #{status.termsig}" : "with status #{status.exitstatus}"
