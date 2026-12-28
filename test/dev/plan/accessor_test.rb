@@ -4047,7 +4047,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
 
     When
-    accessor.open("1")
+    accessor.open("1", environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
     Then "the driver was started paused, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
@@ -4075,7 +4075,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 120]))
 
     When
-    accessor.open("#1", reach: true)
+    accessor.open("#1", reach: true, environment: {})
 
     Then
     (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused\n"
@@ -4092,7 +4092,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = watcher_env(dir, scenario, ui: ui)
 
     When
-    error = assert_raises(Dev::Plan::Accessor::NoTerminalError) { accessor.open("1") }
+    error = assert_raises(Dev::Plan::Accessor::NoTerminalError) { accessor.open("1", environment: {}) }
 
     Then
     error.message == "dev plan open needs a terminal — dev plan graph 1 prints the plan"
@@ -4109,14 +4109,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     first = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
-    watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1")
+    watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1", environment: {})
     running = build_records(dir).record(recorded_id(first))
     second = driver_scenario(dir, hold: true, events: 5)
     screen = detaching_screen(size: [10, 120])
     accessor = watcher_env(dir, second, ui: ui, screen: screen)
 
     When
-    accessor.open("1")
+    accessor.open("1", environment: {})
 
     Then "the second open drew the running driver's board and started nothing"
     !(second / "argv").exist?
