@@ -155,6 +155,24 @@ class Dev::Plan::BoardTest < Minitest::Test
     tree.tally.fetch("built") == ["#{REPO}#10"]
   end
 
+  test "a BoardState reads a pass in flight off any row's last state — #{label}: #{in_flight} (dev#1227)" do
+    Given "the stream's state events, one per [ref, state] in order"
+    tree = Dev::Plan::BoardState.new
+    events.each { |ref_text, row_state| tree.apply(state(ref_text, row_state, plan: "plans#1"), own: true) }
+
+    Expect
+    tree.in_flight? == in_flight
+
+    Where
+    label                               | events                                                                                   | in_flight
+    "nothing yet"                       | []                                                                                       | false
+    "ready, built, failed, held"        | [["demo#10", "ready"], ["demo#11", "built"], ["demo#12", "failed"], ["demo#13", "held"]] | false
+    "a queued pass"                     | [["demo#10", "ready"], ["demo#11", "queued"]]                                            | true
+    "a running pass"                    | [["demo#10", "running"]]                                                                 | true
+    "a pass that ran, then concluded"   | [["demo#10", "running"], ["demo#10", "built"]]                                           | false
+    "a sub-plan's driver running"       | [["plans#2", "running"]]                                                                 | true
+  end
+
   test "a node the driver just dispatched renders ⏳ off the driver's own first pass, before any pass finishes (dev#1162)" do
     Given "a driver over a plan of one node, its first pass's stream as the record holds it"
     store = FakePlanStore.new.add("plans#1", title: "Plan").add("demo#10", title: "Base", parent: "plans#1")
@@ -734,10 +752,33 @@ class Dev::Plan::BoardTest < Minitest::Test
     done.fetch(-1) == "l log · o open issue · O open PR · esc back · q detach"
   end
 
+  # A process standing for a record's driver: alive while the sitting
+  # lasts, ended by the interrupt a `q` with nothing in flight sends
+  # (dev#1227) and reaped as it ends, so the record reads gone after —
+  # never the test process, which that interrupt would end. What a test
+  # leaves alive, `teardown` ends.
+  def stand_in_driver
+    pid = spawn("sleep", "60")
+    Process.detach(pid)
+    (@stand_ins ||= []) << pid
+    pid
+  end
+
+  def teardown
+    (@stand_ins || []).each { |pid| end_stand_in(pid) }
+  end
+
+  def end_stand_in(pid)
+    Process.kill("TERM", pid)
+  rescue Errno::ESRCH
+    nil
+  end
+
   # A session over real record files under `dir`: the parent's record
   # holding `parent_stream` and, as `child`, the sub-plan driver's under
-  # the dispatch id the parent's stream names.
-  def records_of(dir, parent: parent_stream, child: child_stream, pid: Process.pid)
+  # the dispatch id the parent's stream names. The parent's driver is a
+  # stand-in process unless the test names one.
+  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver)
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir),
@@ -1151,5 +1192,115 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # The `q` rule (dev#1227): with nothing in flight, `q` stops the driver
+  # as `dev plan stop` would and stays for its tally.
+  test "q with nothing in flight stops the driver: the interrupt sent, the keys waiting, the board held to the tally and the tally said on the terminal given back" do
+    Given "a driver standing in as the real one's stop path — the interrupt lands its tally on the stream and ends it — and keys after q that would write"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    stream = Pathname(dir) / "builds" / "20261223T100000Z-0001" / Dev::Plan::BuildRecord::STREAM_FILE
+    armed = Pathname(dir) / "armed"
+    driver = spawn(RbConfig.ruby, "-e", <<~RUBY, stream.to_s, JSON.generate(tally(built: ["demo#10"])), armed.to_s)
+      stream, tally, armed = ARGV
+      trap("INT") do
+        File.open(stream, "a") { |file| file.puts(tally) }
+        exit 0
+      end
+      File.write(armed, "")
+      sleep
+    RUBY
+    Process.detach(driver)
+    # The interrupt must find the stop path in place: a child still starting would die without a word.
+    sleep(0.02) until armed.file?
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil, pid: driver)
+    issues = FakeLabelStore.new
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Quit, Key::Hold, Key::Build, Key::Hold], size: [12, 120])
+
+    When
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: ui, poll_interval: 0.01).run
+
+    Then "stopped; the frame after q says so on the footer; nothing pressed after q reached the store or the flag; the tally is the one line"
+    outcome == Dev::Plan::BoardSession::Outcome::Stopped
+    !screen.open?
+    screen.frames.fetch(1).fetch(-2) == "stopping the driver — nothing in flight; its tally follows"
+    screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
+    issues.writes == []
+    !record.paused?
+    record.tally.fetch("built") == ["#{REPO}#10"]
+    ui.rows == [[:note, "tally — built: demo#10", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "q with nothing in flight over a driver that dies without a tally ends the sitting as stopped, naming the log" do
+    Given "a stand-in driver the interrupt ends without a word"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil)
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120])
+
+    When
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+
+    Then
+    outcome == Dev::Plan::BoardSession::Outcome::Stopped
+    !record.alive?
+    ui.rows == [[:note, "{{x}} the driver of #{PLANS}#1 ended without a tally — its log: #{record.driver_log_path}", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "q whose interrupt finds the driver already gone — ended between the look and the signal — reads it gone on the next tick, never a crash" do
+    Given "a stand-in the interrupt misses (the signal's answer is no such process), and a tick after q on which it is gone"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil)
+    Dev::Plan::DriverProcess.stubs(:interrupt).with(record.driver.pid).raises(Errno::ESRCH)
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120], then: lambda { |_screen|
+      end_stand_in(record.driver.pid)
+      nil
+    })
+
+    When
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+
+    Then
+    outcome == Dev::Plan::BoardSession::Outcome::Stopped
+    ui.rows == [[:note, "{{x}} the driver of #{PLANS}#1 ended without a tally — its log: #{record.driver_log_path}", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "q stops nothing and detaches when #{label}: the driver is left as it was" do
+    Given "demo#10's row in the state named, the tally after it when the build is over, the driver alive or gone"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    driver = alive ? stand_in_driver : spawn("true").tap { |pid| Process.wait(pid) }
+    stream = [state("demo#10", row_state, plan: "plans#1", title: "Base"), (tally(built: ["demo#10"]) if over)].compact
+    records, record = records_of(dir, parent: stream, child: nil, pid: driver)
+    ui = RecordingUi.new
+    screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120])
+
+    When
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+
+    Then
+    outcome == Dev::Plan::BoardSession::Outcome::Detached
+    record.alive? == alive
+    ui.rows.map { |kind, _text, _depth| kind } == (said ? [:note] : [])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                          | row_state | over  | alive | said
+    "a pass is in flight"          | "running" | false | true  | true
+    "a pass is queued"             | "queued"  | false | true  | true
+    "the build is over"            | "built"   | true  | true  | false
+    "the driver is already gone"   | "ready"   | false | false | true
   end
 end

@@ -176,6 +176,13 @@ module Dev
         findings.count(&:failure?)
       end
 
+      # @return [Boolean] whether a pass is under way on any row, as the
+      #   stream last described it: what a stop would end (dev#1227)
+      sig { returns(T::Boolean) }
+      def in_flight?
+        rows.any? { |row| row.state.in_flight? }
+      end
+
       # @return [Array<Row>] every row, in the order the stream first named it
       sig { returns(T::Array[Row]) }
       def rows

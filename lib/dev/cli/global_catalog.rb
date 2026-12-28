@@ -27,6 +27,7 @@ require "dev/cli/builtins/plan_hook_after_edit_command"
 require "dev/cli/builtins/plan_init_command"
 require "dev/cli/builtins/plan_link_command"
 require "dev/cli/builtins/plan_new_command"
+require "dev/cli/builtins/plan_open_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
@@ -185,6 +186,7 @@ module Dev
               "push" => Builtins::PlanPushCommand.new,
               "status" => Builtins::PlanStatusCommand.new,
               "graph" => Builtins::PlanGraphCommand.new,
+              "open" => Builtins::PlanOpenCommand.new,
               "split" => Builtins::PlanSplitCommand.new,
               "build" => Builtins::PlanBuildCommand.new,
               "build-node" => Builtins::PlanBuildNodeCommand.new,

@@ -5,8 +5,10 @@ require_relative "../ui"
 require_relative "board"
 require_relative "board_renderer"
 require_relative "board_state"
+require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
+require_relative "driver_process"
 require_relative "github_issues"
 require_relative "issue_ref"
 require_relative "key"
@@ -24,7 +26,7 @@ module Dev
     # the keys: the arrows, Space and Enter fold and move (`Board`),
     # Enter on a leaf opens the node's details and Escape closes them,
     # `l` there opens the pass's log (Escape back to the details), `o`
-    # opens the row's page, `q` detaches. The same sitting serves a
+    # opens the row's page, `q` leaves. The same sitting serves a
     # driver in this process (`build --local` on a terminal) and one
     # elsewhere (`dev plan watch`): it knows the driver by its record
     # alone. Detaching from a build still running says how to come
@@ -33,6 +35,16 @@ module Dev
     # watcher `build --local` attaches does (dev#1161): the sitting then
     # leaves on the tick it reads so, everything the driver wrote before
     # it ended drawn, for the caller to print the tally on the terminal.
+    #
+    # `q` is two keys by what is in flight (dev#1227; plans#133): with a
+    # pass under way it detaches, the driver building on; with none — a
+    # driver opened paused, or one between passes with nothing dispatched
+    # — it ends the driver, as `dev plan stop` would: the interrupt to
+    # the driver, the board held until its tally lands, the tally printed
+    # on the terminal given back. Nothing runs, so nothing is lost, and
+    # a driver nobody is building through does not outlive its board. A
+    # board over a build already ended, or over a driver already gone,
+    # has nothing to stop: `q` leaves.
     #
     # The board acts (dev#1226; plans#133): it holds the store for two
     # label writes and their readbacks — `h` puts `held` on the focused
@@ -52,10 +64,12 @@ module Dev
       # How the sitting ended.
       class Outcome < T::Enum
         enums do
-          # The operator pressed `q`.
+          # The operator pressed `q` with a pass in flight, or over a build already over.
           Detached = new("detached")
           # The caller's `ended` answered: the driver is done.
           Ended = new("ended")
+          # The operator pressed `q` with nothing in flight: the driver was stopped, and ended.
+          Stopped = new("stopped")
         end
       end
 
@@ -109,6 +123,8 @@ module Dev
         @pressed_paused = T.let(nil, T.nilable(T::Boolean))
         # What the last key left for the footer, until the next key.
         @notice = T.let(nil, T.nilable(String))
+        # Whether `q` stopped the driver: the sitting then lasts to its tally.
+        @stopping = T.let(false, T::Boolean)
       end
 
       # The sitting: until `q`, or until the driver `ended`.
@@ -117,7 +133,11 @@ module Dev
       sig { returns(Outcome) }
       def run
         outcome = @screen.open { attend }
-        @ui.note(detached_line) if outcome == Outcome::Detached && @state.tally.nil?
+        if outcome == Outcome::Detached
+          @ui.note(detached_line) if @state.tally.nil?
+        elsif outcome == Outcome::Stopped
+          say_stopped
+        end
         outcome
       end
 
@@ -131,13 +151,15 @@ module Dev
         loop do
           # Asked before the streams are read: a driver writes its tally
           # before it ends, so the tick that finds it ended draws the whole record.
-          ended = @ended.call
+          ended = @ended.call || (@stopping && !@record.alive?)
           ingest
           draw
+          return Outcome::Stopped if @stopping && (ended || @state.tally)
           return Outcome::Ended if ended
 
           key = @screen.read_key(@poll_interval)
-          next if key.nil?
+          # A stopping driver's end is the next thing: the keys wait for it.
+          next if key.nil? || @stopping
 
           @notice = nil
           outcome = press(key)
@@ -206,7 +228,7 @@ module Dev
       # @return [Outcome, nil] set when the key ends the sitting
       sig { params(key: Key).returns(T.nilable(Outcome)) }
       def press(key)
-        return Outcome::Detached if key == Key::Quit
+        return quit if key == Key::Quit
 
         if @viewing
           press_in_log(key)
@@ -214,6 +236,28 @@ module Dev
           press_in_details(key)
         else
           press_on_board(key)
+        end
+        nil
+      end
+
+      # `q`: detach while a pass is in flight, or from a board with
+      # nothing left to stop — a build already over, a driver already
+      # gone; else stop the driver, as `dev plan stop` would, and stay
+      # for its tally. A driver gone between the look and the signal is
+      # read as gone on the next tick.
+      #
+      # @return [Outcome, nil] detached; nil while the stop runs, the
+      #   tick that reads the tally ending the sitting as stopped
+      sig { returns(T.nilable(Outcome)) }
+      def quit
+        return Outcome::Detached if @state.tally || @state.in_flight? || !@record.alive?
+
+        @stopping = true
+        @notice = "stopping the driver — nothing in flight; its tally follows"
+        begin
+          DriverProcess.interrupt(@record.driver.pid)
+        rescue Errno::ESRCH
+          nil
         end
         nil
       end
@@ -468,6 +512,22 @@ module Dev
       def detached_line
         "{{i}} detached — the driver keeps building; `dev plan watch #{@record.driver.ref}` re-attaches, " \
           "`dev plan watch` lists this machine's builds."
+      end
+
+      # The stopped driver's last word, on the terminal the board gave
+      # back: its tally as the log prints it, read off the record — or,
+      # from a driver that ended without one, where its log is.
+      #
+      # @return [void]
+      sig { void }
+      def say_stopped
+        tally = @record.tally
+        if tally.nil?
+          @ui.note("{{x}} the driver of #{@record.driver.ref} ended without a tally — its log: #{@record.driver_log_path}")
+          return
+        end
+
+        BuildEvent::Tally.from_h(tally).row(from: from).lines(@ui.width).each { |line| @ui.note(line) }
       end
     end
   end
