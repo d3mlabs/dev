@@ -812,7 +812,7 @@ module Dev
                   "run `dev plan pull #{header.issue_ref} --merge`, then push again."
           end
 
-          if plan.body == remote_body
+          if Dev::Plan.from_issue_body(Dev::Plan.to_issue_body(plan.body)) == remote_body
             record_sync(path, plan, issue)
             @ui.note("{{v}} #{header.issue_ref} is already in sync.")
           else
@@ -2453,6 +2453,11 @@ module Dev
         path
       end
 
+      # The base is the body as the issue reads it back — trailing blank
+      # lines dropped, one newline at the end — since that is what the
+      # next push's fetch compares against; a local body that ends in
+      # blank lines is otherwise its own "remote change".
+      #
       # @param path [Pathname]
       # @param plan [Dev::Plan::Content]
       # @param issue [Dev::Plan::GithubIssues::Issue]
@@ -2460,7 +2465,7 @@ module Dev
       def record_sync(path, plan, issue)
         header = T.must(plan.header)
         path.write(plan.with_synced_at(issue.updated_at).render)
-        @merge_base.write(header.owner_repo, header.number, plan.body, synced_at: issue.updated_at)
+        @merge_base.write(header.owner_repo, header.number, Dev::Plan.from_issue_body(Dev::Plan.to_issue_body(plan.body)), synced_at: issue.updated_at)
       end
 
       # Move a freshly linked file to the `gh-<n>-<slug>.plan.md` convention

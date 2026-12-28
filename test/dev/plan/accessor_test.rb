@@ -830,7 +830,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.create(REPO, title: "The port", body: FakePlanStore.templated_body(title: "The port", provides: ["`port` — the port"]))
     path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
     header, _body = Dev::Plan::Header.split(path.read)
-    path.write(header.render + FakePlanStore.templated_body(title: "Carve system", provides: ["`carve` — the verb"], consumes: ["`port` — #2"]).rstrip + "\n")
+    path.write(header.render + FakePlanStore.templated_body(title: "Carve system", provides: ["`carve` — the verb"], consumes: ["`port` — #2"]))
     accessor.push(nil, org: false)
     header, body = Dev::Plan::Header.split(path.read)
     path.write(header.render + body.sub("Why.", "Why not."))
@@ -840,6 +840,28 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     issues.blocked_by_adds == [["#{REPO}#1", "#{REPO}#2"]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a second push after a first whose body ended in blank lines finds the remote unchanged" do
+    Given "a linked plan pushed with trailing blank lines, then edited"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues = build_env(dir)
+    accessor.new_plan("Carve system", blank: true, org: false)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nFirst.\n\n\n")
+    accessor.push(nil, org: false)
+    header, _body = Dev::Plan::Header.split(path.read)
+    path.write(header.render + "# Carve system\n\nSecond.\n")
+
+    When
+    accessor.push(nil, org: false)
+
+    Then "the issue carries the edit; nothing read as a remote change"
+    issues.get(REPO, 1).body == "# Carve system\n\nSecond.\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
