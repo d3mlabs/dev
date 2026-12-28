@@ -46,17 +46,17 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     end
   end
 
-  AGENT_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
-  AGENT_DECLARATION = Dev::RunnerRole::Declaration.new(
-    name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
+  REVIEWER_ADDRESS = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:reviewer")
+  REVIEWER_DECLARATION = Dev::RunnerRole::Declaration.new(
+    name: "reviewer", labels: %w[ai-ask ai-edit], group: "ai-flow", confinement: Dev::RunnerRole::Confinement::CONFINED,
   )
-  ADDRESSED_AGENT = Dev::RunnerRole::AddressedDeclaration.new(address: AGENT_ADDRESS, repo: AGENT_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: AGENT_DECLARATION)
-  AGENT_REFERENCE = Dev::RunnerRole::Reference.new(name: "agent", declaring_repo: "d3mlabs/ai-flow")
+  ADDRESSED_REVIEWER = Dev::RunnerRole::AddressedDeclaration.new(address: REVIEWER_ADDRESS, repo: REVIEWER_ADDRESS.repo, ref: "v2", version: "2.4.1", declaration: REVIEWER_DECLARATION)
+  REVIEWER_REFERENCE = Dev::RunnerRole::Reference.new(name: "reviewer", declaring_repo: "d3mlabs/ai-flow")
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm", confinement: Dev::RunnerRole::Confinement::CONFINED)
   NO_CHECKOUT = -> { raise "the checkout's repo was asked for" }
   # The lock's seam: a resolver over a lock the test states, no file read.
   NO_LOCK = ->(root) { raise "the lock at #{root} was asked for" }
-  ELSEWHERE = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "agent" => AGENT_REFERENCE })
+  ELSEWHERE = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "reviewer" => REVIEWER_REFERENCE })
 
   class << self
     # A gh pin of ai-flow at +version+, as the lock holds one.
@@ -71,10 +71,10 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     end
   end
 
-  # ai-flow's declaration of the agent role as its 1.x and 2.x series
+  # ai-flow's declaration of the reviewer role as its 1.x and 2.x series
   # state it: the labels moved with the major.
-  AI_FLOW_DEV_YML_V1 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit]\n    confined: true\n"
-  AI_FLOW_DEV_YML_V2 = "runner_roles:\n  agent:\n    labels: [ai-ask, ai-edit, ai-build]\n    confined: true\n"
+  AI_FLOW_DEV_YML_V1 = "runner_roles:\n  reviewer:\n    labels: [ai-ask, ai-edit]\n    confined: true\n"
+  AI_FLOW_DEV_YML_V2 = "runner_roles:\n  reviewer:\n    labels: [ai-ask, ai-edit, ai-build]\n    confined: true\n"
   # ai-flow's main at 2.4.1, its v1 tag at 1.9.3: what each file reads.
   AI_FLOW_READS = {
     read_of("VERSION") => ["2.4.1\n", "", true],
@@ -85,32 +85,32 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   test "an address is read through the loader and bound as the declaring project's own role, from any directory — #{where}" do
     Given
-    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = CannedLoader.new(REVIEWER_ADDRESS => ADDRESSED_REVIEWER)
 
     When
-    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow:agent", project: project, checkout_repo: NO_CHECKOUT)
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow:reviewer", project: project, checkout_repo: NO_CHECKOUT)
 
     Then "the role is ai-flow's, pinned at its series; the address, the tag read and the version there ride along"
     resolution == Dev::Cli::RoleResolver::Resolution.new(
-      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2", version: "2.4.1",
+      role: REVIEWER_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: REVIEWER_ADDRESS, ref: "v2", version: "2.4.1",
     )
     resolution.role.declared?
-    loader.loads == [AGENT_ADDRESS]
+    loader.loads == [REVIEWER_ADDRESS]
 
     Where
     where                   | project
     "outside a checkout"    | nil
-    "inside one"            | Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "agent" => FARM })
+    "inside one"            | Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "reviewer" => FARM })
   end
 
   test "an address with a ref hands the loader the ref and reports the ref read" do
     Given
-    at_main = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent@main")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, repo: at_main.repo, ref: "main", version: "3.0.0", declaration: AGENT_DECLARATION)
+    at_main = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:reviewer@main")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_main, repo: at_main.repo, ref: "main", version: "3.0.0", declaration: REVIEWER_DECLARATION)
     loader = CannedLoader.new(at_main => read)
 
     When
-    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow:agent@main", project: nil, checkout_repo: NO_CHECKOUT)
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("d3mlabs/ai-flow:reviewer@main", project: nil, checkout_repo: NO_CHECKOUT)
 
     Then
     resolution.address == at_main
@@ -127,15 +127,15 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
     Then
     error = raises Dev::Cli::RoleResolver::PinnedRoleError
-    error.message == "--role #{text} names runner role 'agent' in ai-flow's pinned roles archive — the fleet's plan reads roles there " \
-      "(plans#105); the runner verbs read a role from its project's dev.yml: --role owner/ai-flow:agent"
+    error.message == "--role #{text} names runner role 'reviewer' in ai-flow's pinned roles archive — the fleet's plan reads roles there " \
+      "(plans#105); the runner verbs read a role from its project's dev.yml: --role owner/ai-flow:reviewer"
     loader.loads == []
 
     Where
     verb         | text
-    :resolve     | "ai-flow:agent"
-    :resolve     | "ai-flow:agent@1.3.0"
-    :declaring   | "ai-flow:agent@1.3.0"
+    :resolve     | "ai-flow:reviewer"
+    :resolve     | "ai-flow:reviewer@1.3.0"
+    :declaring   | "ai-flow:reviewer@1.3.0"
   end
 
   test "a name the checkout declares is bound to the checkout's repo at its series, read from the tree; its address is the checkout's, no ref" do
@@ -161,8 +161,8 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   test "a name the checkout references is read at the address the reference aliases, at the series the checkout's lock pins the project at, and bound as the lane's shape; the address and the tag read ride along" do
     Given "a checkout locked on ai-flow 1.x"
-    at_v1 = AGENT_ADDRESS.at("v1")
-    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_v1, repo: at_v1.repo, ref: "v1", version: "1.9.3", declaration: AGENT_DECLARATION)
+    at_v1 = REVIEWER_ADDRESS.at("v1")
+    read = Dev::RunnerRole::AddressedDeclaration.new(address: at_v1, repo: at_v1.repo, ref: "v1", version: "1.9.3", declaration: REVIEWER_DECLARATION)
     loader = CannedLoader.new(at_v1 => read)
     roots = []
     lock_reader = ->(root) {
@@ -171,30 +171,30 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     }
 
     When
-    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: lock_reader).resolve("agent", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: lock_reader).resolve("reviewer", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
 
     Then "the checkout's lock was read, the loader asked for the role at v1, and v1 is the ref the record will keep, 1.9.3 the version there"
     roots == [Pathname.new("/tmp/elsewhere")]
-    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: at_v1, ref: "v1", version: "1.9.3")
+    resolution == Dev::Cli::RoleResolver::Resolution.new(role: REVIEWER_DECLARATION.as_referenced, address: at_v1, ref: "v1", version: "1.9.3")
     resolution.role.referenced?
-    resolution.address.without_ref == AGENT_ADDRESS
+    resolution.address.without_ref == REVIEWER_ADDRESS
     loader.loads == [at_v1]
   end
 
   test "a name the checkout references, with a lock pinning nothing from the declaring project, is read at the project's own series tag" do
     Given
-    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = CannedLoader.new(REVIEWER_ADDRESS => ADDRESSED_REVIEWER)
 
     When
-    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: ->(_root) { [] }).resolve("agent", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: ->(_root) { [] }).resolve("reviewer", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
 
     Then
-    resolution == Dev::Cli::RoleResolver::Resolution.new(role: AGENT_DECLARATION.as_referenced, address: AGENT_ADDRESS, ref: "v2", version: "2.4.1")
-    loader.loads == [AGENT_ADDRESS]
+    resolution == Dev::Cli::RoleResolver::Resolution.new(role: REVIEWER_DECLARATION.as_referenced, address: REVIEWER_ADDRESS, ref: "v2", version: "2.4.1")
+    loader.loads == [REVIEWER_ADDRESS]
   end
 
   test "over gh, with ai-flow's main at 2.x — #{who} reads the #{series} declaration" do
-    Given "ai-flow's main at 2.4.1 and its v1 tag at 1.9.3, each series declaring agent with its own labels"
+    Given "ai-flow's main at 2.4.1 and its v1 tag at 1.9.3, each series declaring reviewer with its own labels"
     resolver = Dev::Cli::RoleResolver.new(loader: Dev::Cli::RoleAddressLoader.new(executor: CannedGh.new(AI_FLOW_READS)), lock_reader: ->(_root) { pins })
 
     When
@@ -203,13 +203,13 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     Then "the series read is the tag the caller's workflows call, and the record's ref names it"
     resolution.ref == series
     resolution.role.labels == labels
-    resolution.address.without_ref == AGENT_ADDRESS
+    resolution.address.without_ref == REVIEWER_ADDRESS
 
     Where
-    who                                               | role                    | pins                    | series | labels
-    "an adopter locked at 1.x (its workflows at @v1)" | "agent"                 | [ai_flow_pin("v1.9.3")] | "v1"   | %w[ai-ask ai-edit]
-    "an adopter pinning nothing from ai-flow"         | "agent"                 | []                      | "v2"   | %w[ai-ask ai-edit ai-build]
-    "a typed address (the owner, from any directory)" | "d3mlabs/ai-flow:agent" | [ai_flow_pin("v1.9.3")] | "v2"   | %w[ai-ask ai-edit ai-build]
+    who                                               | role                       | pins                    | series | labels
+    "an adopter locked at 1.x (its workflows at @v1)" | "reviewer"                 | [ai_flow_pin("v1.9.3")] | "v1"   | %w[ai-ask ai-edit]
+    "an adopter pinning nothing from ai-flow"         | "reviewer"                 | []                      | "v2"   | %w[ai-ask ai-edit ai-build]
+    "a typed address (the owner, from any directory)" | "d3mlabs/ai-flow:reviewer" | [ai_flow_pin("v1.9.3")] | "v2"   | %w[ai-ask ai-edit ai-build]
   end
 
   test "a lock pinning the declaring project at a version of no series is the reference's refusal, before anything is read" do
@@ -217,7 +217,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     loader = CannedLoader.new({})
 
     When
-    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: ->(_root) { [ai_flow_pin("latest")] }).resolve("agent", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: ->(_root) { [ai_flow_pin("latest")] }).resolve("reviewer", project: ELSEWHERE, checkout_repo: NO_CHECKOUT)
 
     Then
     error = raises Dev::RunnerRole::Reference::PinNamesNoSeriesError
@@ -230,20 +230,41 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     loader = CannedLoader.new({})
 
     When
-    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("agent", project: project, checkout_repo: NO_CHECKOUT)
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).resolve("reviewer", project: project, checkout_repo: NO_CHECKOUT)
 
     Then
     error = raises Dev::Cli::RoleResolver::UndeclaredRoleError
-    error.message.include?("runner role 'agent' is not declared in #{whose} dev.yml")
-    error.message.include?("runner_roles: { agent: { labels: [...] } }")
-    error.message.include?("agent: { from: owner/repo }")
-    error.message.include?("--role owner/repo:agent")
+    error.message.include?("runner role 'reviewer' is not declared in #{whose} dev.yml")
+    error.message.include?("runner_roles: { reviewer: { labels: [...] } }")
+    error.message.include?("reviewer: { from: owner/repo }")
+    error.message.include?("--role owner/repo:reviewer")
     loader.loads == []
 
     Where
     where                                    | project                                                                                                                              | whose
     "outside a checkout"                     | nil                                                                                                                                  | "a"
     "in a checkout declaring other roles"    | Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "ue-farm" => FARM }) | "this checkout's"
+  end
+
+  test "a builtin's bare name nothing states — #{where} — is refused by #{verb} naming the register run that enrolls it with the pool's labels; nothing read" do
+    Given
+    loader = CannedLoader.new({})
+
+    When
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).public_send(verb, name, project: project, checkout_repo: NO_CHECKOUT)
+
+    Then
+    error = raises Dev::Cli::RoleResolver::BuiltinRoleError
+    error.message == "runner role '#{name}' is dev's builtin #{name} role, declared by no dev.yml — its labels are the pool's: " \
+      "`dev runner register --role #{name} --labels <labels>` (with --org --group <group> for a pool at the org)"
+    loader.loads == []
+
+    Where
+    where                                    | verb        | name         | project
+    "outside a checkout"                     | :resolve    | "agent"      | nil
+    "outside a checkout"                     | :declaring  | "agent"      | nil
+    "in a checkout declaring other roles"    | :resolve    | "agent"      | Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "ue-farm" => FARM })
+    "outside a checkout"                     | :resolve    | "build-host" | nil
   end
 
   test "a spelling that names a repo but is not an address is the address grammar's refusal, before any read — #{how}" do
@@ -268,19 +289,19 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
   test "declaring a referenced name reads the same address and binds the declaring project's own role — the pool, not the lane's shape" do
     Given
-    project = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "agent" => AGENT_REFERENCE })
-    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    project = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new("/tmp/elsewhere"), engine: nil, runner_roles: { "reviewer" => REVIEWER_REFERENCE })
+    loader = CannedLoader.new(REVIEWER_ADDRESS => ADDRESSED_REVIEWER)
 
     When
-    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: project, checkout_repo: NO_CHECKOUT)
+    resolution = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("reviewer", project: project, checkout_repo: NO_CHECKOUT)
 
     Then "ai-flow's role, bound at ai-flow's version; the same address, ref and version as #resolve reports"
     resolution == Dev::Cli::RoleResolver::Resolution.new(
-      role: AGENT_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: AGENT_ADDRESS, ref: "v2", version: "2.4.1",
+      role: REVIEWER_DECLARATION.bind(repo: "d3mlabs/ai-flow", version: "2.4.1"), address: REVIEWER_ADDRESS, ref: "v2", version: "2.4.1",
     )
     resolution.role.declared?
     resolution.role.group == Dev::RunnerGroupContract.new(name: "ai-flow")
-    loader.loads == [AGENT_ADDRESS]
+    loader.loads == [REVIEWER_ADDRESS]
   end
 
   test "declaring an address or a name the checkout declares answers what #resolve answers — #{what}" do
@@ -288,7 +309,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     root = Dir.mktmpdir
     File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.3.0\n")
     project = Dev::Cli::ProjectContext.new(name: "Cellbound3D", root: Pathname.new(root), engine: nil, runner_roles: { "ue-farm" => FARM })
-    loader = CannedLoader.new(AGENT_ADDRESS => ADDRESSED_AGENT)
+    loader = CannedLoader.new(REVIEWER_ADDRESS => ADDRESSED_REVIEWER)
     resolver = Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK)
     checkout_repo = -> { "d3mlabs/cellbound-3d" }
 
@@ -300,7 +321,7 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
 
     Where
     what                   | text
-    "an address"           | "d3mlabs/ai-flow:agent"
+    "an address"           | "d3mlabs/ai-flow:reviewer"
     "a declaration's name" | "ue-farm"
   end
 
@@ -309,11 +330,11 @@ class Dev::Cli::RoleResolverTest < Minitest::Test
     loader = CannedLoader.new({})
 
     When
-    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("agent", project: nil, checkout_repo: NO_CHECKOUT)
+    Dev::Cli::RoleResolver.new(loader: loader, lock_reader: NO_LOCK).declaring("reviewer", project: nil, checkout_repo: NO_CHECKOUT)
 
     Then
     error = raises Dev::Cli::RoleResolver::UndeclaredRoleError
-    error.message.include?("--role owner/repo:agent")
+    error.message.include?("--role owner/repo:reviewer")
     loader.loads == []
   end
 

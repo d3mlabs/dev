@@ -99,7 +99,8 @@ module Dev
         declared = @family.role.address
         unless declared && declared.without_ref == address.without_ref
           raise NotTheFamilysRoleError,
-            "--role #{address} is not #{@family.id}'s role — the plan reads #{declared || "an inline role (labels #{@family.role.labels.join(",")})"} there"
+            "--role #{address} is not #{@family.id}'s role — the plan reads " \
+              "#{declared || "dev's builtin #{@family.builtin} (labels #{@family.role.labels.join(",")})"} there"
         end
 
         pin = @plan.generation.roles.fetch(address.project) do

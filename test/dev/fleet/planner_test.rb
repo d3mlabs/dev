@@ -210,6 +210,32 @@ class Dev::Fleet::PlannerTest < Minitest::Test
     ]
   end
 
+  # dev#1217: dev's builtin agent is named by the pool, its labels the
+  # pool's; the archive is never asked for it.
+  test "a pool of dev's builtin agent resolves to the confined agent with the pool's labels, in the pool's group pinning nothing, with no archive read — #{where}" do
+    Given "a role source that refuses every read"
+    unread = Class.new(Dev::Fleet::RoleSource) do
+      def read(address)
+        raise "the archive was read for #{address}"
+      end
+    end.new
+    file = pools(text)
+
+    When
+    plan = planner(roles: unread).plan(file, fleet: "d3mlabs/fleet", version: "2.4.0")
+
+    Then
+    plan.generation.roles == {}
+    plan.hosts.first.families == [PLAN::Family.new(id: id(family), slots: 2, role: PLAN::Role.new(labels: %w[ai-build ai-ask], confined: true))]
+    plan.hosts.first.families.first.builtin == "agent"
+    plan.groups == groups
+
+    Where
+    where             | text                                                                                                                                           | family                 | groups
+    "at a repo"       | "d3mlabs/dev: { agent: { role: agent, labels: [ai-build, ai-ask], hosts: { JPSFF: 2 } } }\nhosts: { JPSFF: {} }"                               | "d3mlabs/dev:agent"    | []
+    "in an org group" | "d3mlabs: { agents: { agent: { role: agent, labels: [ai-build, ai-ask], repos: [d3mlabs/dev], hosts: { JPSFF: 2 } } } }\nhosts: { JPSFF: {} }" | "d3mlabs:agents:agent" | [PLAN::Group.new(id: Dev::RunnerFamily::Id.parse("d3mlabs:agents"), contract: Dev::RunnerGroupContract.new(name: "agents", visibility: "selected"), repos: ["d3mlabs/dev"])]
+  end
+
   test "a pinned role placed at a repo joins no group" do
     Given
     file = pools(<<~YAML)

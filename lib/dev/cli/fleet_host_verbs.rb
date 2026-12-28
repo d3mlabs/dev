@@ -5,6 +5,7 @@ require "dev/fleet/diff"
 require "dev/fleet/host_verbs"
 require "dev/fleet/plan"
 require "dev/runner_family/id"
+require "dev/runner_role"
 require_relative "builtins/runner_grant_command"
 require_relative "builtins/runner_register_command"
 require_relative "builtins/runner_unregister_command"
@@ -30,10 +31,10 @@ module Dev
     # answer, and the record written for the slot keeps it.
     #
     # A repo-scoped family is the repo's own lane (`--repo <owner/repo>`);
-    # an org family's pinned role is its project's org's; an inline role
-    # at an org is a human's pool (`--org --labels … --group <group>`),
-    # whose repo `register` derives from the enclosing checkout as it
-    # does by hand.
+    # an org family's pinned role is its project's org's; a builtin role
+    # at an org is a human's pool (`--org --labels … --group <group>`;
+    # `--role agent` before the labels for the agent), whose repo
+    # `register` derives from the enclosing checkout as it does by hand.
     class FleetHostVerbs < Dev::Fleet::HostVerbs
       extend T::Sig
 
@@ -95,19 +96,22 @@ module Dev
       end
 
       # The words naming what a family's slots are for and where: a pinned
-      # role by its address, or an inline role's labels; a repo-scoped
-      # family as the repo's lane, an inline role at an org as a human's
-      # pool in the family's group.
+      # role by its address; a builtin by its labels, named first unless
+      # it is the build host, which bare `--labels` enrolls; a repo-scoped
+      # family as the repo's lane, a builtin at an org as a human's pool
+      # in the family's group.
       #
       # @param family [Dev::Fleet::Plan::Family]
       # @return [Array<String>]
       sig { params(family: Dev::Fleet::Plan::Family).returns(T::Array[String]) }
       def role_words(family)
         address = family.role.address
+        builtin = family.builtin
         words = if address
           [Builtins::RunnerRegisterCommand::ROLE_FLAG, address.without_ref.to_s]
         else
-          [Builtins::RunnerRegisterCommand::LABELS_FLAG, family.role.labels.join(",")]
+          named = builtin == RunnerRole::BUILD_HOST_NAME ? [] : [Builtins::RunnerRegisterCommand::ROLE_FLAG, T.must(builtin)]
+          named + [Builtins::RunnerRegisterCommand::LABELS_FLAG, family.role.labels.join(",")]
         end
         id = family.id
         return words + [Builtins::RunnerRegisterCommand::REPO_FLAG, id.scope] unless id.org_scoped?

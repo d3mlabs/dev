@@ -16,8 +16,14 @@ module Dev
   # work step runs confined, its name and directory, and its reach
   # (Reach) all derive from the role.
   #
-  # One role is builtin: `build-host` — a repo's own label or `--labels`,
-  # no group, not confined. Every other role is **declared** in a
+  # Two roles are builtin, dev's own, declared by no dev.yml
+  # (BUILTIN_NAMES): `build-host` — a repo's own label or `--labels`, no
+  # group, not confined — and `agent` — confined, the slot shape `dev
+  # agent run` and `dev plan build-node` need of a host, its labels a
+  # pool's (`role: agent` with `labels:` in a fleet's pools file; `dev
+  # runner register --role agent --labels …` on a host), since every
+  # workflow landing an agent on it is a caller of those verbs
+  # (plans#105). Every other role is **declared** in a
   # project's dev.yml (`runner_roles:`): what its jobs need — labels, and
   # whether its work step runs **confined** (`confined: true`,
   # Confinement): as a separate non-admin identity, one name on every
@@ -81,10 +87,20 @@ module Dev
     extend T::Sig
     include Dev::ValueEquality::Derived
 
-    # A dev.yml role that cannot be: the builtin's name, or no labels.
+    # A dev.yml role that cannot be: a builtin's name, or no labels.
     class DeclarationError < RuntimeError; end
 
+    # A name asked for as a builtin role that names none (BUILTIN_NAMES).
+    class NotBuiltinError < ArgumentError; end
+
     BUILD_HOST_NAME = "build-host"
+    AGENT_NAME = "agent"
+
+    # The roles dev itself declares: no dev.yml declares one of these
+    # names (Cli::RunnerRoleParser refuses it), a pool spells one by name
+    # with its own `labels:`, and `dev runner register --role <name>
+    # --labels …` enrolls one.
+    BUILTIN_NAMES = T.let([BUILD_HOST_NAME, AGENT_NAME].freeze, T::Array[String])
 
     # Where docs/runners.md lays out which scope a registration gets for
     # which owner and visibility, and why a public repo at repo scope is
@@ -114,12 +130,13 @@ module Dev
     # spelling of a pin is `<owner/repo>/<path>@<ref>`.
     WORKFLOWS_DIR = ".github/workflows/"
 
-    # How a role came to be: the builtin build host, a dev.yml declaration,
-    # a dev.yml reference to another project's declaration, or an
-    # enrollment known by its pool alone.
+    # How a role came to be: one of the two builtins (the build host, the
+    # agent), a dev.yml declaration, a dev.yml reference to another
+    # project's declaration, or an enrollment known by its pool alone.
     class Kind < T::Enum
       enums do
         BuildHost = new("build-host")
+        Agent = new("agent")
         Declared = new("declared")
         Referenced = new("referenced")
         Pooled = new("pooled")
@@ -737,10 +754,51 @@ module Dev
         new(name: BUILD_HOST_NAME, labels: labels, group: group, confinement: confined ? Confinement::CONFINED : Confinement::NONE, kind: Kind::BuildHost)
       end
 
+      # The agent: dev's own confined role, the slot shape `dev agent run`
+      # and `dev plan build-node` need of a host — an unconfined converge
+      # step, then the work step as Confinement::USER. Declared by no
+      # project, so it carries no address and no version, and it pins no
+      # workflow of its own: its labels are the pool's that names it
+      # (`role: agent` with `labels:` in a fleet's pools file; `--labels`
+      # beside `--role agent` on a host), as are its group and visibility,
+      # a human's contract pinned to nothing. Its labels are empty only
+      # for a slot GitHub has lost, as a build host's are.
+      #
+      # @param labels [Array<String>] the pool's labels
+      # @param group [Dev::RunnerGroupContract, nil] the pool's group at an org; nil at a repo
+      # @return [Dev::RunnerRole]
+      sig { params(labels: T::Array[String], group: T.nilable(RunnerGroupContract)).returns(RunnerRole) }
+      def agent(labels:, group: nil)
+        new(name: AGENT_NAME, labels: labels, group: group, confinement: Confinement::CONFINED, kind: Kind::Agent)
+      end
+
+      # The builtin of that name (BUILTIN_NAMES) with a pool's labels and
+      # group: what a pool spelling `role: <name>` with `labels:`, or a
+      # `--role <name> --labels …`, asks for.
+      #
+      # @param name [String] BUILD_HOST_NAME or AGENT_NAME
+      # @param labels [Array<String>]
+      # @param group [Dev::RunnerGroupContract, nil]
+      # @return [Dev::RunnerRole]
+      # @raise [NotBuiltinError] a name that is no builtin's
+      sig { params(name: String, labels: T::Array[String], group: T.nilable(RunnerGroupContract)).returns(RunnerRole) }
+      def builtin(name:, labels:, group: nil)
+        case name
+        when BUILD_HOST_NAME then build_host(labels: labels, group: group)
+        when AGENT_NAME then agent(labels: labels, group: group)
+        else
+          raise NotBuiltinError, "runner role '#{name}' is no builtin — dev's builtin roles are #{BUILTIN_NAMES.join(" and ")}"
+        end
+      end
+
       # A role a project declares (Declaration#bind, or a shipped alias),
       # in the group a pool or its declaration puts it in. The group's
       # contract is the fleet plan's: pinned to the group's admitted
       # workflows, or unpinned for a group whose pools file admits none.
+      # A builtin's name is refused where a declaration is read
+      # (Cli::RunnerRoleParser), the gate every dev.yml and roles archive
+      # passes; the build host's is refused here as well, the rule from
+      # before the parser held it.
       #
       # @param name [String]
       # @param labels [Array<String>]
@@ -797,6 +855,11 @@ module Dev
       # one a human moved into a group of their own is a build host still,
       # not a role known by its pool alone.
       #
+      # A slot whose registration record names the builtin agent
+      # (SlotRegistration#agent?) is the agent before any matching: the
+      # role is declared nowhere, so no declaration at hand can be it, and
+      # its labels and group are the pool's it was registered into.
+      #
       # @param pool [String] the group GitHub has the slot in, else the record's `poolName`
       # @param labels [Array<String>, nil] GitHub's labels; nil when GitHub has lost the slot
       # @param declared [Hash{String => Dev::RunnerRole}] the roles declared at hand, by name
@@ -804,14 +867,17 @@ module Dev
       # @param confined [Boolean] whether the slot's registration record names a
       #   confined identity (SlotRegistration#confined_as); carried by a role no
       #   declaration names, so its facts are inspected anyway
+      # @param agent [Boolean] whether the slot's registration record names the builtin agent
       # @return [Dev::RunnerRole]
       sig do
         params(
           pool: String, labels: T.nilable(T::Array[String]), declared: T::Hash[String, RunnerRole], registered: String,
-          confined: T::Boolean,
+          confined: T::Boolean, agent: T::Boolean,
         ).returns(RunnerRole)
       end
-      def for_slot(pool:, labels:, declared: {}, registered: pool, confined: false)
+      def for_slot(pool:, labels:, declared: {}, registered: pool, confined: false, agent: false)
+        return agent(labels: labels || [], group: pool == DEFAULT_POOL ? nil : RunnerGroupContract.new(name: pool)) if agent
+
         by_pool = pool == DEFAULT_POOL ? nil : declared.values.find { |role| role.pool_name == pool }
         return by_pool if by_pool
 
@@ -826,6 +892,20 @@ module Dev
     sig { returns(T::Boolean) }
     def build_host?
       @kind == Kind::BuildHost
+    end
+
+    # Whether the role is dev's builtin agent (RunnerRole.agent).
+    sig { returns(T::Boolean) }
+    def agent?
+      @kind == Kind::Agent
+    end
+
+    # Whether the role is one of dev's own (BUILTIN_NAMES): declared
+    # nowhere, so it carries no address, and its labels and group are
+    # what the registration or the pool gave it.
+    sig { returns(T::Boolean) }
+    def builtin?
+      build_host? || agent?
     end
 
     sig { returns(T::Boolean) }

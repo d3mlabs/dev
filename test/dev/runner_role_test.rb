@@ -62,6 +62,66 @@ class Dev::RunnerRoleTest < Minitest::Test
     !role.org_scoped?
   end
 
+  # --- the agent (dev#1217) ----------------------------------------------------
+
+  test "the agent is dev's second builtin: confined, the labels it is given, the pool's group or none, declared nowhere" do
+    Given
+    role = Dev::RunnerRole.agent(labels: %w[ai-build ai-ask])
+
+    Expect
+    role.name == "agent"
+    role.labels == %w[ai-build ai-ask]
+    role.group.nil?
+    role.confined?
+    role.confinement == CONFINED
+    role.agent?
+    role.builtin?
+    !role.build_host?
+    !role.declared?
+    !role.pooled?
+    !role.org_scoped?
+    role.pool_name == "Default"
+    role.address.nil?
+    role.placement_notice.nil?
+    Dev::RunnerRole.agent(labels: ["ai-build"], group: Dev::RunnerGroupContract.new(name: "agents")).pool_name == "agents"
+  end
+
+  test "the builtins are named: #{name} with labels is #{what}, and a name that is no builtin is refused naming both" do
+    Expect
+    Dev::RunnerRole.builtin(name: name, labels: ["x"], group: nil) == expected
+    Dev::RunnerRole::BUILTIN_NAMES == %w[build-host agent]
+    assert_raises(Dev::RunnerRole::NotBuiltinError) { Dev::RunnerRole.builtin(name: "reviewer", labels: ["x"]) }
+      .message == "runner role 'reviewer' is no builtin — dev's builtin roles are build-host and agent"
+
+    Where
+    name         | what           | expected
+    "build-host" | "a build host" | Dev::RunnerRole.build_host(labels: ["x"])
+    "agent"      | "the agent"    | Dev::RunnerRole.agent(labels: ["x"])
+  end
+
+  test "a build host and the agent are both builtins; a declared, referenced or pooled role is not" do
+    Expect
+    Dev::RunnerRole.build_host(labels: ["x"]).builtin?
+    !Dev::RunnerRole.build_host(labels: ["x"]).agent?
+    !AGENT.builtin?
+    !AGENT.agent?
+    !Dev::RunnerRole::Declaration.new(name: "agent", labels: AGENT_LABELS).as_referenced.builtin?
+    !Dev::RunnerRole.pooled(pool: "agents", labels: ["ai-build"]).builtin?
+  end
+
+  test "the agent's slots are named and placed like a declared role's: <host>-agent, actions-runner-agent" do
+    Expect
+    Dev::RunnerRole.agent(labels: ["ai-build"]).slot_base("JPSFF") == "JPSFF-agent"
+    Dev::RunnerRole.agent(labels: ["ai-build"]).dir_suffix == "agent"
+  end
+
+  test "two agents are equal when their labels and group are; an agent is never a build host of the same labels" do
+    Expect
+    Dev::RunnerRole.agent(labels: ["ai-build"]) == Dev::RunnerRole.agent(labels: ["ai-build"])
+    Dev::RunnerRole.agent(labels: ["ai-build"]) != Dev::RunnerRole.agent(labels: ["ai-ask"])
+    Dev::RunnerRole.agent(labels: ["ai-build"]) != Dev::RunnerRole.build_host(labels: ["ai-build"], confined: true)
+  end
+
   # --- declared roles ----------------------------------------------------------
 
   test "a declared role with a pinned group and a job identity is org-scoped and named for its group's pool" do
@@ -488,6 +548,19 @@ class Dev::RunnerRoleTest < Minitest::Test
     Expect
     Dev::RunnerRole.for_slot(pool: "ai-orchestrator", labels: ["ai-orchestrator"], declared: { "orchestrator" => ORCHESTRATOR }, confined: true) == ORCHESTRATOR
     !ORCHESTRATOR.confined?
+  end
+
+  # dev#1217: the record names the builtin; no declaration, pool or label
+  # set outranks it — the agent is the slot's before any matching.
+  test "for a slot whose record is dev's agent: the agent, with GitHub's labels and the pool's group, whatever is declared — #{description}" do
+    Expect
+    Dev::RunnerRole.for_slot(pool: pool, labels: labels, declared: declared, confined: true, agent: true) == expected
+
+    Where
+    description                                        | pool      | labels       | declared             | expected
+    "in an org group, labels a declared role claims"   | "ai-flow" | AGENT_LABELS | { "agent" => AGENT } | Dev::RunnerRole.agent(labels: AGENT_LABELS, group: Dev::RunnerGroupContract.new(name: "ai-flow"))
+    "at a repo"                                        | "Default" | ["ai-build"] | {}                   | Dev::RunnerRole.agent(labels: ["ai-build"])
+    "a lost slot has no labels left"                   | "agents"  | nil          | {}                   | Dev::RunnerRole.agent(labels: [], group: Dev::RunnerGroupContract.new(name: "agents"))
   end
 
   test "a pooled role is named for its pool, sits in an unpinned group, and judges nothing" do

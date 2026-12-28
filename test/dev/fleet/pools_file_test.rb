@@ -21,7 +21,8 @@ class Dev::Fleet::PoolsFileTest < Minitest::Test
 
     def build_host(id, labels: ["ue-hosted"], hosts: { "JPSFF" => 1 }, visibility: "selected")
       Dev::Fleet::Pool.new(
-        id: Dev::RunnerFamily::Id.parse(id), role: Dev::Fleet::Pool::Role::Inline.new(labels: labels), hosts: hosts, visibility: visibility,
+        id: Dev::RunnerFamily::Id.parse(id), role: Dev::Fleet::Pool::Role::Builtin.new(name: Dev::RunnerRole::BUILD_HOST_NAME, labels: labels),
+        hosts: hosts, visibility: visibility,
       )
     end
 

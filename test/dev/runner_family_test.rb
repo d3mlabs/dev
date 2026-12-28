@@ -66,15 +66,38 @@ class Dev::RunnerFamilyTest < Minitest::Test
   end
 
   test "a slot that keeps its registration record lends the record's job identity to a role known by its pool alone (dev#959)" do
-    Given
+    Given "a record from before dev kept addresses: a role's name, no address"
     registration = Dev::SlotRegistration.new(
-      checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, confined_as: "ai-agent", dev_version: "1.0.0",
+      checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "reviewer", repo_given: false, confined_as: "ai-agent", dev_version: "1.0.0",
     )
-    pooled = slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow", registration: registration).role({})
+    pooled = slot(name: "box-reviewer", labels: AGENT_LABELS, pool: "ai-flow", registration: registration).role({})
 
     Expect
     pooled.pooled?
     pooled.confined?
+  end
+
+  test "a slot whose record is dev's builtin agent reads as the agent — confined, GitHub's labels, the pool's group — whatever is declared at hand — #{where}" do
+    Given "the record `register --role agent --labels …` writes: the builtin's name, no address"
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/dev", org: org, role: "agent", repo_given: !org, confined_as: "ai-agent", dev_version: "1.0.0",
+    )
+    role = slot(name: "box-agent", labels: ["ai-build"], pool: pool, registration: registration).role(DECLARED)
+
+    Expect
+    role.agent?
+    role.builtin?
+    !role.pooled?
+    !role.declared?
+    role.name == "agent"
+    role.labels == ["ai-build"]
+    role.confined?
+    role.group&.name == group
+
+    Where
+    where              | org   | pool      | group
+    "in an org group"  | true  | "agents"  | "agents"
+    "at a repo"        | false | "Default" | nil
   end
 
   # plans#95: the declaration says the role is confined; the identity is
@@ -83,7 +106,7 @@ class Dev::RunnerFamilyTest < Minitest::Test
   test "a confined family's user is ai-agent whatever its records say; a slot's record is read as written — #{what}" do
     Given
     registration = recorded_as && Dev::SlotRegistration.new(
-      checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, confined_as: recorded_as, dev_version: "1.0.0",
+      checkout: "/Users/me/src/plans", repo: "d3mlabs/plans", org: true, role: "reviewer", repo_given: false, confined_as: recorded_as, dev_version: "1.0.0",
     )
     family = Dev::RunnerFamily.of([slot(name: "box-agent", labels: labels, pool: pool, registration: registration)], declared: declared).fetch(0)
 
@@ -102,7 +125,7 @@ class Dev::RunnerFamilyTest < Minitest::Test
   test "a family's registration is the first its slots keep; nil when none does" do
     Given
     registration = Dev::SlotRegistration.new(
-      checkout: nil, repo: "d3mlabs/plans", org: true, role: "agent", repo_given: false, confined_as: "ai-agent", dev_version: "1.0.0",
+      checkout: nil, repo: "d3mlabs/plans", org: true, role: "reviewer", repo_given: false, confined_as: "ai-agent", dev_version: "1.0.0",
     )
     recorded = [slot(name: "box-agent", labels: AGENT_LABELS, pool: "ai-flow"), slot(name: "box-agent-2", labels: AGENT_LABELS, pool: "ai-flow", registration: registration)]
     bare = [slot(name: "box", labels: ["x"])]

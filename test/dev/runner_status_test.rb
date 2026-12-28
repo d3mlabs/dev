@@ -299,7 +299,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       [:note, "#{INDENT}runs-on ai-orchestrator", 1],
       [:note, "{{v}} slots 1–2: box-orchestrator[-<n>] · ~/actions-runner-orchestrator[-<n>] — online · service installed · runs as #{ME}", 1],
       [:frame, "JPDuchesne/snappy:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host · labels: snappy · fleet: none — declared by no fleet", 1],
+      [:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host (builtin) · labels: snappy · fleet: none — declared by no fleet", 1],
       [:note, "{{v}} reach: jobs from JPDuchesne/snappy", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on snappy", 1],
@@ -892,7 +892,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs:Default:build-host · slots: 1").take(6) == [
       [:frame, "d3mlabs:Default:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: build-host · labels: ue-engine · fleet: none — declared by no fleet", 1],
+      [:note, "#{FACT_INDENT}scope: org d3mlabs · group: Default · role: build-host (builtin) · labels: ue-engine · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/cellbound-3d", 1],
       [:note, "#{INDENT}via #{PINS_CLAUSE} — the build-host role expects any workflow", 1],
       [:note, "#{INDENT}runs-on ue-engine", 1],
@@ -933,7 +933,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs/dev:build-host · slots: 1").take(6) == [
       [:frame, "d3mlabs/dev:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host · labels: dev · fleet: none — declared by no fleet", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host (builtin) · labels: dev · fleet: none — declared by no fleet", 1],
       [:note, "{{x}} reach: jobs from d3mlabs/dev", 1],
       [:note, "#{INDENT}via any workflow", 1],
       [:note, "#{INDENT}runs-on dev", 1],
@@ -1255,34 +1255,61 @@ class Dev::RunnerStatusTest < Minitest::Test
   # role — its checkout is not read — and the slot is drift, the recorded
   # run its remedy; a build host's record names no role and is not.
   test "a role's record without an address is drift naming the recorded register run; its checkout lends no role and the slot is known by its pool" do
-    Given "an org slot in group ai-flow whose record names --role agent from the plans checkout and no address; a build host whose record names neither"
+    Given "an org slot in group ai-flow whose record names --role reviewer from the plans checkout and no address; a build host whose record names neither"
     ui = RecordingUi.new
     home = Dir.mktmpdir
-    dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
-    write_registration(dir, addressed: false)
+    dir = write_runner(home, "actions-runner-reviewer", scope: "d3mlabs", name: "box-reviewer", pool: "ai-flow")
+    write_registration(dir, role: "reviewer", addressed: false)
     build = write_runner(home, "actions-runner-cellbound", scope: "d3mlabs/cellbound-3d", name: "box")
     write_registration(build, checkout: "/Users/me/src/cellbound", repo: "d3mlabs/cellbound-3d", org: false, role: nil, confined_as: nil)
-    # The build host's checkout declares no role: were the agent slot's
-    # checkout read, its roles would be at hand and the family named `agent`.
+    # The build host's checkout declares no role: were the reviewer slot's
+    # checkout read, its roles would be at hand and the family named `reviewer`.
     recorded = RecordedRolesFake.new({})
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, name|
       Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: name == "box" ? ["plans"] : AGENT_LABELS, status: "online")
     end
-    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-reviewer"))
     status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
 
     When
     status.report
 
-    Then "the agent slot's checkout was never asked — only the build host's record was — and its family is the pool's; " \
+    Then "the reviewer slot's checkout was never asked — only the build host's record was — and its family is the pool's; " \
          "the slot is red for the missing address, the recorded run its remedy; the build host's slot is not"
     recorded.asked.map { |registration, _remote| registration.role } == [nil]
     ui.rows.include?([:frame, "d3mlabs:ai-flow:ai-flow · slots: 1", 0])
-    !ui.rows.include?([:frame, "d3mlabs:ai-flow:agent · slots: 1", 0])
-    ui.rows.include?([:note, "{{x}} slot 1: box-agent · ~/actions-runner-agent — record names role agent but no address (registered before dev kept one; " \
-                             "the slot is held against no declaration) (re-run `dev runner register --role agent` from /Users/me/src/plans to repair, " \
+    !ui.rows.include?([:frame, "d3mlabs:ai-flow:reviewer · slots: 1", 0])
+    ui.rows.include?([:note, "{{x}} slot 1: box-reviewer · ~/actions-runner-reviewer — record names role reviewer but no address (registered before dev kept one; " \
+                             "the slot is held against no declaration) (re-run `dev runner register --role reviewer` from /Users/me/src/plans to repair, " \
                              "or `dev runner unregister d3mlabs:ai-flow:ai-flow:1` to retire it)", 1])
     ui.rows.include?([:note, "{{v}} slot 1: box · ~/actions-runner-cellbound — online · service installed · runs as #{ME}", 1])
+  end
+
+  # dev#1217: the record `register --role agent --labels …` writes names
+  # the builtin and no address — the builtin's shape, not the retired one.
+  test "dev's agent family: known by its record whatever the checkout declares, printed as a builtin with GitHub's labels, confined; no address to lack" do
+    Given "two agent slots in org group agents, their records the builtin's (one record, read once as a build host's is); no role at hand"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    one = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "agents")
+    two = write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2", pool: "agents")
+    [one, two].each { |dir| write_registration(dir, checkout: nil, repo: "d3mlabs/dev", role: "agent", addressed: false) }
+    recorded = RecordedRolesFake.new({})
+    registry = CannedRegistry.new(group: CannedRegistry.group(id: 5, name: "agents"), repos: ["d3mlabs/dev"]) do |_scope, _name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-build"], status: "online")
+    end
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent", "actions-runner-agent-2"))
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then
+    recorded.asked.map { |registration, _remote| registration.role } == ["agent"]
+    ui.rows.include?([:frame, "d3mlabs:agents:agent · slots: 2", 0])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: agents · role: agent (builtin) · labels: ai-build · fleet: none — declared by no fleet", 1])
+    ui.rows.none? { |_kind, text, _depth| text.include?("no address") }
+    ui.rows.include?([:note, "{{v}} slots 1–2: box-agent[-<n>] · ~/actions-runner-agent[-<n>] — online · service installed · runs as #{ME} · _work shared with group dev", 1])
   end
 
   # --- declaration drift named with both versions (dev#1069, plans#95) ------
@@ -1404,7 +1431,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "the fleet-held family is clean; the by-hand one reads its labels clause with no `fleet: none` and a red line naming the fleet"
     ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · fleet: d3mlabs/fleet@1.4.0", 1])
-    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host · labels: dev", 1])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/dev · role: build-host (builtin) · labels: dev", 1])
     red_rows_from(ui, "d3mlabs/dev:build-host · slots: 1").include?([:note, "{{x}} declared by no fleet — d3mlabs/fleet deployed this host and its plan does not " \
       "declare d3mlabs/dev:build-host: `dev runner apply <archive>` retires it, or the fleet's pools file gains it", 1])
   end
@@ -1480,7 +1507,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then "labels:, not from:; the record carries no address or version for the reader to follow"
-    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: cellbound-3d · fleet: none — declared by no fleet", 1])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host (builtin) · labels: cellbound-3d · fleet: none — declared by no fleet", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("from:") || text.include?("registered at") }
     recorded.asked == [[registration, true]]
     registration.role_address.nil?
@@ -1520,7 +1547,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Then
     rows_from(ui, "d3mlabs/cellbound-3d:build-host · slots: 1").take(4) == [
       [:frame, "d3mlabs/cellbound-3d:build-host · slots: 1", 0],
-      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host · labels: none · fleet: none — declared by no fleet", 1],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/cellbound-3d · role: build-host (builtin) · labels: none · fleet: none — declared by no fleet", 1],
       [:note, "{{?}} reach: cannot tell — network is unreachable", 1],
       [:note, "{{?}} slot 1: mac-box · ~/actions-runner-cellbound3d — service installed · runs as #{ME} · GitHub unreachable (network is unreachable)", 1],
     ]

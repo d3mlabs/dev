@@ -141,6 +141,33 @@ class Dev::Fleet::PlanTest < Minitest::Test
     rendered.scan("- ai-ask").size == 2
   end
 
+  # dev#1217: a role with no address is one of dev's builtins, named by
+  # the family's role segment — the build host, or the agent.
+  test "a family's builtin is its id's role when the role has no address; a pinned role is no builtin — #{which}" do
+    Expect
+    PLAN::Family.new(id: self.class.id(family_id), slots: 1, role: role).builtin == builtin
+
+    Where
+    which            | family_id                         | role                                                        | builtin
+    "a build host"   | "d3mlabs/cellbound-3d:build-host" | PLAN::Role.new(labels: ["cellbound-3d"], confined: false)   | "build-host"
+    "dev's agent"    | "d3mlabs:agents:agent"            | PLAN::Role.new(labels: ["ai-build"], confined: true)        | "agent"
+    "a pinned role"  | "d3mlabs:ai-flow:agent"           | agent_role                                                  | nil
+  end
+
+  test "dev's agent round-trips through the plan: a confined role with no address under a family keyed `agent`" do
+    Given
+    agents = PLAN::Family.new(id: self.class.id("d3mlabs:agents:agent"), slots: 2, role: PLAN::Role.new(labels: ["ai-build"], confined: true))
+    built = PLAN.new(
+      generation: PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "1.0.0", roles: {}),
+      hosts: [PLAN::HostPlan.new(host: Dev::Fleet::Host.new(name: "mac1"), families: [agents])],
+      groups: [PLAN::Group.new(id: self.class.id("d3mlabs:agents"), contract: Dev::RunnerGroupContract.new(name: "agents"), repos: ["d3mlabs/dev"])],
+    )
+
+    Expect
+    PLAN.parse(built.render) == built
+    PLAN.parse(built.render).hosts.first.families.first.builtin == "agent"
+  end
+
   test "hosts and groups are held sorted, whatever order they were given" do
     Expect
     plan(hosts_order: [2, 0, 1]).hosts.map { |host| host.host.name } == ["JPSFF", "idle", "mac1"]
@@ -177,6 +204,7 @@ class Dev::Fleet::PlanTest < Minitest::Test
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
+    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: true } } } } }\ngroups: {}\n" | "not a fleet plan: `families: d3mlabs:x:y` has a role with no `address:`, and 'y' is no builtin role (build-host, agent)"
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
     "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""

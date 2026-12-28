@@ -115,6 +115,25 @@ class Dev::Cli::FleetHostVerbsTest < Minitest::Test
     @registers.first.calls == [{ words: ["--labels", "ue,gpu", "--org", "--group", "ue-hosted", "--slots", "2", "--yes"], context: @context }]
   end
 
+  # dev#1217: the agent is the builtin spelled by name beside the pool's
+  # labels — at the org in its group, or as a repo's own lane.
+  test "dev's agent family enrolls as `--role agent --labels <labels>`, then its scope like a build host's — #{where}" do
+    Given
+    family = PLAN::Family.new(id: id(family_id), slots: 2, role: PLAN::Role.new(labels: ["ai-build", "ai-ask"], confined: true))
+    plan = fleet_plan(families: [family], groups: [])
+
+    When
+    @verbs.register_family(plan: plan, family: family)
+
+    Then
+    @registers.first.calls == [{ words: ["--role", "agent", "--labels", "ai-build,ai-ask", *scope, "--slots", "2", "--yes"], context: @context }]
+
+    Where
+    where              | family_id              | scope
+    "in an org group"  | "d3mlabs:agents:agent" | ["--org", "--group", "agents"]
+    "at a repo"        | "d3mlabs/dev:agent"    | ["--repo", "d3mlabs/dev"]
+  end
+
   test "a dropped slot is `unregister <slot id> --yes`" do
     Given
     slot = Dev::Fleet::Diff::Slot.new(id: id("d3mlabs:ai-flow:agent:3"), name: "box-agent-3", dir: "/home/runner/actions-runner-agent-3", enrolled: true)

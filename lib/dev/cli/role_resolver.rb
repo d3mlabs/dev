@@ -29,7 +29,10 @@ module Dev
     # the lock pins nothing from it), read like an address and bound as
     # the shape a lane borrows (RunnerRole::Declaration#as_referenced). A
     # name the checkout does not state, or a bare name outside a checkout,
-    # is refused naming the three ways to state it.
+    # is refused naming the three ways to state it — a builtin's name
+    # (RunnerRole::BUILTIN_NAMES), which no dev.yml states, naming the
+    # `--labels` that enrolls it instead (`register` builds a builtin
+    # before asking here; a checkout referencing the name still resolves).
     #
     # The answer carries the address, the ref read and the declaring
     # project's version there (Resolution), which the registration record
@@ -48,6 +51,11 @@ module Dev
       # state, or a bare name outside a checkout. An ArgumentError: a
       # usage refusal at the CLI boundary.
       class UndeclaredRoleError < ArgumentError; end
+
+      # `--role` names one of dev's builtins bare, which no checkout
+      # states: a builtin's labels come with `--labels`. An ArgumentError:
+      # a usage refusal at the CLI boundary.
+      class BuiltinRoleError < ArgumentError; end
 
       # `--role` spells the pinned form (`<project>:<name>[@<version>]`):
       # a role in a roles archive some lock pins, which the runner verbs
@@ -199,11 +207,18 @@ module Dev
       # @param name [String]
       # @param project [ProjectContext, nil]
       # @return [Dev::RunnerRole::Entry]
+      # @raise [BuiltinRoleError] a builtin's name the checkout does not reference
       # @raise [UndeclaredRoleError] a name the checkout does not state, or a name outside a checkout
       sig { params(name: String, project: T.nilable(ProjectContext)).returns(RunnerRole::Entry) }
       def entry_of(name, project)
         entry = project&.runner_roles&.fetch(name, nil)
         return entry if entry
+
+        if RunnerRole::BUILTIN_NAMES.include?(name)
+          raise BuiltinRoleError,
+            "runner role '#{name}' is dev's builtin #{name} role, declared by no dev.yml — its labels are the pool's: " \
+              "`dev runner register --role #{name} --labels <labels>` (with --org --group <group> for a pool at the org)"
+        end
 
         raise UndeclaredRoleError,
           "runner role '#{name}' is not declared in #{project ? "this checkout's" : "a"} dev.yml — declare it once " \

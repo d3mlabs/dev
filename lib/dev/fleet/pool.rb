@@ -15,21 +15,23 @@ module Dev
     # build host — with what the owner decides about it and nothing the
     # role's author does. The role itself is either **pinned** (`role:
     # <project>:<name>`, read from the roles archive the fleet's lock pins
-    # from that project) or **inline** (`labels: […]`, a human-made pool:
-    # what `register --org --labels … --group …` once declared by hand,
-    # a build host). `repos:` is the group's selection, `visibility:` its
-    # GitHub visibility, `hosts:` which machines carry the pool and with
-    # how many slots each.
+    # from that project) or **builtin** (one of dev's own,
+    # RunnerRole::BUILTIN_NAMES, with the pool's `labels: […]`: a build
+    # host — what `register --org --labels … --group …` once declared by
+    # hand — or the confined agent, `role: agent`). `repos:` is the
+    # group's selection, `visibility:` its GitHub visibility, `hosts:`
+    # which machines carry the pool and with how many slots each.
     #
     # Owns what one pool can say. The role's version is the lock's, so an
     # address naming one is refused; the family's role segment is the
-    # role's name, so a `role:` of another name — or an inline role under
-    # a name other than `build-host`, the one name a role declared nowhere
-    # has — is refused; a repo-scoped pool joins no group, so it takes no
-    # `repos:` and no `visibility:`; a group every repo may use has no
-    # selection to write; a pool is on a host or it is not a pool. What
-    # spans pools — a host named under no `hosts:` line, two pools in one
-    # group disagreeing on its visibility — is PoolsFile's.
+    # role's name, so a `role:` of another name — or a builtin's labels
+    # under a key that is no builtin's name — is refused; a builtin's
+    # labels are the pool's alone, so none is refused; a repo-scoped pool
+    # joins no group, so it takes no `repos:` and no `visibility:`; a
+    # group every repo may use has no selection to write; a pool is on a
+    # host or it is not a pool. What spans pools — a host named under no
+    # `hosts:` line, two pools in one group disagreeing on its visibility
+    # — is PoolsFile's.
     class Pool
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -41,7 +43,7 @@ module Dev
       class RoleVersionError < ArgumentError; end
 
       # The pool's key is not its role's name: a pinned role of another
-      # name, or an inline role under a name other than `build-host`.
+      # name, or a builtin under a key that is not its name.
       class RoleNameError < ArgumentError; end
 
       # `labels:` empty, not strings, or naming one twice.
@@ -59,8 +61,8 @@ module Dev
       # `hosts:` naming no host, or a slot count that is not a positive integer.
       class HostsError < ArgumentError; end
 
-      # What a pool says its role is: pinned from a roles archive, or
-      # inline. Sealed, so the planner matches exhaustively.
+      # What a pool says its role is: pinned from a roles archive, or one
+      # of dev's builtins. Sealed, so the planner matches exhaustively.
       class Role
         extend T::Sig
         extend T::Helpers
@@ -98,29 +100,40 @@ module Dev
           end
         end
 
-        # `labels: […]` — a role written in the pool: a human-made pool's
-        # labels, a build host's.
-        class Inline < Role
+        # One of dev's own roles (RunnerRole::BUILTIN_NAMES) with the
+        # labels written in the pool: `labels: […]` alone is the build
+        # host, a human-made pool; `role: agent` with `labels: […]` the
+        # confined agent.
+        class Builtin < Role
           extend T::Sig
+
+          # The builtin's name: RunnerRole::BUILD_HOST_NAME or RunnerRole::AGENT_NAME.
+          sig { returns(String) }
+          attr_reader :name
 
           sig { returns(T::Array[String]) }
           attr_reader :labels
 
+          # @param name [String]
           # @param labels [Array<String>]
-          sig { params(labels: T::Array[String]).void }
-          def initialize(labels:)
+          sig { params(name: String, labels: T::Array[String]).void }
+          def initialize(name:, labels:)
+            @name = name
             @labels = T.let(labels.dup.freeze, T::Array[String])
           end
 
+          # The shortest spelling the pools file takes: the build host's
+          # name goes without saying, every other builtin is named.
           sig { override.returns(String) }
           def to_s
-            "labels: [#{@labels.join(", ")}]"
+            labels = "labels: [#{@labels.join(", ")}]"
+            @name == RunnerRole::BUILD_HOST_NAME ? labels : "role: #{@name}, #{labels}"
           end
 
           # @return [Array] the members that constitute identity
           sig { override.returns(T::Array[T.anything]) }
           def equality_members
-            [@labels]
+            [@name, @labels]
           end
         end
       end
@@ -217,7 +230,7 @@ module Dev
         role = @role
         case role
         when Role::Pinned then validate_pinned!(role)
-        when Role::Inline then validate_inline!(role)
+        when Role::Builtin then validate_builtin!(role)
         else
           # simplecov:disable — the sealed role has no third form; T.absurd keeps the static proof.
           T.absurd(role)
@@ -244,17 +257,24 @@ module Dev
             "name, the family's role segment on every host; key it `#{address.name}:`"
       end
 
-      # @param role [Role::Inline]
+      # A builtin's pool is keyed by the builtin's name, as a pinned role's
+      # is by the role's.
+      #
+      # @param role [Role::Builtin]
       # @return [void]
       # @raise [RoleNameError]
       # @raise [LabelsError]
-      sig { params(role: Role::Inline).void }
-      def validate_inline!(role)
-        unless @id.role == RunnerRole::BUILD_HOST_NAME
+      sig { params(role: Role::Builtin).void }
+      def validate_builtin!(role)
+        unless RunnerRole::BUILTIN_NAMES.include?(role.name)
+          raise RoleNameError, "pool #{@id}: `#{role}` names no builtin role — dev's are #{RunnerRole::BUILTIN_NAMES.join(" and ")}"
+        end
+        unless @id.role == role.name
           raise RoleNameError,
-            "pool #{@id}: an inline role (`labels:`) is a #{RunnerRole::BUILD_HOST_NAME} — the one role declared nowhere — so its " \
-              "pool is keyed `#{RunnerRole::BUILD_HOST_NAME}:`; a role of another name is a project's to declare and publish " \
-              "(`role: <project>:#{@id.role}`)"
+            "pool #{@id}: `#{role}` is dev's builtin '#{role.name}' (`labels:` alone is a #{RunnerRole::BUILD_HOST_NAME}'s; the confined " \
+              "agent is `role: #{RunnerRole::AGENT_NAME}` with `labels:`), but the pool is keyed '#{@id.role}' — a pool's key is its role's " \
+              "name, the family's role segment on every host; key it `#{role.name}:`, or a role of another name is a project's to " \
+              "declare and publish (`role: <project>:#{@id.role}`)"
         end
         raise LabelsError, "pool #{@id}: `labels:` names no label — a runner advertises at least one" if role.labels.empty?
         if role.labels.any? { |label| label.strip.empty? }

@@ -718,10 +718,10 @@ module Dev
     # names the fleet `dev runner apply` stamped, plans#105) says so where
     # `from:` would go — `fleet: d3mlabs/fleet@1.4.0` — the plan being
     # where its role is read from; otherwise a role read at an address
-    # says where (`from:`), and a build host, or a role known by its pool
-    # alone, says what its slots advertise (`labels:`). On a host no
-    # fleet deployed, every family reads `fleet: none — declared by no
-    # fleet` after that.
+    # says where (`from:`), and a builtin (`role: agent (builtin)`), or
+    # a role known by its pool alone, says what its slots advertise
+    # (`labels:`). On a host no fleet deployed, every family reads
+    # `fleet: none — declared by no fleet` after that.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
@@ -729,7 +729,7 @@ module Dev
     def family_scope_line(family)
       values = ["scope: #{family.org_scoped? ? "org" : "repo"} #{family.scope}"]
       values << "group: #{family.group_name}" if family.group_name
-      values << "role: #{family.role.name}"
+      values << "role: #{family.role.name}#{" (builtin)" if family.role.builtin?}"
       fleet = family.registration&.fleet_generation
       address = family.role.address
       values << if fleet

@@ -116,7 +116,8 @@ module Dev
       # A family's role as the host needs it: what its slots advertise,
       # whether the work step runs confined, and — for a pinned role — the
       # address at the version read, which the registration record keeps.
-      # An inline role has no address: it is the pool's own.
+      # A builtin role has no address: it is dev's own, named by the
+      # family id's role segment (Family#builtin), its labels the pool's.
       class Role < T::Struct
         extend T::Sig
         include Dev::ValueEquality::Derived
@@ -140,6 +141,16 @@ module Dev
         const :id, RunnerFamily::Id
         const :slots, Integer
         const :role, Role
+
+        # The builtin the family's role is, when it has no address: the
+        # id's role segment — a pool's key is its role's name, and a role
+        # with no address is one of dev's (RunnerRole::BUILTIN_NAMES).
+        #
+        # @return [String, nil] nil for a pinned role
+        sig { returns(T.nilable(String)) }
+        def builtin
+          role.address.nil? ? id.role : nil
+        end
 
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
@@ -264,11 +275,30 @@ module Dev
           memory_gib = memory.nil? ? nil : WslConfig.parse_memory(fetch(mapping, Host::WSL_MEMORY_KEY, String))
           families = fetch(mapping, FAMILIES_KEY, Hash).map do |id, body|
             body = fetch_mapping(body, "#{FAMILIES_KEY}: #{id}")
-            Family.new(id: family_id(id.to_s), slots: fetch(body, SLOTS_KEY, Integer), role: parse_role(fetch(body, ROLE_KEY, Hash)))
+            family = Family.new(id: family_id(id.to_s), slots: fetch(body, SLOTS_KEY, Integer), role: parse_role(fetch(body, ROLE_KEY, Hash)))
+            refuse_unknown_builtin!(family)
+            family
           end
           HostPlan.new(host: Host.new(name: name, wsl_memory_gib: memory_gib), families: families)
         rescue WslConfig::MalformedValueError => e
           raise MalformedPlanError, "not a fleet plan: host #{name}: `#{Host::WSL_MEMORY_KEY}:` #{e.message}"
+        end
+
+        # A role with no `address:` is one of dev's builtins, named by the
+        # family id's role segment; a plan naming any other role there
+        # was not written by the builder.
+        #
+        # @param family [Family]
+        # @return [void]
+        # @raise [MalformedPlanError]
+        sig { params(family: Family).void }
+        def refuse_unknown_builtin!(family)
+          builtin = family.builtin
+          return if builtin.nil? || RunnerRole::BUILTIN_NAMES.include?(builtin)
+
+          raise MalformedPlanError,
+            "not a fleet plan: `#{FAMILIES_KEY}: #{family.id}` has a role with no `#{ADDRESS_KEY}:`, and '#{builtin}' is no builtin role " \
+              "(#{RunnerRole::BUILTIN_NAMES.join(", ")})"
         end
 
         # @param mapping [Hash] a family's `role:` block

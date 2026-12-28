@@ -58,7 +58,9 @@ class Dev::SlotRegistrationTest < Minitest::Test
     "a lane from its referencing checkout: the address with --repo, from the checkout" | "/home/jp/src/cellbound-3d" | "d3mlabs/cellbound-3d" | false | "agent" | false | "d3mlabs/ai-flow:agent" | "dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d" | "re-run `dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d` from /home/jp/src/cellbound-3d"
     "a lane by address and --repo, no checkout" | nil | "d3mlabs/cellbound-3d" | false | "d3mlabs/ai-flow:agent" | true | "d3mlabs/ai-flow:agent" | "dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d" | "re-run `dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/cellbound-3d` from any directory"
     "an ungrouped role from its own checkout: the address names the repo"            | "/home/jp/src/cellbound-3d" | "d3mlabs/cellbound-3d"  | false | "ue-farm"                    | false      | "d3mlabs/cellbound-3d:ue-farm"  | "dev runner register --role d3mlabs/cellbound-3d:ue-farm"                        | "re-run `dev runner register --role d3mlabs/cellbound-3d:ue-farm` from /home/jp/src/cellbound-3d"
-    "a role's record without an address (before dev kept one): as typed"             | "/home/jp/src/plans"        | "d3mlabs/plans"         | true  | "agent"                      | false      | nil                             | "dev runner register --role agent"                                               | "re-run `dev runner register --role agent` from /home/jp/src/plans"
+    "a role's record without an address (before dev kept one): as typed"             | "/home/jp/src/plans"        | "d3mlabs/plans"         | true  | "reviewer"                   | false      | nil                             | "dev runner register --role reviewer"                                            | "re-run `dev runner register --role reviewer` from /home/jp/src/plans"
+    "dev's agent in an org group: the labels are the pool's, not the record's"        | nil                         | "d3mlabs/dev"           | true  | "agent"                      | false      | nil                             | "dev runner register --org --role agent --labels <labels>"                       | "re-run `dev runner register --org --role agent --labels <labels>` from any directory"
+    "dev's agent at a repo"                                                           | nil                         | "d3mlabs/dev"           | false | "agent"                      | true       | nil                             | "dev runner register --role agent --labels <labels> --repo d3mlabs/dev"          | "re-run `dev runner register --role agent --labels <labels> --repo d3mlabs/dev` from any directory"
     "a human's pool recorded with --repo (the same spelling)"                         | nil                         | "d3mlabs/ai-flow"       | true  | nil                          | true       | nil                             | "dev runner register --org"                                                      | "re-run `dev runner register --org` from any directory"
     "a human's pool (--org --labels)"                                                 | nil                         | "d3mlabs/ai-flow"       | true  | nil                          | false      | nil                             | "dev runner register --org"                                                      | "re-run `dev runner register --org` from any directory"
     "a build host from its repo"                                                      | "/home/jp/src/snappy"       | "d3mlabs/snappy"        | false | nil                          | false      | nil                             | "dev runner register"                                                            | "re-run `dev runner register` from /home/jp/src/snappy"
@@ -260,7 +262,8 @@ class Dev::SlotRegistrationTest < Minitest::Test
   end
 
   # dev#1042: a role is known by its address; a record naming a role and no
-  # address is the shape before it, and nothing lends a role to it.
+  # address is the shape before it, and nothing lends a role to it. A
+  # builtin is declared nowhere, so its record has no address to lack.
   test "a record names a role without an address only when it names a role and no address — #{what}" do
     Expect
     Dev::SlotRegistration.new(
@@ -269,13 +272,39 @@ class Dev::SlotRegistrationTest < Minitest::Test
     ).role_without_address? == drift
 
     Where
-    what                                              | org   | role                    | address                 | ref  | drift
-    "a role by address, the ref read"                 | true  | "d3mlabs/ai-flow:agent" | "d3mlabs/ai-flow:agent" | "v2" | false
-    "a role from its checkout (the tree is the ref)"  | true  | "agent"                 | "d3mlabs/ai-flow:agent" | nil  | false
-    "a role recorded before the address was kept"     | true  | "agent"                 | nil                     | nil  | true
-    "a lane recorded before the address was kept"     | false | "agent"                 | nil                     | nil  | true
-    "a build host: no role, no address"               | false | nil                     | nil                     | nil  | false
-    "a human's pool: no role, no address"             | true  | nil                     | nil                     | nil  | false
+    what                                              | org   | role                       | address                    | ref  | drift
+    "a role by address, the ref read"                 | true  | "d3mlabs/ai-flow:reviewer" | "d3mlabs/ai-flow:reviewer" | "v2" | false
+    "a role from its checkout (the tree is the ref)"  | true  | "reviewer"                 | "d3mlabs/ai-flow:reviewer" | nil  | false
+    "a role recorded before the address was kept"     | true  | "reviewer"                 | nil                        | nil  | true
+    "a lane recorded before the address was kept"     | false | "reviewer"                 | nil                        | nil  | true
+    "dev's agent: the builtin, no address to keep"    | true  | "agent"                    | nil                        | nil  | false
+    "a build host: no role, no address"               | false | nil                        | nil                        | nil  | false
+    "a human's pool: no role, no address"             | true  | nil                        | nil                        | nil  | false
+  end
+
+  # dev#1217: the record `--role agent --labels …` writes names the builtin
+  # and no address; one naming `agent` at an address is a project's role of
+  # that name (ai-flow's, before it dropped it), not dev's.
+  test "a record is dev's agent only when it names the builtin and no address — #{what}" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: "d3mlabs/dev", org: org, role: role, repo_given: false, confined_as: confined_as, dev_version: "1.0.0",
+      role_address: address && Dev::RunnerRole::Address.parse(address),
+    )
+
+    Expect
+    registration.agent? == agent
+    registration.builtin? == builtin
+    registration.build_host? == build_host
+
+    Where
+    what                                    | org   | role                    | address                 | confined_as | agent | builtin | build_host
+    "the agent in an org group"             | true  | "agent"                 | nil                     | "ai-agent"  | true  | true    | false
+    "the agent at a repo"                   | false | "agent"                 | nil                     | "ai-agent"  | true  | true    | false
+    "a project's role named agent"          | true  | "agent"                 | "d3mlabs/ai-flow:agent" | "ai-agent"  | false | false   | false
+    "a pinned role named agent"             | true  | "ai-flow:agent@1.3.0"   | "ai-flow:agent"         | "ai-agent"  | false | false   | false
+    "a build host"                          | false | nil                     | nil                     | nil         | false | true    | true
+    "a human's pool"                        | true  | nil                     | nil                     | nil         | false | true    | true
   end
 
   test "a record that is not one — malformed, or another shape's JSON — reads as none" do

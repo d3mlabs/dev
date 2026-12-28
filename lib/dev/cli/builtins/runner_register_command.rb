@@ -41,12 +41,16 @@ module Dev
       #                                          # a role dev.yml references (from: another project): this repo's lane
       #   dev runner register --role d3mlabs/ai-flow:agent         # a role by address, from any directory
       #   dev runner register --org --labels ue-engine --group ue-hosted   # a human's pool at the org
+      #   dev runner register --org --role agent --labels ai-build --group agents   # dev's builtin agent: confined, the pool's labels
       #
       # A role is what `--role` names (RoleResolver): an address,
       # `owner/repo:name[@ref]`, read from that project's dev.yml at its
       # series tag and bound as the project's own role; or a name in the
       # checkout's `runner_roles:` — its own declaration, or a `from:`
-      # reference, an alias for the address.
+      # reference, an alias for the address. `--role agent --labels …` is
+      # dev's builtin agent (RunnerRole.agent): confined, declared by no
+      # project, its labels the pool's — as `--labels` alone is the
+      # builtin build host.
       #
       # Scope is the declaration's (plans#95), never the directory's: a
       # role with a `group:` registers at its project's org, in that group
@@ -289,6 +293,12 @@ module Dev
               build host    the default: bare register advertises the repo's own label,
                             --labels a custom set; no group, not confined. The repo's,
                             unless --org makes --labels a human's pool (--group).
+              agent         dev's other builtin, enrolled with --role agent --labels <labels>:
+                            confined — its work step runs as `#{RunnerRole::Confinement::USER}` —
+                            the slot shape `dev agent run` and `dev plan build-node` need of a
+                            host. Declared by no project: its labels are the pool's, as are
+                            its --org and --group; a fleet's pools file names it `role: agent`
+                            with `labels:`, and `dev runner apply` enrolls it this way.
               <dev.yml>     a role this repo declares under runner_roles:, enrolled with
                             --role <name>. Its labels, and `confined: true` — its work
                             step runs as a separate non-admin identity,
@@ -350,7 +360,8 @@ module Dev
             to an org pool is `dev runner grant <owner/repo> --role <address>`, not a
             registration. A repo owned by a user account has no org: a
             grouped role declared there, and --org there, are refused. --role x with no
-            declaration, or together with --labels, is refused; so is any role at repo
+            declaration, or together with --labels (the builtin agent excepted, whose
+            labels --labels gives), is refused; so is any role at repo
             scope for a PUBLIC repo, since any of its workflows — a fork PR's included —
             could then run on this host: a public repo reaches another project's role
             through its org pool alone, and the refusal names the `dev runner grant`
@@ -464,6 +475,7 @@ module Dev
               dev runner register --role agent --slots 2       # from a checkout referencing ai-flow's agent: this repo's own lane, no group
               dev runner register --role d3mlabs/ai-flow:agent --repo d3mlabs/snappy   # snappy's lane, for a repo that declares nothing
               dev runner register --org --labels ue-engine --group ue-hosted   # a human's pool
+              dev runner register --org --role agent --labels ai-build --group agents --slots 2   # dev's builtin agent, confined, in a human's group
           DESC
         end
 
@@ -475,9 +487,9 @@ module Dev
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
           [
-            Cli::Flag.new(ORG_FLAG, desc: "with --labels: a human's pool at the repo's org (needs admin:org), in --group, instead of this repo's build host. Never beside --role: a role's scope is its declaration's — a role with a group: is the org's, a reference or an ungrouped role the repo's"),
-            Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role by address, owner/repo:<name>[@ref] (read from that project's dev.yml at its series tag), or a name this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>); default: this repo's build host"),
-            Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host; default: the repo's name"),
+            Cli::Flag.new(ORG_FLAG, desc: "with --labels: a human's pool at the repo's org (needs admin:org), in --group, instead of this repo's build host — a builtin agent's too (--role agent --labels). Never beside a declared role: its scope is its declaration's — a role with a group: is the org's, a reference or an ungrouped role the repo's"),
+            Cli::Flag.new(ROLE_FLAG, takes_value: true, desc: "what the slots are for: a role by address, owner/repo:<name>[@ref] (read from that project's dev.yml at its series tag), a name this checkout's dev.yml declares or references (from: another project) under runner_roles: (named <host>-<role>), or `agent` with --labels: dev's builtin confined agent; default: this repo's build host"),
+            Cli::Flag.new(LABELS_FLAG, takes_value: true, desc: "comma-separated labels for a build host, or for the builtin agent beside --role agent; default: the repo's name"),
             Cli::Flag.new(SLOTS_FLAG, takes_value: true, desc: "how many jobs this host runs at once at this scope: N runners, <name>, <name>-2 .. <name>-N; default: what is enrolled, else 1"),
             Cli::Flag.new(GROUP_FLAG, takes_value: true, desc: "--org --labels: the runner group a human's pool joins (made once in the org's settings); a declared role's group is its own; default: #{DEFAULT_GROUP}"),
             Cli::Flag.new(DIR_FLAG, takes_value: true, desc: "the runner directory (one slot); default: actions-runner-<role> under the enrollment owner's home (a build host: -<first label>), -<n> per further slot. An existing dir is re-enrolled in place, its _work — the job checkout and its build state — kept and reused: the warm way to re-enroll or rename a slot (`dev runner unregister` removes _work; the state is bound to its path, so an mv is cold)"),
@@ -617,9 +629,11 @@ module Dev
           # What this run is, for every slot it touches: the remedy `dev
           # runner status` names when one drifts, and the declaration the
           # slot was enrolled against — where, at which ref, at which
-          # version of the declaring project (SlotRegistration).
+          # version of the declaring project (SlotRegistration). A build
+          # host's record names no role, however `--role build-host` spelled
+          # it: one shape per builtin, whatever the run typed.
           registration = Dev::SlotRegistration.new(
-            checkout: context.project&.root&.to_s, repo: repo, org: org, role: args.value(ROLE_FLAG),
+            checkout: context.project&.root&.to_s, repo: repo, org: org, role: role.build_host? ? nil : args.value(ROLE_FLAG),
             repo_given: !args.value(REPO_FLAG).nil?, confined_as: confined_as, dev_version: Dev::Version.current,
             role_address: selection.address&.without_ref, role_ref: selection.ref, role_version: selection.version,
           )
@@ -746,8 +760,10 @@ module Dev
         # alone: the enrollments in the group are the family whatever
         # labels they advertise — a second `--labels` set into the same
         # group amends the family's labels in place — and two pools in
-        # two groups are two families with a label in common or not. A
-        # role's enrollment GitHub still lists is this role's when the
+        # two groups are two families with a label in common or not. Any
+        # other role's enrollment — the builtin agent's included, whose
+        # labels are the pool's and may share a group with a build host's
+        # — GitHub still lists is this role's when the
         # role claims its labels (RunnerRole#claims?): they share a label
         # with the role's — drift within the family is amended in place;
         # a set with nothing in common is another role's family. One
@@ -1121,9 +1137,10 @@ module Dev
         # role's declaration: a role with a pinned group of its own
         # (RunnerRole#org_scoped?) registers at the org, in that group —
         # unless `--repo` names the repo whose own lane this is; a
-        # reference and an ungrouped role are the repo's; a build host,
-        # declared nowhere, is the repo's unless `--org` makes it a human's
-        # pool. `--org` beside any role is refused: the declaration fixes
+        # reference and an ungrouped role are the repo's; a builtin — a
+        # build host, the agent with `--labels` — declared nowhere, is the
+        # repo's unless `--org` makes it a human's pool. `--org` beside
+        # any other role is refused: the declaration fixes
         # the scope, so beside a grouped role the flag says what the
         # declaration says (the spelling of the release before the scope
         # was derived; nothing legitimate spells it now), and beside a
@@ -1142,7 +1159,7 @@ module Dev
           flagged = args.flag?(ORG_FLAG)
           lane = args.value(REPO_FLAG)
           refuse_org_lane!(lane, selection) if flagged && lane
-          return flagged if role.build_host?
+          return flagged if role.builtin?
 
           if role.referenced?
             return false unless flagged
@@ -1241,20 +1258,20 @@ module Dev
 
         # An org registration at a repo no org holds: a user account has
         # no runner groups, so there is nothing to register at. For a
-        # build host the remedy is the flag; for a grouped role it is the
+        # builtin the remedy is the flag; for a grouped role it is the
         # declaration, which names a group its project's owner cannot
         # hold.
         #
         # @param repository [Dev::RunnerRegistry::Repository] the repo this registration is for
         # @param role [Dev::RunnerRole] the role as it registers
-        # @raise [ScopeContradictionError] `--org` for a user account's build host
+        # @raise [ScopeContradictionError] `--org` for a user account's builtin
         # @raise [UserAccountGroupError] a grouped role whose project a user account owns
         sig { params(repository: RunnerRegistry::Repository, role: RunnerRole).void }
         def refuse_user_account!(repository, role)
           return unless repository.user_owned?
 
           owner = T.must(repository.full_name.split("/").first)
-          if role.build_host?
+          if role.builtin?
             raise ScopeContradictionError,
               "#{owner} is a user account: it has no runner groups, so the registration is #{repository.full_name}'s — drop #{ORG_FLAG}"
           end
@@ -1283,26 +1300,30 @@ module Dev
           address.is_a?(RunnerRole::Address::AtRepo) ? address : nil
         end
 
-        # The role this registration declares, by precedence: `--role` (an
+        # The role this registration declares, by precedence: `--role` with
+        # `--labels` naming one of dev's builtins (`--role agent --labels
+        # …`: the confined agent with the pool's labels, in a human's
+        # `--group` at the org — RunnerRole.builtin), `--role` alone (an
         # address, or a name the checkout's dev.yml declares or references
         # under `runner_roles:` — RoleResolver; anything else is refused
-        # naming the three spellings), `--labels` (a build host with those
-        # capabilities, in a human's `--group` at the org), else the repo's
-        # build host with the repo's GitHub name, lowercased, as label
-        # (Dev::EnrolledRunner). Bare --org is a usage error: a human's pool
-        # has nothing to derive its labels from. So is bare register
-        # outside a project. `--role x --labels y` is refused. A
-        # declaration — the checkout's, or the one at an address — is bound
-        # to its own project's repo and series: its workflow pins are the
-        # project's, whichever repo the registration serves; a reference is
-        # read at the address it aliases, as the shape a lane borrows.
-        # Where the role registers is resolve_org's.
+        # naming the three spellings, a builtin's bare name the `--labels`
+        # it takes), `--labels` (a build host with those capabilities, in
+        # a human's `--group` at the org), else the repo's build host with
+        # the repo's GitHub name, lowercased, as label (Dev::EnrolledRunner).
+        # Bare --org is a usage error: a human's pool has nothing to derive
+        # its labels from. So is bare register outside a project. `--role x
+        # --labels y` is refused for any other role: its labels are its
+        # declaration's. A declaration — the checkout's, or the one at an
+        # address — is bound to its own project's repo and series: its
+        # workflow pins are the project's, whichever repo the registration
+        # serves; a reference is read at the address it aliases, as the
+        # shape a lane borrows. Where the role registers is resolve_org's.
         #
         # @param args [Cli::ParsedArgs]
         # @param context [Dev::Cli::ExecutionContext]
         # @param label_repo [Proc] derives the repo a build host's label is the name of (`--repo`'s, else the checkout's), asked only then
         # @param checkout_repo [Proc] derives the enclosing checkout's repo — the one a declared role binds to
-        # @return [RoleResolver::Resolution] the role as declared, with its address and the ref read; a build host with neither
+        # @return [RoleResolver::Resolution] the role as declared, with its address and the ref read; a builtin with neither
         # @raise [ArgumentError] on an underivable or contradictory request
         # @raise [Dev::EnrolledRunner::MalformedRepoError] when the repo (`--repo`) is not an owner/repo
         # @raise [Dev::RunnerSetup::Error] when gh cannot resolve the checkout
@@ -1319,7 +1340,8 @@ module Dev
         def select_role(args, context, label_repo, checkout_repo)
           named_role = args.value(ROLE_FLAG)
           explicit = args.value(LABELS_FLAG)
-          if named_role
+          group = args.value(GROUP_FLAG)
+          if named_role && !(explicit && RunnerRole::BUILTIN_NAMES.include?(named_role))
             raise ArgumentError, "#{ROLE_FLAG} #{named_role} declares the labels — drop #{LABELS_FLAG}" if explicit
 
             return @role_resolver.resolve(named_role, project: context.project, checkout_repo: checkout_repo)
@@ -1327,8 +1349,7 @@ module Dev
 
           role = if explicit
             labels = explicit.split(",").map(&:strip)
-            group = args.value(GROUP_FLAG)
-            RunnerRole.build_host(labels: labels, group: group && RunnerGroupContract.new(name: group))
+            RunnerRole.builtin(name: named_role || RunnerRole::BUILD_HOST_NAME, labels: labels, group: group && RunnerGroupContract.new(name: group))
           else
             if args.flag?(ORG_FLAG)
               raise ArgumentError,
@@ -1349,9 +1370,9 @@ module Dev
         # The role as it registers at the scope resolve_org derived: at
         # the repo, without its group — a repo has no runner groups for
         # config.sh to name (RunnerRole#at_repo_scope). `--group` is a
-        # human's pool's (`--org --labels`), or the role's own group
-        # spelled out: a build host's without `--org`, a role's that has
-        # none, or another name than the role's are refused.
+        # human's pool's (`--org --labels`, a builtin's), or the role's
+        # own group spelled out: a builtin's without `--org`, a role's
+        # that has none, or another name than the role's are refused.
         #
         # @param role [Dev::RunnerRole] the role as declared
         # @param args [Cli::ParsedArgs]
@@ -1362,14 +1383,14 @@ module Dev
         def scoped(role, args, org:)
           group = args.value(GROUP_FLAG)
           if group
-            if role.build_host? && !org
+            if role.builtin? && !org
               raise ArgumentError, "runner groups partition an org's runners — #{GROUP_FLAG} goes with #{ORG_FLAG} --labels"
             end
-            if !role.build_host? && role.group.nil?
+            if !role.builtin? && role.group.nil?
               raise ArgumentError,
                 "the #{role.name} role sits in no runner group (its declaration names none; a repo's lane has none) — drop #{GROUP_FLAG} #{group}"
             end
-            if !role.build_host? && group != T.must(role.group).name
+            if !role.builtin? && group != T.must(role.group).name
               raise ArgumentError,
                 "the #{role.name} role sits in the '#{T.must(role.group).name}' runner group (its pool) — drop #{GROUP_FLAG} #{group}"
             end

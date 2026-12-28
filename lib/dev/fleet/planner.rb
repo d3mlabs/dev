@@ -15,8 +15,10 @@ require_relative "role_source"
 module Dev
   module Fleet
     # Derives a fleet's Plan from its PoolsFile: each pool's role resolved
-    # — a pinned one read from the lock's roles archive (RoleSource), an
-    # inline one the build host it spells — then laid out per host (the
+    # — a pinned one read from the lock's roles archive (RoleSource), a
+    # builtin one dev's own with the pool's labels (RunnerRole.builtin:
+    # the build host, the confined agent — no archive read) — then laid
+    # out per host (the
     # families each carries, with slots) and per runner group (the
     # selection, and the group's admitted workflows pinned at their
     # projects' series). The generation is the fleet's version with each
@@ -101,7 +103,7 @@ module Dev
         role = pool.role
         case role
         when Pool::Role::Pinned then resolve_pinned(pool, role.address)
-        when Pool::Role::Inline then Resolution.new(role: Plan::Role.new(labels: role.labels, confined: false))
+        when Pool::Role::Builtin then Resolution.new(role: resolve_builtin(role))
         else
           # simplecov:disable — the sealed role has no third form; T.absurd keeps the static proof.
           T.absurd(role)
@@ -121,6 +123,21 @@ module Dev
         Resolution.new(role: role, pin: Plan::RolePin.new(repo: read.repo, version: read.ref))
       rescue RoleSource::RoleError => e
         raise RoleUnreadableError, "pool #{pool}: `#{pool.role}` — #{e.message}"
+      end
+
+      # A builtin's role as the plan carries it: the pool's labels, and the
+      # confinement the builtin has (RunnerRole.builtin — the build host
+      # none, the agent confined). No address: the family id's role
+      # segment names it on the host (Plan::Family#builtin). The pool's key
+      # is one of RunnerRole::BUILTIN_NAMES (Pool#validate_builtin!), so
+      # the builtin is always found.
+      #
+      # @param role [Pool::Role::Builtin]
+      # @return [Plan::Role]
+      sig { params(role: Pool::Role::Builtin).returns(Plan::Role) }
+      def resolve_builtin(role)
+        builtin = RunnerRole.builtin(name: role.name, labels: role.labels)
+        Plan::Role.new(labels: builtin.labels, confined: builtin.confined?)
       end
 
       # @param fleet [String] the fleet repo

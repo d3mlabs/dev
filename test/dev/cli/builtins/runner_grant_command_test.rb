@@ -651,7 +651,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     harness = build_harness
 
     When
-    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "--role", "agent"]), context: harness.checkout(runner_roles: {}))
+    harness.command.call(args: parsed_args(harness.command, ["d3mlabs/plans", "--role", "reviewer"]), context: harness.checkout(runner_roles: {}))
 
     Then
     raises Dev::Cli::RoleResolver::UndeclaredRoleError

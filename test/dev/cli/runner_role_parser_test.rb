@@ -25,7 +25,7 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
 
     When
     entries = build_parser(err: err).parse_all(yaml(<<~YAML))
-      agent:
+      reviewer:
         labels: [ai-ask, ai-edit]
         group: ai-flow
         confined: true
@@ -33,8 +33,8 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
 
     Then
     entries == {
-      "agent" => Dev::RunnerRole::Declaration.new(
-        name: "agent", labels: %w[ai-ask ai-edit], group: "ai-flow", visibility: "selected", confinement: Dev::RunnerRole::Confinement::CONFINED,
+      "reviewer" => Dev::RunnerRole::Declaration.new(
+        name: "reviewer", labels: %w[ai-ask ai-edit], group: "ai-flow", visibility: "selected", confinement: Dev::RunnerRole::Confinement::CONFINED,
       ),
     }
     err.string.empty?
@@ -70,11 +70,11 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     err = StringIO.new
 
     When
-    declaration = build_parser(err: err).parse_all(yaml("agent:\n  labels: [ai-ask]\n  #{body}")).fetch("agent")
+    declaration = build_parser(err: err).parse_all(yaml("reviewer:\n  labels: [ai-ask]\n  #{body}")).fetch("reviewer")
 
     Then "the key pins nothing: the declaration is the same as without it"
-    declaration == Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], group: group)
-    err.string == "dev: runner role 'agent' declares `workflows:`, which pins nothing — which workflows may use a group's runners is " \
+    declaration == Dev::RunnerRole::Declaration.new(name: "reviewer", labels: ["ai-ask"], group: group)
+    err.string == "dev: runner role 'reviewer' declares `workflows:`, which pins nothing — which workflows may use a group's runners is " \
       "the group owner's, declared in the fleet repo's pools file (`workflows:` under the group key, plans#105); the key is " \
       "ignored for one release — delete it\n"
 
@@ -91,11 +91,11 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     err = StringIO.new
 
     When
-    build_parser(err: err).parse_all(yaml("agent:\n  labels: [a]\n  workflows: [.github/workflows/a.yml]\nfarm:\n  labels: [ue]"))
+    build_parser(err: err).parse_all(yaml("reviewer:\n  labels: [a]\n  workflows: [.github/workflows/a.yml]\nfarm:\n  labels: [ue]"))
 
     Then
     err.string.lines.length == 1
-    err.string.start_with?("dev: runner role 'agent' declares `workflows:`")
+    err.string.start_with?("dev: runner role 'reviewer' declares `workflows:`")
   end
 
   test "the notice goes to the process's stderr unless told otherwise" do
@@ -227,7 +227,8 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
 
     Where
     fault                                   | name         | fragment                        | body
-    "the builtin's name"                    | "build-host" | "is builtin"                    | "build-host:\n  labels: [x]"
+    "the build host builtin's name"         | "build-host" | "is dev's builtin build-host"   | "build-host:\n  labels: [x]"
+    "the agent builtin's name"              | "agent"      | "is dev's builtin agent role"   | "agent:\n  labels: [ai-build]\n  confined: true"
     "without labels"                        | "farm"       | "needs a `labels:` list"        | "farm: {}"
     "with labels not a list"                | "farm"       | "needs a `labels:` list"        | "farm:\n  labels: ue"
     "not a mapping"                         | "farm"       | "needs a mapping"               | "farm: ue"
