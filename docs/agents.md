@@ -30,7 +30,7 @@ pull refuses, naming both.
 | `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
-| `dev plan open <ref> [--reach]` | The plan on the terminal — the front door to [the board](#the-board): a local driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
+| `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
@@ -923,10 +923,9 @@ for byte.
 **Opening a plan.** `dev plan open <ref>` is the front door to [the
 board](#the-board) (plans#133, dev#1227): the plan on the terminal, to
 inspect and act on by key, with nothing set in motion by the opening. What it starts is
-the driver `build --local` would start, paused — `dev plan
-build-driver <ref> --record <id> --watch --paused`, a process of its
-own with a record of its own — and what it shows is the board over
-that record: every node of the ref's subtree with its derived state and
+the driver `build` would start, paused — `dev plan build-driver <ref>
+--record <id> --dispatched --watch --paused`, a process of its own with
+a record of its own — and what it shows is the board over that record: every node of the ref's subtree with its derived state and
 reason, a built node's PR under it, the check findings as `✗` and `i`
 sublines, the footer `paused — nothing dispatched until b`. The driver
 runs the validity checks as `build` does, and derives every node; a
@@ -943,6 +942,17 @@ not a row of the board (a plan's root is no node), so it lifts by
 `dev plan resume <ref>` — or by `dev plan build <ref>`, which lifts it
 and drives. `b` lifts the pause alone: a held plan under `b` derives
 and dispatches nothing, and the footer reads `driving`.
+
+The driver picks its executor as `build`'s does (dev#1238). `open
+<ref>` dispatches each node `b` frees to its repo's plan workflow, on
+the pools `plan.runner` and `plan.driver_runner` name; `open <ref>
+--local` runs them on this machine, in its checkouts, as `build
+--local` does — the driver then started `--attended`, idling at a lull
+where the dispatched one ends with its tally (the dispatched driver is
+never attended: nothing at its lull would end it). Without `--local`
+the refusals before anything starts are `build`'s: no pool configured,
+and a driver of the ref already running on GitHub. The record's command
+reads `dev plan open <ref>` or `dev plan open <ref> --local`.
 
 `q` at an opened plan with nothing in flight ends the driver, as `dev
 plan stop` would: nothing was running, nothing is lost, and the tally

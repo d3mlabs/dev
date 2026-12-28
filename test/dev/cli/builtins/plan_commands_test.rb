@@ -149,8 +149,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
     LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false, attended: false }
     LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused", "--attended"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true, attended: true }
-    LEAVES[:open] | :open | ["104"] | ["104"] | { reach: false }
-    LEAVES[:open] | :open | ["plans#104", "--reach"] | ["plans#104"] | { reach: true }
+    LEAVES[:open] | :open | ["104"] | ["104"] | { reach: false, local: false }
+    LEAVES[:open] | :open | ["plans#104", "--reach", "--local"] | ["plans#104"] | { reach: true, local: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
     LEAVES[:apply_workflows] | :apply_workflows | ["1187"] | ["1187"] | { dry: false }
@@ -231,18 +231,17 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
   end
 
-  test "open refuses #{flag} as an unknown flag: no flag of open makes it dispatch or print — that is build's (dev#1227 tripwire)" do
+  test "open refuses #{flag} as an unknown flag: no flag of open makes it print or dispatch differently than b does — that is build's (dev#1227 tripwire)" do
     Given "the leaf, and the vocabulary parsing its argv as the CLI does"
     command = LEAVES[:open].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
 
-    Expect "the vocabulary refuses before the accessor is touched; --reach alone is build's flag it shares"
+    Expect "the vocabulary refuses before the accessor is touched; --reach and --local are build's flags it shares (dev#1238)"
     !command.flags.map(&:name).include?(flag)
-    command.flags.map(&:name) == ["--reach"]
+    command.flags.map(&:name) == ["--reach", "--local"]
     assert_raises(Dev::Cli::FlagVocabulary::UnknownFlagError) { parsed_args(command, ["104", *argv]) }.is_a?(StandardError)
 
     Where
     flag      | argv
-    "--local" | ["--local"]
     "--watch" | ["--watch"]
     "--dry"   | ["--dry"]
     "--json"  | ["--json"]
