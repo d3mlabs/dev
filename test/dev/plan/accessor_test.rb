@@ -2629,6 +2629,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
   end
 
+  # The linear plan with its base held: a first pass that starts nothing
+  # with nothing in flight — a lull (dev#1232).
+  def held_base_plan_store
+    FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", labels: ["held"])
+      .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
+  end
+
   # A plan whose node waits on a node of another plan in this repo.
   def two_plan_store
     FakePlanStore.new
@@ -2832,6 +2841,52 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).last == "tally — built: demo#10 · failed: demo#11"
     !record.paused?
     record.status == Dev::Plan::BuildRecord::Status::Finished
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-driver --attended records the fact and idles at a lull — the first pass starting nothing, the loop asleep for the tick until a hand readies the plan; " \
+       "unattended, the same lull is the tally; --attended with --dispatched is refused before any record (dev#1232)" do
+    Given "a plan whose base is held, a one-second tick, and a hand that merges both nodes' PRs while the attended driver sleeps"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = held_base_plan_store
+    tick = "name: demo\nplan:\n  watch_tick: 1\n"
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
+    unattended_ui = RecordingUi.new
+    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
+    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
+    hand = Thread.new do
+      sleep(0.3)
+      store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10", merged: true))
+      store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/31", head: "ai/11", merged: true))
+    end
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", attended: true, environment: {})
+    hand.join
+    record = build_records(dir).record("20261223T100000Z-ab12")
+    unattended.build_driver("1", record: "20261223T100000Z-ab13", environment: {})
+    refused = assert_raises(Dev::Plan::Accessor::UsageError) do
+      dispatched.build_driver("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
+    end
+
+    Then "the attended record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
+    record.driver.attended
+    JSON.parse((record.dir / "driver.json").read).fetch("attended") == true
+    record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
+      [["state", "held"], ["state", "blocked"], ["state", "done"], ["state", "done"], ["tally", nil]]
+    executor.dispatches.empty?
+    notes(ui).last == "tally: nothing built, failed, busy, held, not planned or manual"
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+    unattended_record = build_records(dir).record("20261223T100000Z-ab13")
+    !unattended_record.driver.attended
+    unattended_record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
+      [["state", "held"], ["state", "blocked"], ["tally", nil]]
+    notes(unattended_ui).last == "tally — held: demo#10"
+    refused.message == "1: a dispatched driver cannot be attended — nothing at its lull would end it"
+    build_records(dir).all.map(&:id).sort == ["20261223T100000Z-ab12", "20261223T100000Z-ab13"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3500,8 +3555,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # stream to its first events, the tally with them; `tally: false` drops
   # the tally alone; `status` is how it exits; `pause` the seconds between
   # events. `dispatched` is a dispatched driver's record (dev#1213): the
-  # tally a stop writes names the run as GitHub's, continuing.
-  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0.05, dispatched: false)
+  # tally a stop writes names the run as GitHub's, continuing. `built`
+  # names the nodes the stop's tally counts as built beside the stopped one.
+  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0.05, dispatched: false, built: [])
     template_dir = Dir.mktmpdir("template-", dir)
     accessor, _issues, executor = build_plan_env(template_dir, linear_plan_store)
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
@@ -3513,7 +3569,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     lines = lines.first(events) if events
     lines.pop unless tally
     stream.write(lines.join)
-    states = { demo_ref(10) => Dev::Plan::State::Running }
+    states = { demo_ref(10) => Dev::Plan::State::Running }.merge(built.to_h { |ref| [ref, Dev::Plan::State::Built] })
     stopped =
       if dispatched
         Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: states, continuing: [demo_ref(10)])
@@ -3570,12 +3626,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.build("1", local: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
-    Then "the driver is another process, its own group's leader, alive after q; its output is the record's log; the board was drawn over the record; the detach line is the watcher's one word"
+    Then "the driver is another process, its own group's leader, alive after q, started attended since the watcher has a screen (dev#1232); " \
+         "its output is the record's log; the board was drawn over the record; the detach line is the watcher's one word"
     record.driver.pid != Process.pid
     (scenario / "pgid").read.chomp == record.driver.pid.to_s
     record.status == Dev::Plan::BuildRecord::Status::Running
     Dev::Plan::BuildRecords.id?(record.id)
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id}\n"
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --attended\n"
     (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
     record.driver_log_path.read.start_with?("driver #{record.driver.pid}: building #{REPO}#1\n")
     screen.opened == 1
@@ -4050,8 +4107,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.open("1", environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
-    Then "the driver was started paused, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --watch --paused\n"
+    Then "the driver was started paused and attended, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --watch --paused --attended\n"
     (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
     record.driver.pid != Process.pid
     record.status == Dev::Plan::BuildRecord::Status::Finished
@@ -4078,7 +4135,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.open("#1", reach: true, environment: {})
 
     Then
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused\n"
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused --attended\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -4131,21 +4188,26 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build --local's board follows the same q rule: with nothing in flight, q ends the driver and prints its tally (dev#1227)" do
-    Given "a fake driver that holds with its first pass derived and nothing dispatched"
+  test "build --local's board follows the same q rule: with nothing in flight, q ends the driver and prints its tally (dev#1227); " \
+       "`dev plan watch` then lists the build as finished with the tally's counts (dev#1232)" do
+    Given "a fake driver that holds with its first pass derived and nothing dispatched, its stop tally counting a built node"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: 5)
+    scenario = driver_scenario(dir, hold: true, events: 5, built: [demo_ref(11)])
     accessor = watcher_env(dir, scenario, ui: ui, screen: FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120]))
 
     When
     accessor.build("1", local: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
+    accessor.watch
 
     Then
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id}\n"
+    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --attended\n"
     record.status == Dev::Plan::BuildRecord::Status::Finished
-    notes(ui) == ["tally — stopped: demo#10"]
+    notes(ui) == [
+      "tally — built: demo#11 · stopped: demo#10",
+      "#{REPO}#1  #{record.driver.started_at.localtime.strftime("%Y-%m-%d %H:%M")}  finished (built 1)  — #{record.id}  0m ago",
+    ]
 
     Cleanup
     FileUtils.rm_rf(dir)

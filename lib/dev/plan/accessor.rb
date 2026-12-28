@@ -1154,8 +1154,13 @@ module Dev
       # marks are not lifted — a held plan opens held — and a check
       # failure is said on the stream, where the board draws it, not a
       # refusal: nothing dispatches under the flag, and the board refuses
-      # `b` while a failure stands. Before any of it, the stale records
-      # and the released locks on this machine are swept (dev#1196).
+      # `b` while a failure stands. An `attended` driver — one a board
+      # sits over (dev#1232) — idles at a lull instead of ending, since
+      # the board's `q` ends it; the record says which, for a watcher that
+      # re-attaches. A dispatched driver is never attended: its watcher
+      # prints and its lull has nobody to end it. Before any of it, the
+      # stale records and the released locks on this machine are swept
+      # (dev#1196).
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
@@ -1167,9 +1172,11 @@ module Dev
       # @param model [String, nil] the agent model for every node built
       # @param paused [Boolean] start paused: the flag written before the
       #   first pass, the ref's marks kept, a check failure shown and not refused
+      # @param attended [Boolean] a board sits over the driver: idle at a
+      #   lull while a member is open, instead of ending there
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
-      # @raise [UsageError] a malformed ref
+      # @raise [UsageError] a malformed ref, or `attended` with `dispatched`
       # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
       # @raise [ProjectPolicy::MalformedPolicyError] this checkout's `plan:` block cannot be read
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
@@ -1181,12 +1188,16 @@ module Dev
       sig do
         params(
           ref: String, record: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
-          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean, environment: T::Hash[String, T.nilable(String)],
+          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean, attended: T::Boolean,
+          environment: T::Hash[String, T.nilable(String)],
         ).void
       end
       def build_driver(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false,
-        environment: ENV.to_h)
+        attended: false, environment: ENV.to_h)
         issue = parse_ref(ref)
+        # An unattended driver asked to idle is a driver nobody ends; the dispatched one's watcher only prints.
+        raise UsageError, "#{ref}: a dispatched driver cannot be attended — nothing at its lull would end it" if attended && dispatched
+
         driver = DriverJob.from_environment(environment)
         policy = ProjectPolicy.load(@project_root)
         cap = jobs_cap(jobs)
@@ -1195,7 +1206,7 @@ module Dev
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
-          started_at: Time.now, checkout: @project_root,
+          started_at: Time.now, checkout: @project_root, attended: attended,
         )
         written = build_records.create(id: record, driver: facts)
         written.pause if paused
@@ -1218,7 +1229,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model,
-            dry: dry, driver_run: driver.run_url, paused: -> { written.paused? },
+            dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended,
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1748,7 +1759,9 @@ module Dev
       # minted here, and lands under this accessor's records root, which
       # the driver is told. Under `paused` the driver is the opener's
       # (dev#1227): started with `--paused`, it dispatches nothing until
-      # the board's `b`.
+      # the board's `b`. A local driver with a screen to draw on is
+      # started attended (dev#1232): the board's `q` ends it, so it idles
+      # at a lull; a driver that prints, or a dispatched one, ends there.
       #
       # @param issue [IssueRef]
       # @param local [Boolean] whether the driver runs the nodes here, else on the pools
@@ -1775,7 +1788,7 @@ module Dev
       def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen:, paused: false)
         id = DriverJob.from_environment(environment).dispatch_id || Dispatch.mint_id
         driver = DriverProcess.spawn(
-          argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:, paused:),
+          argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:, paused:, attended: local && !screen.nil?),
           env: ChildDev::SCRUBBED_ENV.merge(BuildRecords::DIR_ENV => build_records.root.to_s),
           dir: build_records.dir(id), chdir: @project_root,
         )
@@ -1803,14 +1816,14 @@ module Dev
       sig do
         params(
           issue: IssueRef, id: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
-          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean,
+          watch: T::Boolean, model: T.nilable(String), paused: T::Boolean, attended: T::Boolean,
         ).returns(T::Array[String])
       end
-      def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:, paused:)
+      def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:, paused:, attended:)
         [
           *@dev, "plan", "build-driver", issue.to_s, "--record", id, *("--dispatched" if dispatched),
           *("--reach" if reach), *("--dry" if dry), *(["--jobs", jobs.to_s] if jobs), *("--watch" if watch),
-          *(["--model", model] if model), *("--paused" if paused),
+          *(["--model", model] if model), *("--paused" if paused), *("--attended" if attended),
         ]
       end
 

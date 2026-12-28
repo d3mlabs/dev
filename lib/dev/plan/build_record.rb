@@ -86,13 +86,17 @@ module Dev
         const :started_at, Time
         # The checkout the driver ran in.
         const :checkout, Pathname
+        # Whether a watcher with a screen started the driver — one whose
+        # `q` ends it, so the driver idles at a lull instead of ending
+        # (dev#1232); a watcher that re-attaches reads which it is here.
+        const :attended, T::Boolean, default: false
 
         # @return [Hash] JSON-ready
         sig { returns(T::Hash[String, T.untyped]) }
         def to_h
           {
             "ref" => ref.to_s, "pid" => pid, "command" => command,
-            "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s,
+            "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s, "attended" => attended,
           }
         end
 
@@ -110,6 +114,8 @@ module Dev
               command: hash.fetch("command").to_s,
               started_at: Time.iso8601(hash.fetch("started_at").to_s).utc,
               checkout: Pathname(hash.fetch("checkout")),
+              # A record from before dev#1232 carries no `attended`; its driver was not.
+              attended: hash.fetch("attended", false) == true,
             )
           end
         end

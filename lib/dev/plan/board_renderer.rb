@@ -64,6 +64,23 @@ module Dev
       # lifts (`b` on the board, dev#1226).
       DRIVING = BuildEvent::Paused::DRIVING_WORD
       PAUSED = T.let("#{BuildEvent::Paused::PAUSED_WORD} — nothing dispatched until b".freeze, String)
+      # What the footer says of a driving driver at a lull (dev#1232):
+      # nothing in flight, nothing ready, and what stands in the way,
+      # counted by state from the rows.
+      LULL = T.let("#{DRIVING} — nothing ready: ".freeze, String)
+      # Each lull state's word after its count; a PR awaiting merge is
+      # named by the PR, not the node's state.
+      LULL_WORDS = T.let(
+        {
+          State::Built => ->(count) { count == 1 ? "PR to merge" : "PRs to merge" },
+          State::Failed => ->(_count) { "failed" },
+          State::Held => ->(_count) { "held" },
+          State::Manual => ->(_count) { "manual" },
+          State::Placeholder => ->(count) { count == 1 ? "placeholder" : "placeholders" },
+          State::Blocked => ->(_count) { "blocked" },
+        }.freeze,
+        T::Hash[State, T.proc.params(count: Integer).returns(String)],
+      )
       ABANDONED = "abandoned — the driver died without a tally"
       # Where a pass's log is shown before the pass wrote anything.
       NO_LOG = "(no output yet)"
@@ -318,7 +335,8 @@ module Dev
       # @param status [BuildRecord::Status]
       # @param from [String]
       # @param paused [Boolean]
-      # @return [String] the tally once written; else where the driver is — dead, held, paused, or driving
+      # @return [String] the tally once written; else where the driver is
+      #   — dead, held, paused, driving, or driving at a lull
       sig { params(state: BoardState, status: BuildRecord::Status, from: String, paused: T::Boolean).returns(String) }
       def footer(state, status, from, paused)
         tally = state.tally
@@ -327,8 +345,13 @@ module Dev
 
         waiting = state.waiting
         return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
+        return PAUSED if paused
+        return DRIVING unless state.lull?
 
-        paused ? PAUSED : DRIVING
+        lull = state.lull
+        return DRIVING if lull.empty?
+
+        LULL + lull.map { |lull_state, count| "#{count} #{LULL_WORDS.fetch(lull_state).call(count)}" }.join(", ")
       end
 
       # The board's keys line: what every row answers — move, Enter (the
