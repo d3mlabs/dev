@@ -6,8 +6,9 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan resume <ref>`: take the `held` label off an issue, so a
-      # driver may run it and the nodes under it again.
+      # `dev plan resume <ref>`: take the `held` and `failed` labels off an
+      # issue, whichever it carries, so a driver may run it and the nodes
+      # under it again.
       class PlanResumeCommand < PlanVerbCommand
         extend T::Sig
 
@@ -15,7 +16,7 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Resume a held issue: lift its `held` label"
+          "Resume a held or failed issue: lift its `held` and `failed` labels"
         end
 
         sig { override.returns(T.nilable(String)) }

@@ -47,6 +47,47 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "labelled manual"             | ["manual"] | nil                                  | nil                 | State::Manual
     "held and manual"             | ["held", "manual"] | nil                          | nil                 | State::Held
     "held and then closed"        | ["held"] | Dev::Plan::Closure::Completed | nil | State::Done
+    "labelled failed"             | ["failed"] | nil                                | nil                 | State::Failed
+    "failed and held"             | ["failed", "held"] | nil                        | nil                 | State::Held
+    "failed and manual"           | ["failed", "manual"] | nil                      | nil                 | State::Failed
+    "failed with an open PR"      | ["failed"] | nil                                | OPEN_PR             | State::Built
+    "failed and then closed"      | ["failed"] | Dev::Plan::Closure::Completed      | nil                 | State::Done
+  end
+
+  # plans#133: the failure is a mark on the node. The label is read under
+  # `held` and above `ready`; a run in flight outranks it, since the pass
+  # that clears it is the one running; and the record's `failure` still
+  # derives `failed` on a node without the label — a pass that died
+  # before writing it.
+  test "the `failed` label and the run record: #{label} derives #{expected.serialize}" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: labels)
+    runs = run ? { ref("dev#1") => Run.new(status: run.fetch(0), outcome: run.fetch(1), url: "local:a") } : {}
+
+    Expect
+    state_of(store, "dev#1", "dev#1", runs: runs) == expected
+
+    Where
+    label                                       | labels     | run                                                  | expected
+    "the label and no run"                      | ["failed"] | nil                                                  | State::Failed
+    "the label and a run in flight"             | ["failed"] | [Run::Status::InProgress, nil]                       | State::Running
+    "the label and a queued run"                | ["failed"] | [Run::Status::Queued, nil]                           | State::Queued
+    "the label and a neutral run"               | ["failed"] | [Run::Status::Completed, Run::Outcome::Neutral]      | State::Failed
+    "the label and a busy exit"                 | ["failed"] | [Run::Status::Completed, Run::Outcome::Busy]         | State::Failed
+    "no label and a failure record"             | []         | [Run::Status::Completed, Run::Outcome::Failure]      | State::Failed
+    "the label, held, and a failure record"     | ["failed", "held"] | [Run::Status::Completed, Run::Outcome::Failure] | State::Held
+  end
+
+  test "a blocker labelled failed blocks its dependent naming the failure" do
+    Given
+    store = FakePlanStore.new
+      .add("dev#1", title: "Base", labels: ["failed"])
+      .add("dev#2", title: "Dependent", blocked_by: ["dev#1"])
+    derived = derive(store, "dev#2")
+
+    Expect
+    derived.fetch(ref("dev#2")).state == State::Blocked
+    derived.fetch(ref("dev#2")).reason(from: "d3mlabs/dev") == "blocked by dev#1 (failed)"
   end
 
   test "runs are the executor's facts: #{label} derives #{expected.serialize}" do
@@ -140,6 +181,22 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "every node waiting on the outside" | []              | [[nil, nil, true]]                                                                          | State::Ready
     "held while nodes are open"         | ["held"]        | [[nil, nil, false]]                                                                         | State::Held
     "held once every node is done"      | ["held"]        | [[Dev::Plan::Closure::Completed, nil, false]]                                               | State::Done
+    "labelled failed, nodes open"       | ["failed"]      | [[nil, nil, false]]                                                                         | State::Failed
+    "failed and held"                   | %w[failed held] | [[nil, nil, false]]                                                                         | State::Held
+    "failed once every node is done"    | ["failed"]      | [[Dev::Plan::Closure::Completed, nil, false]]                                               | State::Done
+  end
+
+  test "a sub-plan labelled failed whose own driver is in flight derives running: the driver running is the one that clears it" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1", labels: ["failed"])
+      .add("dev#10", title: "Node", parent: "plans#2")
+    runs = { ref("plans#2") => Run.new(status: Run::Status::InProgress, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/3") }
+
+    Expect
+    state_of(store, "plans#1", "plans#2", runs: runs) == State::Running
+    state_of(store, "plans#1", "plans#2") == State::Failed
   end
 
   test "a sub-plan's nodes' runs surface as its progress: #{outcome_label} among them derives #{expected.serialize}" do

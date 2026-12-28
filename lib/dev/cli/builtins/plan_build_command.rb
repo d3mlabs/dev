@@ -11,7 +11,8 @@ module Dev
       # every node of the ref's subtree dispatched to its repo's plan
       # workflow (or, under `--local`, run through this machine's
       # checkouts) when its blockers are done or built, `--reach` following
-      # the blockers into other plans; the hold on the ref lifted first;
+      # the blockers into other plans; the hold and the `failed` mark on
+      # the ref lifted first;
       # the stream on stdout under `--json`. `--subtree` and `--yes` are
       # retired (dev#1163): bare is the subtree, and nothing is asked.
       class PlanBuildCommand < PlanVerbCommand

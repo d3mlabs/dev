@@ -2988,20 +2988,55 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build --dry would lift the hold and would dispatch, doing neither" do
+  # plans#133: a build of the ref lifts `failed` on it as it lifts the hold
+  # — the retry that also starts the node. The store follows the label
+  # writes here, so the leaf derives `failed` until the lift and the
+  # dispatch proves the lift preceded the first pass.
+  test "build of a leaf labelled #{labels.join(" and ")} clears the marks on its ref before the first pass and says so" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = FakePlanStore.new.add("#{REPO}#7", title: "A bug", labels: labels)
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui)
+    labels.each { |name| issues.seed_label(demo_ref(7), name) }
+    issues.define_singleton_method(:remove_label) do |ref, name|
+      super(ref, name).tap { |after| store.add("#{REPO}#7", title: "A bug", labels: after) }
+    end
+
+    When
+    accessor.build("7", environment: {})
+
+    Then
+    issues.labels(demo_ref(7)) == []
+    executor.dispatches.map(&:node) == [demo_ref(7)]
+    notes(ui).include?("{{v}} cleared `failed` on #{REPO}#7 — it may run again.")
+    notes(ui).include?("{{v}} lifted the hold on #{REPO}#7 — its nodes may run; a held plan it reaches stays held.") == labels.include?("held")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    labels             | _
+    ["failed"]         | nil
+    ["held", "failed"] | nil
+  end
+
+  test "build --dry would lift the hold and clear `failed` and would dispatch, doing none of it" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
     issues.seed_label(demo_ref(1), "held")
+    issues.seed_label(demo_ref(1), "failed")
 
     When
     accessor.build("1", dry: true, environment: {})
 
     Then
-    issues.labels(demo_ref(1)) == ["held"]
+    issues.labels(demo_ref(1)) == ["held", "failed"]
     executor.dispatches.empty?
     notes(ui).include?("would lift the hold on #{REPO}#1")
+    notes(ui).include?("would clear `failed` on #{REPO}#1")
     notes(ui).include?("would dispatch demo#10 of demo#1")
     !notes(ui).include?("{{i}} --local implies --watch: a node finishes inside this process.")
 
@@ -4194,54 +4229,65 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "resume takes `held` off the issue; not held, it says so" do
+  # plans#133: the exit from a hold and from a failure is one act. `resume`
+  # lifts whichever marks the issue carries, one readback each, and its
+  # last line names what it lifted.
+  test "resume takes #{label} off the issue, one readback each, and says which; carrying neither, it says so" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui)
-    issues.seed_label(demo_ref(1), "held")
+    seeded.each { |name| issues.seed_label(demo_ref(1), name) }
+    issues.seed_label(demo_ref(1), "manual")
 
     When
     accessor.resume("1")
     accessor.resume("1")
 
-    Then
-    issues.labels(demo_ref(1)) == []
+    Then "the marks are gone and the other label untouched; the second resume finds nothing"
+    issues.labels(demo_ref(1)) == ["manual"]
     ui.rows == [
       [:frame, "Resuming #{REPO}#1", 0],
       [:spin, "Reading #{REPO}#1's labels", 1],
-      [:spin, "Lifting the hold on #{REPO}#1", 1],
-      [:note, "{{v}} resumed #{REPO}#1 — its nodes may run.", 1],
+      *spins.map { |spin| [:spin, spin, 1] },
+      [:note, "{{v}} resumed #{REPO}#1 — #{lifted}.", 1],
       [:frame, "Resuming #{REPO}#1", 0],
       [:spin, "Reading #{REPO}#1's labels", 1],
-      [:note, "{{v}} #{REPO}#1 is not held.", 1],
+      [:note, "{{v}} #{REPO}#1 is neither held nor failed.", 1],
     ]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "a hold or a lift whose readback disagrees is the typed error: #{verb}" do
-    Given "a labels API whose writes change nothing"
-    dir = Dir.mktmpdir("ai-flow-acc-test-")
-    accessor, issues, _executor = build_plan_env(dir, linear_plan_store)
-    issues.seed_label(demo_ref(1), "held") if held
-    issues.define_singleton_method(:add_labels) { |ref, _names| labels(ref) }
-    issues.define_singleton_method(:remove_label) { |ref, _name| labels(ref) }
-
-    When
-    accessor.public_send(verb, "1")
-
-    Then
-    raises Dev::Plan::Accessor::HoldError
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    verb     | held
-    :hold    | false
-    :resume  | true
+    label               | seeded             | spins                                                                 | lifted
+    "`held`"            | ["held"]           | ["Lifting the hold on #{REPO}#1"]                                     | "lifted held"
+    "`failed`"          | ["failed"]         | ["Clearing `failed` on #{REPO}#1"]                                    | "cleared failed"
+    "`held` and `failed`" | ["failed", "held"] | ["Lifting the hold on #{REPO}#1", "Clearing `failed` on #{REPO}#1"] | "lifted held and cleared failed"
+  end
+
+  test "a hold or a lift whose readback disagrees is the typed error: #{verb} with #{seeded.inspect}" do
+    Given "a labels API whose writes change nothing"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store)
+    seeded.each { |name| issues.seed_label(demo_ref(1), name) }
+    issues.define_singleton_method(:add_labels) { |ref, _names| labels(ref) }
+    issues.define_singleton_method(:remove_label) { |ref, _name| labels(ref) }
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::HoldError) { accessor.public_send(verb, "1") }
+
+    Then
+    error.message == "#{REPO}#1 #{message}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    verb     | seeded     | message
+    :hold    | []         | "does not carry `held` after the write"
+    :resume  | ["held"]   | "still carries `held` after the write"
+    :resume  | ["failed"] | "still carries `failed` after the write"
   end
 
   test "hold, resume and build refuse a malformed ref as a usage error" do

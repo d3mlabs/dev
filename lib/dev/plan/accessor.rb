@@ -44,6 +44,7 @@ require_relative "project_policy"
 require_relative "proposed_plan_store"
 require_relative "provenance"
 require_relative "pull_request"
+require_relative "resumable_mark"
 require_relative "screen"
 require_relative "split_prompt"
 require_relative "split_proposal"
@@ -79,8 +80,9 @@ module Dev
       # non-zero exit, the findings already rendered or in the snapshot.
       class ChecksFailedError < RuntimeError; end
 
-      # A hold written or lifted did not read back as such: the label is
-      # still (or still not) on the issue after the write.
+      # A mark written or lifted — `held`, `failed` — did not read back as
+      # such: the label is still (or still not) on the issue after the
+      # write.
       class HoldError < RuntimeError; end
 
       # The push edits a section a node links while that node's pass is
@@ -1116,7 +1118,7 @@ module Dev
           graph = check_before_build(issue, listener, ui)
           executor = @executor_factory.call(false, nil, err, ui, nil)
           refuse_running_driver(graph, executor, ui) if !dry && !driver.hosted?
-          lift_hold(issue, ui, dry:)
+          lift_marks(issue, ui, dry:)
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
@@ -1200,7 +1202,7 @@ module Dev
           @ui.note("jobs: #{cap}") if dry && !dispatched
           check_before_build(issue, listener, @ui)
           executor = @executor_factory.call(!dispatched, cap.limit, $stderr, @ui, written)
-          lift_hold(issue, @ui, dry:)
+          lift_marks(issue, @ui, dry:)
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
@@ -1300,21 +1302,25 @@ module Dev
         end
       end
 
-      # `dev plan resume <ref>` — take the `held` label off an issue.
+      # `dev plan resume <ref>` — take `held` and `failed` off an issue,
+      # whichever it carries, one readback each, and say which (plans#133,
+      # *the failure is a mark on the node*: the exit from a hold and from
+      # a failure is the one act "this node may run").
       #
       # @param ref [String] as typed
       # @return [void]
       # @raise [UsageError] a malformed ref
-      # @raise [HoldError] the label did not lift
+      # @raise [HoldError] a label did not lift
       sig { params(ref: String).void }
       def resume(ref)
         issue = parse_ref(ref)
         @ui.frame("Resuming #{issue}") do
-          if held?(issue)
-            remove_hold(issue, @ui)
-            @ui.note("{{v}} resumed #{issue} — its nodes may run.")
+          marks = marks_on(issue, @ui)
+          if marks.empty?
+            @ui.note("{{v}} #{issue} is neither held nor failed.")
           else
-            @ui.note("{{v}} #{issue} is not held.")
+            marks.each { |mark| remove_mark(issue, mark, @ui) }
+            @ui.note("{{v}} resumed #{issue} — #{marks.map(&:resumed).join(" and ")}.")
           end
         end
       end
@@ -1520,9 +1526,10 @@ module Dev
             "it dispatches the plan's nodes as they become ready. Watch it there."
       end
 
-      # Lift the hold on the ref the operator gave — and on nothing the
-      # build recurses into (plans#104, *only the ref a human gave is
-      # lifted*). Dry: said, not done.
+      # Lift the hold and clear `failed` on the ref the operator gave — and
+      # on nothing the build recurses into (plans#104, *only the ref a
+      # human gave is lifted*; plans#133, a build of the ref is the retry
+      # that also starts the node). Dry: said, not done.
       #
       # @param issue [IssueRef]
       # @param ui [Dev::Ui]
@@ -1530,14 +1537,14 @@ module Dev
       # @return [void]
       # @raise [HoldError]
       sig { params(issue: IssueRef, ui: Dev::Ui, dry: T::Boolean).void }
-      def lift_hold(issue, ui, dry:)
-        return unless held?(issue, ui)
-
-        if dry
-          ui.note("would lift the hold on #{issue}")
-        else
-          remove_hold(issue, ui)
-          ui.note("{{v}} lifted the hold on #{issue} — its nodes may run; a held plan it reaches stays held.")
+      def lift_marks(issue, ui, dry:)
+        marks_on(issue, ui).each do |mark|
+          if dry
+            ui.note(mark.dry(issue))
+          else
+            remove_mark(issue, mark, ui)
+            ui.note(mark.lifted(issue))
+          end
         end
       end
 
@@ -1549,14 +1556,26 @@ module Dev
         ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }.include?(Node::HELD_LABEL)
       end
 
+      # The marks `resume` lifts that the issue carries, `held` first.
+      #
       # @param issue [IssueRef]
+      # @param ui [Dev::Ui]
+      # @return [Array<ResumableMark>]
+      sig { params(issue: IssueRef, ui: Dev::Ui).returns(T::Array[ResumableMark]) }
+      def marks_on(issue, ui)
+        labels = ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }
+        ResumableMark::ALL.select { |mark| labels.include?(mark.label) }
+      end
+
+      # @param issue [IssueRef]
+      # @param mark [ResumableMark]
       # @param ui [Dev::Ui]
       # @return [void]
       # @raise [HoldError] when the label is still on the issue after the write
-      sig { params(issue: IssueRef, ui: Dev::Ui).void }
-      def remove_hold(issue, ui)
-        after = ui.spin("Lifting the hold on #{issue}") { @issues.remove_label(issue, Node::HELD_LABEL) }
-        raise HoldError, "#{issue} still carries `#{Node::HELD_LABEL}` after the write" if after.include?(Node::HELD_LABEL)
+      sig { params(issue: IssueRef, mark: ResumableMark, ui: Dev::Ui).void }
+      def remove_mark(issue, mark, ui)
+        after = ui.spin(mark.spin(issue)) { @issues.remove_label(issue, mark.label) }
+        raise HoldError, "#{issue} still carries `#{mark.label}` after the write" if after.include?(mark.label)
       end
 
       # Before a `--reach` build's first pass: the plans it enters beyond

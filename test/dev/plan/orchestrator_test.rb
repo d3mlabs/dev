@@ -211,6 +211,35 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.line(from: PLANS) == "tally — failed: dev#10"
   end
 
+  # plans#133: the failure is a mark on the node. A driver never dispatches
+  # a node carrying `failed`, nor one whose run record says so without the
+  # label (a pass that died before writing it); one resumed — the label
+  # off, no record touched — derives ready and is dispatched at the next
+  # pass.
+  test "a node labelled failed is not dispatched, nor one whose stale run record failed without the label; the resumed node is, at the next pass" do
+    Given "one node carrying the label and no record, one carrying a failure record and no label"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Labelled", parent: "plans#1", labels: ["failed"])
+      .add("dev#11", title: "Recorded", parent: "plans#1")
+    executor = FakePlanExecutor.new.seed(ref("dev#11"), run_of(Run::Status::Completed, Run::Outcome::Failure))
+    orchestrator, _events = build(store, executor)
+
+    When "a pass; then `resume` took the label off and a pass again"
+    before = orchestrator.reconcile(ref("plans#1"))
+    store.add("dev#10", title: "Labelled", parent: "plans#1")
+    after = orchestrator.reconcile(ref("plans#1"))
+
+    Then "nothing ran before; the resumed node alone runs after, the other's record still standing"
+    before.dispatched.empty?
+    before.derived.fetch(ref("dev#10")).state == State::Failed
+    before.derived.fetch(ref("dev#11")).state == State::Failed
+    after.dispatched.map(&:node) == refs("dev#10")
+    after.derived.fetch(ref("dev#11")).state == State::Failed
+    dispatched_refs(executor) == refs("dev#10")
+    executor.status(refs("dev#11")).fetch(ref("dev#11")).outcome == Run::Outcome::Failure
+  end
+
   test "an interrupt while a pass is in flight stops the executor and ends the loop on a tally naming the stopped node; one during the first derivation tallies nothing (dev#1161)" do
     Given "an executor whose wait is the interrupt, and a store whose read is"
     store = linear_store

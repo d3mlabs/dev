@@ -19,14 +19,16 @@ module Dev
     # A leaf's state, first rule that holds: closed as completed or PR
     # merged → done; closed as not planned → no changes; an open PR →
     # built; a run in progress / queued → running / queued; the `held`
-    # label on it or its plan's root → held; a run that failed / exited
-    # busy → failed / busy; a blocker that is not done, not built, not
-    # closed as not planned → blocked, naming each; the `manual` label →
-    # manual; a repo the executor cannot run → placeholder; else ready. A
-    # sub-plan derives from its nodes: done when all
-    # are finished, else the hold, its blockers, then what its nodes are
-    # doing — running, queued, failed, busy, built (every node built or
-    # finished), else ready for its driver.
+    # label on it or its plan's root → held; the `failed` label on it
+    # (plans#133, *the failure is a mark on the node*) or a run that
+    # failed / exited busy → failed / busy; a blocker that is not done,
+    # not built, not closed as not planned → blocked, naming each; the
+    # `manual` label → manual; a repo the executor cannot run →
+    # placeholder; else ready. A sub-plan derives from its nodes: done
+    # when all are finished, else the hold, its own run, the label, its
+    # blockers, then what its nodes are doing — running, queued, failed,
+    # busy, built (every node built or finished), else ready for its
+    # driver.
     #
     # Whether a blocker lets its dependents proceed is this derivation's
     # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
@@ -184,7 +186,7 @@ module Dev
 
         hold = hold_of(node)
         return Derived.new(state: State::Held, hold: hold) if hold
-        return Derived.new(state: State::Failed) if run&.outcome == Run::Outcome::Failure
+        return Derived.new(state: State::Failed) if failed?(node, run)
         return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
 
         waits = waits_of(node)
@@ -209,13 +211,24 @@ module Dev
         run = @runs[node.ref]
         return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
         return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
-        return Derived.new(state: State::Failed) if run&.outcome == Run::Outcome::Failure
+        return Derived.new(state: State::Failed) if failed?(node, run)
         return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
 
         waits = waits_of(node)
         return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?
 
         Derived.new(state: progress_state(states))
+      end
+
+      # The label the pass wrote is the failure; the run record's outcome
+      # stands for a pass that died before it could write one.
+      #
+      # @param node [Node]
+      # @param run [Run, nil] the node's latest run
+      # @return [Boolean]
+      sig { params(node: Node, run: T.nilable(Run)).returns(T::Boolean) }
+      def failed?(node, run)
+        node.failed? || run&.outcome == Run::Outcome::Failure
       end
 
       # @param node [Node]

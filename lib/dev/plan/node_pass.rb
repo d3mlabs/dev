@@ -41,8 +41,12 @@ module Dev
     # when it starts and edited in place into its terminal form — ✅ Built
     # with the PR, ✅ Closed as not planned, ❌ Failed with the reason. A
     # comment gone by then (deleted meanwhile) gets the mark appended
-    # instead; a mark never fails the pass. Nothing here is ever read
-    # back: state derives from the run, the PR and the closure.
+    # instead; a mark never fails the pass. A failure is also a label
+    # (plans#133, *the failure is a mark on the node*): `failed` goes on
+    # the node beside its ❌ and comes off at the next pass's ⏳, each
+    # write judged by the labels read back, since every surface derives
+    # the node's state from it. Nothing else is read back: state derives
+    # from the run, the PR and the closure.
     #
     # A pass under the App identity — a dispatched job, whose token the
     # App minted — cannot push `.github/workflows/**` (dev#1181): the
@@ -57,11 +61,12 @@ module Dev
       # The node carries the `manual` label: a human step, never built.
       class ManualNodeError < RuntimeError; end
 
-      # The `workflows-patch` label did not read back as written.
+      # A label the pass writes — `workflows-patch` on the PR, `failed` on
+      # the node — did not read back as written.
       class LabelError < RuntimeError; end
 
-      # The node is not ready — built, done, blocked, held — so the pass
-      # would be a second one or a premature one.
+      # The node is not ready — built, done, blocked, held, failed — so
+      # the pass would be a second one or a premature one.
       class NotReadyError < RuntimeError; end
 
       # The node is not a node of the plan given.
@@ -129,6 +134,8 @@ module Dev
       # @param job [NodeJob] the job's facts
       # @return [Result]
       # @raise [ManualNodeError, NotReadyError, NotANodeError] a preflight refusal, before any mark
+      # @raise [LabelError] the `failed` label did not read back as written — at the ⏳ step, marked ❌
+      #   like any failure; at the ❌ step, raised in the failure's place with it as the cause
       # @raise [StandardError] anything after the start comment, re-raised once the ❌ mark is left
       sig { params(job: NodeJob).returns(Result) }
       def call(job)
@@ -138,10 +145,12 @@ module Dev
         marks = NodeMarks.new(job: job, node: node)
         comment = @ui.spin("Marking #{node.ref} as building") { @issues.comment(node.ref, marks.start_comment) }
         begin
+          clear_failed(node)
           build(job, reach, node, marks, comment)
         rescue StandardError => e
           kept = kept_worktree(node)
           finish_mark(node, comment, marks.failed_comment(e.message, worktree: kept))
+          mark_failed(node)
           @ui.note("worktree kept at #{kept} — `dev plan build-node` again replaces it.") if kept
           raise
         end
@@ -175,6 +184,10 @@ module Dev
 
         if state == State::Manual
           raise ManualNodeError, "#{node.ref} carries the `#{Node::MANUAL_LABEL}` label — a human step; close it when it is done"
+        end
+        # Derived with no runs, `failed` here is the label's alone.
+        if state == State::Failed
+          raise NotReadyError, "#{node.ref} carries the `#{Node::FAILED_LABEL}` label — `dev plan resume #{node.ref}` clears it"
         end
 
         detail = [derived.reason(from: node.repo), node.pull_request&.url].compact.join(": ")
@@ -409,6 +422,34 @@ module Dev
           after = @issues.remove_label(ref, label)
           raise LabelError, "#{detail.html_url} still carries `#{label}` after the write" if after.include?(label)
         end
+      end
+
+      # `failed` off the node as the pass starts, when a previous pass
+      # left it there: a node running again never reads failed. Judged by
+      # the labels read back.
+      #
+      # @return [void]
+      # @raise [LabelError] the label is still on the node after the write
+      sig { params(node: Node).void }
+      def clear_failed(node)
+        label = Node::FAILED_LABEL
+        return unless @issues.labels(node.ref).include?(label)
+
+        after = @issues.remove_label(node.ref, label)
+        raise LabelError, "#{node.ref} still carries `#{label}` after the write" if after.include?(label)
+      end
+
+      # `failed` on the node beside its ❌ comment: the mark every surface
+      # reads the failure from, lifted by `dev plan resume`. Judged by the
+      # labels read back.
+      #
+      # @return [void]
+      # @raise [LabelError] the label is not on the node after the write
+      sig { params(node: Node).void }
+      def mark_failed(node)
+        label = Node::FAILED_LABEL
+        after = @issues.add_labels(node.ref, [label])
+        raise LabelError, "#{node.ref} does not carry `#{label}` after the write" unless after.include?(label)
       end
 
       # A review request GitHub refuses (the requester is the PR's author,

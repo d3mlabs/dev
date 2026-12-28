@@ -35,7 +35,7 @@ pull refuses, naming both.
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first, or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board, the driver building. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
-| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take it off. A held node never runs; a held plan holds every node under it. `new` and `link` hold the plan they create; `build <ref>` lifts the hold on its ref alone. |
+| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. `new` and `link` hold the plan they create; `build <ref>` lifts both marks on its ref alone. |
 | `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
 | `dev plan init` | Write or refresh the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to own it. Review with `git diff`, then commit. |
 
@@ -234,7 +234,8 @@ every open plan of the org plans repo and takes no ref.
 | `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
 | `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
-| `failed` / `busy` | ❌ / 🔒 | its latest run failed / exited 75 (`EX_TEMPFAIL`) — the executor's fact |
+| `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed — the executor's fact, left by a pass that died before it could write the label |
+| `busy` | 🔒 | its latest run exited 75 (`EX_TEMPFAIL`) — the executor's fact |
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
@@ -262,9 +263,10 @@ run's own exit status (a pass works in a worktree of its own since
 dev#1143 and no longer takes that exit for a held checkout; the state
 stays in the stream's schema). Runs are
 the executor's facts: `dev plan build` reads them off its `Plan::Executor`
-and derives `running`, `queued`, `failed`, `busy` and `placeholder` from
-them; `dev plan graph` asks no executor, shows no run, and never derives
-those states.
+and derives `running`, `queued`, `busy` and `placeholder` from them, and
+`failed` from a run whose pass left no label; `dev plan graph` asks no
+executor, shows no run, and never derives those states — `failed` it
+reads from the label alone.
 
 `--check` applies the validity rules to the ref's plan (each sub-plan
 too under `--deep`, every open plan under `--org`), reporting each
@@ -508,7 +510,12 @@ into its terminal form, the first line kept in shape: ✅ Built with the
 PR's URL on the second line; ✅ Closed as not planned, the agent's
 account staying as the separate ➖ comment under it; or ❌ Failed with
 the reason's first line (an agent that stopped without completing, a
-refused push, a failed `dev up`). A node's page therefore shows one
+refused push, a failed `dev up`), the `failed` label added to the node
+in the same step — the mark every driver and machine reads the failure
+from, lifted by `dev plan resume <ref>`; the ⏳ step takes it off when
+a previous pass left it, so a node running again never reads failed.
+Either label write is judged by the labels read back (`LabelError`
+when it did not land). A node's page therefore shows one
 comment per pass, reading as the pass's outcome; the ⏳ outlives the
 pass only when the process was killed between the two writes, and the
 driver's re-derivation (the run, the PR, the closure) is what tells the
@@ -666,12 +673,20 @@ build that recurses into it: `new` and `link` hold the plan they create so nothi
 before a human means it; `build <ref>` lifts the hold on its ref alone,
 says so (`✓ lifted the hold on plans#95 — its nodes may run; a held plan
 it reaches stays held.`), and `hold` / `resume` set and lift it by hand.
+A `failed` label is lifted the same way — by `resume`, or by `build
+<ref>` on its own ref (`✓ cleared `failed` on dev#1207 — it may run
+again.`) — and `resume`'s last line names what it lifted (`resumed
+dev#1207 — cleared failed`, `— lifted held and cleared failed`, or
+`is neither held nor failed`).
 A node in a repo this machine has no checkout of is a `placeholder`: it
 waits, and its dependents wait on it. A `manual` node waits for a human.
-A node whose run failed or exited busy keeps that state until the label
-or the closure changes it; the driver does not retry it. A node whose
-run succeeded is not started again while GitHub has yet to show its
-mark: the next read shows the PR or the closure.
+A node whose pass failed carries the `failed` label and keeps that state
+until the label or the closure changes it — `dev plan resume <ref>`
+clears it, `dev plan build <ref>` on the node's own ref clears it before
+the first pass, a PR or a closure outranks it; the driver does not retry
+it. A node whose run exited busy keeps that state the same way. A node
+whose run succeeded is not started again while GitHub has yet to show
+its mark: the next read shows the PR or the closure.
 
 **The executor.** Without a flag the build dispatches: each node's pass
 is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
