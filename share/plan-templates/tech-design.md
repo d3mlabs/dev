@@ -159,7 +159,15 @@ are written:
       stays one release as an alias, recorded under `### Deprecated` in
       `CHANGELOG.md` with its replacement;
    2. release *(human)*;
-   3. one sub-issue per adopter, mergeable in any order;
+   3. one sub-issue per adopter, mergeable in any order. The adopter set
+      is computed when this step is split, never copied from the plan:
+      every repo of the owners the plan names, read from its default
+      branch and placed in one bucket — *migrate* (carries the old
+      shape), *adopt* (meets the plan's adoption criterion, carries
+      neither), *not applicable* (fails the criterion, which is written
+      down). The first two buckets are the sub-issues; the third is one
+      sentence in Out; `Target repos:` follows the result. Step 4 re-runs
+      the query and passes when only the third bucket is non-empty;
    4. all adopters done *(human)*;
    5. the cleanup — deletes the alias in a release after the one whose
       `### Deprecated` entry named it, and records it under `### Removed`
