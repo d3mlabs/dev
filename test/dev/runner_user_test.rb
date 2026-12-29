@@ -5,21 +5,28 @@ require "test_helper"
 require "dev/privileged_steps"
 require "dev/runner_user"
 require "etc"
+require "fileutils"
 require "stringio"
+require "tmpdir"
 require "support/recording_ui"
 
 transform!(RSpock::AST::Transformation)
 class Dev::RunnerUserTest < Minitest::Test
-  # Records sudo steps; every one succeeds.
+  # Records sudo steps; every one succeeds. A staged copy `install` is handed
+  # lives for its step alone, so its content is read as the step runs
+  # (+staged+: path → content).
   class RecordingSteps
-    attr_reader :runs
+    attr_reader :runs, :staged
 
     def initialize
       @runs = []
+      @staged = {}
     end
 
     def run(*cmd)
       @runs << cmd
+      source = cmd[4] if cmd[0, 2] == %w[sudo install]
+      @staged[source] = File.read(source) if source && File.file?(source)
       true
     end
   end
@@ -92,7 +99,7 @@ class Dev::RunnerUserTest < Minitest::Test
 
   test "for_host hands the user the prefix's brew and owner lookup, so its toolchain facts agree with its name" do
     Given "a Linuxbrew prefix handed to ci, with brew in its bin"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("linuxbrew-home-")
     prefix = File.join(dir, ".linuxbrew")
     executable(File.join(prefix, "bin", "brew"))
     owner_of = ->(_path) { "ci" }
@@ -124,7 +131,7 @@ class Dev::RunnerUserTest < Minitest::Test
   test "for_host's default owner lookup reads the prefix's owner from the filesystem: the operator's own prefix is a host not yet handed over" do
     Given "a brew prefix owned by the process running dev, the guard lifted"
     guard = allow_host_probes
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("brew-prefix-")
     executable(File.join(dir, "bin", "brew"))
     operator = Etc.getpwuid(Process.uid).name
 
@@ -169,7 +176,7 @@ class Dev::RunnerUserTest < Minitest::Test
     @executor.runs.map(&:first) == ["sudo"] * 5
     @executor.runs.fetch(4).first(4) == %w[sudo install -m 0644]
     @executor.runs.fetch(4).last == "/etc/profile.d/linuxbrew.sh"
-    File.read(@executor.runs.fetch(4).fetch(4)) == "eval \"$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)\"\n"
+    @executor.staged.fetch(@executor.runs.fetch(4).fetch(4)) == "eval \"$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)\"\n"
   end
 
   # dev#337: the toolchain is the runner user's by rule; a prefix owned by
@@ -274,7 +281,7 @@ class Dev::RunnerUserTest < Minitest::Test
   # invoked by.
   test "the host's brew is <prefix>/bin/brew under the resolved prefix — #{what}" do
     Given "a prefix #{what}"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("brew-prefix-")
     prefix = File.join(dir, "prefix")
     send(layout, prefix)
     brew = Dev::RunnerUser.brew_path(prefix: resolved ? prefix : nil)

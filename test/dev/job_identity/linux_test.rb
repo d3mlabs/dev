@@ -18,17 +18,32 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   # (dev#337); nothing else is anyone's.
   RUNNER_OWNS_LINUXBREW = ->(path) { path == "/home/linuxbrew/.linuxbrew" ? "runner" : nil }
 
+  # The scratch dir the `bootstrap` helper's default paths live under,
+  # one per test: the dirs a test names itself are its own to remove.
+  def setup
+    super
+    @scratch = Dir.mktmpdir("job-linux-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@scratch)
+    super
+  end
+
   # A Linux adapter over a recorded executor for the `ai-agent` identity:
   # a tmp data root (its stat is canned by the executor), a tmp systemd
   # dir, no brew, no tap.
-  def bootstrap(executor, data_root: Dir.mktmpdir, **kwargs)
-    defaults = { user: "ai-agent", data_root: data_root, systemd_dir: Dir.mktmpdir, brew_executable: nil, owner_of: RUNNER_OWNS_LINUXBREW, tap: nil }
+  def bootstrap(executor, data_root: Dir.mktmpdir("data-root-", @scratch), **kwargs)
+    defaults = {
+      user: "ai-agent", data_root: data_root, systemd_dir: Dir.mktmpdir("systemd-", @scratch),
+      brew_executable: nil, owner_of: RUNNER_OWNS_LINUXBREW, tap: nil,
+    }
     Dev::JobIdentity::Linux.new(executor: executor, ui: RecordingUi.new, **defaults.merge(kwargs))
   end
 
   test "converge! is a no-op when the host is already converged" do
     Given "a host where every probe answers converged"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root)
 
     When "converging"
@@ -36,11 +51,14 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then "nothing was mutated"
     executor.runs.empty?
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   test "converge! creates the user with useradd — a home, a shell, no groups" do
     Given "a host missing only the user"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root, except_probes: [["id", "-u", "ai-agent"]])
 
     ui = RecordingUi.new
@@ -51,13 +69,16 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     Then
     executor.runs == [["sudo", "useradd", "-m", "-s", "/bin/bash", "ai-agent"]]
     ui.rows == [[:step, "Creating the ai-agent user (non-admin)", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   # plans#59: the group is the data root's (`dev`), made by the provisioner
   # on `dev up`; the bootstrap joins the runner user and the agent to it.
   test "converge! creates the dev group when missing and enrolls the runner user and the agent" do
     Given "a host with the agent user but no group memberships"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(
       data_root,
       except_probes: [["getent", "group", "dev"]],
@@ -73,6 +94,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
       ["sudo", "usermod", "-aG", "dev", "runner"],
       ["sudo", "usermod", "-aG", "dev", "ai-agent"],
     ]
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   test "group membership is read from id -nG" do
@@ -88,7 +112,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   # one-way edge is runner → agent — never the operator's.
   test "the sudoers drop-in grants runner → agent, visudo-staged, root-owned 0440" do
     Given "a host missing only the sudoers drop-in"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root, except_captures: [SUDOERS_PROBE])
     bs = bootstrap(executor, data_root: data_root)
 
@@ -101,11 +125,14 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     executor.runs.fetch(0).first(4) == ["sudo", "visudo", "-c", "-f"]
     executor.runs.fetch(1).first(6) == ["sudo", "install", "-m", "0440", "-o", "root"]
     executor.runs.fetch(1).last == "/etc/sudoers.d/ai-flow-agent"
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   test "converge! raises and never installs when visudo rejects the drop-in" do
     Given "visudo failing"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root, except_captures: [SUDOERS_PROBE], fail_matching: "visudo")
 
     When "converging"
@@ -113,11 +140,14 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then
     raises Dev::JobIdentity::StepFailedError
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   test "the data root is asserted shared, never provisioned — #{what}" do
     Given "a data root whose stat answers #{stat.inspect}"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = RecordedBootstrapExecutor.new(
       probe_results: converged_probes,
       capture_results: converged_captures(data_root).merge(["stat", "-c", "%G %A", data_root] => stat),
@@ -130,6 +160,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     raises Dev::JobIdentity::Linux::DataRootNotSharedError
     executor.runs.empty?
 
+    Cleanup
+    FileUtils.rm_rf(data_root)
+
     Where
     what                 | stat
     "another group"      | "root drwxrwsr-x\n"
@@ -138,7 +171,8 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
   test "converge! raises DataRootNotSharedError when the data root is missing" do
     Given "no data root at all — stat says nothing of it"
-    missing_root = File.join(Dir.mktmpdir, "absent")
+    parent = Dir.mktmpdir("data-root-")
+    missing_root = File.join(parent, "absent")
     executor = converged_executor(missing_root, except_captures: [["stat", "-c", "%G %A", missing_root]])
 
     When "converging"
@@ -146,13 +180,16 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then
     raises Dev::JobIdentity::Linux::DataRootNotSharedError
+
+    Cleanup
+    FileUtils.rm_rf(parent)
   end
 
   # dev#493: sudo keeps the operator's cwd, which the agent cannot enter;
   # every as-agent command starts from `/`.
   test "converge! has the agent trust the tap as the agent, from /, through the runner's Linuxbrew" do
     Given "a converged host with Linuxbrew (its lock dir cooperative) and the org tap"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root, brew_executable: LINUXBREW)
     ui = RecordingUi.new
 
@@ -165,6 +202,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
       "env", "HOMEBREW_NO_AUTO_UPDATE=1", LINUXBREW, "trust", "--tap", "d3mlabs/d3mlabs",
     ]]
     ui.rows == [[:step, "Trusting the tap d3mlabs/d3mlabs for ai-agent (brew loads nothing from a tap its user has not trusted)", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   # dev#558: the box's first register — `brew trust` as ai-agent died on
@@ -173,7 +213,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   # agent's first brew, in the Linux stat dialect.
   test "converge! grants the group the runner's Linuxbrew lock dir before the tap trust" do
     Given "a converged host whose Linuxbrew lock dir is the runner's alone"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = converged_executor(data_root, except_captures: [["stat", "-c", "%G %A", LINUXBREW_LOCKS]], brew_executable: LINUXBREW)
 
     When "converging"
@@ -188,6 +228,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
       ["sudo", "setfacl", "-d", "-m", "g::rwx", LINUXBREW_LOCKS],
     ]
     executor.runs.fetch(5).include?("trust")
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   # dev#967: sudo gives the runner user a 022 umask on every brew the
@@ -197,7 +240,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   # part of every lock at creation, whatever the creator's umask.
   test "a cooperative lock dir without the default ACL is granted it; setfacl is installed first where the host lacks it — #{what}" do
     Given "a converged host whose Linuxbrew lock dir is the group's but carries no default ACL, #{what}"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     executor = RecordedBootstrapExecutor.new(
       probe_results: converged_probes.merge(["which", "setfacl"] => setfacl_present),
       capture_results: converged_captures(data_root, brew_executable: LINUXBREW).merge(["getfacl", "-d", "-c", "-p", LINUXBREW_LOCKS] => ""),
@@ -208,6 +251,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then
     executor.runs == expected_runs
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
 
     Where
     what                 | setfacl_present | expected_runs
@@ -239,7 +285,7 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   # is rewritten without it; nothing else on the host is touched.
   test "converge! rewrites a drop-in still carrying the retired brew edge, with nothing else to do" do
     Given "a converged host whose drop-in grants the agent the runner's Linuxbrew"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir("data-root-")
     stale = "runner ALL=(ai-agent) NOPASSWD:SETENV: ALL\n" \
       "Defaults>ai-agent env_reset, umask=0002, umask_override\n" \
       "ai-agent ALL=(runner) NOPASSWD:SETENV: #{LINUXBREW}\n"
@@ -257,6 +303,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     executor.runs.length == 2
     executor.runs.fetch(0).first(4) == ["sudo", "visudo", "-c", "-f"]
     executor.runs.fetch(1).last == "/etc/sudoers.d/ai-flow-agent"
+
+    Cleanup
+    FileUtils.rm_rf(data_root)
   end
 
   # The lock dir is the agent's concern on any prefix it does not own —
@@ -314,9 +363,9 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
   test "after_enroll! grants the _work tree and installs the unit drop-in around a stop / daemon-reload / start" do
     Given "a freshly enrolled runner dir and an empty systemd dir"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir("runner-dir-")
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.box-1.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir("systemd-")
     work = File.join(runner_dir, "_work")
     drop_in = File.join(systemd_dir, "actions.runner.d3mlabs-x.box-1.service.d", "ai-flow-agent.conf")
     ui = RecordingUi.new
@@ -343,28 +392,34 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     executor.runs.fetch(7) == ["sudo", "systemctl", "daemon-reload"]
     executor.runs.fetch(8) == ["sudo", "./svc.sh", "start", { chdir: runner_dir }]
     executor.runs.length == 9
+
+    Cleanup
+    FileUtils.rm_rf([runner_dir, systemd_dir])
   end
 
   test "after_enroll! appends .service to a bare unit record" do
     Given "a .service record without the suffix"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir("runner-dir-")
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.box\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir("systemd-")
 
     When "converging the post-enrollment steps"
     bootstrap(executor, systemd_dir: systemd_dir).after_enroll!(runner_dir: runner_dir, slot: 1)
 
     Then
     executor.runs.include?(["sudo", "install", "-d", "-m", "0755", File.join(systemd_dir, "actions.runner.d3mlabs-x.box.service.d")])
+
+    Cleanup
+    FileUtils.rm_rf([runner_dir, systemd_dir])
   end
 
   test "after_enroll! leaves a drop-in already saying this alone — the service is not bounced" do
     Given "a drop-in matching the desired content"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir("runner-dir-")
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.box-2.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir("systemd-")
     bs = bootstrap(executor, systemd_dir: systemd_dir)
     drop_in_dir = File.join(systemd_dir, "actions.runner.d3mlabs-x.box-2.service.d")
     FileUtils.mkdir_p(drop_in_dir)
@@ -376,14 +431,17 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
     Then "only the _work grant ran"
     executor.runs.length == 4
     executor.runs.none? { |argv| argv.include?("systemctl") }
+
+    Cleanup
+    FileUtils.rm_rf([runner_dir, systemd_dir])
   end
 
   test "after_enroll! rewrites a drop-in that drifted (another slot)" do
     Given "a drop-in recorded for slot 1 while this enrollment is slot 2"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir("runner-dir-")
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.box-2.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir("systemd-")
     bs = bootstrap(executor, systemd_dir: systemd_dir)
     drop_in_dir = File.join(systemd_dir, "actions.runner.d3mlabs-x.box-2.service.d")
     FileUtils.mkdir_p(drop_in_dir)
@@ -394,18 +452,24 @@ class Dev::JobIdentity::LinuxTest < Minitest::Test
 
     Then
     executor.runs.include?(["sudo", "systemctl", "daemon-reload"])
+
+    Cleanup
+    FileUtils.rm_rf([runner_dir, systemd_dir])
   end
 
   test "after_enroll! raises when the runner dir carries no service record" do
     Given
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir("runner-dir-")
 
     When
     bootstrap(executor).after_enroll!(runner_dir: runner_dir, slot: 1)
 
     Then
     raises Dev::JobIdentity::StepFailedError
+
+    Cleanup
+    FileUtils.rm_rf(runner_dir)
   end
 
   def org_tap

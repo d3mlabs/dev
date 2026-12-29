@@ -4,6 +4,7 @@
 require "test_helper"
 require "dev/agent/accessor"
 require "dev/settings"
+require "fileutils"
 require "json"
 require "pathname"
 require "stringio"
@@ -36,6 +37,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
     ]
     result.text == "all done"
     agent.requests("session/prompt").first["params"]["prompt"].first["text"] == "fix it"
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "--json: NDJSON on out, every line carrying the schema — start with the resolved model, the updates as sent, dev's decision, the end" do
@@ -56,6 +61,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
     events[2]["update"]["update"]["sessionUpdate"] == "tool_call"
     events.last.slice("stop_reason", "text", "model") == { "stop_reason" => "end_turn", "text" => "ok", "model" => "org-model" }
     agent.requests("session/set_model").first["params"]["modelId"] == "org-model"
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "the model comes from the one resolution: the checkout's `agent: models: <verb>` beats the deployment's default, the flag beats the project, the caller's verb picks its row" do
@@ -78,6 +87,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
     by_caller.model == "caller-model"
     by_verb.model == "node-model"
     by_env.model == "env-model"
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "a laptop whose provider differs from the deployment's passes the deployment's default over with a notice, and rides its own provider's default" do
@@ -95,6 +108,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
     Then
     result.model == "own-default"
     err.string.include?("dev agent: agent.models.default (org-model) is a model of the deployment's provider (cursor); this machine's is fixture — using its default")
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "a default the user file sets is this machine's own and applies whatever the deployment's provider is" do
@@ -110,6 +127,10 @@ class Dev::Agent::AccessorTest < Minitest::Test
 
     Then
     result.model == "my-model"
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "the checkout's MCP allowlist rides session/new as mcpServers, with the env values from the process environment; no vendor subcommand runs" do
@@ -125,91 +146,127 @@ class Dev::Agent::AccessorTest < Minitest::Test
     agent.requests("session/new").first["params"]["mcpServers"] == [
       { "name" => "gh", "command" => "gh-mcp", "args" => ["serve"], "env" => [{ "name" => "GH_TOKEN", "value" => "tok" }] },
     ]
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf(layers.dir)
   end
 
   test "--resume rides through: loaded when the agent can, a fresh session with a notice when it cannot" do
     Given
     loader = fixture_agent({ "load_session" => true })
     loaderless = fixture_agent({ "load_session" => false })
+    loader_layers = layers(system: provider_yaml(loader, extra: "agent.provider: fixture\n"))
+    loaderless_layers = layers(system: provider_yaml(loaderless, extra: "agent.provider: fixture\n"))
+    cwd = Dir.mktmpdir("agent-cwd-")
     err = StringIO.new
 
     When
-    loaded = accessor(layers(system: provider_yaml(loader, extra: "agent.provider: fixture\n")))
-      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir, resume: "sess-9", out: StringIO.new, err: StringIO.new)
-    fresh = accessor(layers(system: provider_yaml(loaderless, extra: "agent.provider: fixture\n")))
-      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir, resume: "sess-9", out: StringIO.new, err: err)
+    loaded = accessor(loader_layers).run(prompt_file(loader_layers, "p"), cwd: cwd, resume: "sess-9", out: StringIO.new, err: StringIO.new)
+    fresh = accessor(loaderless_layers).run(prompt_file(loaderless_layers, "p"), cwd: cwd, resume: "sess-9", out: StringIO.new, err: err)
 
     Then
     loaded.session_id == "sess-9"
     fresh.session_id == "sess-new"
     err.string.include?("resuming session sess-9")
     err.string.include?("session sess-9 could not be loaded")
+
+    Cleanup
+    loader.remove
+    loaderless.remove
+    FileUtils.rm_rf([loader_layers.dir, loaderless_layers.dir, cwd])
   end
 
   test "no provider configured refuses, naming the key, the ways to set it and the catalogue" do
     Given
     layers = layers()
+    cwd = Dir.mktmpdir("agent-cwd-")
 
     When
-    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt_file(layers, "p"), cwd: cwd, out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Accessor::NoProviderError
     error.message.include?("agent.provider")
     error.message.include?("DEV_AGENT_PROVIDER")
     error.message.include?("cursor")
+
+    Cleanup
+    FileUtils.rm_rf([layers.dir, cwd])
   end
 
   test "a provider name outside the catalogue refuses as the catalogue's error" do
     Given
     layers = layers(system: "agent.provider: nope\n")
+    cwd = Dir.mktmpdir("agent-cwd-")
 
     When
-    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt_file(layers, "p"), cwd: cwd, out: StringIO.new, err: StringIO.new)
 
     Then
     raises Dev::Agent::Catalogue::UnknownProviderError
+
+    Cleanup
+    FileUtils.rm_rf([layers.dir, cwd])
   end
 
   test "a configured provider whose command is not on PATH refuses with the catalogue's install line, before anything is spawned" do
     Given
     layers = layers(system: "agent.provider: ghost\nagent.providers:\n  ghost:\n    command: [ghost-agent, acp]\n    install: brew install ghost\n")
+    bin = Dir.mktmpdir("agent-bin-")
+    cwd = Dir.mktmpdir("agent-cwd-")
 
     When
-    accessor(layers, installation: Dev::Agent::Installation.new(path: Dir.mktmpdir))
-      .run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers, installation: Dev::Agent::Installation.new(path: bin))
+      .run(prompt_file(layers, "p"), cwd: cwd, out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Session::ProviderMissingError
     error.message == "agent provider 'ghost' needs `ghost-agent` on PATH, which is missing — install it: brew install ghost"
+
+    Cleanup
+    FileUtils.rm_rf([layers.dir, bin, cwd])
   end
 
+  # The Where table is evaluated at class load, so a cwd that must exist
+  # is a lambda over a dir the test makes and removes.
   test "a missing or empty prompt file, or a cwd that is not a directory, is a usage error" do
     Given
     layers = layers(system: "agent.provider: cursor\n")
+    dir = Dir.mktmpdir("agent-cwd-")
 
     When
-    accessor(layers).run(prompt.call(self, layers), cwd: cwd, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt.call(self, layers), cwd: cwd.call(dir), out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Accessor::UsageError
     error.message.include?(mentions)
 
+    Cleanup
+    FileUtils.rm_rf([layers.dir, dir])
+
     Where
-    prompt                                                   | cwd                     | mentions
-    ->(_test, _layers) { "/nonexistent/prompt.md" }          | Dir.mktmpdir            | "no such prompt file"
-    ->(test, layers) { test.send(:prompt_file, layers, " ") } | Dir.mktmpdir            | "prompt file is empty"
-    ->(test, layers) { test.send(:prompt_file, layers, "p") } | "/nonexistent/checkout" | "no such directory"
+    prompt                                                    | cwd                                  | mentions
+    ->(_test, _layers) { "/nonexistent/prompt.md" }           | ->(dir) { dir }                      | "no such prompt file"
+    ->(test, layers) { test.send(:prompt_file, layers, " ") } | ->(dir) { dir }                      | "prompt file is empty"
+    ->(test, layers) { test.send(:prompt_file, layers, "p") } | ->(_dir) { "/nonexistent/checkout" } | "no such directory"
   end
 
   test "configured_provider is nil on an unconfigured machine; the `agent.providers` rows of both layers join the catalogue" do
     Given
     agent = fixture_agent({})
+    unconfigured = layers()
+    by_user = layers(user: provider_yaml(agent, extra: "agent.provider: fixture\n"))
+    by_system = layers(system: "agent.provider: cursor\n")
 
     Expect
-    accessor(layers()).configured_provider.nil?
-    accessor(layers(user: provider_yaml(agent, extra: "agent.provider: fixture\n"))).configured_provider == agent.provider
-    accessor(layers(system: "agent.provider: cursor\n")).configured_provider.name == "cursor"
+    accessor(unconfigured).configured_provider.nil?
+    accessor(by_user).configured_provider == agent.provider
+    accessor(by_system).configured_provider.name == "cursor"
+
+    Cleanup
+    agent.remove
+    FileUtils.rm_rf([unconfigured.dir, by_user.dir, by_system.dir])
   end
 
   private

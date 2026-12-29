@@ -58,7 +58,7 @@ class Dev::Plan::ScreenTest < Minitest::Test
       arrow = screen.read_key(1.0)
       [screen.size, pressed, idle, on_resize, arrow, slave.echo? ? :cooked : :raw]
     end
-    sleep(0.05)
+    master.wait_readable(1)
     drawn = master.read_nonblock(4096)
     after = Signal.trap(Screen::RESIZE_SIGNAL, before)
 

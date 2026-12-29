@@ -17,7 +17,9 @@ require "support/fake_plan_executor"
 require "support/fake_screen"
 require "support/answering_ui"
 require "support/child_lock_holder"
+require "support/fake_plan_drivers"
 require "support/fake_plan_issues"
+require "support/origin_command_line"
 
 # A settings stand-in with a fixed org plans repo (no config file needed).
 class FakePlanSettings
@@ -166,13 +168,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_env(dir, ui: RecordingUi.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     accessor = Dev::Plan::Accessor.new(
       project_root: root,
       ui: ui,
+      command_line: OriginCommandLine.new(REPO),
       issues: issues,
       settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
@@ -927,8 +928,6 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_drift_env(dir, ui:, runs:, plan_labels: [])
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     issues.create(REPO, title: "Graph verb", body: DRIFT_SYNCED)
@@ -939,7 +938,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#3", title: "The label", parent: "#{REPO}#1",
         body: "# The label\n\n## Background\n\n- https://github.com/#{REPO}/issues/1#rollout\n")
     accessor = Dev::Plan::Accessor.new(
-      project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
+      project_root: root, ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, runs: runs,
     )
@@ -1163,12 +1162,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_sibling_checkout(dir, issues, ui: RecordingUi.new)
     project = File.join(dir, "sibling")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     root = Pathname.new(project)
     accessor = Dev::Plan::Accessor.new(
       project_root: root,
       ui: ui,
+      command_line: OriginCommandLine.new(REPO),
       issues: issues,
       settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
@@ -1252,6 +1250,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   # The instant a pull reads the store at, as `read_at` records it.
   READ_AT = Time.utc(2026, 12, 29, 3, 20, 14)
+  # A sleeper that holds nothing still: the verbs under test poll at
+  # interval zero, and a lull in the driver's loop passes at once.
+  NO_SLEEP = ->(_seconds) { nil }
 
   # A workspace whose store carries every kind of fact about the issue
   # the fake API holds (plans#137): what `pull` writes under `store:`.
@@ -1259,8 +1260,6 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_store_env(dir, ui: RecordingUi.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     issues.create(REPO, title: "Carve system", body: "# Carve system\n\nProse.\n")
@@ -1270,7 +1269,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
         pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/40", head: "ai/1-carve"))
       .add("#{REPO}#3", title: "Chunk streaming", parent: "#{REPO}#1")
     accessor = Dev::Plan::Accessor.new(
-      project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
+      project_root: root, ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: NoopHostService.new,
       store: store, clock: -> { READ_AT },
     )
@@ -1779,10 +1778,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "status reports clean, ahead, behind, and diverged plans" do
-    Given "four linked plans in each sync state"
+    Given "four linked plans in each sync state, in a git repository — the footprint fact is git's"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
+    system("git", "init", "-q", root.to_s, exception: true)
     accessor.new_plan("Clean plan", blank: false, org: false)
     accessor.new_plan("Ahead plan", blank: false, org: false)
     accessor.new_plan("Behind plan", blank: false, org: false)
@@ -2155,10 +2155,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # records it derives over live under `dir`, never the machine's state home.
   def build_graph_env(dir, ui: RecordingUi.new, store: graph_store)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: FakePlanIssues.new, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, build_records: build_records(dir),
     )
   end
@@ -2321,10 +2319,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui = RecordingUi.new
     out = StringIO.new
     project = Dir.mktmpdir("fork-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:JPDuchesne/demo.git", exception: true)
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new("JPDuchesne/demo"), issues: FakePlanIssues.new,
+      settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: graph_store, build_records: build_records(dir),
     )
 
@@ -2484,13 +2481,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # viewer as `operator`.
   def build_node_env(dir, ui: RecordingUi.new)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     node_pass = RecordingNodePass.new
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, node_pass: node_pass,
     )
     [accessor, node_pass]
@@ -2584,20 +2579,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # — none by default, as off a terminal; `dev_yml` is the checkout's
   # dev.yml, none by default, as a checkout without one — what the
   # driver reads nothing of (dev#1250), so a test writes one to show it;
-  # `clock` is what the driver's plan files record as `read_at`.
+  # `clock` is what the driver's plan files record as `read_at`; `sleeper`
+  # is how the driver's loop holds still at a lull — nothing, by default:
+  # a test that needs the lull's hand passes one that acts instead of waiting.
   def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
-    dev_yml: nil, clock: -> { READ_AT })
+    dev_yml: nil, clock: -> { READ_AT }, sleeper: NO_SLEEP)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     File.write(File.join(project, "dev.yml"), dev_yml) if dev_yml
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings, command_line: OriginCommandLine.new(REPO),
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
       build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen }, clock: clock,
+      sleeper: sleeper, poll_interval: 0.0,
     )
     [accessor, issues, executor, Dev::Plan::Workspace.new(project_root: Pathname.new(project)).plans_dir]
   end
@@ -2866,32 +2862,34 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   test "build-driver --attended records the fact and idles at a lull — the first pass starting nothing, the loop asleep for the tick until a hand readies the plan; " \
        "unattended, the same lull is the tally; --attended with --dispatched is refused before any record (dev#1232)" do
-    Given "a plan whose base is held, a one-second tick, and a hand that merges both nodes' PRs while the attended driver sleeps"
+    Given "a plan whose base is held, a one-second tick, and a hand that merges both nodes' PRs the moment the attended driver sleeps"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     store = held_base_plan_store
     settings = FakePlanSettings.new(pools: false, plan_watch_tick: 1)
-    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings)
-    unattended_ui = RecordingUi.new
-    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: settings)
-    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings)
-    hand = Thread.new do
-      sleep(0.3)
+    slept = []
+    hand = lambda do |seconds|
+      slept << seconds
       store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10", merged: true))
       store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/31", head: "ai/11", merged: true))
     end
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings, sleeper: hand)
+    unattended_ui = RecordingUi.new
+    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: settings)
+    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings)
 
     When
     accessor.build_driver("1", record: "20261223T100000Z-ab12", attended: true, environment: {})
-    hand.join
     record = build_records(dir).record("20261223T100000Z-ab12")
     unattended.build_driver("1", record: "20261223T100000Z-ab13", environment: {})
     refused = assert_raises(Dev::Plan::Accessor::UsageError) do
       dispatched.build_driver("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
     end
 
-    Then "the attended record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
+    Then "the attended record says so; the loop slept the tick once; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; " \
+         "the unattended driver tallied its first pass; the refusal left no record"
     record.driver.attended
+    slept == [1]
     JSON.parse((record.dir / "driver.json").read).fetch("attended") == true
     record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
       [["state", "held"], ["state", "blocked"], ["state", "done"], ["state", "done"], ["tally", nil]]
@@ -3325,13 +3323,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # An accessor whose executor factory records the jobs cap it is handed.
   def jobs_cap_env(dir, ui:, settings:, received:)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     executor = FakePlanExecutor.new
     Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store,
       executor_factory: lambda { |_local, jobs, _err, _ui, _record|
         received << jobs
@@ -3413,14 +3409,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
     checkouts = Dev::Plan::Checkouts.new(project_root: Pathname.new(project), origin_repo: REPO, search_root: Pathname(dir) / "src")
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), checkouts: checkouts,
       screen_factory: -> { nil },
     )
@@ -3707,28 +3701,49 @@ class Dev::Plan::AccessorTest < Minitest::Test
     "dispatched"       | false
   end
 
-  # The fake driver a `build --local` test starts in the real one's place
-  # (dev#1161): another process, replaying a scenario's record.
+  # The fake driver a test of the process seams starts in the real one's
+  # place (dev#1161): another process, replaying a scenario's record.
   FAKE_DRIVER = File.expand_path("../../support/fake_plan_driver.rb", __dir__)
 
   # The accessor of a `build --local` or `build --watch` test: the driver
-  # it starts is the fake replaying `scenario`, started the way the real
-  # one is — as its own process, the records root on its environment. Its
-  # executor factory is never reached under `--local`: the driver is
-  # another process; without it the verb reads the ref's run through
-  # `executor` before it starts the driver (dev#1213).
-  def watcher_env(dir, scenario, ui: RecordingUi.new, screen: nil, executor: nil, settings: FakePlanSettings.new)
-    project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+  # it starts is `drivers`' — a `FakePlanDrivers` replaying a scenario in
+  # this process, one event per look, the verb polling at interval zero
+  # (dev#1271). Its executor factory is never reached under `--local`: the
+  # driver is another process; without it the verb reads the ref's run
+  # through `executor` before it starts the driver (dev#1213).
+  def watcher_env(dir, drivers, ui: RecordingUi.new, screen: nil, executor: nil, settings: FakePlanSettings.new, dev: ["dev"], poll_interval: 0.0)
+    project = watcher_checkout(dir)
+    FileUtils.mkdir_p(project)
     factory = lambda do |_local, _jobs, _err, _ui, _record|
       executor || raise(NotImplementedError, "the watcher runs no executor: the driver does")
     end
     Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: settings,
+      project_root: project, ui: ui, command_line: OriginCommandLine.new(REPO), issues: FakePlanIssues.new, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store, executor_factory: factory,
-      build_records: build_records(dir), screen_factory: -> { screen }, dev: [RbConfig.ruby, FAKE_DRIVER, scenario.to_s],
+      build_records: build_records(dir), screen_factory: -> { screen }, dev: dev, drivers: drivers,
+      sleeper: poll_interval.zero? ? NO_SLEEP : Dev::Plan::DriverWatcher::DEFAULT_SLEEPER, poll_interval: poll_interval,
     )
+  end
+
+  # The accessor of a test whose fact is the process's — a signal
+  # forwarded, a driver gone, a log tailed as another process writes it:
+  # the driver is the child fake replaying `scenario`, started the way the
+  # real one is, as its own process with the records root on its
+  # environment, the verb polling it every ten milliseconds.
+  def process_watcher_env(dir, scenario, ui: RecordingUi.new, screen: nil, executor: nil)
+    watcher_env(
+      dir, Dev::Plan::DriverProcess, ui: ui, screen: screen, executor: executor, dev: [RbConfig.ruby, FAKE_DRIVER, scenario.to_s], poll_interval: 0.01,
+    )
+  end
+
+  # @return [Pathname] the checkout every watcher of a test runs its driver in
+  def watcher_checkout(dir)
+    Pathname(dir) / "checkout"
+  end
+
+  # @return [Array<String>] the command line a driver of demo#1 is started with, under `id`, with `flags`
+  def driver_argv(id, *flags)
+    ["dev", "plan", "build-driver", "#{REPO}#1", "--record", id, *flags]
   end
 
   # A scenario for the fake driver: the record a real driver over the
@@ -3737,10 +3752,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # the fake building after its events until stopped; `events` cuts the
   # stream to its first events, the tally with them; `tally: false` drops
   # the tally alone; `status` is how it exits; `pause` the seconds between
-  # events. `dispatched` is a dispatched driver's record (dev#1213): the
+  # events when the child fake replays it (the in-process fake replays one
+  # event per look). `dispatched` is a dispatched driver's record (dev#1213): the
   # tally a stop writes names the run as GitHub's, continuing. `built`
   # names the nodes the stop's tally counts as built beside the stopped one.
-  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0.05, dispatched: false, built: [])
+  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0.01, dispatched: false, built: [])
     template_dir = Dir.mktmpdir("template-", dir)
     accessor, _issues, executor = build_plan_env(template_dir, linear_plan_store)
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
@@ -3795,28 +3811,44 @@ class Dev::Plan::AccessorTest < Minitest::Test
     nil
   end
 
+  # End every child fake a test's scenarios started, whatever the test
+  # left: a fake holding for a stop the test never sent — its assertion
+  # failed first — would outlive the suite. A scenario without an `argv`
+  # started no driver.
+  def end_drivers(dir, *scenarios)
+    scenarios.each do |scenario|
+      next unless (scenario / "argv").file?
+
+      end_driver(build_records(dir).record(recorded_id(scenario)))
+    end
+  end
+
   DETACHED_LINE = "{{i}} detached — the driver keeps building; `dev plan watch #{REPO}#1` re-attaches, `dev plan watch` lists this machine's builds.".freeze
 
-  test "build --local starts the driver as a process of its own, leading its group, and sits at the board over its record; q with a pass in flight leaves it building, the one line naming `dev plan watch <ref>`" do
+  test "build --local starts the driver in this checkout under the records root, attended since the watcher has a screen, and sits at the board over its record; " \
+       "q with a pass in flight leaves it building, the one line naming `dev plan watch <ref>`" do
     Given "a fake driver that holds with its first pass in flight, and a screen that presses q once the board shows it"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS))
     screen = detaching_screen(size: [10, 120])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen)
 
     When
     accessor.build("1", local: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    start = drivers.starts.fetch(0)
+    record = build_records(dir).record(start.id)
 
-    Then "the driver is another process, its own group's leader, alive after q, started attended since the watcher has a screen (dev#1232); " \
-         "its output is the record's log; the board was drawn over the record; the detach line is the watcher's one word"
-    record.driver.pid != Process.pid
-    (scenario / "pgid").read.chomp == record.driver.pid.to_s
-    record.status == Dev::Plan::BuildRecord::Status::Running
+    Then "the driver was started once, attended (dev#1232), in the checkout with the records root on its environment, its record dir the id's; " \
+         "it builds on after q; its output is the record's log; the board was drawn over the record; the detach line is the watcher's one word"
+    drivers.starts.size == 1
+    start.argv == driver_argv(record.id, "--attended")
+    start.env.fetch("DEV_PLAN_BUILDS_DIR") == build_records(dir).root.to_s
+    start.dir == build_records(dir).dir(record.id)
+    start.chdir == watcher_checkout(dir)
     Dev::Plan::BuildRecords.id?(record.id)
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --attended\n"
-    (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
+    !drivers.driver.ended?
+    record.status == Dev::Plan::BuildRecord::Status::Running
     record.driver_log_path.read.start_with?("driver #{record.driver.pid}: building #{REPO}#1\n")
     screen.opened == 1
     !screen.open?
@@ -3827,54 +3859,52 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
-    end_driver(record)
     FileUtils.rm_rf(dir)
   end
 
-  test "build --watch without --local starts the driver as a process of its own under --dispatched, once a driver of the ref is known not to run on GitHub, and sits at the board over its record (dev#1213)" do
+  test "build --watch without --local starts the driver under --dispatched, once a driver of the ref is known not to run on GitHub, and sits at the board over its record (dev#1213)" do
     Given "a fake driver that holds with its first pass in flight, an executor that knows no run of the plan, and a screen that presses q once the board shows the pass"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS))
     screen = detaching_screen(size: [10, 120])
     executor = FakePlanExecutor.new
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen, executor: executor)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen, executor: executor)
 
     When
     accessor.build("1", watch: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    start = drivers.starts.fetch(0)
+    record = build_records(dir).record(start.id)
 
-    Then "the verb read the ref's run and dispatched nothing — the driver does; the driver is another process under --dispatched --watch; the board was drawn; q detached"
+    Then "the verb read the ref's run and dispatched nothing — the driver does; the driver was started under --dispatched --watch; the board was drawn; q detached"
     executor.asked == [[demo_ref(1)]]
     executor.dispatches.empty?
     ui.rows.include?([:spin, "Reading whether a driver of #{REPO}#1 is running", 0])
-    record.driver.pid != Process.pid
+    start.argv == driver_argv(record.id, "--dispatched", "--watch")
+    start.env.fetch("DEV_PLAN_BUILDS_DIR") == build_records(dir).root.to_s
     record.status == Dev::Plan::BuildRecord::Status::Running
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --dispatched --watch\n"
-    (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
     screen.opened == 1
     screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
-    end_driver(record)
     FileUtils.rm_rf(dir)
   end
 
   test "build --watch without --local refuses a driver of the ref already running on GitHub before any driver is started: no process, no record (dev#1213)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    scenario = driver_scenario(dir, hold: true)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true))
     run = Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/9")
     executor = FakePlanExecutor.new.seed(demo_ref(1), run)
-    accessor = watcher_env(dir, scenario, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: executor)
+    accessor = watcher_env(dir, drivers, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: executor)
 
     When
     error = assert_raises(Dev::Plan::Accessor::DriverRunningError) { accessor.build("1", watch: true, environment: {}) }
 
     Then
     error.message.start_with?("a driver of #{REPO}#1 is in progress on GitHub — #{run.url}")
-    !(scenario / "argv").exist?
+    drivers.starts.empty?
     build_records(dir).all.empty?
 
     Cleanup
@@ -3885,22 +3915,22 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a dispatched driver left building by q, its pass in flight"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true)
-    watcher_env(dir, scenario, screen: detaching_screen, executor: FakePlanExecutor.new)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true))
+    watcher_env(dir, drivers, screen: detaching_screen, executor: FakePlanExecutor.new)
       .build("1", watch: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    record = build_records(dir).record(drivers.starts.fetch(0).id)
 
     When
-    watcher_env(dir, scenario, ui: ui).stop("1")
+    watcher_env(dir, drivers, ui: ui).stop("1")
 
     Then
+    drivers.driver.ended?
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.tally.fetch("continuing") == ["#{REPO}#10"]
     record.driver.command == "dev plan build #{REPO}#1 --watch"
     notes(ui) == ["tally — continuing on GitHub: demo#10"]
 
     Cleanup
-    end_driver(record)
     FileUtils.rm_rf(dir)
   end
 
@@ -3908,13 +3938,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a fake driver that runs to its tally, and a screen nobody presses a key on"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir)
+    drivers = FakePlanDrivers.new(driver_scenario(dir))
     screen = FakeScreen.new(keys: [], size: [10, 100])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen)
 
     When
     accessor.build("1", local: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    record = build_records(dir).record(drivers.starts.fetch(0).id)
 
     Then
     record.status == Dev::Plan::BuildRecord::Status::Finished
@@ -3929,20 +3959,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build --local off a terminal starts the driver the same way and tails its log to stdout, byte for byte, until it ends" do
-    Given
+  test "build --local off a terminal starts the driver the same way and tails its log to stdout, byte for byte, as the process writes it, until it ends" do
+    Given "the driver a process of its own"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     out = StringIO.new
     err = StringIO.new
     ui = RecordingUi.new
     scenario = driver_scenario(dir)
-    accessor = watcher_env(dir, scenario, ui: ui)
+    accessor = process_watcher_env(dir, scenario, ui: ui)
 
     When
     accessor.build("1", local: true, out: out, err: err, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
 
     Then "stdout is the log, the driver's stderr line included; nothing on err or through the Ui; no board's byte"
+    record.driver.pid != Process.pid
     out.string == record.driver_log_path.read
     out.string.lines.first == "driver #{record.driver.pid}: building #{REPO}#1\n"
     out.string.lines.last == "tally\n"
@@ -3951,6 +3982,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == []
     !out.string.include?("\e[")
     (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id}\n"
+    (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3962,22 +3994,22 @@ class Dev::Plan::AccessorTest < Minitest::Test
     out = StringIO.new
     err = StringIO.new
     screen = FakeScreen.new(keys: [Dev::Plan::Key::Quit])
-    streamed = driver_scenario(dir)
-    dry = driver_scenario(dir)
-    json_accessor = watcher_env(dir, streamed, screen: screen)
-    dry_accessor = watcher_env(dir, dry, screen: screen)
+    drivers = FakePlanDrivers.new(driver_scenario(dir), driver_scenario(dir))
+    json_accessor = watcher_env(dir, drivers, screen: screen)
+    dry_accessor = watcher_env(dir, drivers, screen: screen)
 
     When
     json_accessor.build("1", local: true, json: true, out: out, err: err, environment: {})
     dry_accessor.build("1", local: true, dry: true, reach: true, jobs: 3, watch: true, model: "acme-mini", environment: {})
-    streamed_record = build_records(dir).record(recorded_id(streamed))
+    streamed, dry = drivers.starts
+    streamed_record = build_records(dir).record(streamed.id)
 
     Then
     screen.opened == 0
     out.string == streamed_record.stream_path.read
     out.string.lines.map { |line| JSON.parse(line).fetch("event") }.last == "tally"
     err.string == streamed_record.driver_log_path.read
-    (dry / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(dry)} --reach --dry --jobs 3 --watch --model acme-mini\n"
+    dry.argv == driver_argv(dry.id, "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3988,13 +4020,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     out = StringIO.new
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, events: 3, status: 1)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, events: 3, status: 1))
     screen = FakeScreen.new(keys: [Dev::Plan::Key::Quit])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen)
 
     When
     error = assert_raises(Dev::Plan::Accessor::DriverFailedError) { accessor.build("1", local: true, out: out, environment: {}) }
-    record = build_records(dir).record(recorded_id(scenario))
+    record = build_records(dir).record(drivers.starts.fetch(0).id)
 
     Then
     screen.opened == 0
@@ -4008,12 +4040,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "a driver that dies under the board closes it before the error surfaces, the screen given back, no tally said" do
-    Given "a fake driver that exits 1 after its events, without a tally"
+    Given "a fake driver, a process of its own, that exits 1 after its events, without a tally"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, tally: false, status: 1, pause: 0.15)
+    scenario = driver_scenario(dir, tally: false, status: 1)
     screen = FakeScreen.new(keys: [], size: [10, 100])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = process_watcher_env(dir, scenario, ui: ui, screen: screen)
 
     When
     error = assert_raises(Dev::Plan::Accessor::DriverFailedError) { accessor.build("1", local: true, environment: {}) }
@@ -4033,8 +4065,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
   test "a sub-plan's driver is started under the id it was dispatched by, where the parent's board finds its record" do
     Given "a watcher started the way the in-process executor starts a sub-plan's driver: DEV_PLAN_DISPATCH_ID on its environment"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    scenario = driver_scenario(dir)
-    accessor = watcher_env(dir, scenario)
+    drivers = FakePlanDrivers.new(driver_scenario(dir))
+    accessor = watcher_env(dir, drivers)
 
     When
     accessor.build(
@@ -4042,7 +4074,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
 
     Then
-    recorded_id(scenario) == "20261223T100000Z-ab12"
+    drivers.starts.map(&:id) == ["20261223T100000Z-ab12"]
     build_records(dir).record("20261223T100000Z-ab12").driver.ref == demo_ref(1)
     build_records(dir).record("20261223T100000Z-ab12").driver.command == "dev plan build #{REPO}#1 --local"
 
@@ -4051,7 +4083,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "Ctrl-C at the watcher is forwarded to the driver's group: the driver's stop path writes the tally with the pass in flight stopped, the watcher prints it and returns; the handler is given back" do
-    Given "a fake driver that holds after its first pass, and a screen whose first tick is the interrupt"
+    Given "a fake driver, a process of its own, that holds after its first pass, and a screen whose first tick is the interrupt"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     scenario = driver_scenario(dir, hold: true)
@@ -4064,7 +4096,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       nil
     end
     screen = FakeScreen.new(keys: [], size: [10, 100], then: interrupt_once)
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = process_watcher_env(dir, scenario, ui: ui, screen: screen)
 
     When
     accessor.build("1", local: true, environment: {})
@@ -4080,23 +4112,24 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Signal.trap("INT", "DEFAULT") == "DEFAULT"
 
     Cleanup
+    end_drivers(dir, scenario)
     FileUtils.rm_rf(dir)
   end
 
   test "stop <ref> | <id> sends a detached driver the stop its watcher's Ctrl-C is, waits for its tally and prints it" do
-    Given "two drivers left building by q with a pass in flight, one to stop by id, one by ref"
+    Given "two drivers, processes of their own, left building by q with a pass in flight, one to stop by id, one by ref"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     by_id = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
     by_ref = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
     # Both replay one template's started_at, so the ids order them: the second is the ref's newest.
-    watcher_env(dir, by_id, screen: detaching_screen)
+    process_watcher_env(dir, by_id, screen: detaching_screen)
       .build("1", local: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T100000Z-0001" })
-    watcher_env(dir, by_ref, screen: detaching_screen)
+    process_watcher_env(dir, by_ref, screen: detaching_screen)
       .build("1", local: true, environment: { "DEV_PLAN_DISPATCH_ID" => "20261223T110000Z-0002" })
     first = build_records(dir).record(recorded_id(by_id))
     second = build_records(dir).record(recorded_id(by_ref))
-    accessor = watcher_env(dir, by_ref, ui: ui)
+    accessor = process_watcher_env(dir, by_ref, ui: ui)
 
     When
     accessor.stop(first.id)
@@ -4115,7 +4148,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ]
 
     Cleanup
-    [first, second].each { |record| end_driver(record) }
+    end_drivers(dir, by_id, by_ref)
     FileUtils.rm_rf(dir)
   end
 
@@ -4147,15 +4180,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "stop on a driver that dies without a tally says so, naming its log" do
-    Given "a fake driver with no stop path, left building by q with a pass in flight, and reaped as init would once it dies"
+    Given "a fake driver, a process of its own with no stop path, left building by q with a pass in flight, and reaped as init would once it dies"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
     (scenario / "stopped.ndjson").delete
-    watcher_env(dir, scenario, screen: detaching_screen).build("1", local: true, environment: {})
+    process_watcher_env(dir, scenario, screen: detaching_screen).build("1", local: true, environment: {})
     record = build_records(dir).record(recorded_id(scenario))
     reaper = Thread.new { Process.wait(record.driver.pid) }
-    accessor = watcher_env(dir, scenario, ui: ui)
+    accessor = process_watcher_env(dir, scenario, ui: ui)
 
     When
     error = assert_raises(Dev::Plan::Accessor::DriverNotRunningError) { accessor.stop(record.id) }
@@ -4166,6 +4199,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Abandoned
 
     Cleanup
+    end_drivers(dir, scenario)
     FileUtils.rm_rf(dir)
   end
 
@@ -4282,18 +4316,19 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a fake driver that holds with its first pass derived and nothing dispatched, and a screen that presses q on its second tick"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: 5)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: 5))
     screen = FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen)
 
     When
     accessor.open("1", local: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    start = drivers.starts.fetch(0)
+    record = build_records(dir).record(start.id)
 
     Then "the driver was started paused and attended, as `build --local` starts one otherwise; q stopped it, the board held for the tally, the tally the one line"
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --watch --paused --attended\n"
-    (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
-    record.driver.pid != Process.pid
+    start.argv == driver_argv(record.id, "--watch", "--paused", "--attended")
+    start.env.fetch("DEV_PLAN_BUILDS_DIR") == build_records(dir).root.to_s
+    drivers.driver.ended?
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.tally.fetch("stopped") == ["#{REPO}#10"]
     record.driver_log_path.read.end_with?("stopped\n")
@@ -4311,14 +4346,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
   test "open --reach --local carries both flags to the driver, and a ref typed as a bare number is this repo's" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    scenario = driver_scenario(dir, hold: true, events: 5)
-    accessor = watcher_env(dir, scenario, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 120]))
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: 5))
+    accessor = watcher_env(dir, drivers, screen: FakeScreen.new(keys: [Dev::Plan::Key::Quit], size: [10, 120]))
 
     When
     accessor.open("#1", reach: true, local: true, environment: {})
 
     Then
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{recorded_id(scenario)} --reach --watch --paused --attended\n"
+    drivers.starts.map(&:argv) == [driver_argv(drivers.starts.fetch(0).id, "--reach", "--watch", "--paused", "--attended")]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -4328,38 +4363,38 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a dispatched fake driver holding with its first pass in flight, an executor that knows no run of the ref, and a screen that presses q once the board shows the pass"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS, dispatched: true))
     executor = FakePlanExecutor.new
     screen = detaching_screen(size: [10, 120])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: screen, executor: executor)
+    accessor = watcher_env(dir, drivers, ui: ui, screen: screen, executor: executor)
 
     When
     accessor.open("1", environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    record = build_records(dir).record(drivers.starts.fetch(0).id)
 
     Then "the verb read the ref's run and dispatched nothing — the driver does; the argv is build --watch's plus --paused, --attended absent; the board was drawn; q detached"
     executor.asked == [[demo_ref(1)]]
     executor.dispatches.empty?
     ui.rows.include?([:spin, "Reading whether a driver of #{REPO}#1 is running", 0])
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --dispatched --watch --paused\n"
+    drivers.starts.map(&:argv) == [driver_argv(record.id, "--dispatched", "--watch", "--paused")]
+    !drivers.driver.ended?
     record.status == Dev::Plan::BuildRecord::Status::Running
     screen.opened == 1
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
-    end_driver(record)
     FileUtils.rm_rf(dir)
   end
 
   test "open without --local refuses #{refusal} before any driver is started: no process, no record (dev#1238)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    scenario = driver_scenario(dir, hold: true)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true))
     run_url = "https://github.com/#{REPO}/actions/runs/9"
     executor = FakePlanExecutor.new
     executor.seed(demo_ref(1), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: run_url)) if running
     accessor = watcher_env(
-      dir, scenario, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: executor, settings: FakePlanSettings.new(pools: pools),
+      dir, drivers, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: executor, settings: FakePlanSettings.new(pools: pools),
     )
 
     When
@@ -4367,7 +4402,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     error.message.start_with?(message % run_url)
-    !(scenario / "argv").exist?
+    drivers.starts.empty?
     build_records(dir).all.empty?
 
     Cleanup
@@ -4383,15 +4418,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "an accessor with no screen"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: 5)
-    accessor = watcher_env(dir, scenario, ui: ui)
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: 5))
+    accessor = watcher_env(dir, drivers, ui: ui)
 
     When
     error = assert_raises(Dev::Plan::Accessor::NoTerminalError) { accessor.open("1", environment: {}) }
 
     Then
     error.message == "dev plan open needs a terminal — dev plan graph 1 prints the plan"
-    !(scenario / "argv").exist?
+    drivers.starts.empty?
     build_records(dir).all.empty?
     ui.rows == []
 
@@ -4400,13 +4435,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "open on a ref whose driver already runs on this machine re-attaches to that driver's board, as watch <ref> does, and starts no second driver" do
-    Given "a driver of the ref left building by q with a pass in flight, and a second accessor over a scenario of its own"
+    Given "a driver of the ref left building by q with a pass in flight, and a second accessor over drivers of its own"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    first = driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS)
+    first = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: IN_FLIGHT_EVENTS))
     watcher_env(dir, first, screen: detaching_screen(size: [10, 120])).open("1", local: true, environment: {})
-    running = build_records(dir).record(recorded_id(first))
-    second = driver_scenario(dir, hold: true, events: 5)
+    running = build_records(dir).record(first.starts.fetch(0).id)
+    second = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: 5))
     screen = detaching_screen(size: [10, 120])
     accessor = watcher_env(dir, second, ui: ui, screen: screen)
 
@@ -4414,7 +4449,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.open("1", local: true, environment: {})
 
     Then "the second open drew the running driver's board and started nothing"
-    !(second / "argv").exist?
+    second.starts.empty?
     build_records(dir).all.map(&:id) == [running.id]
     screen.opened == 1
     screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{running.id} · 3 findings (0 failures)"
@@ -4422,7 +4457,6 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
-    end_driver(running)
     FileUtils.rm_rf(dir)
   end
 
@@ -4431,16 +4465,16 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a fake driver that holds with its first pass derived and nothing dispatched, its stop tally counting a built node"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, hold: true, events: 5, built: [demo_ref(11)])
-    accessor = watcher_env(dir, scenario, ui: ui, screen: FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120]))
+    drivers = FakePlanDrivers.new(driver_scenario(dir, hold: true, events: 5, built: [demo_ref(11)]))
+    accessor = watcher_env(dir, drivers, ui: ui, screen: FakeScreen.new(keys: [nil, Dev::Plan::Key::Quit], size: [10, 120]))
 
     When
     accessor.build("1", local: true, environment: {})
-    record = build_records(dir).record(recorded_id(scenario))
+    record = build_records(dir).record(drivers.starts.fetch(0).id)
     accessor.watch
 
     Then
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --attended\n"
+    drivers.starts.map(&:argv) == [driver_argv(record.id, "--attended")]
     record.status == Dev::Plan::BuildRecord::Status::Finished
     notes(ui) == [
       "tally — built: demo#11 · stopped: demo#10",
@@ -4517,17 +4551,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     defaults = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new, host_service: NoopHostService.new,
-      store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
     )
     blind = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new, host_service: NoopHostService.new,
-      store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: FakePlanSettings.new,
+      host_service: NoopHostService.new, store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
       build_records: build_records(dir),
     )
     build_records(dir).create(id: "20261223T100000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14)))

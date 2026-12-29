@@ -57,7 +57,24 @@ class Dev::FootprintTest < Minitest::Test
     added == FULL_FOOTPRINT
     (root / ".gitignore").read == "#{Dev::Footprint::HEADER}\n#{FULL_FOOTPRINT.join("\n")}\n"
     Dev::Footprint.missing(root, FULL_FOOTPRINT) == []
-    Dev::Footprint.ignored?(root, ".venv") == true
+    Dev::Footprint.ignored(root, [".venv"]) == Set[".venv"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "ignored answers the whole list in one ask: the covered paths as given, a `!` re-inclusion left out, nil outside a repo" do
+    Given "a repo ignoring the plans dir and every .mdc but the invariants link, and a plain dir"
+    dir = Dir.mktmpdir("dev-footprint-test-")
+    root = git_repo(dir)
+    (root / ".gitignore").write(".cursor/plans/\n*.mdc\n!.cursor/rules/org-invariants.mdc\n")
+    plain = Pathname(dir) / "plain"
+    FileUtils.mkdir_p(plain)
+
+    Expect "the plans dir alone; an empty list asks nothing; the plain dir has no git to ask"
+    Dev::Footprint.ignored(root, PATHS) == Set[".cursor/plans/"]
+    Dev::Footprint.ignored(root, []) == Set.new
+    Dev::Footprint.ignored(plain, PATHS).nil?
 
     Cleanup
     FileUtils.rm_rf(dir)

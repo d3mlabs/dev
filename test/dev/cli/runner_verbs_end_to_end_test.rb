@@ -341,6 +341,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # The declaration was read once at the address; register said nothing of --org.
     box.loader.loads == [AGENT_ADDRESS]
     box.ui.rows.none? { |_kind, text, _depth| text.include?("--org") }
+
+    Cleanup
+    box.remove!
   end
 
   test "re-running register by address is the no-op: the slots found by their labels, nothing enrolled or written again" do
@@ -356,6 +359,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     box.github.writes.length == writes_before
     box.github.runner_names(ORG) == ["#{HOST}-agent", "#{HOST}-agent-2"]
     box.ui.rows.count { |_kind, text, _depth| text.include?("already serves #{ORG}") } == 2
+
+    Cleanup
+    box.remove!
   end
 
   test "grant from no checkout admits the adopter to the pool; status from the adopter's checkout reads granted, the family green, and the footer reaching the role" do
@@ -390,6 +396,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     rows.include?([:note, "this checkout (#{ADOPTER}) reaches: agent", 0])
     rows.last.fetch(1).end_with?("· 0 drifted")
     rows.none? { |_kind, text, _depth| text.include?("{{x}}") || text.include?("from the checkout") }
+
+    Cleanup
+    box.remove!
   end
 
   test "before the grant, status from the adopter's checkout names grant as the one remedy; after a revoke it does again" do
@@ -412,6 +421,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     after.include?([:note, not_granted, 1])
     after.include?([:note, footer, 0])
     box.github.selected(ORG, "ai-flow") == [AI_FLOW]
+
+    Cleanup
+    box.remove!
   end
 
   test "register --role agent from a public adopter's checkout is refused naming the grant by address: a public repo reaches the role through the pinned pool alone" do
@@ -431,6 +443,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     error.message.include?("`dev runner grant #{ADOPTER} --role #{AI_FLOW}:agent`")
     box.github.runner_names(ADOPTER) == []
     box.github.writes.length == writes_before
+
+    Cleanup
+    box.remove!
   end
 
   test "bare grant from the adopter's checkout reads the pool from its one reference and the repo from the checkout" do
@@ -445,6 +460,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     Then "the pool the reference names, read at ai-flow's own series tag; the adopter selected"
     box.github.selected(ORG, "ai-flow") == [AI_FLOW, ADOPTER]
     box.loader.loads.last == AGENT_ADDRESS
+
+    Cleanup
+    box.remove!
   end
 
   test "status --check from ~ after register reads the host's posture alone — the identity the records name — and passes on a converged host, GitHub never asked" do
@@ -463,6 +481,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     check_ui.rows.none? { |kind, text, _depth| kind == :frame && text.start_with?("agent") }
     check_ui.rows.last.fetch(1).end_with?("· 0 drifted")
     box.loader.loads.length == asked_before
+
+    Cleanup
+    box.remove!
   end
 
   test "up from any directory after register re-converges the identity the slots' records name" do
@@ -477,6 +498,9 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     Then "the record's identity is converged once more; no slot is told anything"
     box.identity_events.count { |event| event.first == :converge } == converged_before + 1
     box.identity_events.last == [:converge, AGENT_USER]
+
+    Cleanup
+    box.remove!
   end
 
   private
@@ -504,20 +528,27 @@ class RunnerVerbsEndToEndTest < Minitest::Test
 
   # One host against one GitHub: a tmp home for the slot dirs, the fake
   # API, the loader, and the four verbs wired over the same seams — a Mac
-  # (no runner user), nothing at hand pinning an image.
+  # (no runner user), nothing at hand pinning an image. Every dir the box
+  # makes lands under one scratch dir, removed whole by `remove!`.
   class Box
     attr_reader :github, :loader, :ui, :identities, :identity_events, :home
 
     def initialize(identity_double:)
       @identity_double = identity_double
-      @home = Dir.mktmpdir("runner-verbs-home")
-      @shared_root = Dir.mktmpdir("runner-verbs-data-root")
+      @scratch = Dir.mktmpdir("runner-verbs-box-")
+      @home = Dir.mktmpdir("home-", @scratch)
+      @shared_root = Dir.mktmpdir("data-root-", @scratch)
       @github = FakeGitHub.new
       @loader = AiFlowLoader.new
       @ui = RecordingUi.new
       @identities = []
       @identity_events = []
       @discovery = Dev::RunnerDiscovery.new(home: @home)
+    end
+
+    # Remove every dir the box made.
+    def remove!
+      FileUtils.rm_rf(@scratch)
     end
 
     # `dev runner up`, from ~.
@@ -585,7 +616,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
             reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
             identity_factory: ->(user) { darwin_identity(user, executor) },
             # This host joined no fleet (dev#1208): its records are an empty dir, never this machine's.
-            host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+            host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir("host-records-", @scratch), "fleets")),
           )
         },
       )
@@ -598,7 +629,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # a VERSION of its own. Its dev.yml's `runner_roles: agent: { from:
     # d3mlabs/ai-flow }` is the context's (adopter_context).
     def adopter_checkout
-      root = Pathname.new(Dir.mktmpdir("runner-verbs-adopter"))
+      root = Pathname.new(Dir.mktmpdir("adopter-", @scratch))
       root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("0.3.0\n")
       Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
       root
@@ -654,7 +685,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
         discovery: @discovery,
         pins_reader: ->(_root) { [] },
         reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
-        host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+        host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir("host-records-", @scratch), "fleets")),
       )
     end
 
@@ -663,7 +694,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     def darwin_identity(user, executor)
       Dev::JobIdentity::Darwin.new(
         ui: RecordingUi.new, user: user, runner_user: ME, executor: executor, data_root: @shared_root,
-        home_dev: File.join(Dir.mktmpdir, "absent"), launch_agents_dir: Dir.mktmpdir,
+        home_dev: File.join(Dir.mktmpdir("home-dev-", @scratch), "absent"), launch_agents_dir: Dir.mktmpdir("launch-agents-", @scratch),
         brew_executable: nil, owner_of: ->(_path) { ME }, tap: nil,
       )
     end

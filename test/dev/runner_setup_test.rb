@@ -118,7 +118,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "config_argv passes --replace only when the config says the held name is this family's own; the step says so too (dev#565)" do
     Given "a configured dir being re-enrolled under its family's own held name"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -207,7 +207,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "the management slot's unit is installed for the service user given — the operator — while every enrollment step runs as this process (dev#1208)" do
     Given "a runner dir ready to register, the service to run as the operator"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -244,7 +244,8 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run fails fast when gh is not authenticated" do
     Given "an executor where gh auth status fails"
-    config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), dir: Dir.mktmpdir)
+    dir = Dir.mktmpdir("runner-dir-")
+    config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), dir: dir)
     exec = RecordingExecutor.new { |argv| argv[0, 3] == ["gh", "auth", "status"] ? ["", "no", false] : ["", "", true] }
     setup = Dev::RunnerSetup.new(config: config, executor: exec, ui: quiet)
 
@@ -255,12 +256,12 @@ class Dev::RunnerSetupTest < Minitest::Test
     raises Dev::RunnerSetup::Error
 
     Cleanup
-    FileUtils.remove_entry(config.dir)
+    FileUtils.remove_entry(dir)
   end
 
   test "run registers and installs the service, skipping download when present" do
     Given "a runner dir that already has an executable config.sh"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -307,7 +308,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "as another user, every step that touches the enrollment runs as that user through sudo, and the unit is installed for it" do
     Given "a fresh dir under the runner user's home (nothing there yet) and an admin gh on the operator's side"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("runner-home-")
     dir = File.join(home, "actions-runner-snappy")
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), dir: dir, name: "box")
     exec = RecordingExecutor.new(&authed_responder)
@@ -343,7 +344,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run speaks through the Ui: one frame for the enrollment; a step per child handed the terminal (svc.sh, config.sh); a spin per captured gh or config.sh call; a note per thing found — every reason in the text, for the pipe tier (plans#52)" do
     Given "a configured, serviced dir being re-enrolled as the runner user"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -377,7 +378,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "remove_registration as another user clears the enrollment files as that user, through sudo, not with the operator's hands" do
     Given "an enrolled dir"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     %w[.runner .credentials .credentials_rsaparams .service].each { |f| File.write(File.join(dir, f), "x") }
     exec = RecordingExecutor.new(&authed_responder)
 
@@ -398,7 +399,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run with org scope registers against the org URL with an org-minted token" do
     Given "a runner dir that already has an executable config.sh"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -423,7 +424,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run migrates a repo-scoped runner to org scope by removing at the old scope first" do
     Given "a runner dir configured at the repo scope (per its .runner gitHubUrl)"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -456,7 +457,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run removes an existing runner config before reconfiguring" do
     Given "a runner dir that is already configured (has .runner)"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -482,7 +483,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run tolerates config.sh remove failing for a registration the server no longer has (#238)" do
     Given "a configured dir whose registration GitHub has lost, so config.sh remove 404s"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -512,7 +513,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run still aborts when config.sh remove fails for any other reason" do
     Given "a configured dir whose config.sh remove fails on the network"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config_sh = File.join(dir, "config.sh")
     File.write(config_sh, "#!/bin/bash\n")
     File.chmod(0o755, config_sh)
@@ -540,7 +541,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run downloads the runner when config.sh is absent" do
     Given "an empty runner dir"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"]), dir: dir, version: "9.9.9")
     exec = RecordingExecutor.new(&authed_responder)
     ui = RecordingUi.new
@@ -563,7 +564,7 @@ class Dev::RunnerSetupTest < Minitest::Test
 
   test "run on macOS fetches the osx tarball and installs the service without sudo" do
     Given "an empty runner dir on an Apple Silicon host"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("runner-dir-")
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["macos", "ue-editor"]), dir: dir, version: "9.9.9")
     exec = RecordingExecutor.new(&authed_responder)
     setup = Dev::RunnerSetup.new(config: config, repo: "owner/repo", executor: exec, ui: quiet,

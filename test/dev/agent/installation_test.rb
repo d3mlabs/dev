@@ -24,7 +24,8 @@ class Dev::Agent::InstallationTest < Minitest::Test
     FileUtils.touch(File.join(bin, "acme-agent"))
     FileUtils.chmod(0o755, File.join(bin, "acme-agent"))
     FileUtils.touch(File.join(bin, "plain"))
-    installation = Dev::Agent::Installation.new(path: "#{Dir.mktmpdir}:#{bin}")
+    empty_bin = Dir.mktmpdir("agent-empty-bin-")
+    installation = Dev::Agent::Installation.new(path: "#{empty_bin}:#{bin}")
 
     Expect
     installation.present?(provider("acme-agent"))
@@ -32,13 +33,17 @@ class Dev::Agent::InstallationTest < Minitest::Test
     !installation.present?(provider("absent"))
     installation.present?(provider(File.join(bin, "acme-agent")))
     !Dev::Agent::Installation.new(path: "").present?(provider("acme-agent"))
+
+    Cleanup
+    FileUtils.rm_rf([bin, empty_bin])
   end
 
   test "converge! installs a missing command through the catalogue's line — as the runner user on a host with one, as the caller otherwise — under a step" do
     Given
     executor = RecordingExecutor.new(success: true)
     ui = RecordingUi.new
-    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir, executor: executor)
+    bin = Dir.mktmpdir("agent-bin-")
+    installation = Dev::Agent::Installation.new(path: bin, executor: executor)
 
     When
     installation.converge!(provider("acme-agent"), ui: ui, runner_user: runner_user)
@@ -46,6 +51,9 @@ class Dev::Agent::InstallationTest < Minitest::Test
     Then
     executor.commands == [argv]
     ui.rows == [[:step, "Installing the acme agent CLI#{who} (brew install acme-agent)", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(bin)
 
     Where
     runner_user          | argv                                                                                                          | who
@@ -67,11 +75,15 @@ class Dev::Agent::InstallationTest < Minitest::Test
     Then
     executor.commands == []
     ui.rows == [[:note, "{{v}} agent provider acme: `acme-agent` is installed", 0]]
+
+    Cleanup
+    FileUtils.rm_rf(bin)
   end
 
   test "an install line exiting nonzero is the install's failure, naming the line" do
     Given
-    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir, executor: RecordingExecutor.new(success: false))
+    bin = Dir.mktmpdir("agent-bin-")
+    installation = Dev::Agent::Installation.new(path: bin, executor: RecordingExecutor.new(success: false))
 
     When
     installation.converge!(provider("acme-agent"), ui: RecordingUi.new)
@@ -79,6 +91,9 @@ class Dev::Agent::InstallationTest < Minitest::Test
     Then
     error = raises Dev::Agent::Installation::InstallFailedError
     error.message.include?("`brew install acme-agent` exited nonzero")
+
+    Cleanup
+    FileUtils.rm_rf(bin)
   end
 
   test "the real executor is a provisioning seam: the suite's guard refuses it" do

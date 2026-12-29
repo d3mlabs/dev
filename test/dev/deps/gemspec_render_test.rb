@@ -9,6 +9,7 @@ require "dev/deps/gemspec_seeds"
 require "dev/lifecycle/file_selection"
 require "dev/lifecycle/packager_spec"
 require "dev/lifecycle/target_declaration"
+require "fileutils"
 require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
@@ -225,6 +226,9 @@ class Dev::Deps::GemspecRenderTest < Minitest::Test
 
     Then
     s.files.sort == files.select(root).map(&:to_s).sort
+
+    Cleanup
+    FileUtils.rm_rf(root)
 
     Where
     patterns                               | _

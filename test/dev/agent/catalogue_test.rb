@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/agent/catalogue"
+require "fileutils"
 require "pathname"
 require "tmpdir"
 require "yaml"
@@ -27,7 +28,8 @@ class Dev::Agent::CatalogueTest < Minitest::Test
 
   test "a custom row joins the shipped ones, and one with a shipped name replaces that entry" do
     Given "a shipped catalogue of two rows, a custom third, and a custom override of the first"
-    path = write_catalogue("one:\n  command: [one]\n  install: i1\ntwo:\n  command: [two]\n  install: i2\n")
+    dir = Dir.mktmpdir("agent-catalogue-")
+    path = write_catalogue(dir, "one:\n  command: [one]\n  install: i1\ntwo:\n  command: [two]\n  install: i2\n")
     custom = { "three" => { "command" => ["three"], "install" => "i3" }, "one" => { "command" => ["one-custom"], "install" => "i1c" } }
 
     When
@@ -38,11 +40,15 @@ class Dev::Agent::CatalogueTest < Minitest::Test
     catalogue.fetch("three").command == ["three"]
     catalogue.fetch("one").command == ["one-custom"]
     catalogue.fetch("two").install == "i2"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "an unknown name refuses, listing the catalogue and the two ways to name a provider" do
     Given
-    catalogue = Dev::Agent::Catalogue.new(path: write_catalogue("one:\n  command: [one]\n  install: i1\n"))
+    dir = Dir.mktmpdir("agent-catalogue-")
+    catalogue = Dev::Agent::Catalogue.new(path: write_catalogue(dir, "one:\n  command: [one]\n  install: i1\n"))
 
     When
     catalogue.fetch("nope")
@@ -52,29 +58,44 @@ class Dev::Agent::CatalogueTest < Minitest::Test
     error.message.include?("'nope'")
     error.message.include?("(one)")
     error.message.include?("agent.providers.nope")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a malformed row surfaces as the provider's error when fetched, not when the catalogue loads" do
     Given
-    catalogue = Dev::Agent::Catalogue.new(path: write_catalogue("broken:\n  install: i\n"))
+    dir = Dir.mktmpdir("agent-catalogue-")
+    catalogue = Dev::Agent::Catalogue.new(path: write_catalogue(dir, "broken:\n  install: i\n"))
 
     When
     catalogue.fetch("broken")
 
     Then
     raises Dev::Agent::Provider::MalformedProviderError
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a missing or empty shipped file is an empty catalogue: the custom rows alone" do
+    Given
+    absent_dir = Dir.mktmpdir("agent-catalogue-")
+    empty_dir = Dir.mktmpdir("agent-catalogue-")
+
     Expect
-    Dev::Agent::Catalogue.new(path: Pathname(Dir.mktmpdir) / "none.yml", custom: { "c" => {} }).names == ["c"]
-    Dev::Agent::Catalogue.new(path: write_catalogue("")).names == []
+    Dev::Agent::Catalogue.new(path: Pathname(absent_dir) / "none.yml", custom: { "c" => {} }).names == ["c"]
+    Dev::Agent::Catalogue.new(path: write_catalogue(empty_dir, "")).names == []
+
+    Cleanup
+    FileUtils.rm_rf([absent_dir, empty_dir])
   end
 
   private
 
-  def write_catalogue(content)
-    path = Pathname(Dir.mktmpdir("agent-catalogue-")) / "agent-providers.yml"
+  # A catalogue file of the given content under the caller's dir.
+  def write_catalogue(dir, content)
+    path = Pathname(dir) / "agent-providers.yml"
     path.write(content)
     path
   end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "fileutils"
 require "pathname"
 require "tmpdir"
 require "dev/cli/role_archive_loader"
@@ -69,6 +70,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     read.bind.group.nil?
     read.bind.placement_notice.nil?
     read.as_referenced.referenced?
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a version the pin spells without the tag prefix is read as is" do
@@ -81,6 +85,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     Then
     read.address.ref == "1.3.0"
     read.version == "1.3.0"
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a role file still carrying its group reads as the dev.yml would: bound with the group, the placement notice to print" do
@@ -93,6 +100,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     Then
     role.group == Dev::RunnerGroupContract.new(name: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL)
     role.placement_notice.include?("declares `group: { name: ai-orchestrator, visibility: all }`")
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a role the archive does not publish is refused naming the archive, the version and what it does publish" do
@@ -106,9 +116,16 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     error = raises Dev::Cli::RoleArchiveLoader::NotPublishedError
     error.message.include?("ai-flow's roles archive at v1.3.0 publishes no runner role 'farm' (no farm.yml in #{tree})")
     error.message.include?("it publishes: orchestrator, reviewer")
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a tree that is #{what} is refused as publishing no role, asking whether it is the unpacked archive" do
+    Given "an unpacked dir, and the tree as #{what}: the dir itself, or the entry under it the leaf names"
+    unpacked_dir = unpacked(files)
+    tree = leaf ? unpacked_dir.join(leaf) : unpacked_dir
+
     When
     build_loader.read(REVIEWER, tree: tree, pin: gh_pin)
 
@@ -117,11 +134,14 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     error.message.include?("publishes no runner role 'reviewer'")
     error.message.include?("no role (is #{tree} the unpacked archive?)")
 
+    Cleanup
+    FileUtils.rm_rf(unpacked_dir)
+
     Where
-    what            | tree
-    "empty"         | unpacked({})
-    "not there"     | Pathname.new(Dir.mktmpdir).join("gone")
-    "a file's"      | unpacked("ai-flow-roles-1.3.0.zip" => "PK").join("ai-flow-roles-1.3.0.zip")
+    what            | files                                  | leaf
+    "empty"         | {}                                     | nil
+    "not there"     | {}                                     | "gone"
+    "a file's"      | { "ai-flow-roles-1.3.0.zip" => "PK" }  | "ai-flow-roles-1.3.0.zip"
   end
 
   test "a role file that is #{what} is refused as not a declaration" do
@@ -134,6 +154,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     Then
     error = raises Dev::Cli::RoleArchiveLoader::NotADeclarationError
     error.message.include?(fragment)
+
+    Cleanup
+    FileUtils.rm_rf(tree)
 
     Where
     what                                  | text                            | fragment
@@ -153,6 +176,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     Then
     error = raises Dev::Cli::RunnerRoleParser::RunnerRoleError
     error.message.include?("`reviewer` needs a `labels:` list")
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a pin of another project than the address names is refused before anything is read" do
@@ -166,6 +192,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     error = raises Dev::Cli::RoleArchiveLoader::PinMismatchError
     error.message == "runner role 'reviewer' is addressed in ai-flow's roles archive, but the pin handed in is dev's — a pinned role is " \
       "read from the pin its address names"
+
+    Cleanup
+    FileUtils.rm_rf(tree)
   end
 
   test "a pin that is #{what} binds no role: refused naming the gh row a roles archive is pinned by" do
@@ -179,6 +208,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     error = raises Dev::Cli::RoleArchiveLoader::PinMismatchError
     error.message.include?("ai-flow is pinned through #{pin.integration}, not as a gh release of its repo")
     error.message.include?("`gh \"owner/ai-flow\", \"^1\", assets: \"ai-flow-roles-*.zip\"` in dependencies.rb")
+
+    Cleanup
+    FileUtils.rm_rf(tree)
 
     Where
     what                    | pin

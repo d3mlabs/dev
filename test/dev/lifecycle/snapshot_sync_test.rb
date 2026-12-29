@@ -8,9 +8,20 @@ require "pathname"
 require "stringio"
 require "tmpdir"
 
+# The sync step's ordering over its three roles scripted — the workflow
+# triggers asked first, the commit made, the branch pushed, handed over
+# and deleted however the block returns — and two tests over a real
+# checkout with a bare origin for the verdicts that are git's own: the
+# dirty tree reachable on the remote for the block's duration, and the
+# branch gone after a block that raised.
 transform!(RSpock::AST::Transformation)
 class Dev::Lifecycle::SnapshotSyncTest < Minitest::Test
-  test "sync pushes a snapshot of the dirty tree for the block's duration and deletes the branch after" do
+  include SorbetHelper
+
+  SHA = "a3f1c2d4e5b6978801234567890abcdef1234567"
+  ROOT = Pathname("/proj")
+
+  test "over a real origin, sync pushes a snapshot of the dirty tree for the block's duration and deletes the branch after" do
     Given "a checkout with an uncommitted change, a filtered workflow and a bare origin"
     workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
     root, origin = checkout_with_origin(workspace)
@@ -40,30 +51,31 @@ class Dev::Lifecycle::SnapshotSyncTest < Minitest::Test
     FileUtils.rm_rf(workspace)
   end
 
-  test "a clean checkout is pushed as a snapshot like a dirty one: the sync has one path, whatever the tree's state" do
-    Given "a clean checkout at its origin's head"
-    workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
-    root, origin = checkout_with_origin(workspace)
-    head = Dev::Lifecycle::Git.new(root:).capture(["rev-parse", "HEAD"]).strip
-    seen_on_remote = nil
+  test "the sync has one path whatever the tree's state: the triggers are asked for the minted branch, the commit's sha is pushed to it, handed to the block and the branch deleted after" do
+    Given "the three roles, and a branch minted for the runner"
+    triggers = typed_mock(Dev::Lifecycle::WorkflowTriggers)
+    commit = typed_mock(Dev::Lifecycle::SnapshotCommit)
+    branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
+    branch = Dev::Lifecycle::SnapshotBranch.mint(runner: "cellbound-3d", now: Time.utc(2026, 11, 5), nonce: "a1b2c3")
     seen = nil
 
     When
-    Dev::Lifecycle::SnapshotSync.new(root:, out: StringIO.new).sync(runner: "cellbound-3d") do |snapshot|
+    result = sync(triggers:, commit:, branches:).sync(runner: "cellbound-3d") do |snapshot|
       seen = snapshot
-      seen_on_remote = remote_heads(origin)
+      :dispatched
     end
 
-    Then "a snapshot branch was pushed for the block's duration and is gone after; a clean tree's snapshot is HEAD itself"
-    seen_on_remote.fetch(seen.branch.ref) == head
-    seen.sha == head
-    remote_heads(origin).keys == ["refs/heads/main"]
-
-    Cleanup
-    FileUtils.rm_rf(workspace)
+    Then
+    1 * Dev::Lifecycle::SnapshotBranch.mint(runner: "cellbound-3d") >> branch
+    1 * triggers.assert_none_fire_on_push_to!(branch.name)
+    1 * commit.create >> SHA
+    1 * branches.push(SHA, branch)
+    1 * branches.delete([branch])
+    result == :dispatched
+    seen == Dev::Lifecycle::Snapshot.new(sha: SHA, branch:)
   end
 
-  test "the branch is deleted when the block raises, and the error is the block's" do
+  test "over a real origin, the branch is deleted when the block raises, and the error is the block's" do
     Given
     workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
     root, origin = checkout_with_origin(workspace)
@@ -81,79 +93,93 @@ class Dev::Lifecycle::SnapshotSyncTest < Minitest::Test
     FileUtils.rm_rf(workspace)
   end
 
-  test "an unfiltered push trigger refuses before anything is pushed" do
+  test "an unfiltered push trigger refuses before anything is committed or pushed" do
     Given "a checkout whose CI runs on every push"
-    workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
-    root, origin = checkout_with_origin(workspace)
-    write_workflow(root, "on: push\n")
+    triggers = typed_mock(Dev::Lifecycle::WorkflowTriggers)
+    commit = typed_mock(Dev::Lifecycle::SnapshotCommit)
+    branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
+    branch = Dev::Lifecycle::SnapshotBranch.mint(runner: "box", now: Time.utc(2026, 11, 5), nonce: "a1b2c3")
     ran = false
 
     When
-    Dev::Lifecycle::SnapshotSync.new(root:, out: StringIO.new).sync(runner: "box") { |_snapshot| ran = true }
+    sync(triggers:, commit:, branches:).sync(runner: "box") { |_snapshot| ran = true }
 
     Then
+    1 * Dev::Lifecycle::SnapshotBranch.mint(runner: "box") >> branch
+    1 * triggers.assert_none_fire_on_push_to!(branch.name) >>
+      raises(Dev::Lifecycle::WorkflowTriggers::UnfilteredPushTriggerError, "pushing the snapshot branch #{branch.name} would run .github/workflows/ci.yml")
+    0 * commit.create
+    0 * branches.push
+    0 * branches.delete
     raises(Dev::Lifecycle::WorkflowTriggers::UnfilteredPushTriggerError)
     !ran
-    remote_heads(origin).keys == ["refs/heads/main"]
-
-    Cleanup
-    FileUtils.rm_rf(workspace)
   end
 
-  test "a runner label that cannot name a branch refuses before anything is pushed" do
+  test "a runner label that cannot name a branch refuses before anything is asked of the roles" do
     Given
-    workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
-    root, origin = checkout_with_origin(workspace)
+    triggers = typed_mock(Dev::Lifecycle::WorkflowTriggers)
+    commit = typed_mock(Dev::Lifecycle::SnapshotCommit)
+    branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
 
     When
-    Dev::Lifecycle::SnapshotSync.new(root:, out: StringIO.new).sync(runner: "a/b") { |_snapshot| nil }
+    sync(triggers:, commit:, branches:).sync(runner: "a/b") { |_snapshot| nil }
 
     Then
+    0 * triggers.assert_none_fire_on_push_to!
+    0 * commit.create
+    0 * branches.push
+    0 * branches.delete
     raises(Dev::Lifecycle::SnapshotBranch::InvalidRunnerLabelError)
-    remote_heads(origin).keys == ["refs/heads/main"]
-
-    Cleanup
-    FileUtils.rm_rf(workspace)
   end
 
-  test "a push the origin refuses is a PushError and the block never runs" do
-    Given "a checkout whose origin is gone"
-    workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
-    root, origin = checkout_with_origin(workspace)
-    FileUtils.rm_rf(origin)
+  test "a push the origin refuses is a PushError, the block never runs and there is no branch to delete" do
+    Given "a namespace that refuses the push"
+    triggers = typed_mock(Dev::Lifecycle::WorkflowTriggers)
+    commit = typed_mock(Dev::Lifecycle::SnapshotCommit)
+    branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
+    branch = Dev::Lifecycle::SnapshotBranch.mint(runner: "box", now: Time.utc(2026, 11, 5), nonce: "a1b2c3")
     ran = false
 
     When
-    Dev::Lifecycle::SnapshotSync.new(root:, out: StringIO.new).sync(runner: "box") { |_snapshot| ran = true }
+    sync(triggers:, commit:, branches:).sync(runner: "box") { |_snapshot| ran = true }
 
     Then
+    1 * Dev::Lifecycle::SnapshotBranch.mint(runner: "box") >> branch
+    1 * triggers.assert_none_fire_on_push_to!(branch.name)
+    1 * commit.create >> SHA
+    1 * branches.push(SHA, branch) >> raises(Dev::Lifecycle::SnapshotBranches::PushError, "could not push the snapshot to origin as #{branch}: no credential")
+    0 * branches.delete
     raises(Dev::Lifecycle::SnapshotBranches::PushError)
     !ran
-
-    Cleanup
-    FileUtils.rm_rf(workspace)
   end
 
   test "a delete the origin refuses is reported with the prune as the fallback, and the block's result stands" do
-    Given "an origin that accepts pushes and refuses deletes"
-    workspace = Pathname(Dir.mktmpdir("snapshot-sync-"))
-    root, origin = checkout_with_origin(workspace)
-    Dev::Lifecycle::Git.new(root: origin).capture(["config", "receive.denyDeletes", "true"])
+    Given "a namespace that accepts the push and refuses the delete"
+    triggers = typed_mock(Dev::Lifecycle::WorkflowTriggers)
+    commit = typed_mock(Dev::Lifecycle::SnapshotCommit)
+    branches = typed_mock(Dev::Lifecycle::SnapshotBranches)
+    branch = Dev::Lifecycle::SnapshotBranch.mint(runner: "box", now: Time.utc(2026, 11, 5), nonce: "a1b2c3")
     out = StringIO.new
 
     When
-    result = Dev::Lifecycle::SnapshotSync.new(root:, out:).sync(runner: "box") { |snapshot| snapshot.branch }
+    result = sync(triggers:, commit:, branches:, out:).sync(runner: "box") { |snapshot| snapshot.branch }
 
     Then
-    remote_heads(origin).keys.include?(result.ref)
-    out.string.include?("could not delete #{result} from origin")
-    out.string.include?("`dev cache gc` prunes it after 7 days")
-
-    Cleanup
-    FileUtils.rm_rf(workspace)
+    1 * Dev::Lifecycle::SnapshotBranch.mint(runner: "box") >> branch
+    1 * triggers.assert_none_fire_on_push_to!(branch.name)
+    1 * commit.create >> SHA
+    1 * branches.push(SHA, branch)
+    1 * branches.delete([branch]) >> raises(Dev::Lifecycle::SnapshotBranches::DeleteError, "could not delete #{branch} from origin: remote: deleting refs is denied")
+    result == branch
+    out.string == "could not delete #{branch} from origin: remote: deleting refs is denied; `dev cache gc` prunes it after 7 days\n"
   end
 
   private
+
+  # The sync step over scripted roles; the root is never read, the roles answer for it.
+  def sync(triggers:, commit:, branches:, out: StringIO.new)
+    Dev::Lifecycle::SnapshotSync.new(root: ROOT, triggers:, commit:, branches:, out:)
+  end
 
   def checkout_with_origin(workspace)
     origin = workspace / "origin.git"

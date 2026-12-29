@@ -9,6 +9,7 @@ require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
+require_relative "drivers"
 require_relative "issue_ref"
 require_relative "issues"
 require_relative "key"
@@ -96,13 +97,15 @@ module Dev
       #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
       # @param renderer [BoardRenderer]
       # @param poll_interval [Float] seconds between looks at the streams
+      # @param drivers [Drivers] what `q` stops the driver through; the process of its own by default
       sig do
         params(
           screen: Screen, records: BuildRecords, record: BuildRecord, issues: Issues, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
-          poll_interval: Float,
+          poll_interval: Float, drivers: Drivers,
         ).void
       end
-      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
+      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL,
+                     drivers: DriverProcess)
         @screen = screen
         @records = records
         @record = record
@@ -111,6 +114,7 @@ module Dev
         @ended = ended
         @renderer = renderer
         @poll_interval = poll_interval
+        @drivers = drivers
         @state = T.let(BoardState.new, BoardState)
         @board = T.let(Board.new, Board)
         @tails = T.let([Tail.new(record: record, own: true)], T::Array[Tail])
@@ -255,7 +259,7 @@ module Dev
         @stopping = true
         @notice = "stopping the driver — nothing in flight; its tally follows"
         begin
-          DriverProcess.interrupt(@record.driver.pid)
+          @drivers.interrupt(@record.driver.pid)
         rescue Errno::ESRCH
           nil
         end

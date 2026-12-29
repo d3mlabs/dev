@@ -38,8 +38,7 @@ module Dev
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         url = T.cast(id.coordinate, Url).url
-        path = download_to_tempfile(url, id.name)
-        digest = "SHA256=#{Digest::SHA256.file(path).hexdigest}"
+        digest = "SHA256=#{download(url, id.name) { |path| Digest::SHA256.file(path).hexdigest }}"
 
         Package.new(
           id: id,
@@ -69,22 +68,26 @@ module Dev
 
       private
 
-      # Download a URL to a temp file via curl.
+      # Download a URL to a temp file via curl, hand its path to the block,
+      # and remove it after: the file is read for its digest alone, and
+      # a download left behind is one per `find` in the machine's tmpdir.
       #
       # @param url  [String] URL to download
       # @param name [String] dependency name (used in temp file naming)
-      # @return [String] path to the downloaded temp file
+      # @yieldparam path [String] the downloaded file, for the block's life
+      # @return [Object] what the block answered
       # @raise [DownloadError] if curl exits non-zero
-      sig { params(url: String, name: String).returns(String) }
-      def download_to_tempfile(url, name)
-        tmp = Tempfile.new(["dev_deps_#{name}", ".bin"])
-        tmp.binmode
-        tmp.close
+      sig { params(url: String, name: String, block: T.proc.params(path: String).returns(String)).returns(String) }
+      def download(url, name, &block)
+        Tempfile.create(["dev_deps_#{name}", ".bin"]) do |tmp|
+          tmp.binmode
+          tmp.close
 
-        _out, err, status = Open3.capture3("curl", "-fsSL", "-o", T.must(tmp.path), url)
-        raise DownloadError, "Download failed for #{url}: #{err}" unless status.success?
+          _out, err, status = Open3.capture3("curl", "-fsSL", "-o", tmp.path, url)
+          raise DownloadError, "Download failed for #{url}: #{err}" unless status.success?
 
-        T.must(tmp.path)
+          block.call(tmp.path)
+        end
       end
     end
   end

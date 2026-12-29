@@ -147,8 +147,8 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   test "tab completes the group positional offline from this host's enrollments: each org and each org group, the runner user's home scanned too; nothing once an id is typed" do
     Given "an agent slot in ai-flow under the operator's home, a human pool's slot in builders under the runner user's, a repo-scoped slot beside them"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
+    runner_home = Dir.mktmpdir("runner-home-")
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(runner_home, "actions-runner-builders", scope: "d3mlabs", name: "box-builders", pool: "builders")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
@@ -159,11 +159,15 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     command.completions([]).sort == ["d3mlabs", "d3mlabs:ai-flow", "d3mlabs:builders"]
     command.completions(["d3mlabs/plans"]).sort == ["d3mlabs", "d3mlabs:ai-flow", "d3mlabs:builders"]
     command.completions(["d3mlabs:ai-flow"]) == []
+
+    Cleanup
+    FileUtils.rm_rf([home, runner_home])
   end
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
     Given "discovery over an empty home, the host rule intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_home = Dir.mktmpdir("operator-home-")
+    empty_discovery = Dev::RunnerDiscovery.new(home: empty_home)
 
     When "grant is built with every default and its completions read (built here, not in Given: the Then interactions arm before When, and the discovery default is taken at construction — built earlier it scans this machine's home)"
     command = Dev::Cli::Builtins::RunnerGrantCommand.new
@@ -173,6 +177,9 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
     candidates == []
+
+    Cleanup
+    FileUtils.rm_rf(empty_home)
   end
 
   # --- the grant ------------------------------------------------------------
@@ -217,7 +224,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   test "--role <name> from the declaring checkout binds the declaration from the tree: the group at the checkout's org, nothing read through gh for it" do
     Given "ai-flow's own checkout at 2.4.1, granting homebrew-d3mlabs"
-    root = Dir.mktmpdir("grant-ai-flow")
+    root = Dir.mktmpdir("grant-ai-flow-")
     File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.4.1\n")
     registry = GroupRegistry.new(groups: { ["d3mlabs", "ai-flow"] => self.class.ai_flow_group })
     harness = build_harness(registry: registry, repo: "d3mlabs/ai-flow")

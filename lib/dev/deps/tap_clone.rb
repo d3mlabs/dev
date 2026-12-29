@@ -40,11 +40,13 @@ module Dev
       # @param tap [Tap] the tap; its url when it has one, else its GitHub
       #   repository under brew's naming convention
       # @param dir [Pathname] the clone's directory; created by `sync!`
-      sig { params(tap: Tap, dir: Pathname).void }
-      def initialize(tap:, dir:)
+      # @param git [Lifecycle::Git] the git boundary over the clone's
+      #   directory; injected so a consumer test drives the clone by argv
+      sig { params(tap: Tap, dir: Pathname, git: Lifecycle::Git).void }
+      def initialize(tap:, dir:, git: Lifecycle::Git.new(root: dir))
         @tap = tap
         @dir = dir
-        @git = T.let(Lifecycle::Git.new(root: dir), Lifecycle::Git)
+        @git = git
       end
 
       # The tap's clone url: the declared one, else `github.com/<user>/homebrew-<repo>`.

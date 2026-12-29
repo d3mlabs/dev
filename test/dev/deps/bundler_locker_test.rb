@@ -12,6 +12,7 @@ require "dev/lifecycle/file_selection"
 require "dev/lifecycle/packager_spec"
 require "dev/deps/shadowenv_exec"
 require "dev/deps/toolchain_exec"
+require "fileutils"
 require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
@@ -475,6 +476,9 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     Then
     1 * shadowenv_exec.capture3("bundle", "--version") >> bundler
     1 * shadowenv_exec.capture3("bundle", "lock", *args, "--add-checksums", env: gemfile_env(dir)) >> succeeded
+
+    Cleanup
+    FileUtils.rm_rf(dir)
 
     Where
     what                          | floating                | args

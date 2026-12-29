@@ -4,6 +4,7 @@
 require "fileutils"
 require "pathname"
 require_relative "build_record"
+require_relative "drivers"
 
 module Dev
   module Plan
@@ -15,9 +16,11 @@ module Dev
     # (`q`, a closed terminal, a kill) costs the driver nothing. What the
     # watcher holds of it: the pid, where its output goes, whether and
     # how it ended; and the one way anything stops a driver — the
-    # interrupt, sent to the group it leads.
+    # interrupt, sent to the group it leads. The class is the `Drivers`
+    # role's implementation: what the accessor starts drivers through.
     class DriverProcess
       extend T::Sig
+      extend Drivers
 
       # The signal a stop is: Ctrl-C, as the terminal would send it.
       STOP_SIGNAL = "INT"
@@ -40,8 +43,8 @@ module Dev
         # @param dir [Pathname] the record's directory, named by the dispatch id
         # @param chdir [Pathname] where the driver runs: the checkout
         # @return [DriverProcess]
-        sig { params(argv: T::Array[String], env: T::Hash[String, T.nilable(String)], dir: Pathname, chdir: Pathname).returns(DriverProcess) }
-        def spawn(argv:, env:, dir:, chdir:)
+        sig { override.params(argv: T::Array[String], env: T::Hash[String, T.nilable(String)], dir: Pathname, chdir: Pathname).returns(DriverProcess) }
+        def start(argv:, env:, dir:, chdir:)
           FileUtils.mkdir_p(dir)
           log_path = dir / BuildRecord::DRIVER_LOG_FILE
           pid = File.open(log_path, File::WRONLY | File::CREAT | File::TRUNC, 0o644) do |log|
@@ -60,7 +63,7 @@ module Dev
         # @return [void]
         # @raise [Errno::ESRCH] no such process
         # @raise [Errno::EPERM] another user's
-        sig { params(pid: Integer).void }
+        sig { override.params(pid: Integer).void }
         def interrupt(pid)
           Process.kill(STOP_SIGNAL, Process.getpgid(pid) == pid ? -pid : pid)
         end

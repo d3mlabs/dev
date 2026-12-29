@@ -3,6 +3,7 @@
 
 require "open3"
 require "pathname"
+require "set"
 require_relative "deps/cmake_integration"
 require_relative "deps/luarocks_integration"
 require_relative "footprint/committed_path"
@@ -134,8 +135,10 @@ module Dev
       # @return [Array<String>]
       sig { params(project_root: T.any(Pathname, String), paths: T::Array[String]).returns(T::Array[String]) }
       def missing(project_root, paths)
-        root = Pathname(project_root)
-        paths.select { |path| ignored?(root, path) == false }
+        ignored = ignored(Pathname(project_root), paths)
+        return [] if ignored.nil?
+
+        paths.reject { |path| ignored.include?(path) }
       end
 
       # One `{{x}}` note per path git does not ignore: a drift fact with
@@ -152,18 +155,29 @@ module Dev
         end
       end
 
-      # Whether git ignores the path in the project: true / false, or nil
-      # when git cannot say (not a repo, git missing).
+      # The paths among `paths` git ignores in the project, or nil when git
+      # cannot say (not a repo, git missing). One git call for the whole
+      # list: every check runs over the full footprint, and a process per
+      # path is what made `dev up` — and every test through it — pay nine
+      # spawns for one answer.
       #
       # @param root [Pathname]
-      # @param path [String]
-      # @return [Boolean, nil]
-      sig { params(root: Pathname, path: String).returns(T.nilable(T::Boolean)) }
-      def ignored?(root, path)
-        _out, _err, status = Open3.capture3("git", "-C", root.to_s, "check-ignore", "-q", "--", path)
+      # @param paths [Array<String>] repo-relative paths
+      # @return [Set<String>, nil]
+      sig { params(root: Pathname, paths: T::Array[String]).returns(T.nilable(T::Set[String])) }
+      def ignored(root, paths)
+        return Set.new if paths.empty?
+
+        # Without `--verbose` git prints the ignored paths alone — a path a
+        # `!` pattern re-includes is neither printed nor counted — as
+        # `<pathname> NUL` each, the path as it was given.
+        out, _err, status = Open3.capture3(
+          "git", "-C", root.to_s, "check-ignore", "--stdin", "-z",
+          stdin_data: paths.map { |path| "#{path}\0" }.join,
+        )
         case status.exitstatus
-        when 0 then true
-        when 1 then false
+        when 0 then out.split("\0").to_set
+        when 1 then Set.new
         end
       rescue SystemCallError
         nil
@@ -221,7 +235,8 @@ module Dev
         root = Pathname(project_root)
         file = root / FILENAME
         lines = file.file? ? file.read.lines(chomp: true) : []
-        added = @paths.reject { |path| covered?(root, path, lines) }
+        ignored = Footprint.ignored(root, @paths)
+        added = @paths.reject { |path| covered?(path, ignored, lines) }
         return [] if added.empty?
 
         insert(lines, added)
@@ -231,14 +246,13 @@ module Dev
 
       private
 
-      # @param root [Pathname]
       # @param path [String]
+      # @param ignored [Set<String>, nil] what git ignores, nil when git could not say
       # @param lines [Array<String>] the current .gitignore
       # @return [Boolean]
-      sig { params(root: Pathname, path: String, lines: T::Array[String]).returns(T::Boolean) }
-      def covered?(root, path, lines)
-        ignored = Footprint.ignored?(root, path)
-        return ignored unless ignored.nil?
+      sig { params(path: String, ignored: T.nilable(T::Set[String]), lines: T::Array[String]).returns(T::Boolean) }
+      def covered?(path, ignored, lines)
+        return ignored.include?(path) unless ignored.nil?
 
         lines.any? { |line| line.strip == path }
       end

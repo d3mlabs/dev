@@ -20,7 +20,8 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
 
   test "traits: a visible Environment leaf that never stamps" do
     Given "the builtin"
-    command = build_harness(home: Dir.mktmpdir).command
+    home = Dir.mktmpdir("operator-home-")
+    command = build_harness(home: home).command
 
     Expect
     command.hidden? == false
@@ -31,11 +32,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     command.positionals.map(&:placeholder) == ["<id>", "<dir>"]
     command.flags.map(&:name) == ["--yes"]
     command.flags.none? { |flag| flag.desc.empty? }
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "unregister <family id> resolves, asks naming the slot id, runner, dir and service, and tears down on yes" do
     Given "one enrollment with a service, and an operator who says yes"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     dir = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, ".service"), "unit\n")
     harness = build_harness(home: home, answer: true)
@@ -46,11 +50,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then "the one question, defaulting to no, then the one enrollment torn down"
     harness.ui.questions == [AnsweringUi::Question.new(text: "Unregister JPDuchesne/snappy:build-host:1 — JPSFF (~/actions-runner, service installed)?", default: false)]
     harness.torn_down.map(&:dir) == [dir]
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "a declined confirmation changes nothing and says so" do
     Given "an enrollment and an operator who says no"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home, answer: false)
 
@@ -61,11 +68,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.ui.asked == ["Unregister JPDuchesne/snappy:build-host:1 — JPSFF (~/actions-runner-snappy, no service)?"]
     harness.torn_down == []
     harness.out.string.include?("nothing changed")
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "--yes skips the question; a dir names one slot for a dir nothing names" do
     Given "an enrollment and no terminal"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home, answer: nil)
 
@@ -75,11 +85,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then
     harness.ui.asked.empty?
     harness.torn_down.map(&:dir) == [dir]
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "no argument lists this host's slots under their ids, by scope, and asks which — the picked one is then unregistered as if named (dev#623)" do
     Given "the Mac: two org agent slots in dirs named from history, and cellbound-3d's own; the operator picks the org, then says yes"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     org_one = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-agent", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     org_two = write_runner(home, "actions-runner-cellbound3d-2", scope: "d3mlabs", name: "mac-agent-2", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     File.write(File.join(org_two, ".service"), "unit\n")
@@ -109,11 +122,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     )]
     harness.ui.asked == ["Unregister all 2?"]
     harness.torn_down.map(&:dir) == [org_one, org_two]
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "no argument and no terminal to ask at: nothing changed, the refusal names the families to pick from" do
     Given "two families and no terminal"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-ai", scope: "JPDuchesne", name: "JPSFF-agent", pool: "ai-flow", role: "JPDuchesne/ai-flow:agent")
     harness = build_harness(home: home, pick: nil)
@@ -126,11 +142,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     error.message == "nothing changed: no terminal to ask at — name the enrollment: `dev runner unregister <id>` or `<dir>` " \
                      "(this host holds JPDuchesne:ai-flow:agent: 1 slot, JPDuchesne/snappy:build-host: 1 slot)"
     harness.torn_down == []
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "--yes with no argument refuses as ambiguous before listing or asking anything — a bare yes names nothing to be sure of" do
     Given "two families and an operator who would say yes to anything"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-ai", scope: "JPDuchesne", name: "JPSFF-agent", pool: "ai-flow", role: "JPDuchesne/ai-flow:agent")
     harness = build_harness(home: home, answer: true, pick: "JPDuchesne")
@@ -145,11 +164,15 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.ui.choices.empty?
     harness.out.string.empty?
     harness.torn_down == []
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "no argument on a host with nothing enrolled: nothing to list, nothing to ask" do
     Given "an empty home"
-    harness = build_harness(home: Dir.mktmpdir, pick: "anything")
+    home = Dir.mktmpdir("operator-home-")
+    harness = build_harness(home: home, pick: "anything")
 
     When
     harness.command.call(args: parsed_args(harness.command, []), context: harness.context)
@@ -157,11 +180,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then
     raises Dev::Cli::Builtins::RunnerUnregisterCommand::NothingEnrolledError
     harness.ui.choices.empty?
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "a family of several slots is unregistered whole by its id: the slots listed under their ids, one question, every slot torn down in slot order (dev#470)" do
     Given "three slots at the org, discovered out of slot order, and an operator who says yes"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     three = write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
@@ -178,11 +204,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.out.string.include?("  d3mlabs:ai-flow:agent:1  mac1 (~/actions-runner-ai-ask, no service)")
     harness.out.string.include?("  d3mlabs:ai-flow:agent:2  mac1-2 (~/actions-runner-ai-ask-2, service installed)")
     harness.out.string.include?("  d3mlabs:ai-flow:agent:3  mac1-3 (~/actions-runner-ai-ask-3, no service)")
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "a prefix takes every family under it: the org's agent pool and its orchestrator together; the group prefix, one of them" do
     Given "an agent family and an orchestrator family at the org"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     agent = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "mac1-agent", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     orchestrator = write_runner(home, "actions-runner-orch", scope: "d3mlabs", name: "mac1-orchestrator", pool: "ai-orchestrator", role: "d3mlabs/ai-flow:orchestrator")
     harness = build_harness(home: home, answer: true)
@@ -194,11 +223,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then
     harness.ui.asked == ["Unregister all 2?", "Unregister d3mlabs:ai-orchestrator:orchestrator:1 — mac1-orchestrator (~/actions-runner-orch, no service)?"]
     harness.torn_down.map(&:dir) == [agent, orchestrator, orchestrator]
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "a slot id takes that slot alone" do
     Given "two slots"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     harness = build_harness(home: home, answer: false)
@@ -211,11 +243,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.ui.asked == ["Unregister all 2?"]
     harness.torn_down.map(&:dir) == [two]
     harness.out.string.include?("nothing changed")
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "discovery's resolution errors surface as they are — #{what}" do
     Given "two dirs enrolled under one name"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home)
@@ -226,6 +261,9 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then
     raises error
     harness.torn_down == []
+
+    Cleanup
+    FileUtils.rm_rf(home)
 
     Where
     what                                        | reference                          | error
@@ -238,8 +276,8 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
 
   test "under the Linux host rule the runner user's home is scanned too: a host whose slots all live there is not 'nothing enrolled'" do
     Given "an enrollment under the runner user's home alone, the operator's home empty"
-    operator_home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    operator_home = Dir.mktmpdir("operator-home-")
+    runner_home = Dir.mktmpdir("runner-home-")
     dir = write_runner(runner_home, "actions-runner-ai-ask", scope: "d3mlabs", name: "JPSFF-ai-ask", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     harness = build_harness(home: operator_home, runner_home: runner_home, answer: true)
 
@@ -251,12 +289,15 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.ui.asked == ["Unregister d3mlabs:ai-flow:agent:1 — JPSFF-ai-ask (#{dir}, no service)?"]
     harness.torn_down.map(&:dir) == [dir]
     candidates == ["d3mlabs", "d3mlabs:ai-flow", "d3mlabs:ai-flow:agent", "d3mlabs:ai-flow:agent:1"]
+
+    Cleanup
+    FileUtils.rm_rf([operator_home, runner_home])
   end
 
   test "the bare form lists the runner user's slots too, and a yes there resolves against the same scan" do
     Given
-    operator_home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    operator_home = Dir.mktmpdir("operator-home-")
+    runner_home = Dir.mktmpdir("runner-home-")
     dir = write_runner(runner_home, "actions-runner-ai-ask", scope: "d3mlabs", name: "JPSFF-ai-ask", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     harness = build_harness(home: operator_home, runner_home: runner_home, answer: true, pick: "d3mlabs:ai-flow:agent")
 
@@ -266,13 +307,16 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     Then
     harness.out.string.include?("d3mlabs:ai-flow:agent:1  JPSFF-ai-ask (#{dir}, no service)")
     harness.torn_down.map(&:dir) == [dir]
+
+    Cleanup
+    FileUtils.rm_rf([operator_home, runner_home])
   end
 
   # --- completion ---------------------------------------------------------
 
   test "completions offer every id and prefix this host's slots answer to — discovery's order, each once, narrowing org → group → role → slot" do
     Given "a repo family of two dirs, a repo build host, and an org family of two slots"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "JPSFF-agent", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
     write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "JPSFF-agent-2", pool: "ai-flow", role: "d3mlabs/ai-flow:agent")
@@ -288,11 +332,14 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
       "d3mlabs", "d3mlabs:ai-flow", "d3mlabs:ai-flow:agent", "d3mlabs:ai-flow:agent:1", "d3mlabs:ai-flow:agent:2",
       "d3mlabs/cellbound-3d", "d3mlabs/cellbound-3d:agent", "d3mlabs/cellbound-3d:agent:1",
     ]
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "completions offer nothing once an enrollment is named, and ignore flags typed before it" do
     Given "one enrollment"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home)
 
@@ -300,19 +347,27 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     harness.command.completions(["--yes"]) == ["JPDuchesne/snappy", "JPDuchesne/snappy:build-host", "JPDuchesne/snappy:build-host:1"]
     harness.command.completions(["JPDuchesne/snappy"]) == []
     harness.command.completions(["--yes", "~/actions-runner-snappy"]) == []
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "completions on a host with no enrollments are empty" do
     Given "an empty home"
-    harness = build_harness(home: Dir.mktmpdir)
+    home = Dir.mktmpdir("operator-home-")
+    harness = build_harness(home: home)
 
     Expect
     harness.command.completions([]) == []
+
+    Cleanup
+    FileUtils.rm_rf(home)
   end
 
   test "the default wiring is discovery over this user's home widened by the host rule, and nothing else — unregister never asks gh" do
     Given "a bare unregister with every default, discovery over an empty home, the host rule intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_home = Dir.mktmpdir("operator-home-")
+    empty_discovery = Dev::RunnerDiscovery.new(home: empty_home)
     context = projectless_context
 
     When "running with no reference"
@@ -323,6 +378,9 @@ class Dev::Cli::Builtins::RunnerUnregisterCommandTest < Minitest::Test
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     raises Dev::Cli::Builtins::RunnerUnregisterCommand::NothingEnrolledError
+
+    Cleanup
+    FileUtils.rm_rf(empty_home)
   end
 
   private

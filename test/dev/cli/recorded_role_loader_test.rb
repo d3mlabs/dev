@@ -2,6 +2,9 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "fileutils"
+require "pathname"
+require "tmpdir"
 require "dev/cli/recorded_role_loader"
 require "dev/cli/role_address_loader"
 require "dev/deps/dependency"
@@ -55,10 +58,9 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   YAML
 
   class << self
-    # A checkout on disk: its dev.yml, its VERSION when given, its lock
-    # when given pins.
-    def checkout(dev_yml, version:, pins: nil)
-      root = Pathname.new(Dir.mktmpdir)
+    # A checkout on disk at +root+, the caller's dir: its dev.yml, its
+    # VERSION when given, its lock when given pins.
+    def checkout(root, dev_yml, version:, pins: nil)
       root.join("dev.yml").write(dev_yml)
       root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("#{version}\n") if version
       Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins)) if pins
@@ -68,7 +70,8 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
   test "the roles a recorded checkout declares bind to the record's repo at the checkout's series; its references are read at the addresses they alias, at the series its lock pins each project at, as the declaring projects' own roles" do
     Given "a checkout at 3.4.1 declaring ue-farm and referencing agent, locked on ai-flow 1.x; a record of a register run from it"
-    root = checkout(DEV_YML, version: "3.4.1", pins: [AI_FLOW_AT_1X])
+    root = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout(root, DEV_YML, version: "3.4.1", pins: [AI_FLOW_AT_1X])
     registration = registration(checkout: root.to_s, repo: "d3mlabs/cellbound-3d")
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
 
@@ -83,11 +86,15 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     roles.fetch("agent") == AI_FLOW_AGENT
     roles.fetch("agent").address == AGENT_ADDRESS
     references.asked == ["d3mlabs/ai-flow:agent@v1"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "a recorded checkout #{what} reads its references at the declaring projects' own series tags" do
     Given
-    root = checkout(DEV_YML, version: "3.4.1", pins: pins)
+    root = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout(root, DEV_YML, version: "3.4.1", pins: pins)
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
 
     When
@@ -96,6 +103,9 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     Then
     roles.fetch("agent") == AI_FLOW_AGENT
     references.asked == ["d3mlabs/ai-flow:agent"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
 
     Where
     what                                  | pins
@@ -107,7 +117,9 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
   # address and the ref on its record; status holds it against the
   # declaration read there, wherever it runs.
   test "a record naming a role address is read there, at the ref the record keeps — #{what}" do
-    Given
+    Given "the record's checkout, #{what}, under a scratch dir"
+    scratch = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout_path = checkout_in.call(scratch)
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
     registration = Dev::SlotRegistration.new(
       checkout: checkout_path, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false, confined_as: "ai-agent",
@@ -121,11 +133,14 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     roles == { "agent" => AI_FLOW_AGENT }
     references.asked == [asked]
 
+    Cleanup
+    FileUtils.rm_rf(scratch)
+
     Where
-    what                                 | checkout_path                       | ref  | asked
-    "from no checkout, at the series"    | nil                                 | "v2" | "d3mlabs/ai-flow:agent@v2"
-    "from no checkout, from the tree"    | nil                                 | nil  | "d3mlabs/ai-flow:agent"
-    "from a checkout declaring no roles" | checkout("name: x\n", version: nil).to_s | "v2" | "d3mlabs/ai-flow:agent@v2"
+    what                                 | checkout_in                                                              | ref  | asked
+    "from no checkout, at the series"    | ->(_scratch) { nil }                                                     | "v2" | "d3mlabs/ai-flow:agent@v2"
+    "from no checkout, from the tree"    | ->(_scratch) { nil }                                                     | nil  | "d3mlabs/ai-flow:agent"
+    "from a checkout declaring no roles" | ->(scratch) { checkout(scratch, "name: x\n", version: nil).to_s }        | "v2" | "d3mlabs/ai-flow:agent@v2"
   end
 
   # plans#105: a slot a fleet deploy enrolls names its role in the fleet's
@@ -148,7 +163,8 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
   test "a recorded checkout speaks first for a name its record's address also names: the address is not read" do
     Given "a record from the referencing checkout, its address the one the reference aliases"
-    root = checkout(DEV_YML, version: "3.4.1", pins: [AI_FLOW_AT_1X])
+    root = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout(root, DEV_YML, version: "3.4.1", pins: [AI_FLOW_AT_1X])
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
     registration = Dev::SlotRegistration.new(
       checkout: root.to_s, repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false, confined_as: "ai-agent",
@@ -161,11 +177,15 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     Then
     roles.keys == %w[ue-farm agent]
     references.asked == ["d3mlabs/ai-flow:agent@v1"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "with remote: false GitHub is not read — the references and the record's address are left out, the checkout's declarations alone (what --check holds slots against)" do
     Given
-    root = checkout(DEV_YML, version: "3.4.1")
+    root = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout(root, DEV_YML, version: "3.4.1")
     references = CannedAddresses.new({})
     registration = Dev::SlotRegistration.new(
       checkout: root.to_s, repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false, confined_as: "ai-agent",
@@ -178,24 +198,34 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     Then
     roles.keys == ["ue-farm"]
     references.asked == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "no roles — #{what}" do
+    Given "the record's checkout, #{what}, under a scratch dir"
+    scratch = Pathname(Dir.mktmpdir("recorded-role-loader-"))
+    checkout_path = checkout_in.call(scratch)
+
     Expect
     Dev::Cli::RecordedRoleLoader.new(role_address_loader: CannedAddresses.new({})).roles_of(registration(checkout: checkout_path, repo: "d3mlabs/x"), remote: true) == {}
 
+    Cleanup
+    FileUtils.rm_rf(scratch)
+
     Where
-    what                                     | checkout_path
-    "a record from outside any checkout"     | nil
-    "a checkout that is gone"                | File.join(Dir.mktmpdir, "gone")
-    "a checkout without a dev.yml"           | Dir.mktmpdir
-    "a dev.yml declaring no runner_roles"    | checkout("name: x\n", version: nil).to_s
+    what                                     | checkout_in
+    "a record from outside any checkout"     | ->(_scratch) { nil }
+    "a checkout that is gone"                | ->(scratch) { scratch.join("gone").to_s }
+    "a checkout without a dev.yml"           | ->(scratch) { scratch.to_s }
+    "a dev.yml declaring no runner_roles"    | ->(scratch) { checkout(scratch, "name: x\n", version: nil).to_s }
   end
 
   private
 
-  def checkout(dev_yml, version:, pins: nil)
-    self.class.checkout(dev_yml, version: version, pins: pins)
+  def checkout(root, dev_yml, version:, pins: nil)
+    self.class.checkout(root, dev_yml, version: version, pins: pins)
   end
 
   def registration(checkout:, repo:)

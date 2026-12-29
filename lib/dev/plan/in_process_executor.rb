@@ -10,6 +10,7 @@ require_relative "build_record"
 require_relative "build_records"
 require_relative "checkouts"
 require_relative "child_dev"
+require_relative "children"
 require_relative "dispatch"
 require_relative "dispatch_workflow"
 require_relative "executor"
@@ -81,6 +82,13 @@ module Dev
       # How often a driver waiting on another driver's lock looks again,
       # and the longest a pass's line waits in its log before it is shown.
       POLL_INTERVAL = 2.0
+      # Holding still between two looks, and the instant now: monotonic
+      # seconds, immune to the wall clock moving under a long wait. A
+      # test hands its own pair, the clock advancing as the sleeper is asked.
+      Sleeper = T.type_alias { T.proc.params(seconds: Float).void }
+      Clock = T.type_alias { T.proc.returns(Float) }
+      DEFAULT_SLEEPER = T.let(->(seconds) { sleep(seconds) }, Sleeper)
+      DEFAULT_CLOCK = T.let(-> { Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f }, Clock)
       # The dev a child runs as: this one, as every plan verb spawns it.
       OWN_DEV = ChildDev::OWN_DEV
       # The run URL's scheme for a run on this machine: `local:<dispatch id>`.
@@ -121,9 +129,9 @@ module Dev
         sig { returns(T.nilable(Pathname)) }
         attr_accessor :worktree
 
-        # @return [Integer, nil] the child's pid, once started
-        sig { returns(T.nilable(Integer)) }
-        attr_accessor :pid
+        # @return [Child, nil] the child, once started
+        sig { returns(T.nilable(Child)) }
+        attr_accessor :child
 
         # @return [File, nil] this driver's reader on the child's log, from its start to its finish
         sig { returns(T.nilable(File)) }
@@ -162,7 +170,7 @@ module Dev
           @status = T.let(Run::Status::Queued, Run::Status)
           @outcome = T.let(nil, T.nilable(Run::Outcome))
           @worktree = T.let(nil, T.nilable(Pathname))
-          @pid = T.let(nil, T.nilable(Integer))
+          @child = T.let(nil, T.nilable(Child))
           @output = T.let(nil, T.nilable(File))
           @pending = T.let((+"").b, String)
           @exit_status = T.let(nil, T.nilable(Process::Status))
@@ -178,6 +186,12 @@ module Dev
         sig { returns(T::Boolean) }
         def running?
           status == Run::Status::InProgress
+        end
+
+        # @return [Integer, nil] the child's pid, once started
+        sig { returns(T.nilable(Integer)) }
+        def pid
+          child&.pid
         end
 
         sig { returns(Run) }
@@ -227,14 +241,17 @@ module Dev
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks [NodeLocks] the per-node locks; this machine's, under the state home, by default
       # @param poll_interval [Float] seconds between looks at the logs and at another driver's lock
+      # @param children [Children] what starts a pass's child; a process of this one's by default
+      # @param sleeper [Proc] how a look waits for the next; wall-clock sleep by default
+      # @param clock [Proc] the instant now, for a wait's deadline; the monotonic clock by default
       sig do
         params(
           checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: NodeLocks,
-          poll_interval: Float,
+          poll_interval: Float, children: Children, sleeper: Sleeper, clock: Clock,
         ).void
       end
       def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks: NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h)),
-        poll_interval: POLL_INTERVAL)
+        poll_interval: POLL_INTERVAL, children: ChildProcess, sleeper: DEFAULT_SLEEPER, clock: DEFAULT_CLOCK)
         super()
         @checkouts = checkouts
         @ui = ui
@@ -243,6 +260,9 @@ module Dev
         @dev = dev
         @locks = locks
         @poll_interval = poll_interval
+        @children = children
+        @sleeper = sleeper
+        @clock = clock
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
         # Every build dir on the machine, this record's siblings: where
@@ -333,10 +353,7 @@ module Dev
 
       private
 
-      # Ctrl-C to the child, as its terminal would send it. One already
-      # dead (the operator's Ctrl-C reached the whole group before the
-      # driver's stop did) still takes it: the child is this process's
-      # until the reap, and a signal to an unreaped child is delivered.
+      # Ctrl-C to the child, as its terminal would send it.
       #
       # @param job [Job]
       # @return [void]
@@ -344,7 +361,7 @@ module Dev
       def interrupt(job)
         return if job.exit_status
 
-        Process.kill("INT", T.must(job.pid))
+        T.must(job.child).interrupt
       end
 
       # Block until the child exits, keeping how.
@@ -355,8 +372,7 @@ module Dev
       def reap(job)
         return if job.exit_status
 
-        _pid, status = Process.wait2(T.must(job.pid))
-        job.exit_status = status
+        job.exit_status = T.must(job.child).wait
       end
 
       # Start every queued job — or, under a cap, as many as the cap leaves room for.
@@ -370,7 +386,7 @@ module Dev
         startable.each { |job| start(job) }
       end
 
-      # Spawn the job's child with its log as both its streams — the
+      # Start the job's child with its log as both its streams — the
       # file itself, opened fresh, so the child's output outlives this
       # driver as the child does (dev#1222): a pass whose driver died
       # writes on, and a watcher reads the whole of it. This driver
@@ -398,8 +414,7 @@ module Dev
         # (`NodeLocks.keep_inherited`).
         env = environment_of(job.dispatch).merge(NodeLocks::FD_ENV => job.lock.fileno.to_s)
         File.open(path, File::WRONLY | File::CREAT | File::TRUNC, 0o644) do |log|
-          options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => log, job.lock => job.lock }
-          job.pid = T.unsafe(Process).spawn(env, *argv, **options)
+          job.child = @children.start(argv: argv, env: env, chdir: cwd_of(job.dispatch), log: log, lock: job.lock)
         end
         job.output = File.open(path, "rb")
         @record.write_run(job.run_record)
@@ -426,7 +441,7 @@ module Dev
           remaining = deadline - monotonic_now
           return if remaining <= 0
 
-          sleep([@poll_interval, remaining].min)
+          @sleeper.call([@poll_interval, remaining].min)
           return if release_foreign
         end
       end
@@ -467,13 +482,13 @@ module Dev
         return if running.map { |job| read_some(job) }.any?
 
         look = [[@poll_interval, deadline - monotonic_now].min, 0.0].max
-        sleep(look) if look.positive?
+        @sleeper.call(look) if look.positive?
       end
 
-      # @return [Float] monotonic seconds, immune to the wall clock moving under a long wait
+      # @return [Float] the clock's seconds now
       sig { returns(Float) }
       def monotonic_now
-        Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f
+        @clock.call
       end
 
       # Read what the child has written to its log since the last read,
@@ -545,7 +560,7 @@ module Dev
       def exited?(job)
         return true if job.exit_status
 
-        _pid, status = Process.wait2(T.must(job.pid), Process::WNOHANG)
+        status = T.must(job.child).exit_status
         job.exit_status = status
         !status.nil?
       end

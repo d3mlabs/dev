@@ -47,16 +47,22 @@ class Dev::Deps::UrlRepositoryTest < Minitest::Test
     raises Dev::Deps::UrlRepository::DownloadError
   end
 
-  test "download_to_tempfile returns the temp path when curl succeeds" do
+  test "download hands the block the downloaded file for the block's life, answers what it answered, and removes the file after" do
     Given "a successful curl"
     repo = Dev::Deps::UrlRepository.new
+    downloaded = nil
 
     When "downloading"
-    path = repo.send(:download_to_tempfile, "https://example.com/ok.tar.gz", "ok")
+    answer = repo.send(:download, "https://example.com/ok.tar.gz", "ok") do |path|
+      downloaded = path
+      File.exist?(path).to_s
+    end
 
-    Then "the tempfile path comes back for hashing"
+    Then "the file was there for the block, and is gone once it returned"
     _ * Open3.capture3("curl", "-fsSL", "-o", anything, "https://example.com/ok.tar.gz") >> ["", "", exit_status(0)]
-    File.exist?(path) == true
+    answer == "true"
+    File.basename(downloaded).start_with?("dev_deps_ok")
+    File.exist?(downloaded) == false
   end
 
   test "address_of reads the url find stamped back into the address" do

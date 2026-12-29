@@ -4,7 +4,7 @@
 # A watcher as a process of its own, for the tests that kill or signal
 # one (dev#1161): it starts the fake driver (fake_plan_driver.rb, beside
 # this file) the way `build --local` starts the real one —
-# `DriverProcess.spawn`, the builds root on its environment — and
+# `DriverProcess.start`, the builds root on its environment — and
 # follows it off a terminal with `DriverWatcher`, the log on stdout,
 # exiting as the driver did. Arguments: the scenario directory, the
 # builds root, the dispatch id.
@@ -21,7 +21,7 @@ require "support/fake_plan_issues"
 
 scenario, root, id = ARGV
 records = Dev::Plan::BuildRecords.new(root: Pathname(root))
-driver = Dev::Plan::DriverProcess.spawn(
+driver = Dev::Plan::DriverProcess.start(
   argv: [RbConfig.ruby, File.expand_path("fake_plan_driver.rb", __dir__), scenario, "plan", "build-driver", "d3mlabs/demo#1", "--record", id],
   env: { Dev::Plan::BuildRecords::DIR_ENV => root },
   dir: records.dir(id),

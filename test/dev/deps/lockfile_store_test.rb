@@ -7,6 +7,7 @@ require "dev/deps/package_id"
 require "dev/deps/dependency"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
+require "fileutils"
 require "tmpdir"
 require "yaml"
 
@@ -21,6 +22,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
 
   def teardown
     FileUtils.rm_rf(@dir)
+    super
   end
 
   def dep(name, integration, group: :project, env: nil, version: "1.0", hash: nil, source: nil, metadata: {}, admissions: [])
@@ -137,8 +139,9 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
   end
 
   test "a lock that pins nothing is no file: reading an empty directory is the empty lock, writing the empty lock removes the file" do
-    Given "a written lock"
+    Given "a written lock, and an empty directory"
     @service.write(Dev::Deps::Lockfile.new([dep("boost", :cmake)]))
+    empty_dir = Dir.mktmpdir("empty-")
 
     When "writing the empty lock"
     @service.write(Dev::Deps::Lockfile::EMPTY)
@@ -146,7 +149,10 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     Then
     !@service.exists?
     @service.read == Dev::Deps::Lockfile::EMPTY
-    Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("empty-")).read == Dev::Deps::Lockfile::EMPTY
+    Dev::Deps::LockfileStore.new(dir: empty_dir).read == Dev::Deps::Lockfile::EMPTY
+
+    Cleanup
+    FileUtils.rm_rf(empty_dir)
   end
 
   test "exists? is whether the directory carries a deps.lock" do

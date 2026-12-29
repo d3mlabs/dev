@@ -351,7 +351,8 @@ class LifecycleSeamsTest < Minitest::Test
   # --- archive + tag → release --------------------------------------------
 
   test "release: bumps VERSION in a commit, tags it, runs the unit per release target at the tag — the assets and the build's fact uploaded from the host that packaged — lays the release out under .releases/<tag>/ with versioned names and digests, and publishes release.json composed from the facts" do
-    Given "a forge with no release for the tag"
+    Given "the origin, and a forge with no release for the tag"
+    releasable!
     forge_has_no_release
     forge_creates
     forge_has_release(draft: true, times: RELEASE_BUILDS.size)
@@ -399,6 +400,7 @@ class LifecycleSeamsTest < Minitest::Test
 
   test "release: a re-run at the tag after the forge refused resumes — nothing re-cut, every unit run again, the current artifacts released onto the release found" do
     Given "a first run that cut, tagged and pushed, then met a 502 at the create"
+    releasable!
     forge_has_no_release
     @gh.refuses(["release", "create"], with: "HTTP 502")
     refusal("release", "1.2.0", "--yes")
@@ -676,25 +678,35 @@ class LifecycleSeamsTest < Minitest::Test
 
   # --- the checkout -------------------------------------------------------
 
-  # Make the copied fixture a checkout with one commit and a bare origin it
-  # tracks: release pushes to it, deploy records the checkout's commit.
-  # The checkout ignores what dev materializes into it (Footprint, as
-  # `dev up` leaves every adopting repo): a verb's install trusts the
-  # project's shadowenv, which writes under `.shadowenv.d/`, and a tree
-  # that dirties is one `package` and `release` read as unclean.
+  # Make the copied fixture a checkout with one commit, naming a bare
+  # origin `releasable!` stands up for the one verb that commits and
+  # pushes (release); build, run, package and deploy read the checkout's
+  # tree and commit and need none. The checkout ignores what dev
+  # materializes into it (Footprint, as `dev up` leaves every adopting
+  # repo): a verb's install trusts the project's shadowenv, which writes
+  # under `.shadowenv.d/`, and a tree that dirties is one `package` and
+  # `release` read as unclean.
   #
   # @return [void]
   def init_checkout
     Dev::Footprint::Gitignore.new.apply(@project)
-    origin = @root / "origin.git"
-    system("git", "init", "-q", "--bare", origin.to_s, exception: true)
     git("init", "-q", "-b", "main")
-    git("config", "user.name", "t")
-    git("config", "user.email", "t@t")
     git("add", ".")
     git("commit", "-q", "-m", "one")
-    git("remote", "add", "origin", origin.to_s)
+    git("remote", "add", "origin", (@root / "origin.git").to_s)
+  end
+
+  # What a release asks of the checkout: the bare origin it names,
+  # holding `main` as pushed with the checkout's branch tracking it —
+  # what the cut reads its sync with and pushes the bump and the tag to
+  # — and an identity for the bump commit the cut makes as the operator.
+  #
+  # @return [void]
+  def releasable!
+    system("git", "init", "-q", "--bare", (@root / "origin.git").to_s, exception: true)
     git("push", "-q", "-u", "origin", "main")
+    git("config", "user.name", "t")
+    git("config", "user.email", "t@t")
   end
 
   # @param args [Array<String>]
@@ -785,6 +797,7 @@ class LifecycleSeamsTest < Minitest::Test
   #
   # @return [void]
   def cut_release
+    releasable!
     forge_has_no_release
     forge_creates
     forge_has_release(draft: true, times: RELEASE_BUILDS.size)

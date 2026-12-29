@@ -28,6 +28,7 @@ require "dev/deps/selection_rule"
 require "dev/deps/tap_name"
 require "dev/deps/version_scheme"
 require "support/recording_ui"
+require "fileutils"
 require "tmpdir"
 
 # LockfileService over a real lock on disk, with the resolver, the lockers
@@ -71,6 +72,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
 
   def teardown
     FileUtils.rm_rf(@dir)
+    super
   end
 
   def service(lockers: {}, integrations: {})
@@ -497,8 +499,9 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
   test "drift is none when every declaration is answered and every pin asked for, and every declaration when nothing was ever locked" do
     Given "a lock answering its manifest, and a directory never locked"
     @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
+    never_locked_dir = Dir.mktmpdir("never-locked-")
     never_locked = Dev::Deps::LockfileService.new(
-      ui: RecordingUi.new, store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-")),
+      ui: RecordingUi.new, store: Dev::Deps::LockfileStore.new(dir: never_locked_dir),
       pin_service: Dev::Deps::PinService.new(repositories: {}, schemes: {}), resolver: @resolver, lockers: {}, integrations: {}, kinds: {},
     )
 
@@ -508,6 +511,9 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     !never_locked.drift([declared("cmake")]).locked
     never_locked.drift([declared("cmake")]).unanswered.map(&:name) == ["cmake"]
     never_locked.drift([declared("cmake")]).orphans == []
+
+    Cleanup
+    FileUtils.rm_rf(never_locked_dir)
   end
 
   test "drift reads a declaration the lock answers at another version as unanswered" do

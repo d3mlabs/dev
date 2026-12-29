@@ -7,21 +7,52 @@ require "pathname"
 require "tmpdir"
 require "test_helper"
 require "dev/plan"
+require "support/fake_children"
 require "support/recording_ui"
 
-# The in-process executor against real subprocesses and real lock files:
-# a fake `dev` script records how it was run, says one line on stdout
-# and one on stderr, and exits as the test scripted, holding while a
-# `hold` file exists.
+# The in-process executor against real lock files and, behind the
+# `Children` role, scripted children that write to their log in this
+# process (dev#1271): what the executor decides — the command line, the
+# environment, the relay of each line, the cap, the records — reads off
+# the fake. What is a process fact stays a process: a grandchild on the
+# pipe, a stop's interrupt, a pass outliving its dead driver, each
+# against a fake `dev` script that records how it was run, says one
+# line on stdout and one on stderr, and holds while a `hold` file exists.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::InProcessExecutorTest < Minitest::Test
   Run = Dev::Plan::Run
   REPO = "d3mlabs/demo"
   OTHER = "d3mlabs/other"
+  # How often a process-backed executor looks at its children's logs.
   POLL = 0.05
+  # How often a fake-backed executor looks: each look advances the fake
+  # clock by this much and every child by one step of its script.
+  FAKE_POLL = 0.01
   # A tick no pass here outlasts: what the wait is bounded by when the
   # test is about the pass, not the tick.
   TICK = 60
+
+  # The executor's clock and sleeper as one: the sleeper advances the
+  # clock by what it was asked, and nothing holds still for real.
+  class FakeClock
+    attr_reader :now
+
+    def initialize
+      @now = 0.0
+    end
+
+    def sleep(seconds)
+      @now += seconds
+    end
+
+    def sleeper
+      method(:sleep).to_proc
+    end
+
+    def clock
+      -> { @now }
+    end
+  end
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
@@ -35,21 +66,46 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   # A checkout for REPO (the driver's own) and one for OTHER under the
-  # `dev clone` layout — real repositories, read for their common dir —
-  # a fake `dev`, a locks dir — all under `dir`. Returns [executor, fake]
-  # where `fake` is where the script records. The script leaves a
-  # worktree at the node's path when a `keep-worktree` file exists, as a
-  # failed pass does, and runs `script:` instead of its own body when given.
-  # `jobs:` is the cap; none by default, as the verb's default is (dev#1153).
-  # An interrupt ends the script as it ends a pass (`dev plan build-node`
-  # is a Ruby, which dies on one): the trap, because a shell waiting on a
-  # foreground child defers the signal to the child's end and then
-  # carries on unless told.
-  def build_env(dir, jobs: nil, ui: RecordingUi.new, script: nil, id: BUILD_ID)
+  # `dev clone` layout, each the least a repository is — a `.git` with
+  # a HEAD, objects and refs — which is all git needs to answer their
+  # common dir.
+  def checkouts_under(dir)
     project = Pathname(dir) / "repo"
     search_root = Pathname(dir) / "src"
     other = search_root / "github.com" / "d3mlabs" / "other"
-    [project, other].each { |checkout| system("git", "init", "-q", checkout.to_s, exception: true) }
+    [project, other].each do |checkout|
+      FileUtils.mkdir_p(checkout / ".git" / "objects")
+      FileUtils.mkdir_p(checkout / ".git" / "refs")
+      (checkout / ".git" / "HEAD").write("ref: refs/heads/main\n")
+    end
+    Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
+  end
+
+  # An executor over the checkouts, a locks dir and the driver's record
+  # under `dir`, its children the fake's and its time the clock's.
+  # Returns [executor, children]. `jobs:` is the cap; none by default,
+  # as the verb's default is (dev#1153).
+  def build_env(dir, jobs: nil, ui: RecordingUi.new, children: FakeChildren.new, clock: FakeClock.new, id: BUILD_ID)
+    executor = Dev::Plan::InProcessExecutor.new(
+      checkouts: checkouts_under(dir), ui: ui, jobs: jobs, dev: ["dev"], locks: Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks"),
+      poll_interval: FAKE_POLL, record: build_record(dir, id: id), children: children, sleeper: clock.sleeper, clock: clock.clock,
+    )
+    [executor, children]
+  end
+
+  # Children that say their pass begins, hold until released, say it ends and succeed.
+  def holding_children
+    FakeChildren.new { |start| FakeChildren.pass_of(start.ref, hold: true) }
+  end
+
+  # An executor whose children are processes: a fake `dev` script under
+  # `dir`, run as this process's child. Returns [executor, fake] where
+  # `fake` is where the script records. The script runs `script:`
+  # instead of its own body when given. An interrupt ends the script as
+  # it ends a pass (`dev plan build-node` is a Ruby, which dies on one):
+  # the trap, because a shell waiting on a foreground child defers the
+  # signal to the child's end and then carries on unless told.
+  def build_process_env(dir, jobs: nil, ui: RecordingUi.new, script: nil, id: BUILD_ID)
     fake = Pathname(dir) / "fake"
     FileUtils.mkdir_p(fake)
     dev = fake / "dev"
@@ -57,20 +113,16 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
       #!/bin/sh
       trap 'exit 130' INT
       printf '%s\\n' "$*" > "#{fake}/argv.$DEV_PLAN_DISPATCH_ID"
-      pwd -P > "#{fake}/cwd.$DEV_PLAN_DISPATCH_ID"
       env | grep -e '^DEV_PLAN_' -e '^__shadowenv_data' | sort > "#{fake}/env.$DEV_PLAN_DISPATCH_ID"
       echo "pass of ${DEV_PLAN_NODE:-$DEV_PLAN_PLAN} begins"
-      if [ -f "#{fake}/keep-worktree" ]; then mkdir -p ".git/dev/worktrees/${DEV_PLAN_NODE##*#}"; fi
       while [ -f "#{fake}/hold" ]; do sleep 0.02; done
       echo "pass of ${DEV_PLAN_NODE:-$DEV_PLAN_PLAN} ends" >&2
-      if [ -f "#{fake}/exit" ]; then exit "$(cat "#{fake}/exit")"; fi
       exit 0
     SH
     dev.chmod(0o755)
-    checkouts = Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: search_root)
     executor = Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks"), poll_interval: POLL,
-      record: build_record(dir, id: id),
+      checkouts: checkouts_under(dir), ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks"),
+      poll_interval: POLL, record: build_record(dir, id: id),
     )
     [executor, fake]
   end
@@ -104,9 +156,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     (fake / "#{kind}.#{dispatch.id}").read
   end
 
-  # Whether the dispatch's child started — its argv recorded — within
-  # the bound: a started child writes it at once, a queued one never, so
-  # the bound is met only by the latter.
+  # Whether the dispatch's child process started — its argv recorded —
+  # within the bound: a started child writes it at once, a queued one
+  # never, so the bound is met only by the latter.
   def started?(fake, dispatch, within: 5.0)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + within
     loop do
@@ -117,10 +169,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     end
   end
 
-  test "dispatch runs the node's pass in its repo's checkout, the dispatch and the records' root on the environment, the harness's shadowenv record removed" do
+  test "dispatch runs the node's pass in its repo's checkout, the dispatch and the records' root on the environment, the harness's shadowenv record removed, the node's lock handed over as its descriptor" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
+    executor, children = build_env(dir)
     dispatched = dispatch(node: "other#7", bases: ["ai/5-base"])
     log = Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log"
     worktree = Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
@@ -128,25 +180,29 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     When
     run = executor.dispatch(dispatched)
     executor.wait(timeout: TICK)
+    started = children.start_of(dispatched)
 
     Then "the run is local, named by the dispatch id, its log under the driver's record, its worktree the node's, and ends in success"
     run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:#{dispatched.id}", worktree: worktree, log: log)
     executor.status([dispatched.node]) ==
       { dispatched.node => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:#{dispatched.id}", log: log, exit_status: 0) }
     !executor.in_flight?
-    recorded(fake, "argv", dispatched) == "plan build-node d3mlabs/demo#1 d3mlabs/other#7\n"
-    recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "src", "github.com", "d3mlabs", "other"))
-    recorded(fake, "env", dispatched).sub(/^DEV_PLAN_LOCK_FD=\d+$/, "DEV_PLAN_LOCK_FD=<fd>") == <<~ENV
-      DEV_PLAN_BASES=ai/5-base
-      DEV_PLAN_BUILDS_DIR=#{Pathname(dir) / "builds"}
-      DEV_PLAN_DISPATCH_ID=#{dispatched.id}
-      DEV_PLAN_DRIVER_RUN=
-      DEV_PLAN_LOCK_FD=<fd>
-      DEV_PLAN_MODEL=
-      DEV_PLAN_NODE=d3mlabs/other#7
-      DEV_PLAN_PLAN=d3mlabs/demo#1
-      DEV_PLAN_REQUESTER=operator
-    ENV
+    started.argv == ["dev", "plan", "build-node", "d3mlabs/demo#1", "d3mlabs/other#7"]
+    started.chdir == Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other"
+    started.log_path == log
+    started.lock_path == Pathname(dir) / "locks" / "d3mlabs--other--7.lock"
+    started.env == {
+      "__shadowenv_data" => nil,
+      "DEV_PLAN_BASES" => "ai/5-base",
+      "DEV_PLAN_BUILDS_DIR" => (Pathname(dir) / "builds").to_s,
+      "DEV_PLAN_DISPATCH_ID" => dispatched.id,
+      "DEV_PLAN_DRIVER_RUN" => "",
+      "DEV_PLAN_LOCK_FD" => started.lock_fileno.to_s,
+      "DEV_PLAN_MODEL" => "",
+      "DEV_PLAN_NODE" => "d3mlabs/other#7",
+      "DEV_PLAN_PLAN" => "d3mlabs/demo#1",
+      "DEV_PLAN_REQUESTER" => "operator",
+    }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -156,7 +212,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui)
+    executor, _children = build_env(dir, ui: ui)
     dispatched = dispatch(node: "other#7", title: "Executor port")
 
     When
@@ -179,7 +235,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a sub-plan's driver writes its output to its own record's driver.log, under the id it is dispatched by — no log under the parent's record — and its run record there names it (dev#1222)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    executor, _children = build_env(dir)
     dispatched = dispatch(node: nil, plan: "demo#4")
     driver_log = Pathname(dir) / "builds" / dispatched.id / "driver.log"
 
@@ -201,33 +257,31 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a pass writes its run record beside its log at dispatch — in progress, the child's pid, when — and again at its end: completed, its outcome, exit status, when it ended, the kept worktree (dev#1179)" do
     Given "a child that holds, then fails keeping its worktree"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
-    FileUtils.touch(fake / "hold")
-    FileUtils.touch(fake / "keep-worktree")
-    (fake / "exit").write("1")
+    worktree = Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
+    children = FakeChildren.new { |start| ["pass of #{start.ref} begins\n", :hold, -> { FileUtils.mkdir_p(worktree) }, 1] }
+    executor, _children = build_env(dir, children: children)
     dispatched = dispatch(node: "other#7")
     before = Time.now.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     When "dispatched; the record read while it runs; then the hold lifts and it ends"
     executor.dispatch(dispatched)
     in_flight = recorded_run(dir, 7)
-    FileUtils.rm_f(fake / "hold")
+    children.release
     executor.wait(timeout: TICK)
     ended = recorded_run(dir, 7)
 
     Then "in flight: the schema, the ref, the dispatch id, in progress, a live pid, dispatched at or after the test began, nothing ended, the worktree " \
          "the pass works in; ended: completed, the failure, the exit status, when, the worktree the pass kept — what the run in memory says, read back as a Run"
-    worktree = (Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7").to_s
     in_flight.fetch("schema") == "dev-plan-run/1"
     in_flight.fetch("ref") == "d3mlabs/other#7"
     in_flight.fetch("dispatch_id") == dispatched.id
     in_flight.fetch("status") == "in_progress"
     in_flight.fetch("outcome").nil?
     in_flight.fetch("exit_status").nil?
-    in_flight.fetch("pid").is_a?(Integer)
+    in_flight.fetch("pid") == Process.pid
     in_flight.fetch("dispatched_at") >= before
     in_flight.fetch("ended_at").nil?
-    in_flight.fetch("worktree") == worktree
+    in_flight.fetch("worktree") == worktree.to_s
     in_flight.fetch("log") == (Pathname(dir) / "builds" / "20261223T100000Z-ab12" / "7.log").to_s
     ended.fetch("status") == "completed"
     ended.fetch("outcome") == "failure"
@@ -235,7 +289,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     ended.fetch("pid") == in_flight.fetch("pid")
     ended.fetch("dispatched_at") == in_flight.fetch("dispatched_at")
     ended.fetch("ended_at") >= ended.fetch("dispatched_at")
-    ended.fetch("worktree") == worktree
+    ended.fetch("worktree") == worktree.to_s
     build_record_at(dir).runs.map(&:run) == [executor.status([dispatched.node]).fetch(dispatched.node)]
 
     Cleanup
@@ -245,8 +299,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "under a cap a queued pass's run record says queued with no pid, then in progress as it starts" do
     Given "a cap of one, two passes, the first holding"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir, jobs: 1)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, jobs: 1, children: holding_children)
     first = dispatch(node: "demo#7")
     second = dispatch(node: "demo#8")
 
@@ -254,7 +307,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.dispatch(first)
     executor.dispatch(second)
     queued = recorded_run(dir, 8)
-    FileUtils.rm_f(fake / "hold")
+    children.release
     executor.wait(timeout: TICK)
     started = recorded_run(dir, 8)
     executor.wait(timeout: TICK) until !executor.in_flight?
@@ -262,7 +315,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Then
     [queued.fetch("status"), queued.fetch("pid"), queued.fetch("dispatch_id")] == ["queued", nil, second.id]
     started.fetch("status") == "in_progress"
-    started.fetch("pid").is_a?(Integer)
+    started.fetch("pid") == Process.pid
     recorded_run(dir, 8).fetch("outcome") == "success"
 
     Cleanup
@@ -272,7 +325,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "status answers a ref this driver never dispatched from the newest run record of another build dir on the machine: a failed pass there is this driver's `failed` (dev#1179)" do
     Given "a second build dir — another driver's, finished — holding a failed pass of demo#9 and, older, a succeeded one"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    executor, _children = build_env(dir)
     other = other_driver_record(dir, id: "20261223T090000Z-cd34", pid: Process.pid)
     older = other_driver_record(dir, id: "20261223T080000Z-ef56", pid: Process.pid)
     other.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T090100Z-1111", outcome: Run::Outcome::Failure, at: Time.utc(2026, 12, 23, 9, 1), dir: other.dir))
@@ -297,7 +350,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given "a build dir of a pid nothing has, its pass of demo#9 in progress; an older build's failed pass of it"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui)
+    executor, _children = build_env(dir, ui: ui)
     dead_pid = spawn("true").tap { |pid| Process.wait(pid) }
     dead = other_driver_record(dir, id: "20261223T090000Z-cd34", pid: dead_pid)
     dead.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T090100Z-1111", outcome: nil, at: Time.utc(2026, 12, 23, 9, 1), dir: dead.dir))
@@ -329,7 +382,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "this driver's own pass answers from memory over any record, and its own run records are not read back as another driver's" do
     Given "a pass of demo#7 here, and another build's newer record saying demo#7 failed"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    executor, _children = build_env(dir)
     other = other_driver_record(dir, id: "20271223T090000Z-cd34", pid: Process.pid)
     other.write_run(run_record(ref("demo#7"), dispatch_id: "20271223T090100Z-1111", outcome: Run::Outcome::Failure, at: Time.utc(2027, 12, 23, 9, 1), dir: other.dir))
     dispatched = dispatch(node: "demo#7")
@@ -379,7 +432,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui)
+    executor, _children = build_env(dir, ui: ui)
 
     When
     executor.dispatch(dispatch(node: nil, plan: "demo#4"))
@@ -411,17 +464,12 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   test "a child's output streams as it arrives, not at exit: the first line is echoed before the child writes its second" do
-    Given "a child that says one line, sleeps well past the poll interval, marks, then says another"
+    Given "a child that says one line, idles a look, marks, then says another"
     dir = Dir.mktmpdir("dev-plan-exec-")
     marker = Pathname(dir) / "second-written"
     ui = ObservingUi.new(marker)
-    executor, _fake = build_env(dir, ui: ui, script: <<~SH)
-      #!/bin/sh
-      echo first
-      sleep #{POLL * 8}
-      touch "#{marker}"
-      echo second
-    SH
+    children = FakeChildren.new { ["first\n", -> { FileUtils.touch(marker) }, "second\n", 0] }
+    executor, _children = build_env(dir, ui: ui, children: children)
 
     When
     executor.dispatch(dispatch)
@@ -434,17 +482,14 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a partial last line, a CR-redrawn line and a child's `{{` are echoed as the terminal would show them, the pipe drained to the child's exit" do
+  test "a partial last line, a CR-redrawn line and a child's `{{` are echoed as the terminal would show them, the log drained to the child's exit" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui, script: <<~'SH')
-      #!/bin/sh
-      printf 'Fetching  10%%\rFetching  60%%\rFetching 100%%\n'
-      printf 'crlf line\r\n'
-      printf 'rendering {{foo:bar}}\n'
-      printf 'no newline at the end'
-    SH
+    children = FakeChildren.new do
+      ["Fetching  10%\rFetching  60%\rFetching 100%\n", "crlf line\r\n", "rendering {{foo:bar}}\n", "no newline at the end", 0]
+    end
+    executor, _children = build_env(dir, ui: ui, children: children)
 
     When
     executor.dispatch(dispatch)
@@ -461,13 +506,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given "two passes (so the `│` prefix applies to the frame of both), each writing a glyph, an em dash, and a codepoint split across two writes"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui, script: <<~'SH')
-      #!/bin/sh
-      printf '\342\234\223 done \342\200\224 ok\n'
-      printf '\342\234'
-      sleep 0.2
-      printf '\223 split\n'
-    SH
+    children = FakeChildren.new { ["\xE2\x9C\x93 done \xE2\x80\x94 ok\n".b, "\xE2\x9C".b, "\x93 split\n".b, 0] }
+    executor, _children = build_env(dir, ui: ui, children: children)
 
     When
     executor.dispatch(dispatch(node: "demo#7"))
@@ -488,10 +528,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   test "a pass whose exited child left a grandchild holding the pipe is finished at the exit, what was written echoed, the pipe let go" do
-    Given "a child that says a line, leaves a sleeper on its pipe, and exits"
+    Given "a child process that says a line, leaves a sleeper on its pipe, and exits"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, _fake = build_env(dir, ui: ui, script: <<~SH)
+    executor, _fake = build_process_env(dir, ui: ui, script: <<~SH)
       #!/bin/sh
       echo "left a sleeper behind"
       sleep 3 &
@@ -517,18 +557,18 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given "a child that holds until told"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, fake = build_env(dir, ui: ui)
-    FileUtils.touch(fake / "hold")
+    clock = FakeClock.new
+    executor, children = build_env(dir, ui: ui, children: holding_children, clock: clock)
     dispatched = dispatch(node: "demo#7", title: "Base")
 
     When "one tick passes with the child holding; then the hold lifts and the next wait runs"
     executor.dispatch(dispatched)
-    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    started = clock.now
     executor.wait(timeout: 1)
-    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    waited = clock.now - started
     status_at_tick = executor.status([dispatched.node]).fetch(dispatched.node).status
     in_flight_at_tick = executor.in_flight?
-    FileUtils.rm_f(fake / "hold")
+    children.release
     executor.wait(timeout: TICK)
 
     Then "the first wait took the tick and left the pass running, its first line already echoed; the second ended it in a frame of its own"
@@ -543,14 +583,14 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     !executor.in_flight?
 
     Cleanup
-    FileUtils.rm_f(File.join(dir, "fake", "hold"))
     FileUtils.rm_rf(dir)
   end
 
   test "wait on another driver's lock alone returns at the tick with the lock still held (dev#1178)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    clock = FakeClock.new
+    executor, _children = build_env(dir, clock: clock)
     locks = Pathname(dir) / "locks"
     FileUtils.mkdir_p(locks)
     foreign = File.open(locks / "d3mlabs--demo--7.lock", File::RDWR | File::CREAT, 0o644)
@@ -559,9 +599,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     When
     executor.dispatch(dispatched)
-    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    started = clock.now
     executor.wait(timeout: 1)
-    waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    waited = clock.now - started
 
     Then
     waited >= 1
@@ -577,15 +617,14 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given "two passes at once, each holding so both are running when the first lines arrive"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, fake = build_env(dir, ui: ui)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, ui: ui, children: holding_children)
     first = dispatch(node: "demo#7", title: "Base")
     second = dispatch(node: "other#8", title: "Dependent")
 
     When
     executor.dispatch(first)
     executor.dispatch(second)
-    FileUtils.rm_f(fake / "hold")
+    children.release
     executor.wait(timeout: TICK)
     executor.wait(timeout: TICK) until !executor.in_flight?
 
@@ -608,8 +647,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a child exiting #{code} is a run that #{label}, carrying no worktree when the pass left none" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
-    (fake / "exit").write(code.to_s)
+    children = FakeChildren.new { |start| FakeChildren.pass_of(start.ref, code: code) }
+    executor, _children = build_env(dir, children: children)
     dispatched = dispatch
 
     When
@@ -636,11 +675,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a node pass's run names its worktree under the node repo's common dir from the start, and a failed child that kept it still does once it ended" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
-    (fake / "exit").write("1")
-    FileUtils.touch(fake / "keep-worktree")
-    dispatched = dispatch(node: "other#7")
     worktree = Pathname(dir) / "src" / "github.com" / "d3mlabs" / "other" / ".git" / "dev" / "worktrees" / "7"
+    children = FakeChildren.new { |start| ["pass of #{start.ref} begins\n", -> { FileUtils.mkdir_p(worktree) }, 1] }
+    executor, _children = build_env(dir, children: children)
+    dispatched = dispatch(node: "other#7")
 
     When
     in_flight = executor.dispatch(dispatched)
@@ -695,17 +733,18 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a sub-plan's driver runs `dev plan build-driver` in the driver's own checkout under the id it was dispatched by, the cap and model carried and no selection flag (dev#1163, dev#1161)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir, jobs: 3)
+    executor, children = build_env(dir, jobs: 3)
     dispatched = dispatch(node: nil, plan: "demo#4", model: "opus")
 
     When
     executor.dispatch(dispatched)
     executor.wait(timeout: TICK)
+    started = children.start_of(dispatched)
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build-driver d3mlabs/demo#4 --record #{dispatched.id} --jobs 3 --model opus\n"
-    recorded(fake, "cwd", dispatched).chomp == File.realpath(File.join(dir, "repo"))
-    recorded(fake, "env", dispatched).include?("DEV_PLAN_MODEL=opus\n")
+    started.argv == ["dev", "plan", "build-driver", "d3mlabs/demo#4", "--record", dispatched.id, "--jobs", "3", "--model", "opus"]
+    started.chdir == Pathname(dir) / "repo"
+    started.env.fetch("DEV_PLAN_MODEL") == "opus"
     executor.status([dispatched.plan]).fetch(dispatched.plan).outcome == Run::Outcome::Success
 
     Cleanup
@@ -715,7 +754,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a sub-plan's driver started with no cap in effect receives no --jobs: it runs its own frontier whole (dev#1153)" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
+    executor, children = build_env(dir)
     dispatched = dispatch(node: nil, plan: "demo#4")
 
     When
@@ -723,7 +762,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.wait(timeout: TICK)
 
     Then
-    recorded(fake, "argv", dispatched) == "plan build-driver d3mlabs/demo#4 --record #{dispatched.id}\n"
+    children.start_of(dispatched).argv == ["dev", "plan", "build-driver", "d3mlabs/demo#4", "--record", dispatched.id]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -733,14 +772,13 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Given "children that hold until told"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
-    executor, fake = build_env(dir, ui: ui)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, ui: ui, children: holding_children)
     dispatches = [dispatch(node: "demo#7"), dispatch(node: "demo#8"), dispatch(node: "other#9")]
 
     When "all three are dispatched while the hold is on"
     runs = dispatches.map { |dispatched| executor.dispatch(dispatched) }
-    started_while_held = dispatches.map { |dispatched| started?(fake, dispatched) }
-    FileUtils.rm_f(fake / "hold")
+    started_while_held = dispatches.map { |dispatched| children.started?(dispatched) }
+    children.release
     executor.wait(timeout: TICK)
     executor.wait(timeout: TICK) until !executor.in_flight?
 
@@ -757,18 +795,17 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a cap of two holds the third of three ready nodes until one finishes (dev#1153)" do
     Given "children that hold until told"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir, jobs: 2)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, jobs: 2, children: holding_children)
     first = dispatch(node: "demo#7")
     second = dispatch(node: "demo#8")
     third = dispatch(node: "other#9")
 
     When "all three are dispatched; then the hold lifts and the running two end"
     statuses_at_dispatch = [first, second, third].map { |dispatched| executor.dispatch(dispatched).status }
-    started_while_held = [started?(fake, first), started?(fake, second), (fake / "argv.#{third.id}").exist?]
-    FileUtils.rm_f(fake / "hold")
+    started_while_held = [first, second, third].map { |dispatched| children.started?(dispatched) }
+    children.release
     executor.wait(timeout: TICK)
-    third_started_after_one_ended = started?(fake, third)
+    third_started_after_one_ended = children.started?(third)
     third_status_after_one_ended = executor.status([third.node]).fetch(third.node).status
     executor.wait(timeout: TICK) until !executor.in_flight?
 
@@ -786,8 +823,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a cap of one runs the passes in sequence: the rest queue, each starting as one finishes" do
     Given "children that hold until told"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir, jobs: 1)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, jobs: 1, children: holding_children)
     first = dispatch(node: "demo#7")
     second = dispatch(node: "demo#8")
 
@@ -795,8 +831,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     first_run = executor.dispatch(first)
     second_run = executor.dispatch(second)
     in_flight_while_held = executor.in_flight?
-    second_started_while_held = (fake / "argv.#{second.id}").exist?
-    FileUtils.rm_f(fake / "hold")
+    second_started_while_held = children.started?(second)
+    children.release
     executor.wait(timeout: TICK)
     after_first = executor.status([first.node, second.node]).transform_values(&:status)
     executor.wait(timeout: TICK)
@@ -815,13 +851,13 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   test "stop interrupts every pass running, drains and ends each, drops the queued ones with their locks, and answers the nodes whose pass it ended (dev#1161)" do
-    Given "a cap of one: a pass that says it began before it marks that it started, then holds; a pass queued behind it"
+    Given "a cap of one: a pass in a child process that says it began before it marks that it started, then holds; a pass queued behind it"
     dir = Dir.mktmpdir("dev-plan-exec-")
     ui = RecordingUi.new
     # The mark after the echo: `started?` returns on the mark, and the
     # stop that follows must find the one line already on the pipe.
     fake = Pathname(dir) / "fake"
-    executor, _fake = build_env(dir, jobs: 1, ui: ui, script: <<~SH)
+    executor, _fake = build_process_env(dir, jobs: 1, ui: ui, script: <<~SH)
       #!/bin/sh
       trap 'exit 130' INT
       echo "pass of $DEV_PLAN_NODE begins"
@@ -864,7 +900,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a node whose lock another driver holds is read as running and not started; its release ends the wait" do
     Given "another process's lock on the node"
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
+    executor, children = build_env(dir)
     dispatched = dispatch(node: "demo#7")
     locks = Pathname(dir) / "locks"
     FileUtils.mkdir_p(locks)
@@ -882,7 +918,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Then "no child ran and the node read as another driver's run; after the release nothing is in flight and " \
          "the executor knows no run for the node — the store says what it became"
     run == Run.new(status: Run::Status::InProgress, outcome: nil, url: Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL)
-    !(fake / "argv.#{dispatched.id}").exist?
+    !children.started?(dispatched)
     status_while_held.url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
     in_flight_while_held
     !executor.in_flight?
@@ -895,7 +931,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "status reads a lock held by another driver for a node this executor never dispatched" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    executor, _children = build_env(dir)
     locks = Pathname(dir) / "locks"
     FileUtils.mkdir_p(locks)
     foreign = File.open(locks / "d3mlabs--demo--9.lock", File::RDWR | File::CREAT, 0o644)
@@ -916,7 +952,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     FileUtils.mkdir_p(fake)
     (fake / "hold").write("")
     driver = fork do
-      executor, _fake = build_env(dir)
+      executor, _fake = build_process_env(dir)
       dispatched = dispatch(node: "demo#7")
       executor.dispatch(dispatched)
       sleep(POLL) until (fake / "argv.#{dispatched.id}").exist?
@@ -927,7 +963,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     pass_pid = dead_record.runs.fetch(0).pid
     locks = Dev::Plan::NodeLocks.new(dir: Pathname(dir) / "locks")
     ui = RecordingUi.new
-    second, _fake = build_env(dir, ui: ui, id: "20261223T100100Z-cd34")
+    second, _fake = build_process_env(dir, ui: ui, id: "20261223T100100Z-cd34")
 
     When "the second driver reads the node while the pass runs on; then the pass is let end"
     lock_while_orphaned = locks.acquire(ref("demo#7"))
@@ -970,8 +1006,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "dispatching a node already in flight answers its run without a second child" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, fake = build_env(dir)
-    FileUtils.touch(fake / "hold")
+    executor, children = build_env(dir, children: holding_children)
     first = dispatch(node: "demo#7")
     again = dispatch(node: "demo#7")
 
@@ -981,10 +1016,11 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Then
     again_run == first_run
-    !(fake / "argv.#{again.id}").exist?
+    !children.started?(again)
+    children.starts.size == 1
 
     Cleanup
-    FileUtils.rm_f(File.join(dir, "fake", "hold"))
+    children.release
     executor&.wait(timeout: TICK)
     FileUtils.rm_rf(dir)
   end
@@ -992,7 +1028,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   test "a node of a repo with no checkout here is not runnable, and dispatching it anyway is refused naming the clone" do
     Given
     dir = Dir.mktmpdir("dev-plan-exec-")
-    executor, _fake = build_env(dir)
+    executor, _children = build_env(dir)
 
     Expect
     executor.runnable?(REPO)

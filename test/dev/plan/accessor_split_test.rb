@@ -10,6 +10,7 @@ require "stringio"
 require "tmpdir"
 require "support/fake_plan_issues"
 require "support/fake_plan_store"
+require "support/origin_command_line"
 require "support/plan_pull_requests"
 require "support/recording_ui"
 
@@ -278,12 +279,10 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
   def build_env(dir, agent, ui: RecordingUi.new, body: root_body, labels: [], settings: SplitFakeSettings.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     store = FakePlanStore.new
     issues = MirroringPlanIssues.new(store).seed(PLAN, title: "Plan", body: body, labels: labels)
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      project_root: Pathname.new(project), ui: ui, command_line: OriginCommandLine.new(REPO), issues: issues, settings: settings,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: SplitNoopHostService.new,
       store: store, agent: agent, build_records: Dev::Plan::BuildRecords.new(root: Pathname.new(dir) / "plan-builds"),
     )

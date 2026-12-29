@@ -58,6 +58,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
     ui.rows.fetch(0).fetch(0) == :step
     ui.rows.fetch(0).fetch(1).start_with?("Removing the job-started hook of #{dir}")
 
+    Cleanup
+    FileUtils.rm_rf(dir)
+
     Where
     platform      | stop                          | start
     "linux-x64"   | ["sudo", "./svc.sh", "stop"]  | ["sudo", "./svc.sh", "start"]
@@ -81,6 +84,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
     exec.systems.empty?
     env.nil? ? !File.exist?(File.join(dir, ".env")) : File.read(File.join(dir, ".env")) == env
 
+    Cleanup
+    FileUtils.rm_rf(dir)
+
     Where
     what                   | env
     "a bare dir"           | nil
@@ -95,6 +101,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
 
     Expect
     Dev::RetiredJobHook.present?(dir)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
 
     Where
     what               | env                                                        | script
@@ -115,6 +124,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
     File.read(File.join(dir, ".env")) == ""
     !File.exist?(File.join(dir, "dev-job-started.sh"))
     exec.systems.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "another user's enrollment is cleaned as that user: tee on stdin, chmod, and rm through sudo, in the dir" do
@@ -131,6 +143,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
       [["sudo", "-u", "ci", "-H", "chmod", "0644", "#{dir}/.env"], nil],
       [["sudo", "-u", "ci", "-H", "rm", "-f", "dev-job-started.sh"], dir],
     ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a write the owner refuses is WriteError" do
@@ -144,6 +159,9 @@ class Dev::RetiredJobHookTest < Minitest::Test
     Then
     error = raises Dev::RetiredJobHook::WriteError
     error.message.include?("tee: permission denied")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "svc.sh refusing is ServiceRestartError" do
@@ -158,12 +176,15 @@ class Dev::RetiredJobHookTest < Minitest::Test
     Then
     error = raises Dev::RetiredJobHook::ServiceRestartError
     error.message.include?("svc.sh stop failed")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   private
 
   def runner_dir
-    Dir.mktmpdir("retired-hook")
+    Dir.mktmpdir("retired-hook-")
   end
 
   # A slot's dir as dev 0.9.x left it: the env with the hook's keys

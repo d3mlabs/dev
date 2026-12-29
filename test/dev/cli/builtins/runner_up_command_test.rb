@@ -13,6 +13,7 @@ require "dev/runner_role"
 require "dev/runner_user"
 require "dev/ui"
 require "dev/wsl_runner_host"
+require "fileutils"
 require "pathname"
 require "support/recording_ui"
 require "tmpdir"
@@ -74,7 +75,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   test "in a checkout: its root, its hint and whether its lock pins an image reach the host, with every declared identity once" do
     Given "a checkout pinning no image, declaring agent and ue-farm confined, a build host, and agent's twin"
     harness = build_harness
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir("runner-up-checkout-")
     roles = { "agent" => AGENT, "ue-farm" => FARM, "build" => BUILD, "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], confinement: Dev::RunnerRole::Confinement::CONFINED) }
     context = checkout_context(harness.ui, root: root, engine: HINT, runner_roles: roles)
 
@@ -86,12 +87,15 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     harness.calls.first.fetch(:checkout).serialize == { "root" => Pathname.new(root), "engine" => HINT, "containerized" => false }
     harness.calls.first.fetch(:job_identities) == %w[ai-agent]
     harness.loads == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "a referenced role's confinement is read at its address, at the series the lock pins the declaring project at, and its identity converged" do
     Given
     harness = build_harness(references: { LANE_AT_V2 => LANE_READ_AT_V2 }, pins: [LANE_PIN])
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir("runner-up-checkout-")
     context = checkout_context(harness.ui, root: root, runner_roles: { "build" => BUILD, "lane" => LANE })
 
     When
@@ -101,12 +105,16 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     harness.loads == [LANE_AT_V2]
     harness.pins_roots == [Pathname.new(root)]
     harness.calls.first.fetch(:job_identities) == %w[ai-agent]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "a checkout with no reference reads no lock for one: gh is never asked" do
     Given
     harness = build_harness
-    context = checkout_context(harness.ui, runner_roles: { "build" => BUILD })
+    root = Dir.mktmpdir("runner-up-checkout-")
+    context = checkout_context(harness.ui, root: root, runner_roles: { "build" => BUILD })
 
     When
     harness.command.call(args: no_args, context: context)
@@ -114,12 +122,16 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Then
     harness.pins_roots == []
     harness.calls.first.fetch(:job_identities) == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "a referenced role the lock pins nothing from is read at the declaring project's own series: the bare address" do
     Given
     harness = build_harness(references: { LANE.address => LANE_READ_AT_OWN_SERIES }, pins: [])
-    context = checkout_context(harness.ui, runner_roles: { "lane" => LANE })
+    root = Dir.mktmpdir("runner-up-checkout-")
+    context = checkout_context(harness.ui, root: root, runner_roles: { "lane" => LANE })
 
     When
     harness.command.call(args: no_args, context: context)
@@ -127,13 +139,17 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Then
     harness.loads == [LANE.address]
     harness.calls.first.fetch(:job_identities) == %w[ai-agent]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "a referenced role the lock pins at a version of no series is refused with the reason: there is no series tag to read it at" do
     Given
     commit_pin = Dev::Deps::Dependency.new(name: "ai-flow", integration: :gh, group: :build, version: "0123abc", hash: nil, metadata: { "repo" => "d3mlabs/ai-flow" })
     harness = build_harness(references: {}, pins: [commit_pin])
-    context = checkout_context(harness.ui, runner_roles: { "lane" => LANE })
+    root = Dir.mktmpdir("runner-up-checkout-")
+    context = checkout_context(harness.ui, root: root, runner_roles: { "lane" => LANE })
 
     When
     harness.command.call(args: no_args, context: context)
@@ -142,6 +158,9 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     raises Dev::RunnerRole::Reference::PinNamesNoSeriesError
     harness.loads == []
     harness.calls == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "the host's refusal — a WSL restart due — is the verb's: nothing swallows it, the message names the sequence" do
@@ -188,7 +207,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
   test "the default seams are the real collaborators: RunnerHost built over the Ui, the lock read from the checkout for a reference" do
     Given "a checkout whose lock pins ai-flow at 2.0.0 and references a role from it; the host intercepted at its construction (its own defaults probe the platform), the reference's read answered off gh"
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir("runner-up-checkout-")
     File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname.new(root)).read.pins
     loader = FakeRoleAddressLoader.new(LANE_AT_V2 => LANE_READ_AT_V2)
@@ -203,6 +222,9 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     1 * host.converge!(checkout: responds_with(:root, Pathname.new(root)), job_identities: %w[ai-agent]) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     loader.loads == [LANE_AT_V2]
     the_lock.map(&:name) == ["ai-flow"]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the usage is spelled" do
@@ -244,7 +266,8 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Harness.new(command: command, ui: ui, calls: calls, host_uis: host_uis, loads: loader.loads, pins_roots: pins_roots)
   end
 
-  def checkout_context(ui, root: Dir.mktmpdir, engine: nil, runner_roles: {})
+  # The checkout's +root+ is the caller's: it makes the dir and removes it.
+  def checkout_context(ui, root:, engine: nil, runner_roles: {})
     Dev::Cli::ExecutionContext.new(
       ui: ui,
       project: Dev::Cli::ProjectContext.new(name: "snappy", root: Pathname.new(root), engine: engine, runner_roles: runner_roles),

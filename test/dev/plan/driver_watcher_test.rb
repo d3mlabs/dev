@@ -11,7 +11,7 @@ require "dev/plan"
 
 # The watcher and the driver as two processes (dev#1161): what reaches
 # the driver when the watcher is killed or signalled. The watcher is
-# test/support/watch_fake_driver.rb — `DriverProcess.spawn` and
+# test/support/watch_fake_driver.rb — `DriverProcess.start` and
 # `DriverWatcher` over the fake driver, off a terminal — started here as
 # a child; the driver is the watcher's child in a group of its own, and
 # outlives it. What the watcher does on a terminal, and how `build
@@ -30,7 +30,7 @@ class Dev::Plan::DriverWatcherTest < Minitest::Test
   # A scenario for the fake driver: a record of a check finding, two
   # states and a tally, the tally a stop writes beside it; `hold` keeps
   # the driver building after its events until stopped.
-  def scenario(dir, hold:, pause: 0.2)
+  def scenario(dir, hold:, pause: 0.02)
     scenario = Pathname(dir) / "scenario"
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref(1), pid: 0, command: "dev plan build #{REPO}#1 --local", started_at: Time.utc(2026, 12, 24, 10), checkout: Pathname(dir),
@@ -89,14 +89,16 @@ class Dev::Plan::DriverWatcherTest < Minitest::Test
   end
 
   test "the watcher killed outright leaves the driver building: it finishes and writes its tally with nobody watching" do
-    Given "a watcher over a driver that takes a while"
+    Given "a watcher over a driver that holds after its events until released"
     dir = Dir.mktmpdir("dev-plan-watcher-")
-    watcher, record, _log = start_watcher(dir, scenario(dir, hold: false), id: "20261224T100000Z-0001")
+    scenario = scenario(dir, hold: true)
+    watcher, record, _log = start_watcher(dir, scenario, id: "20261224T100000Z-0001")
 
-    When "the watcher is killed"
+    When "the watcher is killed, then the driver released"
     Process.kill("KILL", watcher)
     _pid, status = Process.wait2(watcher)
     alive_after = record.alive?
+    FileUtils.touch(scenario / "release")
     tally = wait_for { record.tally }
     wait_for { !record.alive? }
 
@@ -116,15 +118,19 @@ class Dev::Plan::DriverWatcherTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-watcher-")
     watcher, record, _log = start_watcher(dir, scenario(dir, hold: true), id: "20261224T100000Z-0002")
 
-    When
+    When "the watcher hangs up; the driver, asked afterwards to stop, answers"
     Process.kill("HUP", watcher)
     _pid, status = Process.wait2(watcher)
-    sleep(0.5)
+    alive_after = record.alive?
+    status_after = record.status
+    Process.kill("INT", record.driver.pid)
+    tally = wait_for { record.tally }
 
-    Then "the watcher died of the hangup; the driver is alive, still without a tally"
+    Then "the watcher died of the hangup; the driver was alive and building after it, and still took the stop — the hangup never reached it"
     status.termsig == Signal.list.fetch("HUP")
-    record.alive?
-    record.status == Dev::Plan::BuildRecord::Status::Running
+    alive_after
+    status_after == Dev::Plan::BuildRecord::Status::Running
+    tally.fetch("stopped") == ["#{REPO}#10"]
 
     Cleanup
     end_driver(record)

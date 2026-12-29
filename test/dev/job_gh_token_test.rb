@@ -56,6 +56,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     ui.secrets_asked.fetch(0).include?(Dev::RunnerUser.token_hint)
     ui.rows.any? { |kind, text, _depth| kind == :step && text.start_with?("Giving the jobs of #{dir} a gh credential") }
 
+    Cleanup
+    FileUtils.rm_rf(dir)
+
     Where
     platform      | stop                          | start
     "linux-x64"   | ["sudo", "./svc.sh", "stop"]  | ["sudo", "./svc.sh", "start"]
@@ -78,6 +81,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     ui.secrets_asked.length == 1
     exec.captures.length == 1
     File.read(File.join(second, ".env")) == "LANG=C\nGH_TOKEN=ghp_machine\n"
+
+    Cleanup
+    FileUtils.rm_rf([first, second])
   end
 
   test "a slot already carrying the token is left as it is: nothing asked, nothing run" do
@@ -95,6 +101,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     exec.captures.empty?
     exec.systems.empty?
     ui.rows.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a dir with no service — register, before svc.sh install — is written without a bounce, and a dir with no .env gets one" do
@@ -108,6 +117,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     Then
     File.read(File.join(dir, ".env")) == "GH_TOKEN=ghp_machine\n"
     exec.systems.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "headless — the Ui answers nothing — is TokenRequiredError naming the file, the key and the bounce, with nothing written" do
@@ -127,6 +139,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     error.message.include?(Dev::RunnerUser.token_hint)
     File.read(File.join(dir, ".env")) == "LANG=C\n"
     exec.systems.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a token gh refuses is TokenRequiredError carrying gh's words, with nothing written" do
@@ -145,6 +160,9 @@ class Dev::JobGhTokenTest < Minitest::Test
     !error.message.include?("environment variable is being used")
     File.read(File.join(dir, ".env")) == "LANG=C\n"
     exec.systems.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "svc.sh refusing is ServiceRestartError" do
@@ -159,6 +177,9 @@ class Dev::JobGhTokenTest < Minitest::Test
 
     Then
     error.message == "svc.sh stop failed in #{dir}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "present? reads the key alone — #{what}" do
@@ -167,6 +188,9 @@ class Dev::JobGhTokenTest < Minitest::Test
 
     Expect
     Dev::JobGhToken.present?(dir) == present
+
+    Cleanup
+    FileUtils.rm_rf(dir)
 
     Where
     what                 | env                              | present

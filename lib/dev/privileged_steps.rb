@@ -39,7 +39,6 @@ module Dev
       @executor = executor
       @tty = tty
       @purpose = purpose
-      @staged = T.let([], T::Array[Tempfile])
     end
 
     # Open the sudo session: one prompt with a terminal, a non-interactive
@@ -82,23 +81,13 @@ module Dev
     # @raise [StepFailedError]
     sig { params(content: String, path: String, mode: String).void }
     def install_file!(content, path, mode:)
-      step!("sudo", "install", "-m", mode, T.must(stage(content).path), path)
-    end
-
-    private
-
-    # A temp file that outlives the install step (kept referenced until this
-    # object goes).
-    #
-    # @param content [String]
-    # @return [Tempfile]
-    sig { params(content: String).returns(Tempfile) }
-    def stage(content)
-      file = Tempfile.new("dev-staged")
-      file.write(content)
-      file.flush
-      @staged << file
-      file
+      # The staged copy lives for the step alone: `install` copies it, and
+      # a copy kept for the object's life is a file left in the tmpdir.
+      Tempfile.create("dev-staged") do |staged|
+        staged.write(content)
+        staged.flush
+        step!("sudo", "install", "-m", mode, staged.path, path)
+      end
     end
   end
 end

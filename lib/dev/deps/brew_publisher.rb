@@ -93,23 +93,32 @@ module Dev
       # Where a shipment's archive is unpacked to be read, under the scratch.
       ARCHIVES_DIR = "archives"
 
+      # Builds the clone of a tap at a directory in the scratch.
+      TapCloneFactory = T.type_alias { T.proc.params(tap: Tap, dir: Pathname).returns(TapClone) }
+      # The production factory: dev's own clone over real git.
+      DEFAULT_TAP_CLONES = T.let(->(tap, dir) { TapClone.new(tap:, dir:) }, TapCloneFactory)
+
       # @param project_root [Pathname] the checkout `gh` resolves the release's repo from
       # @param taps [Array<Tap>] the taps the lock pins formulae from (Registry.publishers' context)
       # @param releases [Lifecycle::GithubReleases] the release archive the asset urls are read from
       # @param unpacker [Lifecycle::Unpacker] what opens an archive so its install can be rendered
       # @param render [FormulaRender] what a region reads as
+      # @param tap_clones [TapCloneFactory] builds the clone the formulas
+      #   are written in; injected so a test publishes over a scripted clone
       sig do
         params(
           project_root: Pathname, taps: T::Array[Tap], releases: Lifecycle::GithubReleases, unpacker: Lifecycle::Unpacker, render: FormulaRender,
+          tap_clones: TapCloneFactory,
         ).void
       end
       def initialize(project_root:, taps:, releases: Lifecycle::GithubReleases.new(gh: Lifecycle::Gh.new(root: project_root)),
-        unpacker: Lifecycle::Unpacker.new, render: FormulaRender.new)
+        unpacker: Lifecycle::Unpacker.new, render: FormulaRender.new, tap_clones: DEFAULT_TAP_CLONES)
         @project_root = project_root
         @taps = taps
         @releases = releases
         @unpacker = unpacker
         @render = render
+        @tap_clones = tap_clones
       end
 
       # Point each shipment's formula at its release asset, render the
@@ -138,7 +147,7 @@ module Dev
       def publish(shipments, channel:, track:, scratch:)
         tag = release_tag(shipments, channel:, track:)
         tap = destination(channel)
-        clone = TapClone.new(tap:, dir: clone_dir(scratch, tap))
+        clone = @tap_clones.call(tap, clone_dir(scratch, tap))
         clone.sync!
 
         formulas = shipments.map { |shipment| clone.formula(shipment.name) }

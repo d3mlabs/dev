@@ -251,18 +251,24 @@ module Dev
         @git.succeeds?(["rev-parse", "--verify", "--quiet", "refs/tags/#{tag.name}"])
       end
 
+      # The checkout has a commit and nothing uncommitted, read through the
+      # cut's own git like every other fact of the plan: HEAD resolves,
+      # and `status --porcelain` — git's own account of what is dirty, the
+      # refusal's message — prints nothing.
+      #
       # @return [void]
       # @raise [NotACheckoutError]
       # @raise [DirtyTreeError]
       sig { void }
       def assert_clean!
-        state = GitState.read(@git.root)
-        raise NotACheckoutError, "#{@git.root} is not a git checkout with a commit — a release is cut from one" if state.sha.nil?
-        return unless state.dirty
+        unless @git.succeeds?(["rev-parse", "--verify", "--quiet", "HEAD"])
+          raise NotACheckoutError, "#{@git.root} is not a git checkout with a commit — a release is cut from one"
+        end
 
-        raise DirtyTreeError,
-          "the working tree is not clean — commit or stash first; a release is cut from what is committed:\n" \
-            "#{@git.capture(["status", "--porcelain"]).strip}"
+        status = @git.capture(["status", "--porcelain"]).strip
+        return if status.empty?
+
+        raise DirtyTreeError, "the working tree is not clean — commit or stash first; a release is cut from what is committed:\n#{status}"
       end
 
       # @param tag [ReleaseTag]

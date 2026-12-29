@@ -71,6 +71,15 @@ end unless defined?(FakeCloneHookInstaller)
 
 transform!(RSpock::AST::Transformation)
 class Dev::Clone::AccessorTest < Minitest::Test
+  def setup
+    @settings_dir = Dir.mktmpdir("clone-accessor-settings-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@settings_dir)
+    super
+  end
+
   test "--path clones and prints exactly the destination's absolute path on stdout" do
     Given "an empty checkout root"
     root = Dir.mktmpdir("clone-accessor-")
@@ -310,14 +319,13 @@ class Dev::Clone::AccessorTest < Minitest::Test
   # default_org tests exercise the same read path production uses.
   def build_accessor(root, cloner: FakeGhCloner.new, hook_installer: FakeCloneHookInstaller.new,
     default_org: "d3mlabs")
-    # Both layers pinned under the tmpdir: the machine's real system file
-    # (a deployment's config.yml) may well declare a default_org.
-    settings_dir = Dir.mktmpdir("clone-accessor-settings-")
-    config_path = File.join(settings_dir, "config.yml")
+    # Both layers pinned under the test's settings dir: the machine's real
+    # system file (a deployment's config.yml) may well declare a default_org.
+    config_path = File.join(@settings_dir, "config.yml")
     File.write(config_path, default_org ? "default_org: #{default_org}\n" : "")
     Dev::Clone::Accessor.new(
       root: root, cloner: cloner, hook_installer: hook_installer,
-      settings: Dev::Settings.new(config_path: config_path, system_config_path: File.join(settings_dir, "system.yml")),
+      settings: Dev::Settings.new(config_path: config_path, system_config_path: File.join(@settings_dir, "system.yml")),
     )
   end
 end

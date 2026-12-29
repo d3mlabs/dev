@@ -18,18 +18,22 @@ require "tmpdir"
 # (+task+, a JSON record or nil for an interop that prints nothing) and which
 # scripts fail when run (+failing+: substrings of the decoded script; the
 # elevated wrapper carries its inner script encoded, so it is matched by its
-# own text, e.g. "RunAs").
+# own text, e.g. "RunAs"). A staged copy `install` is handed lives for its
+# step alone, so its content is read as the step runs (+staged+: path → content).
 class RecordedRunnerHostExecutor
-  attr_reader :runs
+  attr_reader :runs, :staged
 
   def initialize(task: nil, failing: [])
     @task = task
     @failing = Array(failing)
     @runs = []
+    @staged = {}
   end
 
   def run(*cmd)
     @runs << cmd
+    source = cmd[4] if cmd[0, 2] == %w[sudo install]
+    @staged[source] = File.read(source) if source && File.file?(source)
     return true if cmd.first == "sudo"
 
     script = script_of(cmd)
@@ -329,7 +333,7 @@ class Dev::WslRunnerHostTest < Minitest::Test
     executor.sudo_runs.length == 2
     executor.sudo_runs.first == %w[sudo -v]
     executor.sudo_runs.last.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", @wsl_conf_path]
-    File.read(executor.sudo_runs.last[4]) == "[automount]\nenabled=true\n\n[boot]\nsystemd=true\n"
+    executor.staged.fetch(executor.sudo_runs.last[4]) == "[automount]\nenabled=true\n\n[boot]\nsystemd=true\n"
     # The message says what to run, and that the keepalive brings the distro back.
     error.message.include?("systemd was enabled in #{@wsl_conf_path}")
     error.message.include?("wsl --shutdown")

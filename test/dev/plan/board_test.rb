@@ -21,6 +21,8 @@ require "support/recording_ui"
 # the same parts over real record files with a FakeScreen.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::BoardTest < Minitest::Test
+  include SorbetHelper
+
   Key = Dev::Plan::Key
   Status = Dev::Plan::BuildRecord::Status
   REPO = "d3mlabs/demo"
@@ -1298,31 +1300,27 @@ class Dev::Plan::BoardTest < Minitest::Test
   # The `q` rule (dev#1227): with nothing in flight, `q` stops the driver
   # as `dev plan stop` would and stays for its tally.
   test "q with nothing in flight stops the driver: the interrupt sent, the keys waiting, the board held to the tally and the tally said on the terminal given back" do
-    Given "a driver standing in as the real one's stop path — the interrupt lands its tally on the stream and ends it — and keys after q that would write"
+    Given "the drivers role over a record whose driver is alive (this process), the real one's stop path played by the tick after q — " \
+          "the tally lands on the stream — and keys after q that would write"
     dir = Dir.mktmpdir("dev-plan-board-")
-    stream = Pathname(dir) / "builds" / "20261223T100000Z-0001" / Dev::Plan::BuildRecord::STREAM_FILE
-    armed = Pathname(dir) / "armed"
-    driver = spawn(RbConfig.ruby, "-e", <<~RUBY, stream.to_s, JSON.generate(tally(built: ["demo#10"])), armed.to_s)
-      stream, tally, armed = ARGV
-      trap("INT") do
-        File.open(stream, "a") { |file| file.puts(tally) }
-        exit 0
-      end
-      File.write(armed, "")
-      sleep
-    RUBY
-    Process.detach(driver)
-    # The interrupt must find the stop path in place: a child still starting would die without a word.
-    sleep(0.02) until armed.file?
-    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil, pid: driver)
+    drivers = typed_mock(Dev::Plan::Drivers)
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil, pid: Process.pid)
+    land_tally = lambda do |_screen|
+      record.stream_path.open("a") { |stream| stream.puts(JSON.generate(tally(built: ["demo#10"]))) }
+      Key::Hold
+    end
     issues = FakeLabelStore.new
     ui = RecordingUi.new
-    screen = FakeScreen.new(keys: [Key::Quit, Key::Hold, Key::Build, Key::Hold], size: [12, 120])
+    screen = FakeScreen.new(keys: [Key::Quit, land_tally, Key::Build, Key::Hold], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(
+      screen: screen, records: records, record: record, issues: issues, ui: ui, poll_interval: 0.0, drivers: drivers,
+    ).run
 
-    Then "stopped; the frame after q says so on the footer; nothing pressed after q reached the store or the flag; the tally is the one line"
+    Then "the interrupt went to the record's pid through the role; stopped; the frame after q says so on the footer; " \
+         "nothing pressed after q reached the store or the flag; the tally is the one line"
+    1 * drivers.interrupt(Process.pid)
     outcome == Dev::Plan::BoardSession::Outcome::Stopped
     !screen.open?
     screen.frames.fetch(1).fetch(-2) == "stopping the driver — nothing in flight; its tally follows"
@@ -1359,7 +1357,8 @@ class Dev::Plan::BoardTest < Minitest::Test
     Given "a stand-in the interrupt misses (the signal's answer is no such process), and a tick after q on which it is gone"
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil)
-    Dev::Plan::DriverProcess.stubs(:interrupt).with(record.driver.pid).raises(Errno::ESRCH)
+    drivers = typed_mock(Dev::Plan::Drivers)
+    drivers.stubs(:interrupt).with(record.driver.pid).raises(Errno::ESRCH)
     ui = RecordingUi.new
     screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120], then: lambda { |_screen|
       end_stand_in(record.driver.pid)
@@ -1367,7 +1366,9 @@ class Dev::Plan::BoardTest < Minitest::Test
     })
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(
+      screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01, drivers: drivers,
+    ).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Stopped

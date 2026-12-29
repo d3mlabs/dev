@@ -17,7 +17,7 @@ class Dev::Plan::DriverProcessTest < Minitest::Test
   REPORTER = 'echo "pgid=$(ps -o pgid= -p $$ | tr -d " ")"; echo err >&2; echo "stdin=$(cat | wc -c | tr -d " ")"; exit ${1:-0}'
 
   def spawn(dir, *args, env: {})
-    Dev::Plan::DriverProcess.spawn(
+    Dev::Plan::DriverProcess.start(
       argv: ["sh", "-c", REPORTER, "reporter", *args], env: env, dir: Pathname(dir) / "20261224T100000Z-0001", chdir: Pathname(dir),
     )
   end
@@ -48,7 +48,7 @@ class Dev::Plan::DriverProcessTest < Minitest::Test
   test "interrupt sends the stop to the group the driver leads; a driver leading no group — a sub-plan's, in its parent's — is signalled alone; one already gone is nothing" do
     Given "a leader and a plain child in this process's group, both sleeping"
     dir = Dir.mktmpdir("dev-plan-driver-")
-    leader = Dev::Plan::DriverProcess.spawn(argv: ["sleep", "30"], env: {}, dir: Pathname(dir) / "20261224T100000Z-0002", chdir: Pathname(dir))
+    leader = Dev::Plan::DriverProcess.start(argv: ["sleep", "30"], env: {}, dir: Pathname(dir) / "20261224T100000Z-0002", chdir: Pathname(dir))
     plain = Process.spawn("sleep", "30", in: File::NULL, out: File::NULL)
     gone = Process.spawn("true").tap { |pid| Process.wait(pid) }
 

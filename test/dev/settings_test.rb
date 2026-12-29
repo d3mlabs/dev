@@ -789,7 +789,8 @@ class Dev::SettingsTest < Minitest::Test
     write_system(dir, "agent.providers:\n  acme:\n    command: [acme, acp]\n    install: brew install acme\n  shared:\n    command: [shared-sys]\n    install: sys\n")
     write_user(dir, "agent.providers:\n  shared:\n    command: [shared-user]\n    install: user\n  mine:\n    command: [mine]\n    install: npm i -g mine\n")
     rows = build_settings(dir).agent_providers
-    empty = build_settings(Dir.mktmpdir("dev-settings-test-")).agent_providers
+    empty_dir = Dir.mktmpdir("dev-settings-test-")
+    empty = build_settings(empty_dir).agent_providers
 
     Expect
     rows.keys.sort == %w[acme mine shared]
@@ -799,5 +800,6 @@ class Dev::SettingsTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+    FileUtils.rm_rf(empty_dir)
   end
 end

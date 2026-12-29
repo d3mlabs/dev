@@ -129,8 +129,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "tab completes every id and prefix of this host's enrollments offline, the runner user's home scanned too; nothing once a word is typed" do
     Given "an agent slot under the operator's home (its registration record naming the role) and a repo build host under the runner user's"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
+    runner_home = Dir.mktmpdir("runner-home-")
     agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = Dev::SlotRegistration.new(checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false, confined_as: nil, dev_version: "0.9.45")
     File.write(File.join(agent_dir, Dev::SlotRegistration::FILE), registration.to_json)
@@ -145,11 +145,15 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     ]
     command.completions(["--check"]).empty? == false
     command.completions(["d3mlabs"]) == []
+
+    Cleanup
+    FileUtils.rm_rf([home, runner_home])
   end
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
     Given "discovery over an empty home, the host rule intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_home = Dir.mktmpdir("operator-home-")
+    empty_discovery = Dev::RunnerDiscovery.new(home: empty_home)
 
     When "status is built with every default and its completions read (built here, not in Given: the Then interactions arm before When, and the discovery default is taken at construction — built earlier it scans this machine's home)"
     command = Dev::Cli::Builtins::RunnerStatusCommand.new
@@ -159,6 +163,9 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerUser.for_host(ui: instance_of(Dev::NoUi)) >> nil
     candidates == []
+
+    Cleanup
+    FileUtils.rm_rf(empty_home)
   end
 
   # dev#571: a job runs `--check` after every `dev up`; the inspector's
@@ -210,6 +217,9 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Then "the container fact, the checkout, its declarations and the Ui reach the inspector"
     1 * status.report
     seen == [[true, Pathname.new(root), { "ue-farm" => FARM }, ui]]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "status works projectless (the machine view needs no checkout)" do
@@ -259,7 +269,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "in a checkout the default factory hands the inspector the checkout's repo and its roles bound to it" do
     Given "a checkout at 2.1.0 declaring a grouped ue-farm, with an empty lock"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
@@ -276,11 +286,14 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
       roles: { "ue-farm" => GROUPED_FARM.bind(repo: "d3mlabs/dev", version: "2.1.0") }, recorded_roles: recorded, ui: ui,
     ) >> status
     1 * status.report
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "in a checkout gh cannot name, the default factory hands the inspector no repo and no roles" do
     Given "a checkout at 2.1.0 declaring a grouped ue-farm, with an empty lock"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
@@ -294,11 +307,14 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     1 * Dev::RunnerSetup.current_repo >> raises(Dev::RunnerSetup::Error, "could not resolve the repo via gh: offline")
     1 * Dev::RunnerStatus.new(container_required: false, pins: [], repo: nil, roles: {}, recorded_roles: recorded, ui: ui) >> status
     1 * status.report
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "roles_at_hand binds the checkout's declarations to its repo at its VERSION, the group unpinned — its pins are the fleet's" do
     Given "a checkout at 3.4.1"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "3.4.1\n")
 
     When
@@ -311,11 +327,14 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     roles.fetch("ue-farm") == GROUPED_FARM.bind(repo: "d3mlabs/cellbound-3d", version: "3.4.1")
     roles.fetch("ue-farm").group == Dev::RunnerGroupContract.new(name: "ue-farm")
     roles.fetch("ue-farm").confined?
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "roles_at_hand resolves a referenced role as the caller says, the declarations bound beside it (dev#701)" do
     Given "a checkout at 0.1.0 referencing ai-flow's agent and declaring its own farm"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
     resolved = []
     resolve = ->(reference) {
@@ -333,11 +352,14 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     roles.keys == ["agent", "ue-farm"]
     roles.fetch("agent") == AI_FLOW_AGENT
     roles.fetch("ue-farm") == FARM.bind(repo: "d3mlabs/cellbound-3d", version: "0.1.0")
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "in a checkout referencing a role, the default factory reads it through the loader at the address the reference aliases, at the series the lock pins ai-flow at; the same lock is what the reach check reads" do
     Given "a checkout pinning ai-flow at 2.4.1 and referencing its agent role"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
     pins = Dev::Deps::LockfileStore.new(dir: root).read.pins
@@ -358,6 +380,9 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     1 * status.report
     pins.length == 1
     loader.loads == [AGENT_AT_V2]
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "--check leaves a referenced role out: GitHub is not asked, so the declaring repo is not read" do
@@ -386,11 +411,17 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   end
 
   test "roles_at_hand outside a checkout, or in one gh cannot name, is empty: a declaration's pins are spelled with the repo (dev#965: no aliases stand in)" do
+    Given "a checkout gh cannot name"
+    root = Pathname.new(Dir.mktmpdir("status-checkout-"))
+
     Expect
     Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand({ "ue-farm" => GROUPED_FARM }, project_root: nil, repo: nil, resolve: NO_REFERENCES) == {}
     Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand(
-      { "ue-farm" => GROUPED_FARM, "agent" => AGENT_REFERENCE }, project_root: Pathname.new(Dir.mktmpdir), repo: nil, resolve: NO_REFERENCES,
+      { "ue-farm" => GROUPED_FARM, "agent" => AGENT_REFERENCE }, project_root: root, repo: nil, resolve: NO_REFERENCES,
     ) == {}
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   private
@@ -403,9 +434,9 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   end
 
   # A checkout whose lock pins one image: the container fact, as the
-  # commands read it (ProjectImages#containerized?).
+  # commands read it (ProjectImages#containerized?). The caller removes it.
   def image_checkout
-    root = Dir.mktmpdir("runner-image-checkout")
+    root = Dir.mktmpdir("runner-image-checkout-")
     pin = Dev::Deps::Dependency.new(
       name: "snappy-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
       metadata: {

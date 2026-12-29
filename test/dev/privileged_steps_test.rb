@@ -7,17 +7,22 @@ require "tmpdir"
 require "fileutils"
 
 # Records every invocation; sudo is the true boundary. +failing+ names the
-# streamed command (by substring) that fails.
+# streamed command (by substring) that fails. A staged copy `install` is
+# handed lives for its step alone, so its content is read as the step runs
+# (+staged+: path → content).
 class RecordedSudoExecutor
-  attr_reader :runs
+  attr_reader :runs, :staged
 
   def initialize(failing: nil)
     @failing = failing
     @runs = []
+    @staged = {}
   end
 
   def run(*cmd)
     @runs << cmd
+    source = cmd[4] if cmd[0, 2] == %w[sudo install]
+    @staged[source] = File.read(source) if source && File.file?(source)
     @failing.nil? || !cmd.join(" ").include?(@failing)
   end
 end unless defined?(RecordedSudoExecutor)
@@ -124,7 +129,7 @@ class Dev::PrivilegedStepsTest < Minitest::Test
     Then "one `sudo install -m` step ran from a staged copy holding exactly that content"
     executor.runs.size == 1
     executor.runs.first.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", target]
-    File.read(executor.runs.first[4]) == "Types: deb\n"
+    executor.staged.fetch(executor.runs.first[4]) == "Types: deb\n"
 
     Cleanup
     nil

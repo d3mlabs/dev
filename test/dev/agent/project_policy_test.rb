@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/agent/project_policy"
+require "fileutils"
 require "pathname"
 require "tmpdir"
 
@@ -10,7 +11,8 @@ transform!(RSpock::AST::Transformation)
 class Dev::Agent::ProjectPolicyTest < Minitest::Test
   test "the checkout's dev.yml `agent:` block: a model per verb, and the MCP servers the agent may be handed" do
     Given
-    root = write_dev_yml(<<~YAML)
+    root = Pathname(Dir.mktmpdir("agent-policy-"))
+    write_dev_yml(root, <<~YAML)
       name: demo
       agent:
         models:
@@ -36,13 +38,24 @@ class Dev::Agent::ProjectPolicyTest < Minitest::Test
     policy.mcp_allow.map(&:name) == %w[github fs]
     policy.mcp_allow.first == Dev::Agent::McpServer.new(name: "github", command: "gh-mcp", args: ["serve", "--stdio"], env: ["GH_TOKEN"])
     policy.mcp_allow.last.args == []
+
+    Cleanup
+    FileUtils.rm_rf(root)
   end
 
   test "no dev.yml, or one without an `agent:` block, is the empty policy: no models, no servers" do
+    Given
+    bare = Pathname(Dir.mktmpdir("agent-policy-"))
+    without_block = Pathname(Dir.mktmpdir("agent-policy-"))
+    empty_block = Pathname(Dir.mktmpdir("agent-policy-"))
+
     Expect
-    Dev::Agent::ProjectPolicy.load(Pathname(Dir.mktmpdir)) == Dev::Agent::ProjectPolicy::NONE
-    Dev::Agent::ProjectPolicy.load(write_dev_yml("name: demo\n")) == Dev::Agent::ProjectPolicy::NONE
-    Dev::Agent::ProjectPolicy.load(write_dev_yml("name: demo\nagent:\n  models:\n  mcp:\n")) == Dev::Agent::ProjectPolicy::NONE
+    Dev::Agent::ProjectPolicy.load(bare) == Dev::Agent::ProjectPolicy::NONE
+    Dev::Agent::ProjectPolicy.load(write_dev_yml(without_block, "name: demo\n")) == Dev::Agent::ProjectPolicy::NONE
+    Dev::Agent::ProjectPolicy.load(write_dev_yml(empty_block, "name: demo\nagent:\n  models:\n  mcp:\n")) == Dev::Agent::ProjectPolicy::NONE
+
+    Cleanup
+    FileUtils.rm_rf([bare, without_block, empty_block])
   end
 
   test "a block of the wrong shape refuses, naming the key" do
@@ -91,8 +104,8 @@ class Dev::Agent::ProjectPolicyTest < Minitest::Test
 
   private
 
-  def write_dev_yml(content)
-    root = Pathname(Dir.mktmpdir("agent-policy-"))
+  # A dev.yml of the given content under the caller's checkout root.
+  def write_dev_yml(root, content)
     (root / "dev.yml").write(content)
     root
   end

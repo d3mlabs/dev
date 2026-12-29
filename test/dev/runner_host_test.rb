@@ -36,9 +36,9 @@ class Dev::RunnerHostTest < Minitest::Test
 
   HINT = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24, disk_gib: 100)
 
-  # The checkout as a test hands it in: a real tmp root, so the lock the
-  # reach check reads is a file.
-  def checkout(containerized: false, engine: nil, root: Dir.mktmpdir("runner-host-checkout"))
+  # The checkout as a test hands it in: a real tmp root (the caller's to
+  # make and remove), so the lock the reach check reads is a file.
+  def checkout(root:, containerized: false, engine: nil)
     Dev::RunnerHost::Checkout.new(root: Pathname.new(root), engine: engine, containerized: containerized)
   end
 
@@ -55,14 +55,19 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.events == []
     harness.ui.rows == []
     harness.factory_uis == [harness.ui]
+
+    Cleanup
+    harness.remove!
   end
 
   test "the order the facts depend on each other: engine, host rule, WSL side, each job identity in its own frame, then the agent CLI" do
     Given "a Linux host in a WSL2 distro, a checkout pinning an image with a hint, two identities at hand, a provider configured"
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_home = Dir.mktmpdir("runner-home-")
+    root = Dir.mktmpdir("runner-host-checkout-")
+    runner_user = fake_runner_user(name: "runner", home: runner_home)
     reach = typed_mock(Dev::HostReach)
     harness = build_harness(runner_user: runner_user, data_root: true, wsl: true, reach: reach, agent_provider: provider)
-    the_checkout = checkout(containerized: true, engine: HINT)
+    the_checkout = checkout(root: root, containerized: true, engine: HINT)
 
     When
     converged = harness.host.converge!(checkout: the_checkout, job_identities: %w[ai-agent ue-builder])
@@ -86,6 +91,10 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.identities == [["ai-agent", "runner", harness.ui, true], ["ue-builder", "runner", harness.ui, true]]
     converged.runner_user == runner_user
     converged.identities.keys == %w[ai-agent ue-builder]
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf([runner_home, root])
   end
 
   test "the agent CLI is the confined identity's: a host converging only other identities installs none, whatever is configured" do
@@ -98,6 +107,9 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.events == [[:converge, "ue-builder"]]
     harness.ui.rows == [[:frame, "Job identity (ue-builder)", 0]]
+
+    Cleanup
+    harness.remove!
   end
 
   test "on a Mac the agent CLI installs as the operator (no runner user) over this process's PATH" do
@@ -110,6 +122,9 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.events == [[:converge, "ai-agent"], [:agent_cli, "acme", nil]]
     harness.installation_paths == [nil]
+
+    Cleanup
+    harness.remove!
   end
 
   test "a host with no agent.provider configured frames the agent CLI, says so, and installs nothing" do
@@ -122,23 +137,32 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.events == [[:converge, "ai-agent"]]
     harness.ui.rows == [[:frame, "Job identity (ai-agent)", 0], [:frame, "Agent CLI (ai-agent)", 0], [:note, "{{i}} no agent.provider configured — no agent CLI to install", 1]]
+
+    Cleanup
+    harness.remove!
   end
 
   test "a checkout whose lock pins no image: no engine step, and no identity engine either" do
     Given
+    root = Dir.mktmpdir("runner-host-checkout-")
     harness = build_harness(runner_user: nil)
 
     When
-    harness.host.converge!(checkout: checkout(engine: HINT), job_identities: ["ue-builder"])
+    harness.host.converge!(checkout: checkout(root: root, engine: HINT), job_identities: ["ue-builder"])
 
     Then
     harness.events == [[:converge, "ue-builder"]]
     harness.identities == [["ue-builder", nil, harness.ui, false]]
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(root)
   end
 
   test "the runner user the host rule resolves (a host handed to ci) frames the rule and is what the identity is spawned from" do
     Given
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_home = Dir.mktmpdir("runner-home-")
+    runner_user = fake_runner_user(name: "ci", home: runner_home)
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -148,11 +172,16 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.factory_uis == [harness.ui]
     harness.identities == [["ai-agent", "ci", harness.ui, false]]
     harness.ui.rows.first(2) == [[:frame, "Host rule (ci)", 0], [:frame, "Job identity (ai-agent)", 0]]
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(runner_home)
   end
 
   test "without a checkout the host rule converges the user and its login but checks no reach: there is no lock to read" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_home = Dir.mktmpdir("runner-home-")
+    runner_user = fake_runner_user(name: "runner", home: runner_home)
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -161,6 +190,10 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.events == [[:user_converge], [:gh_auth]]
     harness.reach_roots == []
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(runner_home)
   end
 
   # dev#1208: the fleet's `apply` runs this convergence from the
@@ -169,17 +202,23 @@ class Dev::RunnerHostTest < Minitest::Test
   # runner user and its login; a host in no fleet gains no edge.
   test "on a host that joined a fleet the host rule converges the operator's edge over the runner user; a host in no fleet gains none — #{what}" do
     Given
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records_dir = Dir.mktmpdir("fleet-records-")
+    runner_home = Dir.mktmpdir("runner-home-")
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(records_dir, "fleets"))
     if joined
       records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     end
-    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir), host_records: records)
+    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: runner_home), host_records: records)
 
     When
     harness.host.converge!(checkout: nil, job_identities: [])
 
     Then
     harness.events == events
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf([records_dir, runner_home])
 
     Where
     what                | joined | events
@@ -189,13 +228,16 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the default operator edge is OperatorEdge over the runner user's operator and name, the operator's home and the runner user's, converged when a fleet record is kept" do
     Given "a host that joined a fleet, the host rule answered with a fake, the edge intercepted where the default factory builds it"
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records_dir = Dir.mktmpdir("fleet-records-")
+    runner_home = Dir.mktmpdir("runner-home-")
+    home = Dir.mktmpdir("operator-home-")
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(records_dir, "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "svc-runner", home: runner_home)
     ui = RecordingUi.new
     edge = typed_mock(Dev::OperatorEdge)
     host = Dev::RunnerHost.new(ui: ui, runner_user_factory: ->(_ui) { runner_user }, data_root_provisioner: nil, wsl_runner_host: nil,
-      agent_provider: -> {}, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir), host_records: records)
+      agent_provider: -> {}, discovery: Dev::RunnerDiscovery.new(home: home), host_records: records)
 
     When
     host.converge!(checkout: nil, job_identities: [])
@@ -203,12 +245,15 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     1 * Dev::OperatorEdge.new(operator: "human", runner_user: "svc-runner", homes: [Dir.home, runner_user.home]) >> edge
     1 * edge.ensure!(ui: ui)
+
+    Cleanup
+    FileUtils.rm_rf([records_dir, runner_home, home])
   end
 
   test "a confined slot's record converges the confined identity — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
     Given "no role at hand; a slot under the runner user's home recording ai-agent, one under the operator's recording no identity"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
+    runner_home = Dir.mktmpdir("runner-home-")
     write_registration(write_runner(runner_home, "actions-runner-agent"), confined_as: "ai-agent")
     write_registration(write_runner(home, "actions-runner-build"), confined_as: nil)
     runner_user = fake_runner_user(name: "runner", home: runner_home)
@@ -220,11 +265,15 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.identities.map(&:first) == %w[ai-agent]
     converged.identities.keys == %w[ai-agent]
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf([home, runner_home])
   end
 
   test "a record naming another user as the confined identity is the slot's drift, not a user to converge: ai-agent is converged, once" do
     Given "ai-agent at hand, and a slot whose record names ue-builder (a register that let the host name it)"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_registration(write_runner(home, "actions-runner-farm"), confined_as: "ue-builder")
     harness = build_harness(runner_user: nil, home: home)
 
@@ -234,11 +283,15 @@ class Dev::RunnerHostTest < Minitest::Test
     Then
     harness.identities.map(&:first) == %w[ai-agent]
     converged.identities.keys == %w[ai-agent]
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(home)
   end
 
   test "a slot with no registration record (enrolled by an older dev) contributes no identity" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir("operator-home-")
     write_runner(home, "actions-runner-old")
     harness = build_harness(runner_user: nil, home: home)
 
@@ -247,11 +300,16 @@ class Dev::RunnerHostTest < Minitest::Test
 
     Then
     harness.identities == []
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(home)
   end
 
   test "the host rule refusing — the runner user has no gh login — stops before the WSL side or any identity" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_home = Dir.mktmpdir("runner-home-")
+    runner_user = fake_runner_user(name: "runner", home: runner_home)
     runner_user.define_singleton_method(:ensure_gh_authenticated!) { raise Dev::RunnerUser::GhLoginRequiredError, "no login" }
     harness = build_harness(runner_user: runner_user, wsl: true)
 
@@ -262,21 +320,31 @@ class Dev::RunnerHostTest < Minitest::Test
     raises Dev::RunnerUser::GhLoginRequiredError
     harness.events == [[:user_converge], [:gh_auth]]
     harness.identities == []
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf(runner_home)
   end
 
   test "the runner user unable to read the lock (HostReach) stops the same way" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_home = Dir.mktmpdir("runner-home-")
+    root = Dir.mktmpdir("runner-host-checkout-")
+    runner_user = fake_runner_user(name: "runner", home: runner_home)
     reach = typed_mock(Dev::HostReach)
     harness = build_harness(runner_user: runner_user, reach: reach, pins: [gh_pin])
 
     When
-    harness.host.converge!(checkout: checkout, job_identities: ["ai-agent"])
+    harness.host.converge!(checkout: checkout(root: root), job_identities: ["ai-agent"])
 
     Then
     1 * reach.check!([gh_pin]) >> raises(Dev::HostReach::UnreachableError, "cannot read")
     raises Dev::HostReach::UnreachableError
     harness.identities == []
+
+    Cleanup
+    harness.remove!
+    FileUtils.rm_rf([runner_home, root])
   end
 
   test "the WSL side refusing (a restart due) stops before any identity: a host that goes down at the next reboot is not one to converge identities on" do
@@ -292,6 +360,9 @@ class Dev::RunnerHostTest < Minitest::Test
     error.equal?(restart)
     harness.events == [[:wsl, nil]]
     harness.identities == []
+
+    Cleanup
+    harness.remove!
   end
 
   test "declared_identities reads the declarations' users, once each, and nothing from a reference (its declaring repo's to say)" do
@@ -312,9 +383,12 @@ class Dev::RunnerHostTest < Minitest::Test
   test "the default seams are the real collaborators: the lock read from the checkout, HostReach over the runner user, JobIdentity.for_host over the user, the agent provider from the settings and its Installation over the runner user's PATH, the runner user and the Ui" do
     Given "a checkout with one gh pin in its lock, the host rule answering a runner user, the construction boundaries intercepted, the host-probe guard lifted for the settings read"
     guard = allow_host_probes
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir("runner-host-checkout-")
+    runner_home = Dir.mktmpdir("runner-home-")
+    home = Dir.mktmpdir("operator-home-")
+    records_dir = Dir.mktmpdir("fleet-records-")
     File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "svc-runner", home: runner_home)
     ui = RecordingUi.new
     reach = typed_mock(Dev::HostReach)
     identity = typed_mock(Dev::JobIdentity)
@@ -322,8 +396,8 @@ class Dev::RunnerHostTest < Minitest::Test
     installation = typed_mock(Dev::Agent::Installation)
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
     # The two platform seams the host-probe guard refuses are answered off; the rest is the defaults.
-    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir),
-      host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
+    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: home),
+      host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(records_dir, "fleets")))
 
     When
     converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder", "ai-agent"])
@@ -344,11 +418,18 @@ class Dev::RunnerHostTest < Minitest::Test
 
     Cleanup
     restore_host_probe_guard(guard)
+    FileUtils.rm_rf([root, runner_home, home, records_dir])
   end
 
   private
 
-  Harness = Struct.new(:host, :ui, :events, :factory_uis, :identities, :reach_roots, :installation_paths, keyword_init: true)
+  # The dirs the harness made for itself (a home, the fleet records' dir)
+  # live under `scratch`, gone with `remove!`.
+  Harness = Struct.new(:host, :ui, :events, :factory_uis, :identities, :reach_roots, :installation_paths, :scratch, keyword_init: true) do
+    def remove!
+      FileUtils.rm_rf(scratch)
+    end
+  end
 
   # A RunnerHost over recording seams: the engine step, the data root
   # step (`data_root: true`), the WSL side (`wsl: true`, or the error it
@@ -356,10 +437,13 @@ class Dev::RunnerHostTest < Minitest::Test
   # install record into `events`; the runner user factory records the Ui
   # it was handed; the identity factory records who it was asked for;
   # the installation factory records the PATH it was built over;
-  # discovery reads a real (tmp) home. `agent_provider` is what the
-  # layers configure (nil: unconfigured).
-  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil,
-                    host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
+  # discovery reads a real (tmp) home — the harness's own under its
+  # scratch dir unless the test hands one in, as for the fleet records.
+  # `agent_provider` is what the layers configure (nil: unconfigured).
+  def build_harness(runner_user:, home: nil, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil, host_records: nil)
+    scratch = Dir.mktmpdir("runner-host-harness-")
+    home ||= Dir.mktmpdir("operator-home-", scratch)
+    host_records ||= Dev::Fleet::HostRecord::Store.new(dir: File.join(scratch, "fleets"))
     events = []
     factory_uis = []
     identities = []
@@ -400,7 +484,7 @@ class Dev::RunnerHostTest < Minitest::Test
     )
     Harness.new(
       host: host, ui: ui, events: events, factory_uis: factory_uis, identities: identities, reach_roots: reach_roots,
-      installation_paths: installation_paths,
+      installation_paths: installation_paths, scratch: scratch,
     )
   end
 

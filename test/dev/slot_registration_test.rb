@@ -133,8 +133,9 @@ class Dev::SlotRegistrationTest < Minitest::Test
   end
 
   test "written into the slot dir and read back whole; absent or unreadable, nothing" do
-    Given "a slot dir the operator owns"
-    dir = Dir.mktmpdir
+    Given "a slot dir the operator owns, and an empty one"
+    dir = Dir.mktmpdir("slot-dir-")
+    empty = Dir.mktmpdir("slot-dir-")
     registration = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/ai-flow", repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false,
       confined_as: "ai-agent", dev_version: "0.9.36",
@@ -147,15 +148,15 @@ class Dev::SlotRegistrationTest < Minitest::Test
     File.file?(File.join(dir, Dev::SlotRegistration::FILE))
     format("%o", File.stat(File.join(dir, Dev::SlotRegistration::FILE)).mode & 0o777) == "644"
     Dev::SlotRegistration.read(dir) == registration
-    Dev::SlotRegistration.read(Dir.mktmpdir).nil?
+    Dev::SlotRegistration.read(empty).nil?
 
     Cleanup
-    FileUtils.rm_rf(dir)
+    FileUtils.rm_rf([dir, empty])
   end
 
   test "the address, ref and version the role was read at round-trip; a record without them (dev#959's shape) reads with none; a malformed address reads as none" do
     Given
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     address = Dev::RunnerRole::Address.parse("d3mlabs/ai-flow:agent")
     addressed = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", repo_given: false,
@@ -164,11 +165,11 @@ class Dev::SlotRegistrationTest < Minitest::Test
     Dev::SlotRegistration::Writer.new(executor: RecordingRegistrationExecutor.new, as_user: nil).write!(addressed, runner_dir: dir)
     written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
 
-    older = Dir.mktmpdir
+    older = Dir.mktmpdir("slot-dir-")
     File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key.start_with?("role_") }))
-    unversioned = Dir.mktmpdir
+    unversioned = Dir.mktmpdir("slot-dir-")
     File.write(File.join(unversioned, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key == "role_version" }))
-    malformed = Dir.mktmpdir
+    malformed = Dir.mktmpdir("slot-dir-")
     File.write(File.join(malformed, Dev::SlotRegistration::FILE), JSON.generate(written.merge("role_address" => "ai-flow agent")))
 
     Expect "the address is written as spelled, without a ref; the ref and the version beside it; the command spells the address, the lane's repo beside it"
@@ -197,7 +198,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
   # `<project>:<name>@<version>`; the record keeps that spelling.
   test "a pinned role address round-trips through the record as spelled" do
     Given
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     pinned = Dev::RunnerRole::Address.parse("ai-flow:agent@1.3.0")
     registration = Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: false, role: "ai-flow:agent@1.3.0", repo_given: false,
@@ -222,7 +223,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
   # the fleet and generation that placed it; the record keeps both.
   test "the fleet and generation round-trip; a record from before them reads with none" do
     Given
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     bare = Dev::SlotRegistration.new(
       checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "ai-flow:agent@1.3.0", repo_given: false,
       confined_as: "ai-agent", dev_version: "1.5.0", role_address: Dev::RunnerRole::Address.parse("ai-flow:agent"), role_ref: "1.3.0", role_version: "1.3.0",
@@ -267,10 +268,10 @@ class Dev::SlotRegistrationTest < Minitest::Test
       checkout: "/home/jp/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "ue-farm", repo_given: false,
       confined_as: "ai-agent", dev_version: "1.2.0",
     )
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json)
     written = JSON.parse(File.read(File.join(dir, Dev::SlotRegistration::FILE)))
-    older = Dir.mktmpdir
+    older = Dir.mktmpdir("slot-dir-")
     File.write(File.join(older, Dev::SlotRegistration::FILE), JSON.generate(written.reject { |key, _| key == "confined_as" }.merge("job_identity" => "ai-agent")))
 
     Expect
@@ -332,7 +333,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
 
   test "a record that is not one — malformed, or another shape's JSON — reads as none" do
     Given
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     File.write(File.join(dir, Dev::SlotRegistration::FILE), content)
 
     Expect
@@ -350,7 +351,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
 
   test "in another user's slot dir the record is written as that user: tee from stdin, then chmod" do
     Given "a slot dir the runner user owns"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir("slot-dir-")
     executor = RecordingRegistrationExecutor.new
     registration = Dev::SlotRegistration.new(
       checkout: "/home/jp/src/ai-flow", repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false,

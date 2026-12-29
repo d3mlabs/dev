@@ -11,9 +11,11 @@ require "fileutils"
 # boundaries. The machine it describes: whether dockerd is active, which
 # groups the user has, which containers run, and which streamed command (if
 # any) fails. Whether docker and its buildx plugin are installed is the
-# filesystem's to say (see `install`), never a docker spawn's.
+# filesystem's to say (see `install`), never a docker spawn's. A staged copy
+# `install` is handed lives for its step alone, so its content is read as
+# the step runs (+staged+: path → content).
 class RecordedLinuxExecutor
-  attr_reader :runs
+  attr_reader :runs, :staged
 
   def initialize(dockerd_active: true, groups: %w[jpduchesne docker], containers: [], arch: "amd64", failing: nil)
     @dockerd_active = dockerd_active
@@ -22,10 +24,13 @@ class RecordedLinuxExecutor
     @arch = arch
     @failing = failing
     @runs = []
+    @staged = {}
   end
 
   def run(*cmd)
     @runs << cmd
+    source = cmd[4] if cmd[0, 2] == %w[sudo install]
+    @staged[source] = File.read(source) if source && File.file?(source)
     @failing.nil? || !cmd.join(" ").include?(@failing)
   end
 
@@ -234,7 +239,7 @@ class Dev::LinuxEngineProvisionerTest < Minitest::Test
       %w[sudo usermod -aG docker jpduchesne],
     ]
     executor.sudo_runs[4].values_at(0, 1, 2, 3, 5) == %w[sudo install -m 0644 /etc/apt/sources.list.d/docker.list]
-    File.read(executor.sudo_runs[4][4]) ==
+    executor.staged.fetch(executor.sudo_runs[4][4]) ==
       "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu resolute stable\n"
     executor.sudo_runs.size == 9
     error.message.include?("docker group")
@@ -278,7 +283,7 @@ class Dev::LinuxEngineProvisionerTest < Minitest::Test
     executor.sudo_runs.size == 2
     executor.sudo_runs.first == %w[sudo -v]
     executor.sudo_runs.last.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", File.join(@dir, "wsl.conf")]
-    File.read(executor.sudo_runs.last[4]) == staged
+    executor.staged.fetch(executor.sudo_runs.last[4]) == staged
     error.message.include?("wsl --shutdown")
 
     Cleanup

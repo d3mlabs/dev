@@ -3,6 +3,7 @@
 
 require "dev/agent/provider"
 require "dev/agent/stream"
+require "fileutils"
 require "json"
 require "pathname"
 require "tmpdir"
@@ -42,6 +43,12 @@ module FixtureAcpAgent
 
     def methods_called
       messages.filter_map { |message| message["method"] }
+    end
+
+    # Remove the scenario and the record: the test that built the agent
+    # calls this in its Cleanup.
+    def remove
+      FileUtils.rm_rf(@dir)
     end
   end
 

@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/deps/gemspec_seeds"
+require "fileutils"
 require "open3"
 require "tmpdir"
 
@@ -20,6 +21,8 @@ class Dev::Deps::GemspecSeedsTest < Minitest::Test
 
   def teardown
     @env.each { |key, value| ENV[key] = value }
+    FileUtils.rm_rf(@root)
+    super
   end
 
   def git(*args)
@@ -87,7 +90,8 @@ class Dev::Deps::GemspecSeedsTest < Minitest::Test
     Given "a LICENSE, and a PATH holding no git"
     (@root / "LICENSE").write("MIT License\n\nCopyright (c) 2026\n")
     path = ENV.fetch("PATH")
-    ENV["PATH"] = Dir.mktmpdir("dev-no-git-")
+    no_git_dir = Dir.mktmpdir("dev-no-git-")
+    ENV["PATH"] = no_git_dir
 
     When
     seeds = Dev::Deps::GemspecSeeds::Reader.new(project_root: @root).read
@@ -97,5 +101,6 @@ class Dev::Deps::GemspecSeedsTest < Minitest::Test
 
     Cleanup
     ENV["PATH"] = path
+    FileUtils.rm_rf(no_git_dir)
   end
 end
