@@ -12,7 +12,18 @@ The GitHub issue is the canonical plan; the local
 `<!-- ai-flow … -->` header linking the two. The header's `synced_at`
 names the sync point, and `pull`, `push` and `status` judge the copy
 against the issue body as it was at that point, kept under
-`$XDG_STATE_HOME/ai-flow/`. Two checkouts on one machine holding the
+`$XDG_STATE_HOME/ai-flow/`. Under `synced_at`, `pull` writes a `store:`
+block — what the store read of the issue: `read_at`, `title`, `state`
+and `state_reason`, `labels`, `assignees`, `parent`, `blocked_by`,
+`sub_issues` (refs), `pull_request` (url, state, merged, mergeable,
+checks, labels; `null` without one), `author`, `updated_at` — the facts
+a `Node` is made of, so a directory of pulled files reads as a
+`Plan::Store` through `Dev::Plan::LocalStore` (the graph `GitHubStore`
+reads for the same facts). The block is written whole on every pull and
+never sent; a hand edit to it does not survive the next pull, and a
+file `new` or `link` wrote carries none until one. Every write of a plan
+file lands whole (written beside, renamed into place), so a reader in
+another process never sees a half-written file. Two checkouts on one machine holding the
 same plan each judge from their own sync point: a push from one leaves
 the other reading *behind*, and a push from the other is refused until
 it pulls. A sync point's record is kept for the cache TTL (seven days)
@@ -26,7 +37,7 @@ pull refuses, naming both.
 |---|---|
 | `dev plan new "<title>" [--blank] [--org \| --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan — in this repo, the org plans repo (`--org`), or the repo `--repo` names (`owner/repo`, or a bare `repo` under `default_org`): a node of a plan whose work lands elsewhere, filed from this checkout. Templated from dev's bundled tech-design template, whichever repo it lands in; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. |
 | `dev plan link <ref> [<file>]` / `link <file> [--org \| --repo <owner/repo>]` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue in any repo, or create an issue from it where `new` would; placed the same way. `--repo` beside a ref is refused: the ref names its repo. |
-| `dev plan pull <ref> [--merge] [--org]` | Fetch the issue body; 3-way merge when both sides changed. Any ref form: `pull ai-flow#268` from a dev checkout writes `gh-ai-flow-268-<slug>.plan.md` with `issue: d3mlabs/ai-flow#268` in its header — the file is named by the ref's repo, so one number in two repos never collides. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull. |
+| `dev plan pull <ref> [--merge] [--org]` | Fetch the issue body; 3-way merge when both sides changed. Any ref form: `pull ai-flow#268` from a dev checkout writes `gh-ai-flow-268-<slug>.plan.md` with `issue: d3mlabs/ai-flow#268` in its header — the file is named by the ref's repo, so one number in two repos never collides. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull, and the header's `store:` block is written whole from what the store read (see above). |
 | `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |

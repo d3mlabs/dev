@@ -5,6 +5,7 @@ require "dev/settings"
 require "dev/host_service"
 require "dev/plan/command_line"
 require "dev/plan/issue_ref"
+require "dev/plan/node_facts"
 require "dev/plan/header"
 require "dev/plan/frontmatter"
 require "dev/plan/sub_issues"
@@ -45,6 +46,7 @@ require "dev/plan/graph_renderer"
 require "dev/plan/read_meter"
 require "dev/plan/pacing"
 require "dev/plan/github_store"
+require "dev/plan/local_store"
 require "dev/plan/github_pull_requests"
 require "dev/plan/provenance"
 require "dev/plan/brief"
@@ -93,7 +95,7 @@ module Dev
   # The graph core — Plan, Node, Edge, State, Reach, the Store and Executor
   # ports and the derivation over them (plans#104, *the domain model is
   # dev's*) — requires itself and the standard library alone; GitHubStore,
-  # ActionsExecutor and InProcessExecutor are the ports' adapters, the Orchestrator
+  # LocalStore, ActionsExecutor and InProcessExecutor are the ports' adapters, the Orchestrator
   # the driver over them, the Accessor the application service,
   # GraphRenderer its terminal view.
   module Plan
