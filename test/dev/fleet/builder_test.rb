@@ -183,6 +183,24 @@ class Dev::Fleet::BuilderTest < Minitest::Test
     e.message.start_with?("the fleet's generation is named by its repo, read from the checkout's `origin` remote, and #{other} has no GitHub origin to read: git remote get-url origin failed in #{other}:")
   end
 
+  test "a pools file placing a family of another owner's scope is refused naming the line: the owner is the origin's" do
+    Given "d3mlabs/fleet's pools file declaring JPDuchesne/snappy's build host"
+    (@project / "pools.yml").write(<<~YAML)
+      JPDuchesne/snappy:
+        build-host: { labels: [snappy], hosts: { JPSFF: 1 } }
+      hosts: { JPSFF: {} }
+    YAML
+    (@project / "VERSION").write("2.4.0\n")
+
+    When
+    builder.build(target, @stage)
+
+    Then
+    e = raises(Dev::Fleet::PoolsParser::AnotherOwnersScopeError)
+    e.message == "`JPDuchesne/snappy:` places families of JPDuchesne's scope, and this pools file is d3mlabs's — an owner places its " \
+      "own families; a lane at another owner's repo is that owner's to declare, in JPDuchesne's fleet"
+  end
+
   test "what the pools file or the join refuses surfaces from the build as is, with the pool named" do
     Given
     (@project / "pools.yml").write(<<~YAML)

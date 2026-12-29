@@ -58,7 +58,7 @@ class Dev::Fleet::DiffTest < Minitest::Test
     "dev's agent"   | "d3mlabs:agents:agent"            | ["ai-build", "ai-ask"] | true     | "enroll d3mlabs:agents:agent: 2 slots, role agent, labels ai-build,ai-ask, confined"
   end
 
-  test "a family enrolled here that the plan does not declare is a retire, every slot named" do
+  test "a family of the fleet owner's scope that the plan does not declare is a retire, every slot named — held by no fleet, it is adopted by the first deploy" do
     When
     result = diff(fleet_plan(families: [agent_family(1)]), [enrolled_agent_slot(1), enrolled_lane_slot])
 
@@ -66,6 +66,66 @@ class Dev::Fleet::DiffTest < Minitest::Test
     result.retires.map(&:id) == [id("d3mlabs/cellbound-3d:build-host")]
     result.retires.first.slots == [DIFF::Slot.new(id: id("d3mlabs/cellbound-3d:build-host:1"), name: "box", dir: "/home/runner/actions-runner-cellbound-3d", enrolled: true)]
     result.retires.first.to_s == "retire d3mlabs/cellbound-3d:build-host: 1 slot (box)"
+    result.another_owners == []
+  end
+
+  test "a family of another owner's scope is out of the diff: neither retired nor amended, named once as that owner's" do
+    Given "the agent as declared, and JPDuchesne/snappy's build host enrolled by hand beside it"
+    slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION)), enrolled_snappy_slot]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    result.retires == [] && result.amends == [] && result.enrolls == []
+    result.another_owners == [DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:build-host"))]
+    result.another_owners.first.owner == "JPDuchesne"
+    result.another_owners.first.to_s == "JPDuchesne/snappy:build-host — JPDuchesne's, not this fleet's"
+    result.ids == []
+    result.unchanged == [id("d3mlabs:ai-flow:agent")]
+    result.empty?
+  end
+
+  test "a family stamped by the fleet is retired whatever its scope: the fleet once placed it, and the plan dropped it" do
+    Given "snappy's build host, held by d3mlabs/fleet at an earlier generation"
+    slots = [enrolled_snappy_slot(registration: snappy_registration(fleet: FLEET, generation: "2.3.0"))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    result.retires.map(&:id) == [id("JPDuchesne/snappy:build-host")]
+    result.another_owners == []
+  end
+
+  test "a family held by another owner's fleet is that fleet's, not this one's" do
+    Given
+    slots = [enrolled_snappy_slot(registration: snappy_registration(fleet: "JPDuchesne/fleet", generation: "0.3.0"))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots)
+
+    Then
+    result.retires == []
+    result.another_owners.map(&:id) == [id("JPDuchesne/snappy:build-host")]
+  end
+
+  test "the owner is compared as GitHub reads it, case-blind: #{which} spelled #{family_id} is the fleet's" do
+    Given
+    slot = Dev::Fleet::Enrolled::Slot.new(id: id("#{family_id}:1"), name: "box", dir: "/home/runner/actions-runner-x", scope: id(family_id).scope,
+      registration: lane_registration, labels: ["x"])
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), [slot])
+
+    Then
+    result.retires.map(&:id) == [id(family_id)]
+    result.another_owners == []
+
+    Where
+    which           | family_id
+    "a repo's lane" | "D3MLabs/cellbound-3d:build-host"
+    "an org's pool" | "D3MLABS:ue-hosted:build-host"
   end
 
   test "a family matching the plan in every respect but the record's generation is an amend that re-enrolls nothing: the record gains the generation" do
@@ -225,9 +285,10 @@ class Dev::Fleet::DiffTest < Minitest::Test
     Expect
     diff(fleet_plan, slots) == diff(fleet_plan, slots)
     diff(fleet_plan, slots) != diff(fleet_plan(version: "2.5.0"), slots)
+    diff(fleet_plan, slots) != diff(fleet_plan, slots + [enrolled_snappy_slot])
   end
 
-  test "an enroll, a retire and a group change are values: equal by what they name" do
+  test "an enroll, a retire, another owner's family and a group change are values: equal by what they name" do
     Given
     slot = ->(n) { DIFF::Slot.new(id: id("d3mlabs:ai-flow:agent:#{n}"), name: "box-agent-#{n}", dir: "/home/runner/actions-runner-agent-#{n}", enrolled: true) }
 
@@ -236,6 +297,9 @@ class Dev::Fleet::DiffTest < Minitest::Test
     assert_value_semantics(DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
       equal_to: DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(1)]),
       unequal_to: [DIFF::Retire.new(id: id("d3mlabs:ai-flow:agent"), slots: [slot.call(2)])])
+    assert_value_semantics(DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:build-host")),
+      equal_to: DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:build-host")),
+      unequal_to: [DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:agent"))])
     assert_value_semantics(DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
       equal_to: DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
       unequal_to: [DIFF::GroupChange.new(group: agent_group, add: [], remove: ["d3mlabs/ai-flow"], changes: [])])

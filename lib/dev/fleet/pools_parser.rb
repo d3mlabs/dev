@@ -57,6 +57,13 @@ module Dev
     # lock). What one pool can say is Pool's and what spans pools is
     # PoolsFile's; both surface from their constructors.
     #
+    # A pools file is one owner's (dev#1207): every scope it places
+    # families under is that owner's — the org itself, or a repo the
+    # owner holds. A scope of another owner is refused naming the key:
+    # a lane at another owner's repo is that owner's to declare, in its
+    # own fleet. The owner is the fleet repo's, which the builder reads
+    # from the checkout's `origin`.
+    #
     # Stateless: reusable across files, inputs arrive as method arguments.
     class PoolsParser
       extend T::Sig
@@ -65,6 +72,10 @@ module Dev
       # The file is not a pools file: not a mapping, a level that is not a
       # mapping, a key the grammar does not know, or a value of the wrong shape.
       class MalformedPoolsFileError < ArgumentError; end
+
+      # A scope of another owner than the fleet's: the file places a
+      # family that is not its owner's to place.
+      class AnotherOwnersScopeError < ArgumentError; end
 
       ROLE_KEY = "role"
       LABELS_KEY = "labels"
@@ -85,19 +96,21 @@ module Dev
       end
 
       # @param text [String] the pools file's bytes
+      # @param owner [String] the fleet's owner — the org or user the fleet repo belongs to — whose scopes alone the file may place
       # @return [PoolsFile]
       # @raise [MalformedPoolsFileError]
+      # @raise [AnotherOwnersScopeError]
       # @raise [Pool::NotAFamilyError, Pool::RoleVersionError, Pool::RoleNameError, Pool::LabelsError,
       #   Pool::ReposError, Pool::VisibilityError, Pool::HostsError] what one pool cannot say
       # @raise [PoolsFile::UndeclaredHostError, PoolsFile::DuplicatePoolError, PoolsFile::GroupVisibilityConflictError,
       #   PoolsFile::WorkflowsWithoutPoolError, PoolsFile::DuplicateWorkflowError] what the pools cannot say together
       # @raise [Dev::RunnerFamily::Id::MalformedIdError] a key that cannot be an id's segment
       # @raise [Host::InvalidHostError]
-      sig { params(text: String).returns(PoolsFile) }
-      def parse(text)
+      sig { params(text: String, owner: String).returns(PoolsFile) }
+      def parse(text, owner:)
         document = load(text)
         hosts = parse_hosts(document.fetch(PoolsFile::HOSTS_KEY, {}))
-        scopes = document.except(PoolsFile::HOSTS_KEY).map { |scope, body| parse_scope(scope.to_s, body) }
+        scopes = document.except(PoolsFile::HOSTS_KEY).map { |scope, body| parse_scope(scope.to_s, body, owner) }
         PoolsFile.new(pools: scopes.flat_map(&:pools), hosts: hosts, workflows: scopes.map(&:workflows).reduce({}, :merge))
       end
 
@@ -128,9 +141,13 @@ module Dev
       #
       # @param scope [String] "owner" or "owner/repo"
       # @param body [Object] the value under it
+      # @param owner [String] the fleet's owner
       # @return [Scope]
-      sig { params(scope: String, body: T.untyped).returns(Scope) }
-      def parse_scope(scope, body)
+      # @raise [AnotherOwnersScopeError]
+      # @raise [Dev::RunnerFamily::Id::MalformedIdError] a scope that cannot be an id's
+      sig { params(scope: String, body: T.untyped, owner: String).returns(Scope) }
+      def parse_scope(scope, body, owner)
+        refuse_another_owners!(scope, owner)
         if scope.include?("/")
           pools = mapping(body, at: scope, holds: "its roles (`<role>: { … }`)").map do |role, pool|
             parse_pool(RunnerFamily::Id.new(scope: scope, role: role.to_s), pool)
@@ -142,6 +159,25 @@ module Dev
           end
           Scope.new(pools: groups.flat_map(&:pools), workflows: groups.map(&:workflows).reduce({}, :merge))
         end
+      end
+
+      # A scope is the fleet owner's: the org itself, or a repo the owner
+      # holds — compared as GitHub does, case-blind. A lane at another
+      # owner's repo, or another org's groups, is that owner's to declare.
+      #
+      # @param scope [String] "owner" or "owner/repo"
+      # @param owner [String] the fleet's owner
+      # @return [void]
+      # @raise [AnotherOwnersScopeError]
+      # @raise [Dev::RunnerFamily::Id::MalformedIdError] a scope that cannot be an id's
+      sig { params(scope: String, owner: String).void }
+      def refuse_another_owners!(scope, owner)
+        org = RunnerFamily::Id.new(scope: scope).org
+        return if org.casecmp?(owner)
+
+        raise AnotherOwnersScopeError,
+          "`#{scope}:` places families of #{org}'s scope, and this pools file is #{owner}'s — an owner places its own families; " \
+            "a lane at another owner's repo is that owner's to declare, in #{org}'s fleet"
       end
 
       # One group's subtree: its roles' pools, and its `workflows:` if it

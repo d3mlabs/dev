@@ -168,6 +168,27 @@ class Dev::Fleet::PlanTest < Minitest::Test
     PLAN.parse(built.render).hosts.first.families.first.builtin == "agent"
   end
 
+  # dev#1207: a plan speaks for its fleet owner's families, and for those
+  # the fleet's record holds, whatever their scope.
+  test "a generation's owner is the fleet repo's, and it speaks for #{family_id} held by #{held_by.inspect}: #{speaks}" do
+    Given
+    generation = PLAN::Generation.new(fleet: "d3mlabs/fleet", version: "2.4.0", roles: {})
+
+    Expect
+    generation.owner == "d3mlabs"
+    generation.speaks_for?(self.class.id(family_id), held_by: held_by) == speaks
+
+    Where
+    family_id                         | held_by            | speaks
+    "d3mlabs:ai-flow:agent"           | nil                | true
+    "d3mlabs/cellbound-3d:build-host" | nil                | true
+    "D3MLabs/cellbound-3d:build-host" | nil                | true
+    "JPDuchesne/snappy:agent"         | nil                | false
+    "JPDuchesne/snappy:agent"         | "JPDuchesne/fleet" | false
+    "JPDuchesne/snappy:agent"         | "d3mlabs/fleet"    | true
+    "JPDuchesne:lane:agent"           | nil                | false
+  end
+
   test "hosts and groups are held sorted, whatever order they were given" do
     Expect
     plan(hosts_order: [2, 0, 1]).hosts.map { |host| host.host.name } == ["JPSFF", "idle", "mac1"]

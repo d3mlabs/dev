@@ -87,10 +87,11 @@ class Dev::Cli::Builtins::RunnerPlanCommandTest < Minitest::Test
     plan.flags == []
   end
 
-  test "the diff is printed under a frame naming the generation and the host — enrolls, amends, retires, group changes, the unchanged — and nothing is written" do
-    Given "the agent at 1.2.0 with one slot and a lane the plan lacks; the plan: two agent slots and the group"
+  test "the diff is printed under a frame naming the generation and the host — enrolls, amends, retires, group changes, the unchanged, another owner's — and nothing is written" do
+    Given "the agent at 1.2.0 with one slot, a lane the plan lacks and JPDuchesne/snappy's build host; the plan: two agent slots and the group"
     write_enrollment(@home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow", registration: agent_registration(version: "1.2.0"))
     write_enrollment(@home, "actions-runner-cellbound-3d", scope: "d3mlabs/cellbound-3d", name: "box", registration: lane_registration)
+    write_enrollment(@home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box", registration: snappy_registration)
     archive = stage(fleet_plan(families: [agent_family(2)]))
     before = tree
 
@@ -104,8 +105,28 @@ class Dev::Cli::Builtins::RunnerPlanCommandTest < Minitest::Test
         "group d3mlabs:ai-flow: absent at d3mlabs — register creates it; slots 1 → 2; record no fleet → d3mlabs/fleet@2.4.0", 1],
       [:note, "{{x}} retire d3mlabs/cellbound-3d:build-host: 1 slot (box)", 1],
       [:note, "{{!}} group d3mlabs:ai-flow: absent at d3mlabs — register creates it; grant d3mlabs/dev, d3mlabs/plans", 1],
+      [:note, "· JPDuchesne/snappy:build-host — JPDuchesne's, not this fleet's", 1],
     ]
     tree == before
+  end
+
+  test "a host the plan matches, carrying another owner's family beside, reads as nothing to apply: the family is named and left alone" do
+    Given
+    write_enrollment(@home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow",
+      registration: agent_registration(fleet: FLEET, generation: GENERATION))
+    write_enrollment(@home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box", registration: snappy_registration)
+    archive = stage(fleet_plan(families: [agent_family(1)], groups: []))
+
+    When
+    command.call(args: parsed_args(command, [archive]), context: @context)
+
+    Then
+    @ui.rows == [
+      [:frame, "d3mlabs/fleet@2.4.0 on box", 0],
+      [:note, "{{v}} d3mlabs:ai-flow:agent as declared", 1],
+      [:note, "· JPDuchesne/snappy:build-host — JPDuchesne's, not this fleet's", 1],
+      [:note, "{{v}} nothing to apply — box is as d3mlabs/fleet@2.4.0 declares it", 1],
+    ]
   end
 
   test "a host the plan already matches reads as nothing to apply, each family as declared" do

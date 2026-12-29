@@ -812,13 +812,19 @@ apply`](#dev-runner-apply) — says so where `from:` would go: `fleet:
 d3mlabs/fleet@2.4.0`, the fleet and the generation that put it there
 (`@an unrecorded generation` for a record naming the fleet alone); the
 plan is where its role is read from, and `dev runner plan` is what holds
-it against the plan. On a host no fleet deployed, every family reads
-`fleet: none — declared by no fleet` after its clause. On a host a fleet
-did deploy, a family whose record names no fleet — enrolled by hand, or
-left from before the fleet — is drift, a red line after the scope line:
+it against the plan. A host carries several owners' fleets, and a
+family is held against its own owner's alone — the fleet among those
+the host's records name whose owner is the family's org (the org of an
+org-scoped id, the repo's owner of a repo-scoped one). A family held by
+no fleet, on a host no fleet of its owner deployed, reads `fleet: none —
+declared by no fleet` after its clause: on JPSFF under d3mlabs/fleet
+alone, snappy's families read so. On a host a fleet of its owner did
+deploy, a family whose record names no fleet — enrolled by hand, or left
+from before the fleet — is drift, a red line after the scope line:
 `✗ declared by no fleet — d3mlabs/fleet deployed this host and its plan
 does not declare d3mlabs/dev:build-host: dev runner apply <archive>
-retires it, or the fleet's pools file gains it`. An
+retires it, or the fleet's pools file gains it`; the other owner's
+families are never flagged as that fleet's drift. An
 org family whose slots sit in another group than the one its role
 declares — a slot `register` has not yet placed — reads under the group
 it is in, and a red line follows the scope line: `✗ declared in group
@@ -1103,6 +1109,19 @@ and [`dev runner apply`](#dev-runner-apply) performs it. Every refusal
 below lands at build, naming the pool and the line to fix, so a fleet
 never ships a plan a host would refuse.
 
+A host carries several owners' fleets — JPSFF carries d3mlabs's pools
+and JPDuchesne/snappy's, each declared in its owner's fleet repo — and a
+fleet's plan speaks for its owner's families alone: a family whose id is
+scoped to the fleet's owner (the org of an org-scoped id, the repo's
+owner of a repo-scoped one, compared as GitHub does, case-blind), and a
+family whose record is stamped with the fleet, whatever its scope. Every
+other family on the host is another owner's: `plan` and `apply` neither
+retire nor amend it and name it once as whose it is; `status` holds it
+against its own owner's fleet. The owner places its own families, so a
+pools file placing a family of another owner's scope is refused at
+build: a lane at another owner's repo is that owner's to declare —
+cellbound-3d's lane is d3mlabs/fleet's, snappy's is JPDuchesne/fleet's.
+
 ### The pools file
 
 The file is a mapping nested by [family id](#family-ids): an org's pools
@@ -1185,6 +1204,7 @@ The join adds what the file alone cannot know:
 
 | refusal | what to fix |
 |---|---|
+| a scope of another owner than the fleet repo's (`JPDuchesne/snappy:` in d3mlabs/fleet's pools file): `` `JPDuchesne/snappy:` places families of JPDuchesne's scope, and this pools file is d3mlabs's `` | an owner places its own families: declare the lane in that owner's fleet, or drop the key. The owner is the fleet repo's, read from the checkout's `origin` |
 | `role: ai-flow:planner` and the pinned archive publishes no `planner` | the pool's `role:`, or the pin (`dev deps update` after the project publishes it) |
 | `role: tools:agent` and the lock pins no `gh` release named `tools` | a `gh "owner/tools", "^1", assets: "tools-roles-*.zip"` row in `dependencies.rb` |
 | the archive is pinned but not in the store | `dev deps install` |
@@ -1277,6 +1297,7 @@ d3mlabs/fleet@2.4.0 on JPSFF
 ✗ retire d3mlabs/cellbound-3d:build-host: 1 slot (JPSFF)
 ⚠️ group d3mlabs:ai-flow: grant d3mlabs/plans; revoke d3mlabs/retired
 ✓ d3mlabs:ue-farm:ue-farm as declared
+· JPDuchesne/snappy:agent — JPDuchesne's, not this fleet's
 ```
 
 A family the plan declares and nothing here holds is an **enroll**. A
@@ -1288,11 +1309,17 @@ the record, the labels against GitHub, the confinement, the group's pins
 — an **amend in place**. A family matching in every respect but its
 record's fleet and generation is an amend too, one that re-enrolls
 nothing: `apply` stamps the record. A family enrolled here that the plan
-does not declare is a **retire**. A runner group a family of this host
-sits in has its selection and pins compared: repos to grant, repos to
-revoke, a pin or visibility that moved, a group the org lacks (`register`
-creates it). A host the plan does not declare reads as such — the fleet
-does not know it — and `apply` refuses it rather than empty it.
+does not declare is a **retire** when it is the fleet's — scoped to the
+fleet's owner (a family enrolled by hand before the fleet is adopted, or
+retired, by the first deploy), or stamped by the fleet whatever its
+scope. Every other family is **another owner's**: neither retired nor
+amended, named once with no verdict (`·`), since it is not this fleet's
+to judge — its own owner's plan speaks for it. A runner group a family
+of this host sits in has its selection and pins compared: repos to
+grant, repos to revoke, a pin or visibility that moved, a group the org
+lacks (`register` creates it). A host the plan does not declare reads as
+such — the fleet does not know it — and `apply` refuses it rather than
+empty it.
 
 ### dev runner apply
 

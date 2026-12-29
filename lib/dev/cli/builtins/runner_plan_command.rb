@@ -20,12 +20,18 @@ module Dev
       # any slot drains. The argument is the fleet's release archive as
       # `dev release` ships it, the stage `dev build fleet` fills, or its
       # `plan.yml`. A host the plan does not declare is said as such: the
-      # fleet does not know it. A leaf of the `runner` group.
+      # fleet does not know it. A family of another owner's enrolled here
+      # (dev#1207) is named once as that owner's and touched by nothing.
+      # A leaf of the `runner` group.
       class RunnerPlanCommand < BuiltinCommand
         extend T::Sig
 
         # The archive positional was not given.
         class UnnamedArchiveError < ArgumentError; end
+
+        # What leads another owner's family in the frame: no verdict —
+        # the line is not a transition, and not this fleet's to judge.
+        ANOTHER_OWNERS_GLYPH = "·"
 
         # @param reader [FleetHostReader] reads the plan and the host, and diffs them
         sig { params(reader: FleetHostReader).void }
@@ -46,8 +52,11 @@ module Dev
             its labels, its confinement, the group's pins) or to retire, one per runner
             group whose selection or pins move, and the families already as declared.
             A record carrying another generation, or none, is an amend too: `dev runner
-            apply` stamps every record with the fleet and the generation. A host the
-            plan does not declare reads as such; `apply` refuses it rather than empty it.
+            apply` stamps every record with the fleet and the generation. The plan speaks
+            for the fleet's families alone — those scoped to its owner, or stamped by it;
+            a family of another owner's enrolled here is named as that owner's and left
+            alone. A host the plan does not declare reads as such; `apply` refuses it
+            rather than empty it.
           DESC
         end
 
@@ -99,6 +108,7 @@ module Dev
               diff.retires.each { |change| ui.note("{{x}} #{change}") }
               diff.groups.each { |change| ui.note("{{!}} #{change}") }
               diff.unchanged.each { |id| ui.note("{{v}} #{id} as declared") }
+              diff.another_owners.each { |family| ui.note("#{ANOTHER_OWNERS_GLYPH} #{family}") }
               ui.note("{{v}} nothing to apply — #{diff.host} is as #{diff.generation} declares it") if diff.empty?
             end
           end

@@ -1436,6 +1436,69 @@ class Dev::RunnerStatusTest < Minitest::Test
       "declare d3mlabs/dev:build-host: `dev runner apply <archive>` retires it, or the fleet's pools file gains it", 1])
   end
 
+  # dev#1207: a host carries several owners' fleets; a family is held
+  # against its own owner's fleet alone.
+  test "on a host d3mlabs's fleet deployed, another owner's family naming no fleet is no drift of it: no fleet of that owner deployed here" do
+    Given "the agent's record stamped by d3mlabs/fleet; JPDuchesne/snappy's build host from a by-hand register"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
+      role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
+    snappy_dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
+    write_registration(snappy_dir, checkout: nil, repo: "JPDuchesne/snappy", org: false, role: nil, repo_given: true, confined_as: nil)
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent", "actions-runner-snappy"))
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: name == "box" ? ["snappy"] : AGENT_LABELS, status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "snappy's family reads `fleet: none` — JPDuchesne's fleet has not deployed here — and nothing red names d3mlabs/fleet"
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host (builtin) · labels: snappy · fleet: none — declared by no fleet", 1])
+    red_rows_of(ui, "JPDuchesne/snappy:build-host · slots: 1") == []
+    ui.rows.none? { |_kind, text, _depth| text.include?("declared by no fleet —") }
+  end
+
+  test "on a host both owners' fleets deployed, a family naming no fleet is drift of its own owner's fleet, named as such" do
+    Given "the agent held by d3mlabs/fleet, snappy's build host by JPDuchesne/fleet; a by-hand build host of each owner beside them"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
+    write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
+      role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
+    snappy_dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
+    write_registration(snappy_dir, checkout: nil, repo: "JPDuchesne/snappy", org: false, role: nil, repo_given: true, confined_as: nil,
+      fleet: "JPDuchesne/fleet", generation: "0.3.0")
+    dev_dir = write_runner(home, "actions-runner-dev", scope: "d3mlabs/dev", name: "box-dev")
+    write_registration(dev_dir, checkout: nil, repo: "d3mlabs/dev", org: false, role: nil, repo_given: true, confined_as: nil)
+    other_dir = write_runner(home, "actions-runner-other", scope: "JPDuchesne/other", name: "box-other")
+    write_registration(other_dir, checkout: nil, repo: "JPDuchesne/other", org: false, role: nil, repo_given: true, confined_as: nil)
+    recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
+    executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent", "actions-runner-snappy", "actions-runner-dev", "actions-runner-other"))
+    labels = { "box-agent" => AGENT_LABELS, "box" => ["snappy"], "box-dev" => ["dev"], "box-other" => ["other"] }
+    registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/plans"]) do |_scope, name|
+      Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels.fetch(name), status: "online")
+    end
+    status = build_status(ui: ui, home: home, registry: registry, executor: executor, roles: {}, recorded_roles: recorded)
+
+    When
+    status.report
+
+    Then "each held family is clean under its fleet; each by-hand one is red under its own owner's fleet, and never the other's"
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: org d3mlabs · group: ai-flow · role: agent · fleet: d3mlabs/fleet@1.4.0", 1])
+    ui.rows.include?([:note, "#{FACT_INDENT}scope: repo JPDuchesne/snappy · role: build-host (builtin) · fleet: JPDuchesne/fleet@0.3.0", 1])
+    red_rows_of(ui, "JPDuchesne/snappy:build-host · slots: 1") == []
+    red_rows_of(ui, "d3mlabs/dev:build-host · slots: 1") == [[:note, "{{x}} declared by no fleet — d3mlabs/fleet deployed this host and its plan does not " \
+      "declare d3mlabs/dev:build-host: `dev runner apply <archive>` retires it, or the fleet's pools file gains it", 1]]
+    red_rows_of(ui, "JPDuchesne/other:build-host · slots: 1") == [[:note, "{{x}} declared by no fleet — JPDuchesne/fleet deployed this host and its plan does not " \
+      "declare JPDuchesne/other:build-host: `dev runner apply <archive>` retires it, or the fleet's pools file gains it", 1]]
+    ui.rows.none? { |_kind, text, _depth| text.include?("fleet: none") }
+  end
+
   test "the same slot once register has run — the record at 1.2.6, GitHub carrying the label — reads declaration unchanged" do
     Given
     ui = RecordingUi.new
@@ -2832,6 +2895,16 @@ class Dev::RunnerStatusTest < Minitest::Test
   # The recorded rows from the frame of that title on.
   def rows_from(ui, frame_title)
     ui.rows.drop_while { |row| row != [:frame, frame_title, 0] }
+  end
+
+  # The one frame's rows: from its title to the next frame at the top.
+  def frame_rows(ui, frame_title)
+    title, *rest = rows_from(ui, frame_title)
+    [title, *rest.take_while { |kind, _text, depth| !(kind == :frame && depth.zero?) }]
+  end
+
+  def red_rows_of(ui, frame_title)
+    frame_rows(ui, frame_title).select { |_kind, text, _depth| text.include?("{{x}}") }
   end
 
   # A .runner record the way config.sh writes it (UTF-8 BOM + JSON), with

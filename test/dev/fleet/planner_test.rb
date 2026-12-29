@@ -80,7 +80,7 @@ class Dev::Fleet::PlannerTest < Minitest::Test
   end
 
   def pools(text)
-    Dev::Fleet::PoolsParser.new.parse(text)
+    Dev::Fleet::PoolsParser.new.parse(text, owner: "d3mlabs")
   end
 
   def id(text)
