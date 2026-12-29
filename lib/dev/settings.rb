@@ -31,6 +31,7 @@ module Dev
   #   plan.runner: ai-build
   #   plan.driver_runner: ai-orchestrator
   #   plan.jobs: 2
+  #   plan.watch_tick: 30
   #   agent.provider: <catalogue name>
   #   agent.models.default: <model id>
   #   agent.providers:
@@ -51,7 +52,9 @@ module Dev
   # that ships the roles; a label names a role, and every pool of that
   # role carries it whoever owns the repo. `plan.jobs` is this
   # machine's cap on how many node passes `dev plan build --local` runs
-  # at once; unset, every ready node runs. `agent.provider`
+  # at once; unset, every ready node runs. `plan.watch_tick` is the
+  # seconds a watching driver on this machine waits between
+  # re-derivations; thirty unset. `agent.provider`
   # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
   # entry), `agent.models.default` the model it is set to when neither the
   # caller nor the project names one, and `agent.providers` declares
@@ -86,6 +89,16 @@ module Dev
     # deployment's or a dev.yml's.
     PLAN_JOBS_KEY = "plan.jobs"
 
+    # The seconds a watching plan driver waits between re-derivations
+    # (plans#136): how often one driver reads GitHub against one login's
+    # hour — a fact of the machine and its budget, as `plan.jobs` is,
+    # never a checkout's. Every driver on the machine reads the one
+    # value, whichever checkout it was started from.
+    PLAN_WATCH_TICK_KEY = "plan.watch_tick"
+
+    # The tick a machine that names none runs at: thirty seconds.
+    DEFAULT_PLAN_WATCH_TICK = 30
+
     # The ACP agent `dev agent run` drives, by its catalogue name.
     AGENT_PROVIDER_KEY = "agent.provider"
 
@@ -114,6 +127,7 @@ module Dev
         PLAN_RUNNER_KEY => "DEV_PLAN_RUNNER",
         PLAN_DRIVER_RUNNER_KEY => "DEV_PLAN_DRIVER_RUNNER",
         PLAN_JOBS_KEY => "DEV_PLAN_JOBS",
+        PLAN_WATCH_TICK_KEY => "DEV_PLAN_WATCH_TICK",
         AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
         AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
       }.freeze,
@@ -238,10 +252,24 @@ module Dev
       value, source = lookup(PLAN_JOBS_KEY)
       return nil if value.nil?
 
-      jobs = T.let(Integer(value, exception: false), T.nilable(Integer))
-      return jobs if jobs&.positive?
+      positive_count(PLAN_JOBS_KEY, value, source)
+    end
 
-      raise InvalidSettingError, "#{PLAN_JOBS_KEY} is `#{value}` (from #{source}); it must be a positive count."
+    # The seconds a watching `dev plan build` driver on this machine waits
+    # on its executor before it derives the plan again, while something
+    # moves — the normal tick pacing stretches from and returns to.
+    # Unset is the normal state: DEFAULT_PLAN_WATCH_TICK. A value that is
+    # not a positive count is refused here, at load, naming the key and
+    # the value, as `plan.jobs` is.
+    #
+    # @return [Integer] the tick, in seconds
+    # @raise [InvalidSettingError] when set to anything but a positive count
+    sig { returns(Integer) }
+    def plan_watch_tick
+      value, source = lookup(PLAN_WATCH_TICK_KEY)
+      return DEFAULT_PLAN_WATCH_TICK if value.nil?
+
+      positive_count(PLAN_WATCH_TICK_KEY, value, source, of: "seconds")
     end
 
     # The ACP agent `dev agent run` drives, by catalogue name. Unset is a
@@ -339,6 +367,24 @@ module Dev
         raise(MissingSettingError,
           "no runner label configured for `#{key}` — the deployment sets it, or add `#{key}: <label>` " \
           "to #{@config_path} (or set #{KNOWN_KEYS.fetch(key)}); `dev plan build --local` runs without one.")
+    end
+
+    # A key whose value is a positive count — `plan.jobs`, `plan.watch_tick`
+    # — read as one, or refused naming the key, the value and its layer.
+    #
+    # @param key [String] the KNOWN_KEYS key, for the message
+    # @param value [String] the value a layer set, as #lookup returned it
+    # @param source [Symbol] the layer it came from
+    # @param of [String, nil] the count's unit, for the message (`seconds`)
+    # @return [Integer] the count
+    # @raise [InvalidSettingError] when the value is not a positive integer
+    sig { params(key: String, value: String, source: Symbol, of: T.nilable(String)).returns(Integer) }
+    def positive_count(key, value, source, of: nil)
+      count = T.let(Integer(value, exception: false), T.nilable(Integer))
+      return count if count&.positive?
+
+      unit = of ? " of #{of}" : ""
+      raise InvalidSettingError, "#{key} is `#{value}` (from #{source}); it must be a positive count#{unit}."
     end
 
     # @param value [String, nil]

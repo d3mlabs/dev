@@ -11,8 +11,8 @@ Each key resolves through three layers, highest precedence first:
 1. **Environment variable** — `DEV_PLANS_REPO`, `DEV_KNOWLEDGE_REPO`,
    `DEV_DEPLOYMENT_FORMULA`, `DEV_CONTAINER_ENGINE`, `DEV_DEFAULT_ORG`,
    `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`, `DEV_PLAN_RUNNER`,
-   `DEV_PLAN_DRIVER_RUNNER`, `DEV_PLAN_JOBS`, `DEV_AGENT_PROVIDER`,
-   `DEV_AGENT_MODELS_DEFAULT`.
+   `DEV_PLAN_DRIVER_RUNNER`, `DEV_PLAN_JOBS`, `DEV_PLAN_WATCH_TICK`,
+   `DEV_AGENT_PROVIDER`, `DEV_AGENT_MODELS_DEFAULT`.
 2. **User file** — `~/.config/dev/config.yml` (or
    `$XDG_CONFIG_HOME/dev/config.yml`).
 3. **System file** — `<brew prefix>/etc/dev/config.yml`, installed by the
@@ -33,6 +33,7 @@ off.
 | `plan.runner` | The runner label `dev plan build` dispatches a node's pass to: the build label of ai-flow's `agent` role, `ai-build`. A label names a role, not an owner's pool — a repo receives nodes when a pool of that role lists it in its `repos:`, whoever owns the repo. Unset: a dispatched build refuses and names `--local`. |
 | `plan.driver_runner` | The runner label `dev plan build` dispatches a sub-plan's driver to: the `orchestrator` role's, `ai-orchestrator`. |
 | `plan.jobs` | This machine's cap on how many node passes `dev plan build --local` runs at once — a positive count; anything else is refused at load. Unset: no cap, every ready node runs as it becomes ready. `--jobs N` on one build wins over it. A fact of the machine, so the user file's, not the deployment's. |
+| `plan.watch_tick` | The seconds a watching plan driver on this machine waits between re-derivations while something moves: `dev plan build --watch` (and `--local`, which implies it) re-reads the plan off GitHub and says every node's state again this often, whether or not a pass ended, so a PR merged or an issue closed by hand shows on the board within a tick. A positive count of seconds; anything else is refused at load. Unset: `30`. A pass that changed nothing and started nothing doubles the next wait, up to eight ticks; a change brings it back to one. Each pass is one reach read against GitHub's hourly budget per driver, and a driver's reach crosses repos, so the tick is the machine's and its login's — every driver started here reads the one value, whichever checkout it stood in — never a checkout's `dev.yml`. |
 | `agent.provider` | The ACP agent `dev agent run` drives, by its name in the [provider catalogue](#agent-providers). Unset: no agent to run. |
 | `agent.models.default` | The model the agent is set to when neither the caller nor the checkout names one. Set in the system file, it is a model of the deployment's provider and applies only where that provider is in effect. |
 | `agent.providers` | A mapping of custom catalogue rows (see below). Not an ENV or `dev config set` key: its value is a mapping, read from the two files. |

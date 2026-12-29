@@ -137,12 +137,15 @@ class FakePlanSettings
   # @param pools [Boolean] whether the deployment named the plan pools;
   #   without them a dispatched build has nowhere to go
   # @param plan_jobs [Integer, nil] the machine's `plan.jobs` cap; none by default
-  def initialize(pools: true, plan_jobs: nil)
+  # @param plan_watch_tick [Integer] the machine's `plan.watch_tick`, in
+  #   seconds; the unset default by default
+  def initialize(pools: true, plan_jobs: nil, plan_watch_tick: Dev::Settings::DEFAULT_PLAN_WATCH_TICK)
     @pools = pools
     @plan_jobs = plan_jobs
+    @plan_watch_tick = plan_watch_tick
   end
 
-  attr_reader :plan_jobs
+  attr_reader :plan_jobs, :plan_watch_tick
 
   def plans_repo
     "d3mlabs/plans"
@@ -2588,7 +2591,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # The records every local driver writes live under `dir`, never the
   # machine's state home; `screen` is the terminal a board would draw on
   # — none by default, as off a terminal; `dev_yml` is the checkout's
-  # dev.yml, none by default, as a checkout without one.
+  # dev.yml, none by default, as a checkout without one — what the
+  # driver reads nothing of (dev#1250), so a test writes one to show it.
   def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
     dev_yml: nil)
     project = Dir.mktmpdir("repo-", dir)
@@ -2692,12 +2696,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "the dispatched driver waits on the executor by this checkout's `plan: watch_tick:` — #{what} — and derives again at every tick (dev#1178)" do
+  test "the dispatched driver waits on the executor by this machine's `plan.watch_tick` setting — #{what} — and derives again at every tick (dev#1178, dev#1250)" do
     Given "a pass that ends at the second wait, the first being a tick"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     store = linear_plan_store
-    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, dev_yml: dev_yml)
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings, dev_yml: dev_yml)
     executor
       .tick
       .finish(demo_ref(10)) do
@@ -2718,23 +2722,28 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    what                              | dev_yml                                | tick
-    "thirty seconds without one"      | nil                                    | 30
-    "the seconds the checkout names"  | "name: demo\nplan:\n  watch_tick: 7\n" | 7
+    what                                                                  | settings                                 | dev_yml                                   | tick
+    "thirty seconds unset"                                                | FakePlanSettings.new                     | nil                                       | 30
+    "the seconds the setting names"                                       | FakePlanSettings.new(plan_watch_tick: 7) | nil                                       | 7
+    "the setting's, over a `plan: watch_tick:` the checkout's dev.yml still carries — a top-level key nothing reads" | FakePlanSettings.new(plan_watch_tick: 7) | "name: demo\nplan:\n  watch_tick: soon\n" | 7
   end
 
-  test "build refuses a `plan:` block it cannot read before anything is read or lifted" do
-    Given
+  test "build refuses a `plan.watch_tick` that is not a positive count of seconds before anything is read or lifted (dev#1250)" do
+    Given "a machine whose plan.watch_tick is refused at load"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, dev_yml: "name: demo\nplan:\n  watch_tick: soon\n")
+    settings = FakePlanSettings.new
+    settings.define_singleton_method(:plan_watch_tick) do
+      raise Dev::Settings::InvalidSettingError, "plan.watch_tick is `soon` (from user); it must be a positive count of seconds."
+    end
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui, settings: settings)
     issues.seed_label(demo_ref(1), "held")
 
     When
-    error = assert_raises(Dev::Plan::ProjectPolicy::MalformedPolicyError) { accessor.build("1", watch: true, environment: {}) }
+    error = assert_raises(Dev::Settings::InvalidSettingError) { accessor.build("1", watch: true, environment: {}) }
 
     Then
-    error.message == "dev.yml `plan: watch_tick:` is `soon`; it must be a positive count of seconds"
+    error.message == "plan.watch_tick is `soon` (from user); it must be a positive count of seconds."
     ui.rows.empty?
     issues.labels(demo_ref(1)) == ["held"]
     executor.dispatches.empty?
@@ -2858,11 +2867,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     store = held_base_plan_store
-    tick = "name: demo\nplan:\n  watch_tick: 1\n"
-    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
+    settings = FakePlanSettings.new(pools: false, plan_watch_tick: 1)
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings)
     unattended_ui = RecordingUi.new
-    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
-    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: FakePlanSettings.new(pools: false), dev_yml: tick)
+    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: settings)
+    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings)
     hand = Thread.new do
       sleep(0.3)
       store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10", merged: true))

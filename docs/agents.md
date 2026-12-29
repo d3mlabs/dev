@@ -631,9 +631,12 @@ selection, and starts every selected node whose blockers are done or
 built — a leaf as a `build-node` pass stacked on its blockers' open PRs,
 a sub-plan as a `plan build <sub>` driver of its own. Then, while
 something is left to run, it waits for a run to finish — at most one
-**tick**, the checkout's `plan: watch_tick:` in seconds
-([dev.yml](dev-yml.md#plan); 30 unset) — and passes again, and ends on
-a tally. Nothing is stored between passes: a restarted driver derives
+**tick**, this machine's `plan.watch_tick` setting in seconds
+([Configuration](configuration.md#settings); `DEV_PLAN_WATCH_TICK`, the
+user file, the system file; 30 unset — the machine's and its login's,
+never a checkout's, since a driver's reach crosses repos and the
+checkout it was started from is incidental) — and passes again, and
+ends on a tally. Nothing is stored between passes: a restarted driver derives
 the same answer from GitHub and the executor, and two drivers on one
 node converge through the executor's lock — a node in flight is never
 started twice. The tick is why a mark made by hand shows: a PR merged
