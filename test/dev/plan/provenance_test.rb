@@ -3,20 +3,22 @@
 
 require "test_helper"
 require "dev/plan"
+require "support/fake_plan_issues"
 
-# A GithubIssues stand-in answering permission lookups from a table and
-# counting them; a login absent from the table is a lookup gh refuses.
-class FakePermissionIssues
+# A Plan::Issues stand-in answering permission lookups from a table and
+# counting them; a login absent from the table is a lookup the forge refuses.
+class FakePermissionIssues < FakePlanIssues
   attr_reader :lookups
 
   def initialize(permissions)
+    super()
     @permissions = permissions
     @lookups = []
   end
 
   def collaborator_permission(owner_repo, login)
     @lookups << [owner_repo, login]
-    @permissions.fetch([owner_repo, login]) { raise Dev::Plan::GithubIssues::Error, "HTTP 404" }
+    @permissions.fetch([owner_repo, login]) { raise Dev::Plan::Issues::Error, "HTTP 404" }
   end
 end
 

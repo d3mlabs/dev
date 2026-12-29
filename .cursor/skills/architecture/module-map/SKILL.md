@@ -20,8 +20,8 @@ on features and vocabulary, never the reverse — no `Dev::Cli::*` reference out
   package/deploy/release over `targets:`: builders, packagers, publishers, channels,
   deployments, snapshots, `ShippedWorkflow` (`lifecycle-architecture.md`).
 - **`plan/`** — plans ⇄ issues and the plan build driver: `Plan`/`Node`/`State`,
-  `GraphReader`, `Orchestrator`, `Store`/`Executor` ports (`GitHubStore`;
-  `InProcessExecutor`, `ActionsExecutor`), `NodePass` in a worktree, `Brief`, split.
+  `GraphReader`, `Orchestrator`, `Store`/`Issues`/`Executor` ports (`GitHubStore`;
+  `GithubIssues`; `InProcessExecutor`, `ActionsExecutor`), `NodePass` in a worktree, `Brief`, split.
   **`agent/`** — the ACP client and its policy: `Client`, `Session`,
   `PermissionPolicy`, `ModelSelection`, provider catalogue (`agents.md`).
 - **`runner_*`, `runner_family/`, `reach*`, `job_identity/`, `enrolled_runner*`**

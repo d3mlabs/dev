@@ -6,17 +6,20 @@ require "dev/plan"
 require "fileutils"
 require "pathname"
 require "stringio"
+require "support/fake_plan_issues"
 require "support/recording_ui"
 require "tmpdir"
 
 # The comments and labels `apply-workflows` reads and writes, by
-# `owner/repo#n` — a PR's under its own number.
-class ApplyWorkflowsIssues
+# `owner/repo#n` — a PR's under its own number; the slice the verb
+# touches, over the whole-port fake.
+class ApplyWorkflowsIssues < FakePlanIssues
   attr_reader :writes
 
   # @param label_stuck [Boolean] whether a removal leaves the label on, as
   #   a write GitHub swallowed would
   def initialize(label_stuck: false)
+    super()
     @comments = Hash.new { |hash, key| hash[key] = [] }
     @label_sets = Hash.new { |hash, key| hash[key] = [] }
     @writes = []
@@ -27,7 +30,7 @@ class ApplyWorkflowsIssues
   # A comment as posted, its id growing GitHub-wide.
   def seed_comment(ref, body)
     @next_id += 1
-    @comments[ref.to_s] << Dev::Plan::GithubIssues::Comment.new(
+    @comments[ref.to_s] << Dev::Plan::Issues::Comment.new(
       id: @next_id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{@next_id}", body: body,
     )
   end

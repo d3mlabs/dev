@@ -3,6 +3,7 @@
 
 require "test_helper"
 require "dev/plan"
+require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/plan_pull_requests"
 
@@ -28,10 +29,11 @@ class FakePullRequestReads
   end
 end
 
-# A GithubIssues stand-in answering the provenance gate's permission
+# A Plan::Issues stand-in answering the provenance gate's permission
 # lookups from the set of [login, repo] pairs that hold write.
-class WriteHolders
+class WriteHolders < FakePlanIssues
   def initialize(pairs)
+    super()
     @pairs = pairs
   end
 

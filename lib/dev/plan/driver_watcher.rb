@@ -9,6 +9,7 @@ require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
+require_relative "issues"
 require_relative "screen"
 
 module Dev
@@ -69,7 +70,7 @@ module Dev
       # @param driver [DriverProcess] the driver started for this watcher
       # @param records [BuildRecords] where the driver's record lands
       # @param id [String] the driver's dispatch id: its record's name
-      # @param issues [GithubIssues] the store the board's `h` and `r` write their labels through (dev#1226)
+      # @param issues [Issues] the port the board's `h` and `r` write their labels through (dev#1226)
       # @param ui [Dev::Ui] where the tally and the detach line go, on a terminal
       # @param out [IO, StringIO] the watcher's stdout: the log off a terminal, the stream under `json`
       # @param err [IO, StringIO] where the log goes under `json`
@@ -78,7 +79,7 @@ module Dev
       # @param poll_interval [Float] seconds between looks
       sig do
         params(
-          driver: DriverProcess, records: BuildRecords, id: String, issues: T.untyped, ui: Dev::Ui, out: T.any(IO, StringIO),
+          driver: DriverProcess, records: BuildRecords, id: String, issues: Issues, ui: Dev::Ui, out: T.any(IO, StringIO),
           err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float,
         ).void
       end

@@ -8,6 +8,7 @@ require "dev/plan"
 require "fileutils"
 require "pathname"
 require "support/fake_container_engine"
+require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/plan_pull_requests"
 require "support/recording_ui"
@@ -15,8 +16,8 @@ require "tmpdir"
 
 # The GitHub writes a node's pass makes, recorded in order, and the
 # node's comments as they read after them; the reads it needs answered
-# from a table.
-class RecordingNodeIssues
+# from a table. The slice the pass touches, over the whole-port fake.
+class RecordingNodeIssues < FakePlanIssues
   attr_reader :writes
 
   # @param comments_allowed [Integer, nil] how many comments succeed before
@@ -27,6 +28,7 @@ class RecordingNodeIssues
   #   whose label writes change nothing, as ones GitHub swallowed would:
   #   the readback is the verdict
   def initialize(permissions: {}, default_branch: "main", viewer: "operator", comments_allowed: nil, editable: true, labels_stick: [])
+    super()
     @permissions = permissions
     @default_branch = default_branch
     @viewer = viewer
@@ -39,12 +41,12 @@ class RecordingNodeIssues
   end
 
   def comment(ref, body)
-    raise Dev::Plan::GithubIssues::Error, "HTTP 403" if @comments_allowed && @bodies.size >= @comments_allowed
+    raise Dev::Plan::Issues::Error, "HTTP 403" if @comments_allowed && @bodies.size >= @comments_allowed
 
     @writes << [:comment, ref.to_s, body]
     id = @bodies.size + 1
     @bodies[id] = body
-    Dev::Plan::GithubIssues::Comment.new(id: id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{id}", body: body)
+    Dev::Plan::Issues::Comment.new(id: id, url: "https://github.com/#{ref.owner_repo}/issues/#{ref.number}#issuecomment-#{id}", body: body)
   end
 
   # Labels as GitHub holds them, by `owner/repo#n` — a PR's under its own number.
@@ -59,7 +61,7 @@ class RecordingNodeIssues
   end
 
   def remove_label(ref, name)
-    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{name} failed: HTTP 404" unless labels(ref).include?(name)
+    raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{name} failed: HTTP 404" unless labels(ref).include?(name)
 
     @writes << [:remove_label, ref.to_s, name]
     @label_sets[ref.to_s] = labels(ref) - [name] unless @labels_stick.include?(ref.to_s)
@@ -73,7 +75,7 @@ class RecordingNodeIssues
 
   def edit_comment(ref, id, body)
     unless @editable && @bodies.key?(id)
-      raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/comments/#{id} failed: HTTP 404: Not Found"
+      raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/comments/#{id} failed: HTTP 404: Not Found"
     end
 
     @writes << [:edit_comment, ref.to_s, id, body]
@@ -98,7 +100,7 @@ class RecordingNodeIssues
 
   # The node's comments as they read now: each one posted, in order, with
   # the body its last edit left.
-  def comments
+  def comment_bodies
     @bodies.values
   end
 
@@ -279,7 +281,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.writes.map(&:first) == [:comment, :edit_comment]
     issues.start_comment.start_with?("> ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
     issues.start_comment.include?("> 🗣️ Requested by `@JPDuchesne`")
-    issues.comments == ["> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"]
+    issues.comment_bodies == ["> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"]
 
     # the agent ran in the node's worktree under the clone's common dir — where `dev up` had run first, so the suite passed there —
     # forced, under the build-node verb, the node's Model: as the caller's rung, the brief carrying the sections
@@ -397,7 +399,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     issues.writes.map(&:first) == [:comment, :comment, :close_completed, :edit_comment]
-    issues.comments == [
+    issues.comment_bodies == [
       "> ✅ Closed as completed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
       "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nthe second thing shipped in demo#11's PR.",
     ]
@@ -431,7 +433,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     error = raises(Dev::Plan::NodePass::NoOutcomeError)
     error.message == "the agent changed nothing and stated no completion"
     issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
-    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+    issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
       "> the agent changed nothing and stated no completion\n> worktree: #{worktree_of(clone)}"]
     issues.labels(ref(NODE)) == ["failed"]
     pull_requests.writes.empty?
@@ -484,7 +486,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     error.message.start_with?("`dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n")
     error.message.include?("ruby 3.4.1 is not installed")
     agent.calls.empty?
-    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+    issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
       "> `dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n> worktree: #{worktree_of(clone)}"]
     worktree_of(clone).directory?
 
@@ -531,7 +533,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     tree.include?("second.txt")
 
     # the built comment: the 🧩 line naming the verb, the marker, the patch, which reads back as the diff
-    comment = issues.comments.fetch(0)
+    comment = issues.comment_bodies.fetch(0)
     comment.lines.fetch(0).start_with?("> ✅ Built – ")
     comment.lines.fetch(1) == "> https://github.com/d3mlabs/demo/pull/41\n"
     comment.lines.fetch(2) == "> 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows https://github.com/d3mlabs/demo/pull/41`\n"
@@ -573,7 +575,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     tree.include?("second.txt")
     issues.writes.map(&:first) == [:comment, :edit_comment]
     issues.labels(ref("d3mlabs/demo#41")) == []
-    issues.comments.fetch(0) == "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
+    issues.comment_bodies.fetch(0) == "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
     Dev::Plan::WorkflowsPatch.pointed_comment(pull_requests.writes.fetch(0)[4]).nil?
     result.workflows_patch.nil?
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported"
@@ -654,7 +656,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
 
     Then
-    comment = issues.comments.fetch(0)
+    comment = issues.comment_bodies.fetch(0)
     comment.size < 65_536
     comment.lines.size == 3
     comment.lines.fetch(2).start_with?("> 🧩 Workflow patch – the changes under `.github/workflows/` (#{result.workflows_patch.diff.size} characters) exceed what a comment holds; the patch is in the job log")
@@ -702,7 +704,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
       "> ⏳ Building – on me's machine · dispatch 20261219T091502Z-0001",
       "> 🎮 Driven by `dev plan build demo#12 --local` on me's machine",
     ]
-    issues.comments == ["> ✅ Built – on me's machine · dispatch 20261219T091502Z-0001\n> https://github.com/d3mlabs/demo/pull/41"]
+    issues.comment_bodies == ["> ✅ Built – on me's machine · dispatch 20261219T091502Z-0001\n> https://github.com/d3mlabs/demo/pull/41"]
     agent.calls.fetch(0)[:prompt].include?("- ai/11-first")
     (clone / "first.txt").exist? == false
     pull_requests.writes.fetch(0)[2] == "ai/11-first"
@@ -728,7 +730,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
     issues.writes.fetch(2) == [:add_labels, NODE, ["failed"]]
     issues.labels(ref(NODE)) == ["failed"]
-    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+    issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
       "> the agent stopped without completing (refusal)\n> worktree: #{worktree_of(clone)}"]
     ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
 
@@ -783,8 +785,8 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Then "the ❌ mark names the failure the pass ended on; a failure under the label write is its cause"
     error.message == "#{NODE} #{message}"
     error.cause.class == cause
-    issues.comments.fetch(0).start_with?("> ❌ Failed – ")
-    issues.comments.fetch(0).include?(reason)
+    issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – ")
+    issues.comment_bodies.fetch(0).include?(reason)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -808,7 +810,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    issues.comments.size == 1
+    issues.comment_bodies.size == 1
     ui.events.any? { |event| event.kind == :note && event.text.start_with?("{{x}} could not remove the worktree at #{worktree_of(clone)}: ") }
     worktree_of(clone).directory?
 
@@ -828,9 +830,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     raises Dev::Lifecycle::Git::CommandFailedError
-    issues.comments.size == 1
-    issues.comments.fetch(0).start_with?("> ❌ Failed – ")
-    !issues.comments.fetch(0).include?("worktree:")
+    issues.comment_bodies.size == 1
+    issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – ")
+    !issues.comment_bodies.fetch(0).include?("worktree:")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -840,14 +842,14 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Given "GitHub cannot say the default branch"
     dir, _origin, clone = fixture
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    issues.define_singleton_method(:default_branch) { |_repo| raise Dev::Plan::GithubIssues::Error, "HTTP 500" }
+    issues.define_singleton_method(:default_branch) { |_repo| raise Dev::Plan::Issues::Error, "HTTP 500" }
 
     When
     node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new, clone: clone).call(job(bases: []))
 
     Then
-    raises Dev::Plan::GithubIssues::Error
-    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> HTTP 500"]
+    raises Dev::Plan::Issues::Error
+    issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> HTTP 500"]
     !worktree_of(clone).exist?
 
     Cleanup
@@ -950,7 +952,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     issues.writes.map(&:first) == [:comment, :comment]
-    issues.comments.fetch(1) == "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
+    issues.comment_bodies.fetch(1) == "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported; " \
       "the ⏳ comment could not be edited, so the mark is a new comment"
     ui.events.any? { |event| event.kind == :note && event.text.start_with?("{{x}} could not edit the ⏳ comment on d3mlabs/demo#12 (") }
@@ -975,7 +977,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     raises Dev::Plan::NodePass::AgentStoppedError
     issues.writes.map(&:first) == [:comment, :add_labels]
     issues.labels(ref(NODE)) == ["failed"]
-    issues.comments.size == 1
+    issues.comment_bodies.size == 1
     ui.events.any? { |event| event.kind == :note && event.text.include?("could not edit the ⏳ comment on d3mlabs/demo#12") }
     ui.events.any? { |event| event.kind == :note && event.text.include?("could not leave the mark on d3mlabs/demo#12") }
 

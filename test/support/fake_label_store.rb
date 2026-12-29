@@ -1,17 +1,19 @@
 # typed: false
 # frozen_string_literal: true
 
-require "dev/plan/github_issues"
+require "support/fake_plan_issues"
 
-# The label slice of GithubIssues the board writes through (dev#1226):
-# labels per ref, each write recorded and answered with the labels
-# after it, as GitHub answers. `refuse!` makes every write fail as gh
-# does for an issue the token cannot write; `stick!` makes a removal
-# answer with the label still on, as a readback that disagrees.
-class FakeLabelStore
+# The label slice of Plan::Issues the board writes through (dev#1226),
+# over the whole-port fake: labels per ref, each write recorded and
+# answered with the labels after it, as GitHub answers. `refuse!` makes
+# every write fail as gh does for an issue the token cannot write;
+# `stick!` makes a removal answer with the label still on, as a readback
+# that disagrees.
+class FakeLabelStore < FakePlanIssues
   attr_reader :writes
 
   def initialize
+    super
     @labels = Hash.new { |hash, key| hash[key] = [] }
     @writes = []
     @refuse = false
@@ -54,6 +56,6 @@ class FakeLabelStore
   private
 
   def refuse(ref, method)
-    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels failed (#{method}): HTTP 403"
+    raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels failed (#{method}): HTTP 403"
   end
 end
