@@ -259,6 +259,10 @@ class IssuesPlanStore < Dev::Plan::Store
     raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read"
   end
 
+  def fetch_leaf(ref)
+    fetch(ref).root
+  end
+
   def open_plans(_owner_repo)
     []
   end

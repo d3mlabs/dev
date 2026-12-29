@@ -165,4 +165,51 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     Then
     store.fetched == store.fetched.uniq
   end
+
+  # plans#136: a plan read pays for a page of sub-issues, a leaf read does
+  # not. A node its parent's listing counts no sub-issues for is never
+  # fetched; a blocker nothing has listed is read as a leaf first, and
+  # whole only when that read counts sub-issues; a root is read whole.
+  test "a listed leaf is never fetched; a blocker nothing has listed is read as a leaf, then its parent whole (plans#136)" do
+    Given "a leaf whose blockers are a listed sibling and a leaf of another plan"
+    store = org_store
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("ai-flow#253"))
+
+    Expect "the root and the plans whole; ai-flow#252 as a leaf, its plan plans#105 whole after it; ai-flow#231, listed by plans#95, never"
+    store.fetched == refs("ai-flow#253", "plans#95", "plans#105")
+    store.leaf_fetched == refs("ai-flow#252")
+    reach.node(ref("ai-flow#252")).parent == ref("plans#105")
+    reach.plans.fetch(ref("ai-flow#252")).leaf?
+    reach.plans.key?(ref("plans#105"))
+    reach.shown == refs("ai-flow#253", "ai-flow#231", "ai-flow#252")
+  end
+
+  test "a blocker nothing has listed that counts sub-issues is read whole after its leaf read, its nodes the reach's too" do
+    Given "ai-flow#253 waits on dev#40, a sub-plan of the unrelated plans#7 nothing has listed"
+    store = org_store
+      .add("dev#40", title: "Model", parent: "plans#7")
+      .add("dev#41", title: "Model detail", parent: "dev#40")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "dev#40"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("ai-flow#253"))
+
+    Expect "the leaf read says it is a plan; the whole read follows, then its parent"
+    store.leaf_fetched == refs("dev#40")
+    store.fetched == refs("ai-flow#253", "plans#95", "dev#40", "plans#7")
+    reach.plans.fetch(ref("dev#40")).nodes.map(&:ref) == refs("dev#41")
+    reach.upstream == refs("ai-flow#231", "dev#40", "dev#41").to_set
+    reach.shown == refs("ai-flow#253", "ai-flow#231", "dev#40")
+  end
+
+  test "a blocker nothing has listed that the store cannot read is recorded from its leaf read, nothing read whole" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", blocked_by: ["other/private#3"])
+
+    When
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+
+    Then
+    store.leaf_fetched == refs("other/private#3")
+    store.fetched == refs("dev#1")
+    reach.unreadable == { ref("other/private#3") => "other/private#3 cannot be read" }
+  end
 end

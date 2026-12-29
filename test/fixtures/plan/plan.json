@@ -1,0 +1,406 @@
+{
+  "captured_at": "2026-12-29T13:03:58Z",
+  "command": "gh api graphql --input -",
+  "request": {
+    "query": "query($owner: String!, $name: String!, $number: Int!) {\n  rateLimit { cost remaining resetAt }\n  repository(owner: $owner, name: $name) {\n    issue(number: $number) {\n      ...NodeFields\n      subIssues(first: 50) { pageInfo { hasNextPage endCursor } nodes { ...NodeFields } }\n    }\n  }\n}\nfragment NodeFields on Issue {\n  number title body state stateReason updatedAt\n  author { login }\n  repository { nameWithOwner }\n  labels(first: 50) { nodes { name } }\n  assignees(first: 20) { nodes { login } }\n  parent { number repository { nameWithOwner } }\n  subIssuesSummary { total }\n  blockedBy(first: 100) { pageInfo { hasNextPage endCursor } nodes { number repository { nameWithOwner } } }\n  closedByPullRequestsReferences(first: 2, includeClosedPrs: true) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ...PullRequestFields }\n  }\n}\nfragment PullRequestFields on PullRequest {\n  number title url body merged state headRefName mergeable\n  repository { nameWithOwner }\n  labels(first: 3) { pageInfo { hasNextPage endCursor } nodes { name } }\n  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n}\n\n\n",
+    "variables": {
+      "owner": "d3mlabs",
+      "name": "plans",
+      "number": 136
+    }
+  },
+  "response": {
+    "data": {
+      "rateLimit": {
+        "cost": 4,
+        "remaining": 3256,
+        "resetAt": "2026-12-29T13:12:34Z"
+      },
+      "repository": {
+        "issue": {
+          "number": 136,
+          "title": "The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow",
+          "body": "# The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow\n\nTarget repos: d3mlabs/dev\n\n## Problem / Opportunity\n\nA driver reads its plan's reach from GitHub on every pass: one GraphQL query per plan in the reach — the root, each sub-plan, each external blocker — and each query costs 44 points against the login's 5,000 an hour, whether it returns a program of nine children or a leaf with none. plans#106's reach is a dozen or more such queries, so a pass is 500 to 900 points; at the four-minute idle cap a paused board spends the hour's budget in well under an hour, and every driver open on the machine, every `graph --check` and every `push` draw on the same 5,000. The store refuses, the driver holds until the reset (dev#1222), and the operator learns of it from the board's *waiting until* line, after the fact.\n\nThe 44 is not the data. GitHub prices a query by the list sizes it *declares* — each `first: N`, multiplied down the nesting — divided by a hundred and rounded up, with a floor of one point a call. The plan query declares `subIssues(first: 100)`, under each `closedByPullRequestsReferences(first: 20)`, and under each PR `labels(first: 20)`: about 4,400 requests declared for a plan whose children have one PR each with no labels. Measured on 2026-12-28: plans#106 (7 children), plans#133 (9) and dev#1234 (a leaf) each cost 44.\n\nWhen this is done the query's pages are sized to what the org's plans actually have, followed by cursor when one overflows, a leaf is read with no sub-issue page at all, the stream and the board say after every pass how many points it spent, how many are left and when the hour resets, a driver whose remainder would not last to the reset at its tick stretches the tick so it does and says so, and the docs carry the recipe — the formula, the two queries, the constants — for sizing the pages again when the plans outgrow them.\n\n## Why is this worth solving?\n\n- The store refusing is the failure the operator hits most often this week, and it hits the board, the checks and the pushes at once — they share the login.\n- plans#121 replaces the timer with events, which is the structural fix; it stands on plans#135 and is weeks out. This plan spends nothing of 121's design and makes the polling driver livable meanwhile; its query and its meter are what 121's `reconcile` and views run on after.\n- A budget nobody can see is a budget spent by surprise. The meter in the stream makes the cost of a pass a number on the board, and the recipe makes the next re-sizing a measurement rather than a guess.\n\n## Why shouldn't you do this?\n\n- It optimizes a loop plans#121 removes. The query it sizes is the query 121's `reconcile` makes, and the meter is what 121's ticks log; nothing here is thrown away.\n- A page sized to the data is a page that can overflow. Every sized connection asks `pageInfo { hasNextPage endCursor }` and an overflowing one is followed by cursor, so the walk reads everything it reads today; the size decides the cost, never the result.\n- Pacing hides the problem behind a slower board. It says so on every stretched pass, names the reset, never stretches past it; the operator reads *paced to 11:34 — 180 points left* instead of *waiting until 11:34*.\n- The sizes age. The org's largest plan today has 53 children; a program twice that pages every pass. The `budget` event shows a pass's cost climbing, and the recipe in the docs is how the constants move.\n\n## Success criteria\n\n- `GitHubStore`'s plan query declares `subIssues(first: 50)`, `closedByPullRequestsReferences(first: 2)` and PR `labels(first: 3)`, each with `pageInfo { hasNextPage endCursor }`; a connection that overflows is read on by cursor until it ends, and the `TooLargeError` at a hundred sub-issues goes. The three constants sit together in `GitHubStore` with the measurement that chose them beside them.\n- `GitHubStore#fetch_leaf(ref)` reads a node with no `subIssues` connection; `GraphReader`'s walk uses it for a child whose parent's listing says `subIssuesSummary.total == 0`, and `fetch` for the rest. A leaf costs 1 point; a plan costs 5; asserted over recorded responses by the cost GitHub's `rateLimit { cost }` reports.\n- The reach a walk derives is identical to the one today's query derives, asserted over one fixture read both ways, including a plan whose sub-issues overflow the page.\n- Every GraphQL query asks `rateLimit { cost remaining resetAt }`; the store sums a pass's costs and keeps the last `remaining` and `resetAt`; `Store::RateLimitedError`'s reset comes from the last answer when there is one, the REST `rate_limit` read only when there is none.\n- The stream carries a `budget` event after each pass — `cost` (this pass's points), `remaining`, `resets_at` — and the board's footer shows it: `budget 4,120 left · this pass 31 · resets 11:34`. The driver's log carries the same line.\n- The tick is a setting of dev's: `plan.watch_tick` beside `plan.jobs` in `docs/configuration.md` — `DEV_PLAN_WATCH_TICK`, the user file, the system file — a positive count of seconds, 30 unset, refused at load as `plan.jobs` is; `dev config list` shows it. `Dev::Plan::ProjectPolicy`, its test and the dev.yml `plan:` section are gone, and nothing reads `plan: watch_tick:` off a dev.yml; `docs/dev-yml.md`, `docs/cli.md`, `docs/agents.md` and the dev-plan skill say where the tick lives.\n- A driver that, at its current tick, would spend more than what is left before the reset stretches the tick to what the remainder affords, keeping a fifth back for the operator's own reads; the stream says `paced` with the tick and the reset, the footer shows `paced 4 m`; the tick returns to normal when the hour resets or the remainder allows. A driver never stretches past the reset. A pass never skips or thins its read: pacing changes when the next pass is, not what it does.\n- `docs/agents.md` gains *The read budget* under *Driving a plan*: what a pass costs and why (the formula in one paragraph), the three page sizes and the distribution they were sized to, the two queries to run again — the per-repo distribution of sub-issue counts, closing PRs per issue and labels per PR, and the plan query with `rateLimit { cost }` on a real plan — when to run them (a pass's `budget` cost climbing for a plan that has not grown; a new repo joining the org's plans; a plan larger than the sub-issue page), and what to change (the constants and the cost test). `docs/cli.md` names the `budget` and `paced` events under `--json`.\n\n## Tripwires\n\n- **A page size raised \"to be safe\"** without the distribution showing the data near it → every query pays for the cushion; run the two queries, then change the constant with the measurement beside it.\n- **A sized connection without `hasNextPage`** → the walk reads short and derives wrong; every sized page is followed by cursor.\n- **Pacing that skips or thins a pass** → the derivation would run on stale or partial facts; pacing moves the pass, never changes it.\n- **The meter read from REST `rate_limit`** for the budget line → that resource lags the truth by minutes; the figure comes from the query's own `rateLimit`.\n- **A cost test asserting a round number nobody measured** → the test pins what `rateLimit { cost }` returned for the recorded response, and the docs say how it was produced.\n\n## Team\n\nChampion: JPDuchesne\nContributors: ai-flow /build\nStakeholders: plans#106, plans#121, plans#135\n\n## Implementation plan\n\nFour nodes in dev, in two tiers, each a PR with the suite green. First the meter, which the pacing needs and which makes the other two measurable on the board, and the tick's move to dev's settings, which the pacing stretches from. Then the query and the pacing, independent of each other; the docs ride the query's node, since the recipe is about the constants it sets.\n\n| Tier | Node | Stands on |\n|---|---|---|\n| 1 | The meter: `rateLimit` on every query, the pass's cost summed, the `budget` event in the stream and the log, the board footer | — |\n| 1 | The tick as a setting: `plan.watch_tick` in dev's configuration, `ProjectPolicy` and the dev.yml `plan:` section removed, the docs following | — |\n| 2 | The query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses; *The read budget* in the docs with the recipe | tier 1 (the meter) |\n| 2 | Pacing: the tick stretched to the remainder, the `paced` event and footer, back to normal at the reset; `docs/cli.md` | tier 1 (both) |\n\n## Tech design\n\n### TL;DR\n\nFour changes to the polling driver, each on the store adapter, the loop or its settings and none on the model: the store reports what each query cost and what is left, and the stream carries it; the plan query declares pages sized to the org's plans and follows an overflow by cursor, and a leaf is read without a sub-issue page; the tick the loop waits becomes a setting of dev's beside `plan.jobs`, read off no checkout; the loop stretches that tick when the remainder would not last the hour. The sizes are constants chosen by measurement, and the docs carry the measurement's recipe so they can be chosen again.\n\n### Background\n\nPart of [d3mlabs/plans#106](https://github.com/d3mlabs/plans/issues/106). Follows [d3mlabs/plans#104](https://github.com/d3mlabs/plans/issues/104), whose `GitHubStore`, `GraphReader` and driver loop this plan changes the cost of, and dev#1222, which made the loop outlive a refusal and stretched the idle tick. [d3mlabs/plans#121](https://github.com/d3mlabs/plans/issues/121) § *Budget* names who pays from which token and what `handle` and `reconcile` cost; this plan builds the two of its levers that need no relay — the query's cost and the meter — and leaves it the conditional backstop and the token per role. [d3mlabs/plans#135](https://github.com/d3mlabs/plans/issues/135) restructures the board; this plan's footer line is one field, and its presenter carries it once both land.\n\nThe code today: `GitHubStore::PLAN_QUERY` — the root with `...NodeFields` and `subIssues(first: 100) { ...NodeFields }`, `NodeFields` declaring `labels(first: 50)`, `assignees(first: 20)`, `blockedBy(first: 100)`, `closedByPullRequestsReferences(first: 20)` with `labels(first: 20)` and `commits(last: 1)` under each PR; `#fetch` raising `TooLargeError` past a hundred sub-issues; `#refuse` raising `Store::RateLimitedError` with the reset read from REST `rate_limit`; `GraphReader::Walk#load` fetching a plan once and remembering its nodes, `load_descendants` fetching each sub-plan, `follow_upstream` fetching each external blocker; `Node#sub_issue_count` from `subIssuesSummary.total`; `Orchestrator#loop_until_done` — one tick while something moves, doubled up to `IDLE_TICKS` while nothing does, the tick handed in by `Plan::Accessor` from `ProjectPolicy`, which reads `plan: watch_tick:` off the dev.yml of the checkout the driver was started from; `BuildEvent::Wait` said while the loop holds for a reset; `BoardRenderer`'s footer.\n\nHow GitHub prices a query: the requests its connections declare, summed down the nesting — a `first: N` under a `first: M` counts M × N — divided by a hundred and rounded up, one point the least. The plan query today: 100 sub-issues × (4 flat connections + 20 PRs × 2 connections) ≈ 4,400 → 44. Sized: 50 × (4 + 2 × 2) + the root's own ≈ 410 → 5. A leaf without the sub-issue page: under 100 → 1.\n\nThe org's plans on 2026-12-28, the last hundred issues and PRs of each repo: closing PRs per issue — plans max 1, dev max 2 (one in a hundred), ai-flow max 1; labels per PR — 0 everywhere but three ai-flow PRs with 2; sub-issue counts above zero — plans 53, 30, 29, 26, 26, 24, 18, 18, 15, 15, 9, 9; dev 7; ai-flow 1.\n\n### Scope\n\n#### In\n\nThe sized pages and the cursor follow; `fetch_leaf` and the walk's choice; `rateLimit` on every query and the store's tally; the `budget` and `paced` stream events; the footer line; the tick as `plan.watch_tick` in dev's settings, `ProjectPolicy` and the dev.yml `plan:` section removed; the pacing rule; the cost and equality tests over recorded responses; *The read budget* in `docs/agents.md` with the recipe; `docs/cli.md`.\n\n#### Out\n\n- d3mlabs/plans#121 — events in place of the timer; the conditional-request backstop; which token pays under each relay; the views' reads.\n- Reading several plans in one query (aliases): the call count matters to secondary limits, not to the hour; a later line if a reach of many plans meets them.\n- A cache shared by the drivers on one machine (a root driver and its sub-plan drivers read overlapping reaches): a later plan, if the sized query leaves it worth having.\n- A verb that runs the recipe: two `gh api graphql` calls in the docs are the recipe; a verb when a third person runs them.\n- GitHub Enterprise's higher limits.\n\n#### Provides\n\n- `sized-plan-query` — `PLAN_QUERY` with `subIssues(first: 50)`, PRs `first: 2`, PR labels `first: 3`, every sized page followed by cursor; `fetch_leaf` without the sub-issue page, chosen by the walk from the parent's count; a plan 5 points, a leaf 1, pinned by test.\n- `store-meter` — every query's `rateLimit { cost remaining resetAt }` read and tallied by the store; the `budget` stream event per pass (`cost`, `remaining`, `resets_at`); the same line in the driver's log; the board footer.\n- `tick-setting` — `plan.watch_tick` in dev's settings (`DEV_PLAN_WATCH_TICK`, the user file, the system file), a positive count of seconds, 30 unset; the one place the driver's tick is read; `ProjectPolicy` and the dev.yml `plan:` section gone.\n- `budget-pacing` — the loop's tick stretched to what the remainder affords, a fifth kept back, never past the reset; the `paced` stream event and footer word.\n- `read-budget-recipe` — *The read budget* in `docs/agents.md`: the formula, the constants and their distribution, the two queries, when to run them, what to change.\n- `read-budget-done` — *(human)* the dev release carrying the three nodes; plans#106's gate for this plan.\n\n#### Consumes\n\nNothing.\n\n### Amends\n\n- d3mlabs/plans#121 § Other considerations, *Budget* — the cost line corrected (44 points a plan query at today's pages, not one a node); the query's pages, the meter and pacing moved here, 121 keeping the conditional backstop and the token per role; its `read-budget` Provides narrowed, Consumes `sized-plan-query` and `store-meter` added, Success criterion, In, phase 4, `CachingStore` decision, release and tests following (done 2026-12-28)\n\n### Key decisions\n\n#### Decision: size the pages to the org's distribution, follow an overflow by cursor, and read a leaf without the sub-issue page\n\n**Recommendation: `subIssues(first: 50)`, `closedByPullRequestsReferences(first: 2)`, PR `labels(first: 3)`; `pageInfo { hasNextPage endCursor }` on each and a cursor follow when one overflows; `fetch_leaf` for a child whose parent's listing counted no sub-issues.** A `first:` is a page, not a cap — the walk reads every sub-issue either way — so the size is a price and nothing else: a page is charged as declared whether or not it fills, and an overflow costs one more call, one point the least. The expected cost is the first page plus the chance of a second; the distribution says where that turns. PRs: two covers all but one issue in three hundred. Labels: three covers every PR seen, with room for the one plans#128 may add. Sub-issues: fifty covers every open plan but plans#104's 53, which is closed; thirty would be three points instead of five and page on four of the org's plans every pass. A leaf is known before it is fetched — its parent's listing carried `subIssuesSummary { total }` — so it never pays for a page it has no use for. From 44 a query to 5 and 1; a pass over plans#106's reach from several hundred points to a few dozen.\n\n**Rejected: today's sizes** — 44 points for a leaf.\n\n**Rejected: pages smaller than the distribution, to hit the floor** — a plan that pages every pass pays two calls every pass; the floor is one point, and a second call is another.\n\n**Rejected: aliases, several plans a query** — fewer calls, the same declared requests; the points are the hour's problem and the calls are not, yet.\n\n**Rejected: a connection walk from the root alone** — a reach crosses repos along `blockedBy` and a walk cannot; the per-plan fetch stays and gets cheaper.\n\n#### Decision: the sizes are constants with a recipe, not a setting\n\n**Recommendation: three constants in `GitHubStore`, the measurement that chose them in the comment beside them, and a section in the docs that says how to measure again — the distribution query per repo, the plan query with `rateLimit { cost }` on a real plan, and the signs that it is time.** The sizes are a fact about the org's plans, which changes slowly and in one direction; a setting would be a number in every adopter's `dev.yml` that nobody has data for. The recipe makes the change a measurement and a PR that carries it.\n\n**Rejected: `plan: page_sizes:` in `dev.yml`** — a knob without a gauge; the gauge is the recipe, and once it is run the answer is a constant.\n\n**Rejected: sizing at runtime from the counts** — the root's count is known before its fetch only on the second pass; and a query whose shape changes is a cost the test cannot pin.\n\n#### Decision: the meter is the query's own `rateLimit`, tallied per pass, said in the stream\n\n**Recommendation: every query asks `rateLimit { cost remaining resetAt }`; the store sums the pass's costs and keeps the latest remaining and reset; the orchestrator emits `budget` once per pass with the three; the board footer renders it.** The REST `rate_limit` resource lags: it reported 3,020 remaining while the query's own header said 25, the evening this was written. The query's answer is exact and costs nothing to ask.\n\n**Rejected: the REST `rate_limit` read per pass** — lags, and is a call.\n\n**Rejected: a `budget` event per query** — a dozen lines a pass for one fact; the pass is the unit the operator thinks in.\n\n#### Decision: the tick is a setting of dev's, not a line of the checkout's dev.yml\n\n**Recommendation: `plan.watch_tick` in dev's settings, beside `plan.jobs` — `DEV_PLAN_WATCH_TICK`, then the user file, then the system file; a positive count of seconds, 30 unset, refused at load otherwise — and `ProjectPolicy`, its test and the dev.yml `plan:` section removed, nothing reading the old key.** The tick is how often one driver reads GitHub against one login's hour: a fact of the machine and its budget, the same kind of fact as `plan.jobs`, and nothing a project has a stake in. A driver's reach crosses repos, and the checkout it was started from is incidental — plans#105's driver over seven repos took its tick from whichever checkout the operator stood in. Pacing stretches the tick and returns it to normal, so the value it stretches from has to be set in one place every driver on the machine reads the same way. The key is read in one place in the code and no adopter's dev.yml carries it, so the old key is removed rather than kept as an alias or warned about.\n\n**Rejected: keeping `plan: watch_tick:` in dev.yml** — a per-project value for a per-machine fact; two drivers of one plan started from two checkouts tick differently for no reason the plan knows.\n\n**Rejected: reading the old key and warning** — one reader, no adopter carrying it; a compatibility path for nobody.\n\n**Rejected: a `--tick` flag alone** — a flag is one run's; the setting is the machine's, and a flag can ride on it later as `--jobs` rides on `plan.jobs`.\n\n#### Decision: pacing moves the next pass, never changes the pass\n\n**Recommendation: after each pass the loop computes the passes its current tick would make before the reset and their cost at this pass's measured cost; when that exceeds the remainder less a fifth, the tick becomes the largest that fits, never past the reset; the stream says `paced` with the tick and the reset; the pass itself is unchanged.** A fifth is kept because the login is also the operator's: a `graph --check`, a `push`, a second board. Pacing is a schedule, not a degradation — a paced driver derives the same plan from the same read.\n\n**Rejected: a cheaper pass under pressure** (skip the PRs, read only labels) — a derivation over fewer facts is a different derivation; the board would show states the store does not support.\n\n**Rejected: a fixed slower tick under a threshold** — wrong for a small plan and wrong for a large one; the measured cost is known, so the tick that fits is computable.\n\n**Rejected: stopping the driver at a reserve** — a paused driver at the board is the operator's to end; a driver that holds to the reset already exists (dev#1222), and pacing is what keeps it from getting there.\n\n### Rollout\n\nEach tier lands with the board behaving as before: the footer gains a line in tier 1; reads get cheaper in tier 2 with no visible change, and a plan with more than a hundred sub-issues reads instead of refusing; a driver near its limit slows and says so instead of holding at the reset. Retired: `TooLargeError`, and the dev.yml `plan:` section with `ProjectPolicy` behind it — a checkout still carrying `plan: watch_tick:` is edited by hand; no adopter's does today. `budget` and `paced` are new stream events under `dev-plan-build/1`; a board older than the driver ignores them. Release: dev, `Added` — `budget` and `paced` in the stream and the footer; *The read budget* in the docs; the `plan.watch_tick` setting; `Changed` — a plan query costs 5 points and a leaf 1, a plan of any size reads, a driver paces itself to its hour; `Removed` — the hundred-sub-issue refusal; the dev.yml `plan:` section. The implied bump is the minor.\n\n### Other considerations\n\n- **Secondary limits.** Unchanged by this plan: the call count per pass is what it was. Aliases are the Out item for when it matters.\n- **Sub-plan drivers.** A root driver and each sub-plan driver read overlapping reaches on their own ticks, each paced on the same login; the meter shows the sum, since `remaining` is the login's. A shared cache is the Out item above.\n- **The first pass.** Nothing is known of a plan's shape before the root is read, and nothing needs to be: the sizes are declared, not derived, so the first `open` pays the same as the hundredth. The leaf read is the one choice made from what an earlier fetch returned, and it is made from the parent's listing in the same pass.\n- **Tests.** The sized query against recorded responses: a plan of seven, a plan that overflows the sub-issue page and is followed by cursor, a leaf through `fetch_leaf`; the cost of each as the recorded `rateLimit { cost }` says; the reach derived both ways equal over one fixture; the store's tally across a pass; the `budget` event's fields and the footer line; the pacing rule as a `Where` table over (remaining, cost, tick, time to reset) → tick; a pass under pacing deriving the same states as one without.\n\n### Appendix\n\n- GitHub: [rate limits and node limits for the GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-node-limits-for-the-graphql-api) — the cost formula.\n- dev#1222's note in `docs/DECISIONS.md` — the loop outliving a refusal and the idle tick.\n- plans#121 § Budget — who pays from which token; the conditional backstop this plan leaves to it.\n",
+          "state": "OPEN",
+          "stateReason": "REOPENED",
+          "updatedAt": "2026-12-29T12:06:56Z",
+          "author": {
+            "login": "JPDuchesne"
+          },
+          "repository": {
+            "nameWithOwner": "d3mlabs/plans"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "assignees": {
+            "nodes": []
+          },
+          "parent": {
+            "number": 106,
+            "repository": {
+              "nameWithOwner": "d3mlabs/plans"
+            }
+          },
+          "subIssuesSummary": {
+            "total": 5
+          },
+          "blockedBy": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          },
+          "closedByPullRequestsReferences": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          },
+          "subIssues": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "NQ"
+            },
+            "nodes": [
+              {
+                "number": 1246,
+                "title": "The read meter: `rateLimit { cost remaining resetAt }` on every GitHubStore query, the pass's cost tallied, the `budget` event in the stream and the driver log, and the board footer line",
+                "body": "# The read meter: `rateLimit { cost remaining resetAt }` on every GitHubStore query, the pass's cost tallied, the `budget` event in the stream and the driver log, and the board footer line\n\n## Problem / Opportunity\n\nA driver's pass spends points against the login's 5,000 an hour and nobody can see it: the store refuses, the driver holds to the reset, and the operator learns from the board's *waiting until* line after the fact. The REST `rate_limit` resource lags the truth by minutes (3,020 reported against 25 in the query's own answer). Every GraphQL query `GitHubStore` makes gets `rateLimit { cost remaining resetAt }` added, the store sums a pass's costs and keeps the latest remaining and reset, the orchestrator says `budget` once per pass in the stream and the driver's log, and the board footer renders it — the number the query and pacing nodes are measured by.\n\n## Success criteria\n\n- Every GraphQL query `GitHubStore` sends asks `rateLimit { cost remaining resetAt }`; no query is sent without it.\n- `GitHubStore` sums the costs of the queries in a pass and keeps the last `remaining` and `resetAt`; the tally is readable by the orchestrator and reset at the start of each pass, asserted over recorded responses across a pass of several fetches.\n- `Store::RateLimitedError`'s reset comes from the last `rateLimit` answer when there is one; the REST `rate_limit` read is made only when no answer has been seen.\n- The stream carries a `budget` event after each pass with `cost` (this pass's points), `remaining` and `resets_at`, under `dev-plan-build/1`; a board older than the driver ignores it.\n- The driver's log carries the same line after each pass.\n- `BoardRenderer`'s footer shows `budget 4,120 left · this pass 31 · resets 11:34` from the last `budget` event, asserted on the rendered footer.\n- The suite is green; the release notes say `Added` — `budget` in the stream and the footer.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nThe `rateLimit` selection on every `GitHubStore` query; the store's per-pass tally (sum of cost, latest remaining and reset); `Store::RateLimitedError`'s reset sourced from the last answer, REST only as the fallback; the `budget` stream event and its fields; the same line in the driver's log; the board footer line; tests over recorded responses for the tally, the event's fields and the footer.\n\n#### Out\n\nThe page sizes, cursor follow and `fetch_leaf` (the query node); the pacing rule and the `paced` event (the pacing node); `docs/cli.md` and `docs/agents.md` (ride the pacing and query nodes); plans#121's conditional backstop and token per role; plans#135's board restructure — this footer line is one field its presenter carries later.\n\n#### Provides\n\n- `store-meter` — Every `GitHubStore` query's `rateLimit { cost remaining resetAt }` read and tallied by the store per pass; the `budget` stream event per pass (`cost`, `remaining`, `resets_at`); the same line in the driver's log; the board footer line; `RateLimitedError`'s reset from the last answer.\n\n#### Consumes\n\nNothing\n\nSee the plan's [Decision: the meter is the query's own `rateLimit`, tallied per pass, said in the stream](https://github.com/d3mlabs/plans/issues/136#decision-the-meter-is-the-querys-own-ratelimit-tallied-per-pass-said-in-the-stream). The tally lives on the store adapter, not the model: the orchestrator reads it once after `GraphReader`'s walk and emits `budget`, then clears it for the next pass. One `budget` event per pass, never per query. Recorded responses for the tests must carry a real `rateLimit` block as GitHub returned it, not a round number written in.\n",
+                "state": "CLOSED",
+                "stateReason": "COMPLETED",
+                "updatedAt": "2026-12-29T12:50:27Z",
+                "author": {
+                  "login": "JPDuchesne"
+                },
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                },
+                "labels": {
+                  "nodes": []
+                },
+                "assignees": {
+                  "nodes": []
+                },
+                "parent": {
+                  "number": 136,
+                  "repository": {
+                    "nameWithOwner": "d3mlabs/plans"
+                  }
+                },
+                "subIssuesSummary": {
+                  "total": 0
+                },
+                "blockedBy": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                },
+                "closedByPullRequestsReferences": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "MQ"
+                  },
+                  "nodes": [
+                    {
+                      "number": 1254,
+                      "title": "The read meter: `rateLimit { cost remaining resetAt }` on every GitHubStore query, the pass's cost tallied, the `budget` event in the stream and the driver log, and the board footer line",
+                      "url": "https://github.com/d3mlabs/dev/pull/1254",
+                      "body": "Implements https://github.com/d3mlabs/dev/issues/1246.\n\nRequested by @JPDuchesne.\n\nCloses d3mlabs/dev#1246\n\n<!-- dev:build-node d3mlabs/dev#1246 base:ff9113d6b9ca23c78594ee3151e837dc79815f4c model:claude-fable-5-1[thinking=true,context=300k,effort=high] parent-synced-at:2026-12-29T12:06:56Z -->\n<!-- ai-flow:build #1246 base:ff9113d6b9ca23c78594ee3151e837dc79815f4c -->\n",
+                      "merged": true,
+                      "state": "MERGED",
+                      "headRefName": "ai/1246-the-read-meter-ratelimit-cost-remaining",
+                      "mergeable": "UNKNOWN",
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      },
+                      "labels": {
+                        "pageInfo": {
+                          "hasNextPage": false,
+                          "endCursor": null
+                        },
+                        "nodes": []
+                      },
+                      "commits": {
+                        "nodes": [
+                          {
+                            "commit": {
+                              "statusCheckRollup": {
+                                "state": "SUCCESS"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "number": 1250,
+                "title": "The tick as a setting: `plan.watch_tick` in dev's configuration beside `plan.jobs`, `Dev::Plan::ProjectPolicy` and the dev.yml `plan:` section removed, the docs and the dev-plan skill saying where the tick lives",
+                "body": "# The tick as a setting: `plan.watch_tick` in dev's configuration beside `plan.jobs`, `Dev::Plan::ProjectPolicy` and the dev.yml `plan:` section removed, the docs and the dev-plan skill saying where the tick lives\n\n## Problem / Opportunity\n\nThe driver's tick is read by `Plan::Accessor` from `Dev::Plan::ProjectPolicy`, which reads `plan: watch_tick:` off the dev.yml of the checkout the driver was started from — a per-project value for a per-machine fact. A driver's reach crosses repos and the checkout it stood in is incidental; pacing stretches the tick and returns it to normal, so the value it stretches from has to come from one place every driver on the machine reads the same way. The tick becomes `plan.watch_tick` in dev's settings beside `plan.jobs` — `DEV_PLAN_WATCH_TICK`, the user file, the system file — a positive count of seconds, 30 unset, refused at load as `plan.jobs` is; `ProjectPolicy`, its test and the dev.yml `plan:` section go, and nothing reads the old key.\n\n## Success criteria\n\n- `plan.watch_tick` is a setting of dev's resolved as `plan.jobs` is — `DEV_PLAN_WATCH_TICK`, then the user file, then the system file — a positive count of seconds, 30 when unset; a non-positive or non-integer value is refused at load with the same kind of typed error `plan.jobs` raises, asserted by a test naming the class.\n- `dev config list` shows `plan.watch_tick` with its value and source, asserted on the rendered output.\n- `Plan::Accessor` hands the orchestrator the tick from the setting; `Dev::Plan::ProjectPolicy` and its test are deleted, the dev.yml `plan:` section is gone from the schema, and `rg 'watch_tick' ` finds no reader of a dev.yml key — a dev.yml still carrying `plan: watch_tick:` is treated as dev treats any unknown top-level key.\n- `docs/configuration.md` documents `plan.watch_tick` beside `plan.jobs`; `docs/dev-yml.md` no longer documents a `plan:` section; `docs/cli.md`, `docs/agents.md` and the dev-plan skill say the tick lives in dev's settings.\n- The suite is green; the release notes say `Added` — the `plan.watch_tick` setting; `Removed` — the dev.yml `plan:` section.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nThe `plan.watch_tick` setting (env, user file, system file, default 30, load-time refusal); `dev config list`'s row; `Plan::Accessor` reading the tick from settings; removal of `Dev::Plan::ProjectPolicy`, its test and the dev.yml `plan:` section; `docs/configuration.md`, `docs/dev-yml.md`, `docs/cli.md`, `docs/agents.md` and the dev-plan skill.\n\n#### Out\n\nThe pacing rule that stretches this tick and the `paced` event (the pacing node); the meter (the meter node); the page sizes and `fetch_leaf` (the query node); a `--tick` flag riding on the setting (a later line, as `--jobs` rides on `plan.jobs`); a warning alias for the old dev.yml key — one reader, no adopter carrying it.\n- dev#1248 — Budget pacing: the driver's tick stretched to what the remainder affords before the reset, a fifth kept back, the `paced` event and footer word, back to normal at the reset; `budget` and `paced` in `docs/cli.md`\n\n#### Provides\n\n- `tick-setting` — `plan.watch_tick` in dev's settings (`DEV_PLAN_WATCH_TICK`, the user file, the system file), a positive count of seconds, 30 unset, refused at load otherwise; the one place the driver's tick is read; `ProjectPolicy` and the dev.yml `plan:` section gone.\n\n#### Consumes\n\nNothing\n\nSee [Decision: the tick is a setting of dev's, not a line of the checkout's dev.yml](https://github.com/d3mlabs/plans/issues/136#decision-the-tick-is-a-setting-of-devs-not-a-line-of-the-checkouts-devyml). Model the setting exactly as `plan.jobs` is modelled — same layer resolution, same typed refusal at load, same row in `dev config list` — so the two read identically; do not add a second resolution path. The setting is the normal tick the pacing node stretches from and returns to, so expose it through the same seam `Plan::Accessor` already uses to hand the orchestrator its tick. The old key is removed outright, not aliased: the plan's decision names the reason (one reader, no adopter's dev.yml carries it), so `docs/DECISIONS.md` gets a line rather than a deprecation path.\n",
+                "state": "CLOSED",
+                "stateReason": "COMPLETED",
+                "updatedAt": "2026-12-29T12:29:33Z",
+                "author": {
+                  "login": "JPDuchesne"
+                },
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                },
+                "labels": {
+                  "nodes": []
+                },
+                "assignees": {
+                  "nodes": []
+                },
+                "parent": {
+                  "number": 136,
+                  "repository": {
+                    "nameWithOwner": "d3mlabs/plans"
+                  }
+                },
+                "subIssuesSummary": {
+                  "total": 0
+                },
+                "blockedBy": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                },
+                "closedByPullRequestsReferences": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "MQ"
+                  },
+                  "nodes": [
+                    {
+                      "number": 1253,
+                      "title": "The tick as a setting: `plan.watch_tick` in dev's configuration beside `plan.jobs`, `Dev::Plan::ProjectPolicy` and the dev.yml `plan:` section removed, the docs and the dev-plan skill saying where the tick lives",
+                      "url": "https://github.com/d3mlabs/dev/pull/1253",
+                      "body": "Implements https://github.com/d3mlabs/dev/issues/1250.\n\nRequested by @JPDuchesne.\n\nCloses d3mlabs/dev#1250\n\n<!-- dev:build-node d3mlabs/dev#1250 base:ff9113d6b9ca23c78594ee3151e837dc79815f4c model:claude-fable-5-1[thinking=true,context=300k,effort=high] parent-synced-at:2026-12-29T12:06:56Z -->\n<!-- ai-flow:build #1250 base:ff9113d6b9ca23c78594ee3151e837dc79815f4c -->\n",
+                      "merged": true,
+                      "state": "MERGED",
+                      "headRefName": "ai/1250-the-tick-as-a-setting-plan-watch-tick-in",
+                      "mergeable": "UNKNOWN",
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      },
+                      "labels": {
+                        "pageInfo": {
+                          "hasNextPage": false,
+                          "endCursor": null
+                        },
+                        "nodes": []
+                      },
+                      "commits": {
+                        "nodes": [
+                          {
+                            "commit": {
+                              "statusCheckRollup": {
+                                "state": "SUCCESS"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "number": 1248,
+                "title": "Budget pacing: the driver's tick stretched to what the remainder affords before the reset, a fifth kept back, the `paced` event and footer word, back to normal at the reset; `budget` and `paced` in `docs/cli.md`",
+                "body": "# Budget pacing: the driver's tick stretched to what the remainder affords before the reset, a fifth kept back, the `paced` event and footer word, back to normal at the reset; `budget` and `paced` in `docs/cli.md`\n\n## Problem / Opportunity\n\nA paused board at the four-minute idle cap spends the hour's budget in well under an hour, the store refuses, and the driver holds until the reset (dev#1222) — the operator reads *waiting until 11:34* after the fact. With the pass's measured cost and the remainder known from the meter, and the normal tick read from `plan.watch_tick`, the loop can compute the largest tick whose passes fit in what is left before the reset, less a fifth for the operator's own reads, and say so: *paced to 11:34 — 180 points left* instead of a refusal. Pacing moves the next pass; it never skips or thins one.\n\n## Success criteria\n\n- After each pass, `Orchestrator#loop_until_done` computes the passes its current tick would make before the reset and their cost at this pass's measured cost; when that exceeds the remainder less a fifth, the tick becomes the largest that fits.\n- The tick pacing stretches from and returns to is `plan.watch_tick` as dev#1250 exposes it; no second source of the normal tick is read.\n- A driver never stretches its tick past the reset; the tick returns to normal when the hour resets or the remainder allows.\n- A pass under pacing never skips or thins its read: a pass under pacing derives the same states as one without, asserted over one fixture.\n- The stream carries a `paced` event when the tick is stretched, with the tick and the reset, under `dev-plan-build/1`; the footer shows `paced 4 m`; a board older than the driver ignores the event.\n- The pacing rule is tested as a `Where` table over (remaining, cost, tick, time to reset) → tick, including the cases at the fifth's edge, at the reset boundary, and a remainder that affords the normal tick.\n- `docs/cli.md` names the `budget` and `paced` events under `--json`.\n- The suite is green; the release notes say `Changed` — a driver paces itself to its hour; `Added` — `paced` in the stream and the footer.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nThe pacing rule in the driver loop (tick stretched from remaining, this pass's cost, and time to reset, a fifth reserved, capped at the reset, the normal tick from `plan.watch_tick`); the `paced` stream event; the footer word; tests for the rule as a `Where` table and for a paced pass deriving the same states; `docs/cli.md`'s `--json` events.\n\n#### Out\n\nThe `rateLimit` selection, the tally and the `budget` event (the meter node, which this stands on); the `plan.watch_tick` setting itself, `ProjectPolicy`'s removal and `docs/configuration.md` (dev#1250, which this stands on); the page sizes, cursor follow, `fetch_leaf` and `docs/agents.md` (the query node); a cheaper pass under pressure; a fixed slower tick under a threshold; stopping the driver at a reserve; the hold-until-reset behaviour of dev#1222, which stays as the last resort; plans#121's replacement of the timer with events.\n- dev#1247 — The sized plan query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses, and *The read budget* recipe in `docs/agents.md`\n\n#### Provides\n\n- `budget-pacing` — The loop's tick stretched to what the remainder affords at this pass's measured cost, a fifth kept back, never past the reset; the `paced` stream event (tick, reset) and footer word; normal tick restored at the reset.\n\n#### Consumes\n\n- `store-meter` — dev#1246\n- `tick-setting` — dev#1250\n\nSee [Decision: pacing moves the next pass, never changes the pass](https://github.com/d3mlabs/plans/issues/136#decision-pacing-moves-the-next-pass-never-changes-the-pass). The inputs are the meter's `remaining`, `resets_at` and this pass's `cost` read after the pass, and the normal tick dev#1250 hands the orchestrator; the rule is a pure function of (remaining, cost, tick, time to reset) so the `Where` table tests it without a clock, a store or the settings layers. The `IDLE_TICKS` doubling of dev#1222 still applies; pacing takes the larger of the idle tick and the paced tick, and neither is ever past the reset. `paced` is said only on a pass whose tick was stretched.\n",
+                "state": "OPEN",
+                "stateReason": null,
+                "updatedAt": "2026-12-29T12:50:09Z",
+                "author": {
+                  "login": "JPDuchesne"
+                },
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                },
+                "labels": {
+                  "nodes": []
+                },
+                "assignees": {
+                  "nodes": []
+                },
+                "parent": {
+                  "number": 136,
+                  "repository": {
+                    "nameWithOwner": "d3mlabs/plans"
+                  }
+                },
+                "subIssuesSummary": {
+                  "total": 0
+                },
+                "blockedBy": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "Mg"
+                  },
+                  "nodes": [
+                    {
+                      "number": 1250,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    },
+                    {
+                      "number": 1246,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    }
+                  ]
+                },
+                "closedByPullRequestsReferences": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                }
+              },
+              {
+                "number": 1247,
+                "title": "The sized plan query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses, and *The read budget* recipe in `docs/agents.md`",
+                "body": "# The sized plan query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses, and *The read budget* recipe in `docs/agents.md`\n\n## Problem / Opportunity\n\nGitHub prices a query by the list sizes it declares, not the data it returns: `PLAN_QUERY`'s `subIssues(first: 100)` × `closedByPullRequestsReferences(first: 20)` × `labels(first: 20)` declares about 4,400 requests and costs 44 points for a program of nine children or a leaf with none. Sized to the org's measured distribution — `subIssues(first: 50)`, PRs `first: 2`, PR labels `first: 3`, each followed by cursor when it overflows — a plan costs 5 and a leaf read without a sub-issue page costs 1, the walk derives the same reach, the hundred-sub-issue refusal goes, and the docs carry the recipe to size the pages again when the plans outgrow them.\n\n## Success criteria\n\n- `GitHubStore`'s plan query declares `subIssues(first: 50)`, `closedByPullRequestsReferences(first: 2)` and PR `labels(first: 3)`, each with `pageInfo { hasNextPage endCursor }`; the three sizes are constants sitting together in `GitHubStore` with the 2026-12-28 measurement that chose them in the comment beside them.\n- A connection that overflows its page is read on by cursor until `hasNextPage` is false; a plan with more than a hundred sub-issues reads instead of refusing, and `TooLargeError` is removed.\n- `GitHubStore#fetch_leaf(ref)` reads a node with no `subIssues` connection; `GraphReader`'s walk calls it for a child whose parent's listing says `subIssuesSummary.total == 0` and `fetch` for the rest.\n- Over recorded responses, a plan costs 5 points and a leaf 1, asserted by the `rateLimit { cost }` GitHub reported for the recorded response — not a number nobody measured.\n- The reach a walk derives with the sized query is identical to the one today's query derives, asserted over one fixture read both ways, including a plan whose sub-issues overflow the page and are followed by cursor.\n- `docs/agents.md` gains *The read budget* under *Driving a plan*: the cost formula in one paragraph, the three page sizes and the distribution they were sized to, the two `gh api graphql` queries to run again (per-repo distribution of sub-issue counts, closing PRs per issue and labels per PR; the plan query with `rateLimit { cost }` on a real plan), when to run them (a pass's `budget` cost climbing for a plan that has not grown; a new repo joining the org's plans; a plan larger than the sub-issue page), and what to change (the constants and the cost test).\n- The suite is green; the release notes say `Changed` — a plan query costs 5 points and a leaf 1, a plan of any size reads; `Removed` — the hundred-sub-issue refusal.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nThe three page-size constants and their comment in `GitHubStore`; `pageInfo` on every sized connection and the cursor follow; `fetch_leaf`; `GraphReader::Walk`'s choice between `fetch_leaf` and `fetch` from the parent's `subIssuesSummary.total`; removal of `TooLargeError`; the cost tests and the reach-equality test over recorded responses; *The read budget* in `docs/agents.md`.\n\n#### Out\n\nThe `rateLimit` selection, the tally and the `budget` event (the meter node, which this stands on); the pacing rule, the `paced` event and `docs/cli.md` (the pacing node); a `plan: page_sizes:` setting in `dev.yml`; sizing at runtime from the counts; aliases reading several plans in one query; a cache shared by drivers on one machine; a verb that runs the recipe; GitHub Enterprise limits.\n- dev#1248 — Budget pacing: the driver's tick stretched to what the remainder affords before the reset, a fifth kept back, the `paced` event and footer word, back to normal at the reset; `budget` and `paced` in `docs/cli.md`\n\n#### Provides\n\n- `sized-plan-query` — `PLAN_QUERY` with `subIssues(first: 50)`, PRs `first: 2`, PR labels `first: 3`, every sized page followed by cursor; `fetch_leaf` without the sub-issue page, chosen by the walk from the parent's count; a plan 5 points, a leaf 1, pinned by test; `TooLargeError` gone.\n- `read-budget-recipe` — *The read budget* in `docs/agents.md` under *Driving a plan*: the formula, the constants and their distribution, the two queries, when to run them, what to change.\n\n#### Consumes\n\n- `store-meter` — dev#1246\n\nSee [Decision: size the pages to the org's distribution, follow an overflow by cursor, and read a leaf without the sub-issue page](https://github.com/d3mlabs/plans/issues/136#decision-size-the-pages-to-the-orgs-distribution-follow-an-overflow-by-cursor-and-read-a-leaf-without-the-sub-issue-page) and [Decision: the sizes are constants with a recipe, not a setting](https://github.com/d3mlabs/plans/issues/136#decision-the-sizes-are-constants-with-a-recipe-not-a-setting). The distribution and the per-repo figures to cite beside the constants and in the docs are in the plan's Tech design § Background (the 2026-12-28 measurement). The cost test reads the `rateLimit { cost }` the store-meter node already parses from each recorded response; recorded responses for the cost test must be captured from GitHub, with the capture command named in the docs recipe. A `first:` is a page, never a cap: the cursor follow keeps the walk's result identical, only the price changes.\n",
+                "state": "OPEN",
+                "stateReason": null,
+                "updatedAt": "2026-12-29T12:50:09Z",
+                "author": {
+                  "login": "JPDuchesne"
+                },
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                },
+                "labels": {
+                  "nodes": []
+                },
+                "assignees": {
+                  "nodes": []
+                },
+                "parent": {
+                  "number": 136,
+                  "repository": {
+                    "nameWithOwner": "d3mlabs/plans"
+                  }
+                },
+                "subIssuesSummary": {
+                  "total": 0
+                },
+                "blockedBy": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "MQ"
+                  },
+                  "nodes": [
+                    {
+                      "number": 1246,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    }
+                  ]
+                },
+                "closedByPullRequestsReferences": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                }
+              },
+              {
+                "number": 1249,
+                "title": "Release dev with the read budget: the meter, the sized query and pacing on one minor release, closing plans#106's gate for this plan",
+                "body": "# Release dev with the read budget: the meter, the sized query and pacing on one minor release, closing plans#106's gate for this plan\n\n## Problem / Opportunity\n\nThe four nodes are the read budget only once a dev release carries them together and a driver on the released dev shows the `budget` line, reads a plan for 5 points, takes its tick from `plan.watch_tick` and paces itself; plans#106 gates this plan on that release. The champion cuts the release and observes the end state on a real plan.\n\n## Success criteria\n\n- A dev minor release is cut carrying the meter, the tick setting, the sized query and pacing, with `Added` — `budget` and `paced` in the stream and the footer, *The read budget* in the docs, the `plan.watch_tick` setting; `Changed` — a plan query costs 5 points and a leaf 1, a plan of any size reads, a driver paces itself to its hour; `Removed` — the hundred-sub-issue refusal, the dev.yml `plan:` section.\n- On the released dev, `dev plan build` over plans#106's reach shows a `budget` footer line after its first pass, and the pass's `cost` is a few dozen points, not several hundred.\n- On the released dev, `dev config list` shows `plan.watch_tick` with its default of 30, and `DEV_PLAN_WATCH_TICK=10 dev plan build` over a real plan ticks at ten seconds, read from the driver's log.\n- `gh api graphql` with the released `PLAN_QUERY` and `rateLimit { cost }` on a real plan reports 5, and on a real leaf through `fetch_leaf` reports 1, matching the recorded tests.\n- plans#106's gate for this plan is marked met.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nCutting and verifying the dev release; observing the footer, the pass cost, the setting and the live query cost on a real plan; marking plans#106's gate.\n\n#### Out\n\nAny code change — a discrepancy found here is a fix in the node that owns it; plans#121's conditional backstop and token per role; a shared cache across drivers on one machine.\n\n#### Provides\n\n- `read-budget-done` — The dev release carrying the four nodes, verified on a real plan; plans#106's gate for this plan.\n\n#### Consumes\n\n- `store-meter` — dev#1246\n- `tick-setting` — dev#1250\n- `sized-plan-query` — dev#1247\n- `read-budget-recipe` — dev#1247\n- `budget-pacing` — dev#1248\n\nRun `dev release` from the dev checkout per the plan's [Rollout](https://github.com/d3mlabs/plans/issues/136#rollout); the implied bump is the minor. For the live cost check, use the two queries the recipe in `docs/agents.md` names.\n",
+                "state": "OPEN",
+                "stateReason": null,
+                "updatedAt": "2026-12-29T11:15:14Z",
+                "author": {
+                  "login": "JPDuchesne"
+                },
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                },
+                "labels": {
+                  "nodes": [
+                    {
+                      "name": "manual"
+                    }
+                  ]
+                },
+                "assignees": {
+                  "nodes": [
+                    {
+                      "login": "JPDuchesne"
+                    }
+                  ]
+                },
+                "parent": {
+                  "number": 136,
+                  "repository": {
+                    "nameWithOwner": "d3mlabs/plans"
+                  }
+                },
+                "subIssuesSummary": {
+                  "total": 0
+                },
+                "blockedBy": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "NA"
+                  },
+                  "nodes": [
+                    {
+                      "number": 1250,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    },
+                    {
+                      "number": 1248,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    },
+                    {
+                      "number": 1247,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    },
+                    {
+                      "number": 1246,
+                      "repository": {
+                        "nameWithOwner": "d3mlabs/dev"
+                      }
+                    }
+                  ]
+                },
+                "closedByPullRequestsReferences": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

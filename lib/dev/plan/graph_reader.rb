@@ -21,6 +21,13 @@ module Dev
     # plan loaded so its root's hold is known, its blockers followed in
     # turn. `subtree:` narrows what is shown, never what is loaded; `deep:`
     # shows a sub-plan's nodes under it instead of the sub-plan alone.
+    #
+    # What a read costs is the store's, and the walk spends as few as it
+    # can (plans#136): a node its parent's listing counted no sub-issues
+    # for is never fetched — the listing carries its every fact — and a
+    # blocker nothing has listed is read as a leaf first, whole only when
+    # that read counts sub-issues; a root is read whole, since nothing is
+    # known of it before its fetch.
     class GraphReader
       extend T::Sig
 
@@ -248,26 +255,46 @@ module Dev
           refs.flat_map { |ref| @nodes[ref]&.blocked_by || [] }.uniq.reject { |blocker| covered.include?(blocker) }
         end
 
-        # An external blocker's node, its own plan, its parent's plan and
-        # every sub-plan beneath it loaded.
+        # An external blocker's node, its parent's plan loaded for its
+        # root's hold, and — for a sub-plan — its own plan and every
+        # sub-plan beneath it.
         #
         # @param ref [IssueRef]
         # @return [Node, nil] nil when the store cannot read it
         sig { params(ref: IssueRef).returns(T.nilable(Node)) }
         def external_node(ref)
-          # A node a loaded plan already lists is known whole; only a
-          # sub-plan needs its own fetch, for its nodes.
-          known = @nodes[ref]
-          if known.nil? || (known.sub_plan? && !@plans.key?(ref))
+          # A node a loaded plan already lists is known whole; one nothing
+          # has listed is read as a leaf, the cheapest read that says what
+          # it is. Only a sub-plan needs its own fetch, for its nodes.
+          known = @nodes[ref] || read_leaf(ref)
+          return nil if known.nil?
+
+          if known.sub_plan? && !@plans.key?(ref)
             own = load_or_record(ref)
             return nil if own.nil?
 
             load_descendants(own)
-            known = own.root
           end
           parent = known.parent
           load_or_record(parent) if parent && !@plans.key?(parent)
           known
+        end
+
+        # A blocker nothing has listed, read without a sub-issue page: its
+        # node remembered, and — counting no sub-issues — its plan, which
+        # is itself.
+        #
+        # @param ref [IssueRef]
+        # @return [Node, nil] nil when unreadable, the reason recorded
+        sig { params(ref: IssueRef).returns(T.nilable(Node)) }
+        def read_leaf(ref)
+          node = @store.fetch_leaf(ref)
+          @nodes[ref] = node
+          @plans[ref] = Plan.new(root: node, nodes: []) unless node.sub_plan?
+          node
+        rescue Store::UnreadableError => e
+          @unreadable[ref] = e.message
+          nil
         end
 
         # @param node [Node] an external blocker
