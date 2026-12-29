@@ -66,6 +66,28 @@ class Dev::ConfigAccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "list shows plan.watch_tick with its value and the layer that set it, and unset when none did (dev#1250)" do
+    Given "the tick in the user file, then no layer at all"
+    dir = Dir.mktmpdir("dev-config-acc-test-")
+    saved_env = ENV.delete("DEV_PLAN_WATCH_TICK")
+    write_layer(dir, "user", "plan.watch_tick: 45\n")
+    set_out = StringIO.new
+    unset_out = StringIO.new
+
+    When "listing with the key set, then with its file removed"
+    build_accessor(dir).list(out: set_out)
+    FileUtils.rm_rf(File.join(dir, "user"))
+    build_accessor(dir).list(out: unset_out)
+
+    Then "the row names the value and its origin, or reads unset"
+    set_out.string.match?(/^plan\.watch_tick\s+45  \(user\)$/)
+    unset_out.string.match?(/^plan\.watch_tick\s+\(unset\)$/)
+
+    Cleanup
+    ENV["DEV_PLAN_WATCH_TICK"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
   test "get prints the resolved value" do
     Given "a system-layer value"
     dir = Dir.mktmpdir("dev-config-acc-test-")

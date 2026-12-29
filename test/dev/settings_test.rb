@@ -397,6 +397,71 @@ class Dev::SettingsTest < Minitest::Test
     "1.5" | nil
   end
 
+  test "plan_watch_tick is this machine's tick between a watching driver's re-derivations, read from the layers like every other key, " \
+       "DEV_PLAN_WATCH_TICK over the user file over the system file (dev#1250)" do
+    Given "a system file, then the key set through set, then an ENV override"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_WATCH_TICK")
+    write_system(dir, "plan.watch_tick: 90\n")
+    from_system = build_settings(dir).plan_watch_tick
+    settings = build_settings(dir)
+    settings.set(Dev::Settings::PLAN_WATCH_TICK_KEY, "45")
+    from_file = settings.plan_watch_tick
+    ENV["DEV_PLAN_WATCH_TICK"] = "7"
+    from_env = build_settings(dir).plan_watch_tick
+
+    Expect
+    Dev::Settings::PLAN_WATCH_TICK_KEY == "plan.watch_tick"
+    Dev::Settings::KNOWN_KEYS.fetch("plan.watch_tick") == "DEV_PLAN_WATCH_TICK"
+    from_system == 90
+    from_file == 45
+    from_env == 7
+
+    Cleanup
+    saved_env ? ENV["DEV_PLAN_WATCH_TICK"] = saved_env : ENV.delete("DEV_PLAN_WATCH_TICK")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an unset plan_watch_tick is thirty seconds" do
+    Given "no config file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_WATCH_TICK")
+
+    Expect
+    Dev::Settings::DEFAULT_PLAN_WATCH_TICK == 30
+    build_settings(dir).plan_watch_tick == 30
+
+    Cleanup
+    ENV["DEV_PLAN_WATCH_TICK"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a plan.watch_tick of #{value.inspect} is refused at load as the typed error plan.jobs raises, naming the key, the value and the layer" do
+    Given "the value in the user file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_WATCH_TICK")
+    write_user(dir, "plan.watch_tick: #{value}\n")
+    settings = build_settings(dir)
+
+    When "reading it"
+    settings.plan_watch_tick
+
+    Then
+    error = raises Dev::Settings::InvalidSettingError
+    error.message == "plan.watch_tick is `#{value}` (from user); it must be a positive count of seconds."
+
+    Cleanup
+    ENV["DEV_PLAN_WATCH_TICK"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+
+    Where
+    value | _
+    "0"   | nil
+    "-5"  | nil
+    "1m"  | nil
+    "2.5" | nil
+  end
+
   test "engine_resources defaults to enforce and reads the layers like every other key" do
     Given "an engine_resources value in one layer"
     dir = Dir.mktmpdir("dev-settings-test-")

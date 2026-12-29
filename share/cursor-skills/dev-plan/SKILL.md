@@ -123,8 +123,9 @@ behind `/build`: it runs every node of the ref's subtree as its blockers
 finish (`--reach` to follow them into other plans) — each dispatched to
 its repo's plan workflow and linked,
 `--watch` to stay until the tally, re-deriving the plan every
-`plan: watch_tick:` seconds of the checkout's dev.yml (30 unset) while
-something changes, up to eight ticks apart while nothing does, so a
+`plan.watch_tick` seconds of dev's settings (`DEV_PLAN_WATCH_TICK`, the
+user file, the system file; 30 unset — the machine's, never a checkout's
+dev.yml) while something changes, up to eight ticks apart while nothing does, so a
 PR merged or an issue closed by hand shows within a tick — the driver
 then a process of its own, the command the board over its record, as
 under `--local` — or `--local` to run them on this machine — and `dev plan build-node <plan> <node>`

@@ -40,7 +40,6 @@ require_relative "node_pass"
 require_relative "node_draft"
 require_relative "node_worktree"
 require_relative "orchestrator"
-require_relative "project_policy"
 require_relative "proposed_plan_store"
 require_relative "provenance"
 require_relative "pull_request"
@@ -1038,9 +1037,10 @@ module Dev
       # its repo, to the `plan.runner` pool (a sub-plan's driver to
       # `plan.driver_runner`) — and the driver exits after the pass, the
       # runs left to GitHub, unless `watch`, which passes again as each
-      # run moves and at least every tick besides — this checkout's
-      # `plan: watch_tick:`, thirty seconds unset — so a mark made by
-      # hand on GitHub reaches the stream within it (dev#1178); a driver
+      # run moves and at least every tick besides — this machine's
+      # `plan.watch_tick` setting, thirty seconds unset (plans#136) — so a
+      # mark made by hand on GitHub reaches the stream within it
+      # (dev#1178); a driver
       # of the ref already running on GitHub is a refusal naming its run.
       # In a job, the requester is the dispatch's and the run is this
       # one's. `json` is the plumbing form: the NDJSON stream alone on
@@ -1081,7 +1081,7 @@ module Dev
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
-      # @raise [ProjectPolicy::MalformedPolicyError] this checkout's `plan:` block cannot be read
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.watch_tick` that is not a positive count of seconds
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
@@ -1102,8 +1102,8 @@ module Dev
 
         ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
-        policy = ProjectPolicy.load(@project_root)
-        # The pools before anything is read or lifted: no pool is a refusal with nothing touched.
+        # The settings before anything is read or lifted: no pool, or a tick that is not one, is a refusal with nothing touched.
+        watch_tick = @settings.plan_watch_tick
         runner = @settings.plan_runner
         driver_runner = @settings.plan_driver_runner
         if watch && !dry && !driver.hosted?
@@ -1120,7 +1120,7 @@ module Dev
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model, dry: dry,
+            runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
             driver_run: driver.run_url,
           )
           note_departures(orchestrator, issue, ui) if reach
@@ -1178,8 +1178,8 @@ module Dev
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref, or `attended` with `dispatched`
-      # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count
-      # @raise [ProjectPolicy::MalformedPolicyError] this checkout's `plan:` block cannot be read
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count, or a
+      #   `plan.watch_tick` that is not a positive count of seconds
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
       # @raise [HoldError] the hold did not lift
@@ -1200,7 +1200,7 @@ module Dev
         raise UsageError, "#{ref}: a dispatched driver cannot be attended — nothing at its lull would end it" if attended && dispatched
 
         driver = DriverJob.from_environment(environment)
-        policy = ProjectPolicy.load(@project_root)
+        watch_tick = @settings.plan_watch_tick
         cap = jobs_cap(jobs)
         runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
         driver_runner = dispatched ? @settings.plan_driver_runner : LOCAL_RUNNER
@@ -1229,7 +1229,7 @@ module Dev
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, watch_tick: policy.watch_tick, reach: reach, model: model,
+            runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended,
           )
           note_departures(orchestrator, issue, @ui) if reach

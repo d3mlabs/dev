@@ -177,8 +177,8 @@ module Dev
       # @param runner [String] the runner label a node's dispatch carries
       # @param watch_tick [Integer] the seconds a watching loop waits on
       #   the executor before it derives again, while something moves —
-      #   the project's `plan: watch_tick:`; stretched up to IDLE_TICKS
-      #   ticks while nothing does (dev#1222)
+      #   the machine's `plan.watch_tick` setting; stretched up to
+      #   IDLE_TICKS ticks while nothing does (dev#1222)
       # @param reach [Boolean] `--reach`: follow the subtree's blockers into other plans
       # @param model [String, nil] `--model`, passed to every node built
       # @param dry [Boolean] derive and report, start nothing
