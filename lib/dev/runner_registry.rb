@@ -26,6 +26,9 @@ module Dev
     # The label amend was refused (permissions, deleted runner).
     class AmendError < StandardError; end
 
+    # The registration's removal was refused (permissions, a runner busy).
+    class RemoveError < StandardError; end
+
     # One enrolled runner, as the subset of GitHub's record dev reads:
     # the amendable custom labels — the read-only ones (self-hosted, OS,
     # arch) are GitHub's, not ours to converge — and GitHub's health
@@ -40,6 +43,10 @@ module Dev
       # GitHub's word: "online" when a listener holds the registration's
       # session, "offline" otherwise.
       const :status, String
+
+      # The runner's GitHub-side name (empty when the caller did not read
+      # it — a fake built from id and labels alone).
+      const :name, String, default: ""
 
       # The one health contract: a listener is connected. `busy` is a
       # different question (is it running a job) and never enters here.
@@ -118,6 +125,21 @@ module Dev
       runners(scope).lazy.map { |record| runner_from(record) }.find { |runner| runner.online? && runner.carries?(label) }
     end
 
+    # Every runner at `scope` carrying `label`, online or not — the
+    # question `dev runner join` asks of the fleet repo before it takes a
+    # host name (dev#1208): a `host-<name>` label names one host, and a
+    # registration another host holds under it is refused, not joined
+    # over. In id order.
+    #
+    # @param scope [String] "owner/repo" or "owner"
+    # @param label [String] the custom label
+    # @return [Array<Runner>]
+    # @raise [QueryError] when GitHub can't be queried
+    sig { params(scope: String, label: String).returns(T::Array[Runner]) }
+    def carrying(scope:, label:)
+      runners(scope).map { |record| runner_from(record) }.select { |runner| runner.carries?(label) }.sort_by(&:id)
+    end
+
     # Replace the runner's custom labels with `labels` (GitHub's PUT
     # semantics: the full custom set, read-only labels untouched). This is
     # the no-re-enrollment amend path: the service, its name, and its dir
@@ -134,6 +156,22 @@ module Dev
       argv += labels.flat_map { |label| ["-f", "labels[]=#{label}"] }
       _out, err, ok = @exec.capture(*argv)
       raise AmendError, "could not amend the labels of runner #{runner_id} at #{scope}: #{err.strip}" unless ok
+    end
+
+    # Remove a registration GitHub holds — the server side alone, for a
+    # registration no dir on this host answers to: the one `dev runner
+    # join --replace` takes a host name over from (dev#1208). A slot of
+    # this host is unregistered through its dir (`config.sh remove`),
+    # never here.
+    #
+    # @param scope [String] "owner/repo" or "owner"
+    # @param runner_id [Integer]
+    # @return [void]
+    # @raise [RemoveError] when the DELETE is refused
+    sig { params(scope: String, runner_id: Integer).void }
+    def remove!(scope:, runner_id:)
+      _out, err, ok = @exec.capture("gh", "api", "-X", "DELETE", "#{api_base(scope)}/actions/runners/#{runner_id}")
+      raise RemoveError, "could not remove runner #{runner_id} at #{scope}: #{err.strip}" unless ok
     end
 
     # One of an org's runner groups — GitHub's partition of *who may use*
@@ -426,7 +464,7 @@ module Dev
     sig { params(record: T::Hash[String, T.untyped]).returns(Runner) }
     def runner_from(record)
       custom = Array(record["labels"]).select { |label| label["type"] == "custom" }.map { |label| label["name"].to_s }
-      Runner.new(id: Integer(record.fetch("id")), custom_labels: custom, status: record.fetch("status").to_s)
+      Runner.new(id: Integer(record.fetch("id")), custom_labels: custom, status: record.fetch("status").to_s, name: record.fetch("name", "").to_s)
     end
 
     # The API path prefix for a scope, by its shape (repos/... for

@@ -28,6 +28,7 @@ dev runner status d3mlabs:ai-flow:agent         # one family, by its id (the fra
 dev runner status --check                       # the host's posture alone, no GitHub; exit 1 on drift (every job runs it)
 dev runner unregister d3mlabs:ai-flow:agent     # a family by its id — or a slot (…:agent:2), or everything at a scope (d3mlabs)
 dev runner unregister ~/actions-runner          # … or one slot by its directory (Tab completes ids and dirs)
+dev runner join d3mlabs/fleet --as jpd-mbp      # this host joins the fleet under that name: its management slot, run as you (--replace takes a held name over)
 dev runner plan fleet-2.4.0.zip                 # what the fleet's plan would change here — enroll, amend, retire, by slot; nothing written
 dev runner apply fleet-2.4.0.zip                # make this host what the plan declares, one slot at a time, draining each first
 dev runner apply fleet-2.4.0.zip --wait 1800    # give a busy slot up to 30 minutes to finish its job
@@ -604,9 +605,11 @@ again amends the family it finds. One host may hold several families at
 one org scope (the agent set beside the orchestrator pool), and
 `register` sizes and retires only the family it was asked for.
 
-Runner names are `<hostname>-<role>` for declared and referenced roles
-(`mac1-agent`, `mac1-agent-2`, `mac1-orchestrator`) and the bare hostname
-for a build host; directories are `~/actions-runner-<role>[-n]`. A family
+Runner names are `<host>-<role>` for declared and referenced roles
+(`mac1-agent`, `mac1-agent-2`, `mac1-orchestrator`) and the bare host
+name for a build host, where `<host>` is the name the host's fleet knows
+it by ([The management slot](#the-management-slot)) and, on a host that
+joined none, its hostname; directories are `~/actions-runner-<role>[-n]`. A family
 that is already enrolled keeps the names it has; `--name` and `--dir`
 override slot 1's. `--dir <an existing dir>` is the in-place
 re-enrollment: the dir's service and registration are removed and
@@ -770,10 +773,15 @@ the lines after the frames for roles this checkout demands, and the
 `reaches:` footer — and a repo that is not names `dev runner grant`.
 
 The machine's view is framed by subject at a terminal and plain through a
-pipe: one frame for the **host** (`host: JPSFF · os: linux · service:
-systemd`), then one per **family** — this host's slots sharing a scope,
-a runner group and a role — titled by its [id](#family-ids) and its size,
-the id's segments named one by one on the first line:
+pipe: one frame for the **host** — titled by the name its fleet knows it
+by, with the hostname when they differ (`host: jpd-mbp (hostname Mac) ·
+os: darwin · service: launchd`; a host in two fleets, `host: mac-1 in
+acme/fleet, jpd-mbp in d3mlabs/fleet (hostname Mac)`), or by its
+hostname when it joined none (`host: JPSFF — joined to no fleet · os:
+linux · service: systemd`) — then one per **family** — this host's slots
+sharing a scope, a runner group and a role — titled by its
+[id](#family-ids) and its size, the id's segments named one by one on
+the first line:
 
 ```text
 d3mlabs:ai-flow:agent · slots: 3
@@ -853,7 +861,18 @@ brew locks, engine (an [in-container
 identity](#linux-the-container-is-the-identity) has only the runner
 user's membership, the data root and its engine fact) — the WSL keepalive
 and systemd facts inside a distro, and host tooling against the org
-Brewfile.
+Brewfile. A host that joined a fleet ([The management
+slot](#the-management-slot)) carries one line per fleet record: `✓
+joined d3mlabs/fleet as jpd-mbp (management slot d3mlabs/fleet:fleet:1,
+registration 41)`, or — the slot unregistered since — `✗ left
+d3mlabs/fleet: no management slot d3mlabs/fleet:fleet:1 here, joined as
+jpd-mbp (registration 41) — `dev runner join d3mlabs/fleet --as
+jpd-mbp` rejoins`; and on Linux the operator's sudoers edge, `✓ jpd's
+sudoers edge on dev's root steps (/etc/sudoers.d/dev-fleet-operator)`,
+or `✗ … missing or stale`, naming `dev runner up`. The management slot's
+own frame is a family's, titled `d3mlabs/fleet:fleet · slots: 1`, its
+scope line naming the role as `fleet (management slot)`, the fleet, and
+the operator as its `user:`.
 
 Roles are held against their declarations, wherever status runs. A
 slot's registration record names the [address](#role-addresses) it was
@@ -1122,6 +1141,91 @@ pools file placing a family of another owner's scope is refused at
 build: a lane at another owner's repo is that owner's to declare —
 cellbound-3d's lane is d3mlabs/fleet's, snappy's is JPDuchesne/fleet's.
 
+A host becomes a fleet's by [`dev runner join`](#the-management-slot):
+the fleet names it, and its **management slot** — the one runner through
+which the fleet's deploy lands `apply` — is enrolled at the fleet repo.
+
+### The management slot
+
+```bash
+dev runner join <owner/fleet> --as <name> [--replace]
+```
+
+A fleet's deploy reaches its hosts through GitHub: one job per host,
+landing on a runner only that host carries. That runner is the host's
+**management slot** for the fleet — the family `<owner/fleet>:fleet`,
+one slot (`d3mlabs/fleet:fleet:1`), enrolled at the fleet repo with the
+labels `fleet`, which the deploy's `runs-on` demands, and `host-<name>`,
+which says which host; the fleet repo's runners, read by their
+`host-<name>` labels, are the fleet's list of its hosts. Its service
+runs as **you, the operator** — the identity that converges the host —
+since what the deploy runs there is `dev runner apply`, whose `register`
+is `dev runner up`'s work: on a Mac the per-user LaunchAgent, on Linux a
+system unit with you as its user. Never the runner user, never a job
+identity: neither may do what `up` does.
+
+`--as <name>` is the name the fleet knows this host by — the key its
+share of every plan sits under, the pools file's `hosts:` entry. It is
+required: a host is named by its fleet, never by its hostname, which the
+fleet does not read. A name is a GitHub label (letters, digits, `-`, `_`
+and `.`), since the slot advertises it; the pools file refuses a
+`hosts:` key that is not one, naming the line. From the join on, `dev
+runner plan`, `apply` and `status` name the host by it, and `register`
+names the slots it enrolls from it (`<name>-agent`, not
+`<hostname>-agent`).
+
+Join runs in this order, and stops at the first refusal:
+
+1. Your gh login is probed at the fleet repo (its runners, a repo
+   admin's capability); refused, it offers `gh auth refresh -h github.com
+   -s repo` as `register` does.
+2. The name is checked against the fleet repo's runners: a runner
+   carrying `host-<name>` under a registration that is not this host's
+   own is refused naming it — its runner name, id, status and labels
+   (GitHub keeps no last-seen time on a runner); `--replace` removes each
+   such registration and goes on. This host's own registration under the
+   name is a re-join, which proceeds in place.
+3. The slot is enrolled: `~/actions-runner-fleet-<owner>-<repo>`, the
+   runner named `<name>-fleet`, `svc.sh install <you>` on Linux.
+4. On a Mac, the slot's jobs get the gh credential ([Mac: the jobs' gh
+   credential](#mac-the-jobs-gh-credential)) — the LaunchAgent cannot
+   read your login keychain. On Linux, you gain a **sudoers edge**:
+   `/etc/sudoers.d/dev-fleet-operator` lets you run, without a password,
+   exactly dev's own root steps — the commands `dev runner up` runs as
+   root (`useradd`, `install`, `visudo`, `systemctl`, `apt-get`, …, by
+   their Debian paths), each enrollment's `svc.sh`, and anything as the
+   runner user — so `apply`'s `register` can open `up`'s sudo session
+   from a service with no terminal to ask on. `dev runner up` converges
+   the edge on every host that keeps a fleet record, and `dev runner
+   status` reads it back as a host fact. The edge is as wide as root; it
+   exists for the operator alone.
+5. The job's session is tried: `dev --version` (this dev's own `bin/dev`)
+   and `gh auth status`, under `env -i` with exactly what the service
+   gives a job — the PATH `config.sh` captured in the dir's `.path`, the
+   dir's `.env`, your HOME. Either failing, join does not finish, naming
+   the one and the OS's remedy: on a Mac, `GH_TOKEN` in the slot's
+   `.env`; on Linux, a gh login stored in your
+   `~/.config/gh/hosts.yml` (a keyring-backed login is unreadable from a
+   unit).
+6. The slot's record (`.dev-registration`: role `fleet`, the fleet, no
+   generation) and the host's **fleet record** are written:
+   `$XDG_CONFIG_HOME/dev/fleets/<owner>--<repo>.json`
+   (`~/.config/dev/fleets/` by default), naming the fleet, the name, the
+   slot's registration id and the time.
+
+```text
+✓ jpd-mbp joined d3mlabs/fleet: d3mlabs/fleet:fleet:1 (jpd-mbp-fleet, registration 41) runs as jpd — the fleet's deploy applies its plan here
+```
+
+The management slot is the deploy's hands, not a family the plan
+declares: no pool names it (a pools file declaring a `<owner/fleet>:fleet`
+pool is refused naming the line), `plan` and `apply` observe it and never
+enroll, amend or retire it, and `apply` never stamps its record. `dev
+runner unregister <owner/fleet>:fleet:1` leaves the fleet as it removes
+any slot; the fleet record stays, and `status` names the fleet the host
+left. Two fleets on one host are two joins — two slots, two records, a
+name per fleet.
+
 ### The pools file
 
 The file is a mapping nested by [family id](#family-ids): an org's pools
@@ -1181,8 +1285,11 @@ named here is admitted at the series the fleet is locked on, so a
 caller's `uses: …@v1` matches the pin GitHub holds, and a lock moving to
 the next major moves every pin with it at the next build.
 
-A host's line carries its facts: `wsl_memory: <size>` for the WSL VM's
-memory on a Windows host (the `.wslconfig` ratchet of
+A host's key is the name the fleet knows it by — what its `dev runner
+join --as <name>` recorded ([The management slot](#the-management-slot))
+— a GitHub label: letters, digits, `-`, `_` and `.`. Its line carries its
+facts: `wsl_memory: <size>` for the WSL VM's memory on a Windows host
+(the `.wslconfig` ratchet of
 [plans#95](https://github.com/d3mlabs/plans/issues/95)), `{}` for none. A
 host declared and named by no pool is a host of the fleet the plan
 leaves empty.
@@ -1193,10 +1300,11 @@ other than `build-host`, `role: agent` under one other than `agent`),
 `role: agent` without `labels:`, `labels:` beside a pinned role,
 `repos:` or `visibility: all` at a repo, a repo of another owner, a
 pool on no host, a `workflows:` entry whose path is not under
-`.github/workflows/` — and what pools cannot say together — a host under
-no `hosts:` line, one id twice, one group with two visibilities, a
-`workflows:` under a group no pool is in or naming one workflow twice —
-is refused when the file is read.
+`.github/workflows/`, a pool keyed `fleet` (the management slot, which
+`join` enrolls) — and what pools cannot say together — a host under no
+`hosts:` line, a `hosts:` key that is not a label, one id twice, one
+group with two visibilities, a `workflows:` under a group no pool is in
+or naming one workflow twice — is refused when the file is read.
 
 ### What the build refuses
 
@@ -1221,18 +1329,23 @@ rewriting a slot it could not read. The **generation** is the fleet —
 `owner/repo`, read from the fleet checkout's `origin` remote at build —
 its version, and each roles archive's pin, so a record on a host says
 which fleet put it there and at which release (`fleet:
-d3mlabs/fleet@2.4.0` in `dev runner status`). Per host, the families it
-carries — each by id, with its slots and its role resolved: the labels
-its slots advertise, whether the work step runs confined, and for a
-pinned role the address at the version read. A role with no address is
-a builtin, named by the family's role segment (`…:build-host`,
-`…:agent`); any other segment there is refused when the plan is read.
-Per runner group, the selection and the admitted workflows as the pools
-file names them, each at the series tag of its project's pinned version
-(`dev`'s at the building dev's), which the GitHub side converges.
+d3mlabs/fleet@2.4.0` in `dev runner status`). Per host, under the name
+the fleet knows it by: its **kind** — `bare-metal`, the one kind this
+dev reads (any other is refused naming it: a plan of a newer fleet) —
+its **management slot**, `<owner/fleet>:fleet`, derived from the
+generation (a plan naming another is refused), its facts, and the
+families it carries — each by id, with its slots and its role resolved:
+the labels its slots advertise, whether the work step runs confined, and
+for a pinned role the address at the version read. A role with no
+address is a builtin, named by the family's role segment
+(`…:build-host`, `…:agent`); any other segment there is refused when
+the plan is read. Per runner group, the selection and the admitted
+workflows as the pools file names them, each at the series tag of its
+project's pinned version (`dev`'s at the building dev's), which the
+GitHub side converges.
 
 ```yaml
-schema: 1
+schema: 2
 generation:
   fleet: d3mlabs/fleet
   version: 2.4.0
@@ -1240,6 +1353,8 @@ generation:
     ai-flow: { repo: d3mlabs/ai-flow, version: 1.3.0 }
 hosts:
   JPSFF:
+    kind: bare-metal
+    management: d3mlabs/fleet:fleet
     wsl_memory: 48GB
     families:
       d3mlabs/cellbound-3d:build-host:
@@ -1252,6 +1367,8 @@ hosts:
         slots: 3
         role: { address: ai-flow:agent@1.3.0, labels: [ai-ask, ai-edit], confined: true }
   mac1:
+    kind: bare-metal
+    management: d3mlabs/fleet:fleet
     families: { … }
 groups:
   d3mlabs:agents:
@@ -1284,14 +1401,19 @@ named by the fleet's repo.
 host, and writes nothing. The argument is the fleet's release archive as
 `dev release` ships it, the stage `dev build fleet` fills, or the
 `plan.yml` itself; a plan of a schema this dev does not read is refused
-naming `dev up`. The host is found in the plan by its hostname — the key
-the pools file's `hosts:` block spells — and its enrollments are read
-under the operator's home and, on the Linux rule, the runner user's,
-with GitHub's record of each. One frame, titled by the generation and
-the host, one line per transition:
+naming `dev up`. The host is found in the plan by the name the fleet
+knows it by — its fleet record's, written by [`dev runner
+join`](#the-management-slot), the key the pools file's `hosts:` block
+spells; a host that never joined the plan's fleet is looked up by its
+hostname, and is in no fleet's plan under it — and its enrollments are
+read under the operator's home and, on the Linux rule, the runner
+user's, with GitHub's record of each. One frame, titled by the
+generation and the host, the management slot's line first, then one
+line per transition:
 
 ```text
 d3mlabs/fleet@2.4.0 on JPSFF
+✓ management slot d3mlabs/fleet:fleet:1 (JPSFF-fleet) — this deploy's hands
 ✓ enroll d3mlabs:ai-orchestrator:orchestrator: 2 slots, role ai-flow:orchestrator@1.3.0, confined
 ⚠️ amend d3mlabs:ai-flow:agent in place: role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0; slots 2 → 3; record no fleet → d3mlabs/fleet@2.4.0
 ✗ retire d3mlabs/cellbound-3d:build-host: 1 slot (JPSFF)
@@ -1299,6 +1421,19 @@ d3mlabs/fleet@2.4.0 on JPSFF
 ✓ d3mlabs:ue-farm:ue-farm as declared
 · JPDuchesne/snappy:agent — JPDuchesne's, not this fleet's
 ```
+
+The management slot is observed, never transitioned. Enrolled and as the
+plan reads it — GitHub listing it under `fleet` and `host-<name>`, its
+service the operator's — it is `✓ … this deploy's hands`. Absent, the
+deploy has no hands here, and the line says what to do where: `✗ no
+management slot for d3mlabs/fleet — `dev runner join d3mlabs/fleet` on
+JPSFF, then deploy`. Behind — a label differs, GitHub no longer lists
+it, or the unit runs as another user — it is `⚠️ management slot
+d3mlabs/fleet:fleet:1 behind (labels fleet,host-old, not
+fleet,host-JPSFF) — `dev runner join d3mlabs/fleet` on JPSFF by hand;
+applying the rest`: `apply` applies the rest of the plan and leaves the
+slot to a join by hand, since the slot is the very hands the apply runs
+through.
 
 A family the plan declares and nothing here holds is an **enroll**. A
 family both hold is compared slot by ordinal: the slots past the plan's
@@ -1312,10 +1447,11 @@ nothing: `apply` stamps the record. A family enrolled here that the plan
 does not declare is a **retire** when it is the fleet's — scoped to the
 fleet's owner (a family enrolled by hand before the fleet is adopted, or
 retired, by the first deploy), or stamped by the fleet whatever its
-scope. Every other family is **another owner's**: neither retired nor
-amended, named once with no verdict (`·`), since it is not this fleet's
-to judge — its own owner's plan speaks for it. A runner group a family
-of this host sits in has its selection and pins compared: repos to
+scope — a fleet's management slot family never is, on any host, the
+plan's or not. Every other family is **another owner's**: neither retired
+nor amended, named once with no verdict (`·`), since it is not this
+fleet's to judge — its own owner's plan speaks for it. A runner group a
+family of this host sits in has its selection and pins compared: repos to
 grant, repos to revoke, a pin or visibility that moved, a group the org
 lacks (`register` creates it). A host the plan does not declare reads as
 such — the fleet does not know it — and `apply` refuses it rather than

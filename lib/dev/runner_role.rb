@@ -102,6 +102,14 @@ module Dev
     # --labels …` enrolls one.
     BUILTIN_NAMES = T.let([BUILD_HOST_NAME, AGENT_NAME].freeze, T::Array[String])
 
+    # The fleet's management slot's role (dev#1208): the one slot per
+    # fleet on a host that `dev runner join <owner/fleet>` enrolls at the
+    # fleet repo, through which the fleet's deploy runs `dev runner apply`
+    # on the host. Declared by no project and named by no pool — a pools
+    # file spelling it as a pool is refused — its labels are `fleet` and
+    # `host-<name>` (Fleet::Management), its family id `<owner/fleet>:fleet`.
+    MANAGEMENT_NAME = "fleet"
+
     # Where docs/runners.md lays out which scope a registration gets for
     # which owner and visibility, and why a public repo at repo scope is
     # refused.
@@ -131,12 +139,14 @@ module Dev
     WORKFLOWS_DIR = ".github/workflows/"
 
     # How a role came to be: one of the two builtins (the build host, the
-    # agent), a dev.yml declaration, a dev.yml reference to another
-    # project's declaration, or an enrollment known by its pool alone.
+    # agent), a fleet's management slot, a dev.yml declaration, a dev.yml
+    # reference to another project's declaration, or an enrollment known
+    # by its pool alone.
     class Kind < T::Enum
       enums do
         BuildHost = new("build-host")
         Agent = new("agent")
+        Management = new("management")
         Declared = new("declared")
         Referenced = new("referenced")
         Pooled = new("pooled")
@@ -772,6 +782,19 @@ module Dev
         new(name: AGENT_NAME, labels: labels, group: group, confinement: Confinement::CONFINED, kind: Kind::Agent)
       end
 
+      # A fleet's management slot (MANAGEMENT_NAME, dev#1208): at the fleet
+      # repo, in no group, not confined — its jobs are the fleet's deploy,
+      # which converges the host as the operator — with the two labels
+      # `dev runner join` gives it (Fleet::Management#labels); empty only
+      # for a slot GitHub has lost.
+      #
+      # @param labels [Array<String>] `fleet` and `host-<name>`
+      # @return [Dev::RunnerRole]
+      sig { params(labels: T::Array[String]).returns(RunnerRole) }
+      def management(labels:)
+        new(name: MANAGEMENT_NAME, labels: labels, group: nil, confinement: Confinement::NONE, kind: Kind::Management)
+      end
+
       # The builtin of that name (BUILTIN_NAMES) with a pool's labels and
       # group: what a pool spelling `role: <name>` with `labels:`, or a
       # `--role <name> --labels …`, asks for.
@@ -858,7 +881,9 @@ module Dev
       # A slot whose registration record names the builtin agent
       # (SlotRegistration#agent?) is the agent before any matching: the
       # role is declared nowhere, so no declaration at hand can be it, and
-      # its labels and group are the pool's it was registered into.
+      # its labels and group are the pool's it was registered into. One
+      # whose record names a fleet's management slot
+      # (SlotRegistration#management?) is that, likewise.
       #
       # @param pool [String] the group GitHub has the slot in, else the record's `poolName`
       # @param labels [Array<String>, nil] GitHub's labels; nil when GitHub has lost the slot
@@ -868,14 +893,16 @@ module Dev
       #   confined identity (SlotRegistration#confined_as); carried by a role no
       #   declaration names, so its facts are inspected anyway
       # @param agent [Boolean] whether the slot's registration record names the builtin agent
+      # @param management [Boolean] whether the slot's registration record names a fleet's management slot
       # @return [Dev::RunnerRole]
       sig do
         params(
           pool: String, labels: T.nilable(T::Array[String]), declared: T::Hash[String, RunnerRole], registered: String,
-          confined: T::Boolean, agent: T::Boolean,
+          confined: T::Boolean, agent: T::Boolean, management: T::Boolean,
         ).returns(RunnerRole)
       end
-      def for_slot(pool:, labels:, declared: {}, registered: pool, confined: false, agent: false)
+      def for_slot(pool:, labels:, declared: {}, registered: pool, confined: false, agent: false, management: false)
+        return management(labels: labels || []) if management
         return agent(labels: labels || [], group: pool == DEFAULT_POOL ? nil : RunnerGroupContract.new(name: pool)) if agent
 
         by_pool = pool == DEFAULT_POOL ? nil : declared.values.find { |role| role.pool_name == pool }
@@ -906,6 +933,12 @@ module Dev
     sig { returns(T::Boolean) }
     def builtin?
       build_host? || agent?
+    end
+
+    # Whether the role is a fleet's management slot's (RunnerRole.management).
+    sig { returns(T::Boolean) }
+    def management?
+      @kind == Kind::Management
     end
 
     sig { returns(T::Boolean) }

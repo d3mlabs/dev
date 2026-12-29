@@ -109,6 +109,9 @@ module Dev
     # The verb that remakes a fleet's slot.
     APPLY = "dev runner apply"
 
+    # The verb that remakes a fleet's management slot (dev#1208).
+    JOIN = "dev runner join"
+
     # How a fleet record with no generation reads.
     UNRECORDED_GENERATION = "an unrecorded generation"
 
@@ -173,6 +176,7 @@ module Dev
     # @return [String]
     sig { returns(String) }
     def command
+      return "#{JOIN} #{fleet} --as <name>" if management?
       return APPLY if fleet
 
       flags = []
@@ -213,6 +217,17 @@ module Dev
       build_host? || agent?
     end
 
+    # Whether the run was `dev runner join`: the slot is the fleet's
+    # management slot (RunnerRole::MANAGEMENT_NAME, dev#1208), the record
+    # naming the fleet it joined and a role with no address — the role is
+    # declared nowhere, as a builtin's is.
+    #
+    # @return [Boolean]
+    sig { returns(T::Boolean) }
+    def management?
+      role == RunnerRole::MANAGEMENT_NAME && role_address.nil? && !fleet.nil?
+    end
+
     # The name of the role the run enrolled, read offline from the record
     # alone: the address's when one is kept, else `--role` as typed (a
     # bare name, or an address a record from before the address was kept
@@ -247,6 +262,7 @@ module Dev
     # @return [String]
     sig { returns(String) }
     def remedy
+      return "re-run `#{command}` on this host" if management?
       return "re-run `#{command} <archive>` with #{fleet_generation}'s plan" if fleet
 
       place = org && !role_without_address? ? nil : checkout
@@ -260,12 +276,13 @@ module Dev
     # status reads no role from it and reports the slot as drift, the
     # recorded run its remedy — register rewrites the record with the
     # address. A builtin has no address to miss: a build host names no
-    # role, the agent (#agent?) is declared nowhere.
+    # role, the agent (#agent?) is declared nowhere — nor is a fleet's
+    # management slot's role (#management?).
     #
     # @return [Boolean]
     sig { returns(T::Boolean) }
     def role_without_address?
-      !builtin? && role_address.nil?
+      !builtin? && !management? && role_address.nil?
     end
 
     # The fleet and generation the record names, `<owner/fleet>@<generation>`;

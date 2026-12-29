@@ -11,6 +11,9 @@ require "dev/runner_registry"
 require "dev/deps/dependency"
 require "dev/host_reach"
 require "dev/runner_status"
+require "dev/fleet/host_name"
+require "dev/fleet/host_record"
+require "dev/operator_edge"
 require "dev/slot_registration"
 require "dev/runner_user"
 require "dev/ui"
@@ -249,11 +252,116 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows == [
-      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
+      [:frame, "host: mac1 — joined to no fleet · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
       [:note, "No runners enrolled on this host (`dev runner register --role owner/repo:<name>` enrolls it in a role from any directory; bare `dev runner register` in a checkout, its build host).", 0],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
     ]
+  end
+
+  # --- the fleet's management slot (dev#1208) -------------------------------
+
+  test "a host a fleet named is titled by its record with the hostname beside it, says what it joined, and frames the management slot as the fleet's, run as the operator" do
+    Given "a Mac named jpd-mbp by d3mlabs/fleet, its management slot enrolled and online under its two labels"
+    ui = RecordingUi.new
+    home = Dir.mktmpdir
+    dir = write_runner(home, "actions-runner-fleet-d3mlabs-fleet", scope: "d3mlabs/fleet", name: "jpd-mbp-fleet")
+    File.write(File.join(dir, Dev::SlotRegistration::FILE), management_registration.to_json)
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 41, custom_labels: ["fleet", "host-jpd-mbp"], status: "online", name: "jpd-mbp-fleet") }
+    status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), host: "Mac", host_records: records)
+
+    When
+    status.report
+
+    Then "the host is the fleet's name; the membership is a fact of the host; the family frame names the slot as the management slot"
+    ui.rows.take(3) == [
+      [:frame, "host: jpd-mbp (hostname Mac) · os: darwin · service: launchd", 0],
+      [:note, "{{v}} joined d3mlabs/fleet as jpd-mbp (management slot d3mlabs/fleet:fleet:1, registration 41)", 1],
+      [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
+    ]
+    rows_from(ui, "d3mlabs/fleet:fleet · slots: 1").take(6) == [
+      [:frame, "d3mlabs/fleet:fleet · slots: 1", 0],
+      [:note, "#{FACT_INDENT}scope: repo d3mlabs/fleet · role: fleet (management slot) · fleet: d3mlabs/fleet · user: #{ME}", 1],
+      [:note, "{{v}} reach: jobs from d3mlabs/fleet", 1],
+      [:note, "#{INDENT}via any workflow", 1],
+      [:note, "#{INDENT}runs-on fleet | host-jpd-mbp", 1],
+      [:note, "{{v}} slot 1: jpd-mbp-fleet · ~/actions-runner-fleet-d3mlabs-fleet — online · service installed · runs as #{ME}", 1],
+    ]
+  end
+
+  test "a host whose management slot is gone (unregistered) is said to have left the fleet, naming the rejoin" do
+    Given "a record for d3mlabs/fleet and no management slot here"
+    ui = RecordingUi.new
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    status = build_status(ui: ui, host: "Mac", host_records: records)
+
+    When
+    status.report
+
+    Then
+    ui.rows.take(2) == [
+      [:frame, "host: jpd-mbp (hostname Mac) · os: darwin · service: launchd", 0],
+      [:note, "{{x}} left d3mlabs/fleet: no management slot d3mlabs/fleet:fleet:1 here, joined as jpd-mbp (registration 41) — " \
+        "`dev runner join d3mlabs/fleet --as jpd-mbp` rejoins", 1],
+    ]
+  end
+
+  test "two fleets naming the host differently title it by each name in its fleet" do
+    Given
+    ui = RecordingUi.new
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "acme/fleet", name: Dev::Fleet::HostName.new("mac-1"), registration_id: 9, joined_at: Time.utc(2026, 12, 28)))
+    status = build_status(ui: ui, host: "Mac", host_records: records)
+
+    When
+    status.report
+
+    Then
+    ui.rows.first == [:frame, "host: mac-1 in acme/fleet, jpd-mbp in d3mlabs/fleet (hostname Mac) · os: darwin · service: launchd", 0]
+  end
+
+  test "on a Linux host that joined a fleet, the operator's sudoers edge is a host fact: green read back whole, red when missing or stale — #{what}" do
+    Given "a host rule whose user is runner, a record for d3mlabs/fleet, and the edge's drop-in as root reads it"
+    ui = RecordingUi.new
+    identity = host_identity("runner")
+    edge = Dev::OperatorEdge.new(operator: ME, runner_user: "runner", homes: ["/home/#{ME}", identity.home])
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    executor = CannedStatusExecutor.new(capture_results: { ["sudo", "-n", "cat", Dev::OperatorEdge::PATH] => listing.call(edge) })
+    status = build_status(ui: ui, host: "box", host_os: "linux", host_identity: identity, executor: executor, host_records: records, operator_edge: edge)
+
+    When
+    status.report
+
+    Then
+    ui.rows.include?([:note, line, 1]) == true
+
+    Where
+    what       | listing                           | line
+    "present"  | ->(edge) { edge.content }         | "{{v}} #{ME}'s sudoers edge on dev's root steps (/etc/sudoers.d/dev-fleet-operator)"
+    "missing"  | ->(_edge) { "" }                  | "{{x}} #{ME}'s sudoers edge missing or stale (/etc/sudoers.d/dev-fleet-operator) — the fleet's apply cannot run `dev runner up`'s root steps from the management slot's service; `dev runner up` rewrites it"
+    "stale"    | ->(edge) { edge.content + "\n# more" } | "{{x}} #{ME}'s sudoers edge missing or stale (/etc/sudoers.d/dev-fleet-operator) — the fleet's apply cannot run `dev runner up`'s root steps from the management slot's service; `dev runner up` rewrites it"
+  end
+
+  test "the default operator edge is OperatorEdge over status's operator, the host rule's user, the operator's home and the runner user's" do
+    Given "a Linux host that joined a fleet, the edge intercepted where the default factory builds it"
+    identity = host_identity("runner")
+    edge = typed_mock(Dev::OperatorEdge)
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    status = build_status(ui: RecordingUi.new, host: "box", host_os: "linux", host_identity: identity, host_records: records)
+
+    When
+    status.report
+
+    Then
+    1 * Dev::OperatorEdge.new(operator: ME, runner_user: "runner", homes: [Dir.home, identity.home]) >> edge
+    1 * edge.probe_argv >> ["sudo", "-n", "cat", Dev::OperatorEdge::PATH]
+    1 * edge.converged?(instance_of(String)) >> true
   end
 
   test "frames are subjects — the host, then one per role family in builtin order — and every slot fact folds into one line when the slots agree" do
@@ -308,7 +416,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ]
 
     # the host frame is first, and the org's groups were read once, for every slot
-    ui.rows.fetch(0) == [:frame, "host: box · os: linux · service: systemd", 0]
+    ui.rows.fetch(0) == [:frame, "host: box — joined to no fleet · os: linux · service: systemd", 0]
     registry.group_asks == [["d3mlabs"]]
   end
 
@@ -1702,7 +1810,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     out.string == <<~TEXT
-      host: mac1 · os: darwin · service: launchd
+      host: mac1 — joined to no fleet · os: darwin · service: launchd
       ✓ no org Brewfile shipped (nothing to check)
       d3mlabs:ai-orchestrator:orchestrator · slots: 2
         scope: org d3mlabs · group: ai-orchestrator · role: orchestrator · from: d3mlabs/ai-flow:orchestrator · fleet: none — declared by no fleet
@@ -1942,7 +2050,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     status.report
 
     Then
-    ui.rows.fetch(0) == [:frame, "host: JPSFF · os: linux · service: systemd", 0]
+    ui.rows.fetch(0) == [:frame, "host: JPSFF — joined to no fleet · os: linux · service: systemd", 0]
     ui.rows.include?([:note, expected, 1])
 
     Where
@@ -2273,7 +2381,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows.take(2) == [
-      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
+      [:frame, "host: mac1 — joined to no fleet · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
     ]
     ui.rows.include?([:note, "{{v}} slot 1: mac-box · ~/actions-runner-cellbound3d — online · service installed · runs as #{ME}", 1])
@@ -2404,7 +2512,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     _ * wsl.task >> raises(Dev::WslHost::DistroUnknownError, "WSL_DISTRO_NAME is not set")
     _ * wsl.status >> wsl_status(keepalive: nil)
     ui.rows == [
-      [:frame, "host: box · os: linux · service: systemd", 0],
+      [:frame, "host: box — joined to no fleet · os: linux · service: systemd", 0],
       [:note, "{{v}} systemd running (the runner service is a systemd unit)", 1],
       [:note, "{{?}} logon keepalive: cannot tell from this session (no WSL interop — a service or an ssh login) — run `dev runner status` from a shell opened in the distro on the Windows desktop", 1],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
@@ -2442,7 +2550,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "every agent host fact reads ok inside the host frame"
     ui.rows.take(10) == [
-      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
+      [:frame, "host: mac1 — joined to no fleet · os: darwin · service: launchd", 0],
       [:note, "{{v}} job identity ai-agent exists", 1],
       [:note, "{{v}} human in the dev group", 1],
       [:note, "{{v}} ai-agent in the dev group", 1],
@@ -2720,7 +2828,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then "the ledger is the host frame's facts and the posture; the slots are counted, not inspected"
     ui.rows == [
-      [:frame, "host: box · os: linux · service: systemd", 0],
+      [:frame, "host: box — joined to no fleet · os: linux · service: systemd", 0],
       [:note, "{{v}} job identity ai-agent exists", 1],
       [:note, "{{v}} runner in the dev group", 1],
       [:note, "{{v}} ai-agent in the dev group", 1],
@@ -2744,7 +2852,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     error = assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
 
     Then "the host frame and the posture were rendered before the raise, and the message names the count"
-    ui.rows.fetch(0) == [:frame, "host: mac1 · os: darwin · service: launchd", 0]
+    ui.rows.fetch(0) == [:frame, "host: mac1 — joined to no fleet · os: darwin · service: launchd", 0]
     ui.rows.include?([:note, "{{x}} job identity ai-agent exists", 1])
     ui.rows.last == [:note, "posture: 1 slot · 6 facts · 5 drifted", 0]
     error.message == "host posture: 5 of 6 facts drifted — the red lines above name each remedy (`dev runner up` converges the host; `dev up` the tooling)"
@@ -2760,7 +2868,7 @@ class Dev::RunnerStatusTest < Minitest::Test
 
     Then
     ui.rows == [
-      [:frame, "host: mac1 · os: darwin · service: launchd", 0],
+      [:frame, "host: mac1 — joined to no fleet · os: darwin · service: launchd", 0],
       [:note, "{{v}} no org Brewfile shipped (nothing to check)", 1],
       [:note, "posture: 0 slots · 1 fact · 0 drifted", 0],
     ]
@@ -2923,6 +3031,14 @@ class Dev::RunnerStatusTest < Minitest::Test
     dir
   end
 
+  # The record `dev runner join` writes beside a fleet's management slot (dev#1208).
+  def management_registration(fleet: "d3mlabs/fleet")
+    Dev::SlotRegistration.new(
+      checkout: nil, repo: fleet, org: false, role: Dev::RunnerRole::MANAGEMENT_NAME, repo_given: false, confined_as: nil,
+      dev_version: Dev::Version.current, fleet: fleet,
+    )
+  end
+
   # A runner download the way `register` leaves one before config.sh, or
   # `unregister` after: the executable entry script, no `.runner`.
   def write_download(home, dir_name)
@@ -3006,14 +3122,19 @@ class Dev::RunnerStatusTest < Minitest::Test
                    roles: AI_FLOW_ROLES, brewfile_path: nil,
                    container_required: false, host_identity: nil, pins: [], repo: nil, reach: nil, reach_factory: ->(_identity) { reach },
                    wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new,
-                   recorded_roles: Dev::RunnerStatus::NO_RECORDED_ROLES)
+                   recorded_roles: Dev::RunnerStatus::NO_RECORDED_ROLES,
+                   host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+                   operator_edge: nil)
     # :default leaves RunnerStatus's own factory in place.
     reach_wiring = reach_factory == :default ? {} : { reach_factory: reach_factory }
     identity_wiring = identity_factory == :default ? {} : { identity_factory: identity_factory }
+    edge_wiring = operator_edge ? { operator_edge_factory: ->(_runner_user) { operator_edge } } : {}
     Dev::RunnerStatus.new(
       pins: pins,
       repo: repo,
       steps: steps,
+      host_records: host_records,
+      **edge_wiring,
       **reach_wiring,
       **identity_wiring,
       # The WSL runner host (dev#261): nil is any host but a WSL2 distro.

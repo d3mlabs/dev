@@ -2693,7 +2693,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # No runner user: the jobs' credential is JobGhToken's, stubbed at its seam here (its own default is tested below).
 
     When "a command with default wiring runs register"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: no_host_records, runner_host_factory: platform_free_runner_host, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
     Then "the expectations on the construction boundary hold: the host rule is asked over the context's Ui"
@@ -2701,7 +2701,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, host_name: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     # The rule's lookup (dev#565): the fresh slot's name, held by nobody.
@@ -2709,6 +2709,36 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * setup.run
     _ * setup.resolve_dir >> "/tmp/runner-dir"
     _ * setup.resolve_name >> "box"
+    _ * setup.resolve_scope >> "owner/repo"
+  end
+
+  # dev#1208: a host a fleet named is named so by every verb — register's
+  # slots included, through the setup's `host_name:`.
+  test "the default setup factory names the slots from the host's fleet record when it keeps one" do
+    Given "a host that joined d3mlabs/fleet as jpd-mbp, and a bare register with default wiring"
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    context = projectless_context
+    registry = typed_mock(Dev::RunnerRegistry)
+    setup = typed_mock(Dev::RunnerSetup)
+    records = no_host_records
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 7, joined_at: Time.utc(2026, 12, 28)))
+
+    When
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: records, runner_host_factory: platform_free_runner_host, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
+
+    Then "the setup is built with the record's name, and the slot is looked up under it"
+    _ * Dev::RunnerDiscovery.new >> empty_discovery
+    1 * Dev::RunnerUser.for_host(ui: context.ui) >> nil
+    1 * Dev::RunnerSetup.current_repo >> "owner/repo"
+    1 * Dev::RunnerRegistry.new >> registry
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, host_name: "jpd-mbp", ui: context.ui) >> setup
+    _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
+    1 * registry.find(scope: "owner/repo", name: "") >> nil
+    1 * registry.find(scope: "owner/repo", name: "jpd-mbp") >> nil
+    1 * setup.run
+    _ * setup.resolve_dir >> "/tmp/runner-dir"
+    _ * setup.resolve_name >> "jpd-mbp"
     _ * setup.resolve_scope >> "owner/repo"
   end
 
@@ -2721,7 +2751,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = projectless_context
 
     When "a command with default wiring runs register"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: no_host_records, job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
     Then "the host was built once, over the Ui and the discovery register reads enrollments from, and converged with no checkout and no identity"
@@ -2730,7 +2760,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * host.converge!(checkout: nil, job_identities: []) >> Dev::RunnerHost::Converged.new(runner_user: nil, identities: {})
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, host_name: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
     1 * registry.find(scope: "owner/repo", name: "") >> nil
     1 * registry.find(scope: "owner/repo", name: "box") >> nil
@@ -2780,7 +2810,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     setup = typed_mock(Dev::RunnerSetup)
 
     When "registering in that checkout with default wiring"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: no_host_records, runner_host_factory: platform_free_runner_host, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: parsed_args(command, ["--labels", "ue-engine"]), context: context)
 
     Then "the lock was read from the checkout and checked as the runner user"
@@ -2789,7 +2819,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::HostReach.new(identity: runner_user) >> reach
     1 * Dev::RunnerSetup.current_repo >> "owner/repo"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: "svc-runner", home: runner_user.home, path: "/opt/brew/bin:/usr/bin", ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["ue-engine"])), repo: "owner/repo", org: false, as_user: "svc-runner", home: runner_user.home, path: "/opt/brew/bin:/usr/bin", host_name: nil, ui: context.ui) >> setup
     the_lock.map(&:name) == ["UnrealEngine"]
     1 * reach.check!(the_lock)
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "owner/repo", visibility: "private")
@@ -2809,14 +2839,14 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     context = build_context(name: "Cellbound3D")
 
     When "running bare register inside a checkout whose dev.yml name differs"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host(runner_user: nil), job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: no_host_records, runner_host_factory: platform_free_runner_host(runner_user: nil), job_token_factory: ->(_ui) { no_op_job_token }, registration_writer_factory: ->(_user) { no_op_registration_writer })
     command.call(args: no_args, context: context)
 
     Then "the label came from gh's repo name, lowercased"
     _ * Dev::RunnerDiscovery.new >> empty_discovery
     1 * Dev::RunnerSetup.current_repo >> "d3mlabs/Cellbound-3D"
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["cellbound-3d"])), repo: "d3mlabs/Cellbound-3D", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["cellbound-3d"])), repo: "d3mlabs/Cellbound-3D", org: false, as_user: nil, home: nil, path: nil, host_name: nil, ui: context.ui) >> setup
     _ * registry.repository >> Dev::RunnerRegistry::Repository.new(id: 1, full_name: "d3mlabs/Cellbound-3D", visibility: "private")
     1 * registry.find(scope: "d3mlabs/Cellbound-3D", name: "") >> nil
     1 * registry.find(scope: "d3mlabs/Cellbound-3D", name: "box") >> nil
@@ -2841,7 +2871,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     role = FARM.bind(repo: "owner/repo", version: nil)
 
     When "registering the declared role in that checkout with default wiring"
-    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(runner_host_factory: platform_free_runner_host)
+    command = Dev::Cli::Builtins::RunnerRegisterCommand.new(host_records: no_host_records, runner_host_factory: platform_free_runner_host)
     command.call(args: parsed_args(command, ["--role", "ue-farm"]), context: context)
 
     Then "the identity for_host built was the one converged and told of the slot"
@@ -2851,8 +2881,8 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     1 * Dev::JobIdentity.for_host(user: "ai-agent", runner_user: nil, ui: context.ui, containerized: false) >> identity
     1 * Dev::JobGhToken.new(ui: context.ui) >> token
     1 * Dev::RunnerRegistry.new >> registry
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
-    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role, dir: "/tmp/runner-dir", name: "box-ue-farm", replace: false), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, host_name: nil, ui: context.ui) >> setup
+    1 * Dev::RunnerSetup.new(config: Dev::RunnerSetupConfig.new(role: role, dir: "/tmp/runner-dir", name: "box-ue-farm", replace: false), repo: "owner/repo", org: false, as_user: nil, home: nil, path: nil, host_name: nil, ui: context.ui) >> setup
     1 * identity.converge!
     1 * identity.after_enroll!(runner_dir: "/tmp/runner-dir", slot: 1)
     1 * token.ensure!(runner_dir: "/tmp/runner-dir")
@@ -2982,6 +3012,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
           discovery: discovery,
           pins_reader: pins_reader,
           reach_factory: ->(_identity) { reach || Dev::HostReach.new(identity: runner_user, executor: nil) },
+          host_records: no_host_records,
         )
       },
       pins_reader: pins_reader,
@@ -3168,16 +3199,22 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   # `dev runner up`'s implementation with its default wiring but the
   # seams the host-probe guard refuses answered off (no data root step,
-  # no WSL side, no agent provider configured) — and, when a test says
+  # no WSL side, no agent provider configured, no fleet joined) — and, when a test says
   # so, the host rule too; the rest (RunnerUser.for_host, HostReach,
   # JobIdentity.for_host, RunnerDiscovery) is the defaults, intercepted
   # at their construction.
   def platform_free_runner_host(runner_user: :host_rule)
     ->(ui) {
-      seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, agent_provider: -> {} }
+      seams = { ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, agent_provider: -> {}, host_records: no_host_records }
       seams[:runner_user_factory] = ->(_ui) { runner_user } unless runner_user == :host_rule
       Dev::RunnerHost.new(**seams)
     }
+  end
+
+  # A host that joined no fleet: its records live in an empty dir, never
+  # this machine's (dev#1208).
+  def no_host_records
+    Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
   end
 
   # A .runner record the way config.sh writes it (UTF-8 BOM + JSON).

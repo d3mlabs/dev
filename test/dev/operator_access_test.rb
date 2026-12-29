@@ -183,6 +183,38 @@ class Dev::OperatorAccessTest < Minitest::Test
     ui.rows == []
   end
 
+  # dev#1208: join enrolls at the fleet repo, so its pre-flight is the
+  # fleet repo's runners — a repo admin's capability, the `repo` scope.
+  test "a join probes the fleet repo's runners; refused, it names join as the verb to re-run and the repo scope" do
+    Given
+    registry = ProbedRegistry.new(refused: ["d3mlabs/fleet"])
+    access = Dev::OperatorAccess.new(registry: registry, refresher: ->(_scope) { raise "never" })
+
+    When
+    access.check_join!(fleet: "d3mlabs/fleet", ui: answering(false))
+
+    Then
+    error = raises Dev::OperatorAccess::RefusedError
+    error.message.include?("your gh login cannot read d3mlabs/fleet's runners")
+    error.message.include?("join enrolls the fleet's management slot there and mints its registration token (a repo admin's login)")
+    error.message.include?("gh auth refresh -h github.com -s repo")
+    error.message.end_with?("then re-run dev runner join.")
+    registry.probes == [[:runners, "d3mlabs/fleet"]]
+  end
+
+  test "a join whose login can read the fleet's runners passes silently" do
+    Given
+    registry = ProbedRegistry.new
+    ui = answering(false)
+
+    When
+    Dev::OperatorAccess.new(registry: registry, refresher: ->(_scope) { raise "never" }).check_join!(fleet: "d3mlabs/fleet", ui: ui)
+
+    Then
+    registry.probes == [[:runners, "d3mlabs/fleet"]]
+    ui.rows == []
+  end
+
   test "a registration's refusal names register as the verb to re-run" do
     Given
     registry = ProbedRegistry.new(refused: ["d3mlabs"])

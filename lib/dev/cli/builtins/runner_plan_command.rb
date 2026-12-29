@@ -103,6 +103,8 @@ module Dev
                 next
               end
 
+              management = diff.management
+              ui.note("#{MANAGEMENT_GLYPHS.fetch(management.state)} #{management}") if management
               diff.enrolls.each { |change| ui.note("{{v}} #{change}") }
               diff.amends.each { |change| ui.note("{{!}} #{change}") }
               diff.retires.each { |change| ui.note("{{x}} #{change}") }
@@ -113,6 +115,16 @@ module Dev
             end
           end
         end
+
+        # The glyph each state of the management slot's line opens with.
+        MANAGEMENT_GLYPHS = T.let(
+          {
+            Dev::Fleet::Diff::ManagementSlot::State::Enrolled => "{{v}}",
+            Dev::Fleet::Diff::ManagementSlot::State::Absent => "{{x}}",
+            Dev::Fleet::Diff::ManagementSlot::State::Behind => "{{!}}",
+          }.freeze,
+          T::Hash[Dev::Fleet::Diff::ManagementSlot::State, String],
+        )
       end
     end
   end

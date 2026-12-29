@@ -188,6 +188,47 @@ class Dev::RunnerSetupTest < Minitest::Test
     setup.resolve_version == Dev::RunnerSetup::DEFAULT_VERSION
   end
 
+  # dev#1208: a host a fleet named is named so in every slot — the record's
+  # name before the hostname, the config's name before both.
+  test "resolve_name reads the fleet's name for the host before the hostname, and the config's before both — #{what}" do
+    Given
+    config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), name: config_name)
+    setup = Dev::RunnerSetup.new(ui: RecordingUi.new, config: config, host_name: host_name)
+
+    Expect
+    setup.resolve_name == expected
+
+    Where
+    what                    | config_name | host_name | expected
+    "a fleet's name"        | nil         | "jpd-mbp" | "jpd-mbp"
+    "the config's name"     | "box-agent" | "jpd-mbp" | "box-agent"
+    "no fleet: hostname"    | nil         | nil       | Socket.gethostname
+  end
+
+  test "the management slot's unit is installed for the service user given — the operator — while every enrollment step runs as this process (dev#1208)" do
+    Given "a runner dir ready to register, the service to run as the operator"
+    dir = Dir.mktmpdir
+    config_sh = File.join(dir, "config.sh")
+    File.write(config_sh, "#!/bin/bash\n")
+    File.chmod(0o755, config_sh)
+    config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.management(labels: ["fleet", "host-jpd-mbp"]), dir: dir, name: "jpd-mbp-fleet")
+    exec = RecordingExecutor.new(&authed_responder)
+    setup = Dev::RunnerSetup.new(config: config, repo: "d3mlabs/fleet", executor: exec, ui: quiet, host_platform: "linux-x64", service_user: "jpd")
+
+    When
+    setup.run
+
+    Then
+    exec.systems.map { |call| call[:argv] }.last(3) == [
+      ["./config.sh", "--url", "https://github.com/d3mlabs/fleet", "--token", "TOKEN123", "--labels", "fleet,host-jpd-mbp", "--name", "jpd-mbp-fleet", "--unattended"],
+      ["sudo", "./svc.sh", "install", "jpd"],
+      ["sudo", "./svc.sh", "start"],
+    ]
+
+    Cleanup
+    FileUtils.remove_entry(dir)
+  end
+
   test "run rejects a Windows-mounted dir before touching the network" do
     Given "a config pointing at a /mnt path"
     config = Dev::RunnerSetupConfig.new(role: Dev::RunnerRole.build_host(labels: ["snappy"]), dir: "/mnt/c/actions-runner")

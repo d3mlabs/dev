@@ -84,7 +84,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
 
   EXPECTED_PLAN = <<~YAML.freeze
     ---
-    schema: 1
+    schema: 2
     generation:
       fleet: d3mlabs/fleet
       version: 2.4.0
@@ -94,6 +94,8 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
           version: 1.3.0
     hosts:
       JPSFF:
+        kind: bare-metal
+        management: d3mlabs/fleet:fleet
         wsl_memory: 48GB
         families:
           d3mlabs/cellbound-3d:build-host:
@@ -117,6 +119,8 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
               - ue-hosted
               confined: false
       mac1:
+        kind: bare-metal
+        management: d3mlabs/fleet:fleet
         families:
           d3mlabs:agents:agent:
             slots: 2

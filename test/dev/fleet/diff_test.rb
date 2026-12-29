@@ -15,8 +15,79 @@ class Dev::Fleet::DiffTest < Minitest::Test
   # @param slots [Array<Dev::Fleet::Enrolled::Slot>]
   # @param groups [Hash{Dev::RunnerFamily::Id => Dev::Fleet::Enrolled::Group, nil}]
   # @return [Dev::Fleet::Diff] the plan against `box` holding the slots
-  def diff(plan, slots, groups: { id("d3mlabs:ai-flow") => github_agent_group }, host: HOST)
-    DIFF.between(plan: plan, host: host, enrolled: Dev::Fleet::Enrolled.of(slots), groups: groups)
+  def diff(plan, slots, groups: { id("d3mlabs:ai-flow") => github_agent_group }, host: HOST, operator: nil)
+    DIFF.between(plan: plan, host: host, enrolled: Dev::Fleet::Enrolled.of(slots), groups: groups, operator: operator)
+  end
+
+  # --- the fleet's management slot (dev#1208) -------------------------------
+
+  test "the management slot enrolled as the plan reads it is this deploy's hands: no transition, the diff otherwise empty" do
+    Given
+    slots = [enrolled_management_slot, enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
+
+    When
+    result = diff(fleet_plan(families: [agent_family(1)]), slots, operator: "jpd")
+
+    Then
+    result.management == DIFF::ManagementSlot.new(management: Dev::Fleet::Management.new(fleet: FLEET), host: HOST, state: DIFF::ManagementSlot::State::Enrolled, name: "box-fleet")
+    result.management.present?
+    result.management.id == id("d3mlabs/fleet:fleet:1")
+    result.management.to_s == "management slot d3mlabs/fleet:fleet:1 (box-fleet) — this deploy's hands"
+    result.retires == [] && result.enrolls == [] && result.amends == []
+    result.empty?
+  end
+
+  test "no management slot on the host is said with the join to run there, then the deploy; the rest of the diff stands" do
+    When
+    result = diff(fleet_plan(families: [agent_family(2)]), [])
+
+    Then
+    result.management.state == DIFF::ManagementSlot::State::Absent
+    !result.management.present?
+    result.management.to_s == "no management slot for d3mlabs/fleet — `dev runner join d3mlabs/fleet` on box, then deploy"
+    result.enrolls.map(&:id) == [id("d3mlabs:ai-flow:agent")]
+  end
+
+  test "a management slot behind its plan names what differs and `join` by hand, applying the rest — #{what}" do
+    When
+    result = diff(fleet_plan(families: [agent_family(2)]), [enrolled_management_slot(labels: labels, owner: owner)], operator: "jpd")
+
+    Then
+    result.management.state == DIFF::ManagementSlot::State::Behind
+    result.management.behind == behind
+    result.management.to_s == "management slot d3mlabs/fleet:fleet:1 behind (#{behind.join("; ")}) — `dev runner join d3mlabs/fleet` on box by hand; applying the rest"
+    result.enrolls.map(&:id) == [id("d3mlabs:ai-flow:agent")]
+
+    Where
+    what                     | labels                       | owner    | behind
+    "a stale host label"     | ["fleet", "host-old-box"]    | "jpd"    | ["labels fleet,host-old-box, not fleet,host-box"]
+    "the fleet label gone"   | ["host-box"]                 | "jpd"    | ["labels host-box, not fleet,host-box"]
+    "not listed at GitHub"   | nil                          | "jpd"    | ["not listed at d3mlabs/fleet"]
+    "another user's service" | ["fleet", "host-box"]        | "runner" | ["user runner, not jpd"]
+    "both"                   | ["host-box"]                 | "runner" | ["labels host-box, not fleet,host-box", "user runner, not jpd"]
+  end
+
+  test "the management slot is never a retire, however the plan reads — a host declaring no families included; an undeclared host has no management line" do
+    Given
+    slots = [enrolled_management_slot, enrolled_lane_slot]
+
+    When
+    declared = diff(fleet_plan(families: [], groups: []), slots)
+    undeclared = diff(fleet_plan, slots, host: "elsewhere")
+
+    Then
+    declared.retires.map(&:id) == [id("d3mlabs/cellbound-3d:build-host")]
+    declared.management.state == DIFF::ManagementSlot::State::Enrolled
+    undeclared.management.nil?
+    undeclared.retires == []
+  end
+
+  test "the slot's labels are compared as a set; with no operator given the service's user is not held against it" do
+    When
+    result = diff(fleet_plan(families: []), [enrolled_management_slot(labels: ["host-box", "fleet"], owner: "runner")])
+
+    Then
+    result.management.state == DIFF::ManagementSlot::State::Enrolled
   end
 
   test "a host the plan does not declare has no diff: the fact is reported, nothing is enrolled, amended or retired" do

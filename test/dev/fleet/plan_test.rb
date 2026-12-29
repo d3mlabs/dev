@@ -14,10 +14,11 @@ class Dev::Fleet::PlanTest < Minitest::Test
   AGENT_PIN = "d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"
 
   # The plan as `plan.yml` spells it: schema first, the generation, hosts
-  # by name with their facts then families by id, groups by id.
+  # by name with their kind, the fleet's management slot and their facts,
+  # then families by id, groups by id.
   RENDERED = <<~YAML
     ---
-    schema: 1
+    schema: 2
     generation:
       fleet: d3mlabs/fleet
       version: 2.4.0
@@ -27,6 +28,8 @@ class Dev::Fleet::PlanTest < Minitest::Test
           version: 1.3.0
     hosts:
       JPSFF:
+        kind: bare-metal
+        management: d3mlabs/fleet:fleet
         wsl_memory: 48GB
         families:
           d3mlabs/cellbound-3d:build-host:
@@ -44,8 +47,12 @@ class Dev::Fleet::PlanTest < Minitest::Test
               - ai-edit
               confined: true
       idle:
+        kind: bare-metal
+        management: d3mlabs/fleet:fleet
         families: {}
       mac1:
+        kind: bare-metal
+        management: d3mlabs/fleet:fleet
         families:
           d3mlabs:ai-flow:agent:
             slots: 1
@@ -197,12 +204,25 @@ class Dev::Fleet::PlanTest < Minitest::Test
 
   test "a plan of a schema this dev does not know is refused naming `dev up` on the host" do
     When
-    PLAN.parse("schema: 2\ngeneration: {}\n")
+    PLAN.parse("schema: 3\ngeneration: {}\n")
 
     Then
     e = raises(PLAN::UnknownSchemaError)
-    e.message == "the plan is schema 2, and this dev reads schema 1 — a newer dev wrote it; run `dev up` on this host"
+    e.message == "the plan is schema 3, and this dev reads schema 2 — a newer dev wrote it; run `dev up` on this host"
   end
+
+  test "the plan's management slot is the fleet's: `<fleet>:fleet`, one slot, labels fleet and host-<name>" do
+    Expect
+    plan.management == Dev::Fleet::Management.new(fleet: "d3mlabs/fleet")
+    plan.management.id.to_s == "d3mlabs/fleet:fleet"
+    plan.management.slot_id.to_s == "d3mlabs/fleet:fleet:1"
+    plan.management.labels(Dev::Fleet::HostName.new("JPSFF")) == ["fleet", "host-JPSFF"]
+  end
+
+  # The generation every malformed host line sits under, and a host
+  # block's leading lines as schema 2 writes them.
+  GENERATION = "schema: 2\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\n"
+  HOST = "kind: bare-metal, management: d3mlabs/fleet:fleet"
 
   test "a document that is not a plan is refused: #{said}" do
     When
@@ -216,21 +236,25 @@ class Dev::Fleet::PlanTest < Minitest::Test
     text                                                                                        | said
     "- a"                                                                                       | "not a fleet plan: a mapping led by `schema:` is expected, got [\"a\"]"
     "generation: {}"                                                                            | "not a fleet plan: no `schema:` leads the document"
-    "schema: 1\ngeneration: []\n"                                                               | "`generation:` is [], expected a mapping"
-    "schema: 1\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: {}\n"             | "`fleet:` is nil, expected a string"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\n"                         | "`groups:` is nil, expected a mapping"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: { ai-flow: 3 } }\nhosts: {}\ngroups: {}\n" | "`roles: ai-flow:` is 3, expected a mapping"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: 1 }\ngroups: {}\n"       | "`hosts: a:` is 1, expected a mapping"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:ai-flow: { slots: 1, role: { labels: [], confined: false } } } } }\ngroups: {}\n" | "`families: d3mlabs:ai-flow` is not a family's id"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: true } } } } }\ngroups: {}\n" | "not a fleet plan: `families: d3mlabs:x:y` has a role with no `address:`, and 'y' is no builtin role (build-host, agent)"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { a: { wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: {}\ngroups: { d3mlabs:x: { visibility: all, repos: [1], workflows: [] } }\n" | "`groups: d3mlabs:x` lists something other than repos and workflow pins"
-    "schema: 1\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: {} }\nhosts: { 'a b': { families: {} } }\ngroups: {}\n" | "\"a b\" cannot be a host's name"
+    "schema: 2\ngeneration: []\n"                                                               | "`generation:` is [], expected a mapping"
+    "schema: 2\ngeneration: { version: 1.0.0, roles: {} }\nhosts: {}\ngroups: {}\n"             | "`fleet:` is nil, expected a string"
+    "#{GENERATION}hosts: {}\n"                                                                  | "`groups:` is nil, expected a mapping"
+    "schema: 2\ngeneration: { fleet: d3mlabs/fleet, version: 1.0.0, roles: { ai-flow: 3 } }\nhosts: {}\ngroups: {}\n" | "`roles: ai-flow:` is 3, expected a mapping"
+    "#{GENERATION}hosts: { a: 1 }\ngroups: {}\n"                                                | "`hosts: a:` is 1, expected a mapping"
+    "#{GENERATION}hosts: { a: { families: {} } }\ngroups: {}\n"                                 | "`kind:` is nil, expected a string"
+    "#{GENERATION}hosts: { a: { kind: vm, management: d3mlabs/fleet:fleet, families: {} } }\ngroups: {}\n" | "host a: `kind: vm` — this dev reads bare-metal hosts"
+    "#{GENERATION}hosts: { a: { kind: bare-metal, families: {} } }\ngroups: {}\n" | "`management:` is nil, expected a string"
+    "#{GENERATION}hosts: { a: { kind: bare-metal, management: d3mlabs/other:fleet, families: {} } }\ngroups: {}\n" | "host a: `management: d3mlabs/other:fleet` is not the fleet's management slot (d3mlabs/fleet:fleet)"
+    "#{GENERATION}hosts: { a: { #{HOST}, families: { d3mlabs:ai-flow: { slots: 1, role: { labels: [], confined: false } } } } }\ngroups: {}\n" | "`families: d3mlabs:ai-flow` is not a family's id"
+    "#{GENERATION}hosts: { a: { #{HOST}, families: { d3mlabs:x:y: { slots: 1, role: { labels: [1], confined: false } } } } }\ngroups: {}\n" | "`labels:` holds [1], not labels"
+    "#{GENERATION}hosts: { a: { #{HOST}, families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: 1 } } } } }\ngroups: {}\n" | "`confined:` is 1, not true or false"
+    "#{GENERATION}hosts: { a: { #{HOST}, families: { d3mlabs:x:y: { slots: 1, role: { address: d3mlabs/x:y@1, labels: [a], confined: true } } } } }\ngroups: {}\n" | "`address: d3mlabs/x:y@1` is not a pinned role's address"
+    "#{GENERATION}hosts: { a: { #{HOST}, families: { d3mlabs:x:y: { slots: 1, role: { labels: [a], confined: true } } } } }\ngroups: {}\n" | "not a fleet plan: `families: d3mlabs:x:y` has a role with no `address:`, and 'y' is no builtin role (build-host, agent)"
+    "#{GENERATION}hosts: { a: { #{HOST}, wsl_memory: lots, families: {} } }\ngroups: {}\n" | "host a: `wsl_memory:` `lots` is not a memory size WSL accepts"
+    "#{GENERATION}hosts: {}\ngroups: { d3mlabs: { visibility: all, repos: [], workflows: [] } }\n" | "`groups: d3mlabs` is not a group's id (`<org>:<group>`)"
+    "#{GENERATION}hosts: {}\ngroups: { d3mlabs:x: { visibility: open, repos: [], workflows: [] } }\n" | "`groups: d3mlabs:x` has visibility \"open\""
+    "#{GENERATION}hosts: {}\ngroups: { d3mlabs:x: { visibility: all, repos: [1], workflows: [] } }\n" | "`groups: d3mlabs:x` lists something other than repos and workflow pins"
+    "#{GENERATION}hosts: { 'a b': { #{HOST}, families: {} } }\ngroups: {}\n" | "\"a b\" cannot be a host's name"
     "schema: {{" | "not a fleet plan: "
   end
 end

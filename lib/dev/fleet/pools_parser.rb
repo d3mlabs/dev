@@ -227,6 +227,14 @@ module Dev
       # @raise [MalformedPoolsFileError]
       sig { params(id: RunnerFamily::Id, body: T.untyped).returns(Pool) }
       def parse_pool(id, body)
+        # The management slot's family (`<owner/fleet>:fleet`, dev#1208) is the
+        # plan's own, derived from the generation: `dev runner join` enrolls
+        # it, and a pool spelling it would have `apply` contend with `join`.
+        if id.role == RunnerRole::MANAGEMENT_NAME
+          raise MalformedPoolsFileError,
+            "pool #{id}: `#{RunnerRole::MANAGEMENT_NAME}` is the fleet's management slot, which `dev runner join` enrolls on each host — not a pool"
+        end
+
         pool = mapping(body, at: id.to_s, holds: "the pool (`#{ROLE_KEY}:` or `#{LABELS_KEY}:`, `#{REPOS_KEY}:`, `#{VISIBILITY_KEY}:`, `#{HOSTS_KEY}:`)")
         unknown = pool.keys.map(&:to_s) - POOL_KEYS
         raise MalformedPoolsFileError, "pool #{id}: takes #{POOL_KEYS.join(", ")}, not #{unknown.join(", ")}" unless unknown.empty?
@@ -376,6 +384,8 @@ module Dev
           end
 
           Host.new(name: name, wsl_memory_gib: parse_wsl_memory(name, facts[Host::WSL_MEMORY_KEY]))
+        rescue Host::InvalidHostError => e
+          raise MalformedPoolsFileError, "#{PoolsFile::HOSTS_KEY}: #{name}: #{e.message}"
         end
       end
 

@@ -181,7 +181,10 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     "d3mlabs: { ai-flow: { agent: { role: ai-flow:reviewer, hosts: { a: 1 } } } }"     | Dev::Fleet::Pool::RoleNameError                          | "pool d3mlabs:ai-flow:agent: `role: ai-flow:reviewer` is the role 'reviewer', but the pool is keyed 'agent'"
     "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } }, reviewer: { role: ai-flow:reviewer, visibility: all, hosts: { a: 1 } } } }\nhosts: { a: {} }" | Dev::Fleet::PoolsFile::GroupVisibilityConflictError | "group d3mlabs:ai-flow: its pools disagree on `visibility:`"
     "d3mlabs: { ai flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }" | Dev::RunnerFamily::Id::MalformedIdError | "\"ai flow\" cannot be a family id's group"
-    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { 'a b': {} }" | Dev::Fleet::Host::InvalidHostError | "\"a b\" cannot be a host's name"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { 'a b': {} }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "hosts: a b: \"a b\" cannot be a host's name — a fleet's host name is a GitHub label"
+    "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { 'mac 1': {} }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "hosts: mac 1: \"mac 1\" cannot be a host's name"
+    "d3mlabs/fleet: { fleet: { labels: [fleet], hosts: { a: 1 } } }\nhosts: { a: {} }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs/fleet:fleet: `fleet` is the fleet's management slot, which `dev runner join` enrolls on each host — not a pool"
+    "d3mlabs: { ops: { fleet: { labels: [fleet], hosts: { a: 1 } } } }\nhosts: { a: {} }" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "pool d3mlabs:ops:fleet: `fleet` is the fleet's management slot"
     "d3mlabs: {{" | Dev::Fleet::PoolsParser::MalformedPoolsFileError | "the pools file is not YAML"
   end
 end
