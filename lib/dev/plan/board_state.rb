@@ -17,7 +17,9 @@ module Dev
     # its next pass speaks (dev#1222); whether the driver is paused, as
     # its last `pause` event said (dev#1225); the check findings each
     # driver said, by the node each names (dev#1226); what the last pass
-    # cost against the hour, as its `budget` event said (plans#136); and
+    # cost against the hour, as its `budget` event said, and the tick it
+    # stretched to, as its `paced` event said, until its next pass
+    # speaks (plans#136); and
     # the driver's tally once written. Events are the `dev-plan-build/1`
     # objects as the stream holds them: the board has no vocabulary of
     # its own, and a kind it does not know is left unread.
@@ -97,6 +99,7 @@ module Dev
         @tally = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         @waiting = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         @budget = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
+        @paced = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         # A driver is driving until its stream says otherwise.
         @paused = T.let(false, T::Boolean)
         # Each driver's findings by the scope its `check` events name —
@@ -119,6 +122,10 @@ module Dev
       sig { returns(T.nilable(T::Hash[String, T.untyped])) }
       attr_reader :budget
 
+      # @return [Hash, nil] the driver's `paced` event, while no pass has spoken since
+      sig { returns(T.nilable(T::Hash[String, T.untyped])) }
+      attr_reader :paced
+
       # @return [Hash{IssueRef => String}] each sub-plan's driver's dispatch id, by the sub-plan
       sig { returns(T::Hash[IssueRef, String]) }
       attr_reader :sub_plan_dispatches
@@ -130,14 +137,17 @@ module Dev
       end
 
       # One event of a stream. A `state` event is the node's row from now
-      # on, and the end of any hold the own driver announced; a sub-plan's
-      # `dispatch` names its driver; a `wait` of the board's own driver is
-      # where the build is until its next pass; a `pause` of the board's
-      # own driver is its flag from now on; a `budget` of the board's own
-      # driver is what its last pass cost, until the next says; a `tally`
-      # of the board's own driver ends the build. A child driver's hold,
-      # flag, budget and tally are that driver's, not this board's. A
-      # `check` is one finding of the
+      # on, and the end of any hold or pacing the own driver announced; a
+      # sub-plan's `dispatch` names its driver; a `wait` of the board's
+      # own driver is where the build is until its next pass; a `pause` of
+      # the board's own driver is its flag from now on; a `budget` of the
+      # board's own driver is what its last pass cost, until the next
+      # says; a `paced` of the board's own driver is the tick it waits,
+      # until its next pass speaks; a `tally` of the board's own driver
+      # ends the build. A child driver's hold, flag, budget, pacing and
+      # tally are that driver's, not this board's. A kind the board does
+      # not know is left unread: a board older than its driver draws the
+      # rest. A `check` is one finding of the
       # run its driver says before a pass: the run's findings stand,
       # whichever driver said them, until that driver says a run again —
       # the next replaces the last whole, so a fixed finding goes with
@@ -155,10 +165,12 @@ module Dev
         when "state"
           apply_state(event)
           @waiting = nil if own
+          @paced = nil if own
         when "dispatch" then @sub_plan_dispatches[parse_ref(event.fetch("ref"))] = event.fetch("id") if event["sub_plan"]
         when "wait" then @waiting = event if own
         when "pause" then @paused = event.fetch("paused") == true if own
         when "budget" then @budget = event if own
+        when "paced" then @paced = event if own
         when "tally" then @tally = event if own
         end
       end

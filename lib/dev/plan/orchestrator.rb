@@ -10,6 +10,7 @@ require_relative "executor"
 require_relative "graph_reader"
 require_relative "issue_ref"
 require_relative "node"
+require_relative "pacing"
 require_relative "reach"
 require_relative "read_meter"
 require_relative "run"
@@ -57,6 +58,17 @@ module Dev
     # pass's points, what is left of the hour and when it resets — once
     # per pass, never per query. A meter nothing writes into — a store
     # that meters nothing — says no budget.
+    #
+    # And each pass paces the next (plans#136, *pacing moves the next
+    # pass, never changes the pass*): the tick the loop would wait — the
+    # normal tick, or dev#1222's idle stretch of it — is handed to the
+    # Pacing rule with the pass's budget and the time to the reset, and
+    # comes back stretched when the passes it would make before the
+    # reset cost more than the remainder less a fifth, cut to the reset
+    # when it would cross it; a stretched tick is said as a `paced`
+    # event. The pass itself is never changed: a paced driver reads and
+    # derives exactly what an unpaced one does, later. At the reset the
+    # budget is whole and the tick is the loop's own again.
     class Orchestrator
       extend T::Sig
 
@@ -203,7 +215,7 @@ module Dev
       #   lull while a member is open, an unattended one ends there
       # @param meter [ReadMeter] the meter the store records each query's
       #   cost on — the same instance, so a pass reads what its walk cost;
-      #   one nothing writes into says no budget
+      #   one nothing writes into says no budget, and paces nothing
       sig do
         params(
           graph_reader: GraphReader,
@@ -243,6 +255,7 @@ module Dev
         @paused = paused
         @attended = attended
         @meter = meter
+        @pacing = T.let(Pacing.new, Pacing)
         # The flag as the stream last heard it — not a fact of the build
         # (each pass reads the flag itself) but the stream's economy: the
         # `pause` event is said when the value changes, and a driver is
@@ -311,7 +324,11 @@ module Dev
       # the next wait, up to IDLE_TICKS ticks, and a pass that changed
       # anything brings it back — a reach read per pass is the loop's
       # cost against GitHub's hourly budget, and a plan waiting on its
-      # passes has nothing to learn from the budget (dev#1222). A read
+      # passes has nothing to learn from the budget (dev#1222). The wait
+      # is stretched further when the hour's remainder, less a fifth,
+      # would not pay for the passes to the reset at this pass's cost —
+      # said as a `paced` event — and never crosses the reset
+      # (plans#136). A read
       # GitHub refuses for that budget mid-loop holds the driver until
       # the reset the store names — said as a `wait` event; the executor
       # attended meanwhile, so a pass that ends during the hold is read
@@ -372,7 +389,10 @@ module Dev
       # read within the tick the loop is at. An attended driver stays
       # past a lull too — nothing started, nothing in flight, a member
       # still open — since a board sits over it that ends it on `q`; an
-      # unattended one ends at the lull, as nobody would end it.
+      # unattended one ends at the lull, as nobody would end it. Every
+      # wait, the first included, is the idle tick paced to the last
+      # pass's budget — paced only when there is a wait to pace: a pass
+      # the loop ends on says no `paced`.
       #
       # @param plan [IssueRef]
       # @param first [Pass] the first pass
@@ -381,14 +401,33 @@ module Dev
       sig { params(plan: IssueRef, first: Pass, block: T.proc.params(pass: Pass).void).void }
       def loop_until_done(plan, first, &block)
         pass = first
-        tick = @watch_tick
+        idle_tick = @watch_tick
         while pass.paused || !pass.dispatched.empty? || @executor.in_flight? || (@attended && pass.open_members?)
-          attend(tick)
+          attend(paced_tick(pass, idle_tick))
           last = pass
           pass = pass_or_hold(plan, last)
-          tick = idle?(last, pass) ? [tick * 2, @watch_tick * IDLE_TICKS].min : @watch_tick
+          idle_tick = idle?(last, pass) ? [idle_tick * 2, @watch_tick * IDLE_TICKS].min : @watch_tick
           yield pass
         end
+      end
+
+      # The tick to wait after a pass: the idle tick handed to the pacing
+      # rule with the pass's budget and the time to the reset, said as
+      # `paced` when it came back stretched; the idle tick as it is when
+      # no read was metered.
+      #
+      # @param pass [Pass] the pass just ended, whose scope the event names
+      # @param idle_tick [Integer] the normal tick, or its idle stretch
+      # @return [Integer] seconds
+      sig { params(pass: Pass, idle_tick: Integer).returns(Integer) }
+      def paced_tick(pass, idle_tick)
+        budget = @meter.budget
+        return idle_tick if budget.nil?
+
+        seconds_to_reset = (budget.resets_at - @clock.call).ceil
+        tick = @pacing.tick(remaining: budget.remaining, cost: budget.cost, tick: idle_tick, seconds_to_reset: seconds_to_reset)
+        emit(BuildEvent::Paced.new(plan: pass.reach.scope, tick: tick, resets_at: budget.resets_at)) if tick > idle_tick
+        tick
       end
 
       # The flag's change, said once: before the first pass a driver is

@@ -1064,22 +1064,35 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   end
 
   # A store that meters its reads as GitHubStore does (plans#136): every
-  # fetch charged to the meter at one price, the hour counting down.
+  # fetch charged to the meter at one price, the hour counting down until
+  # the test turns it (`renew`), as GitHub does at the reset.
   class MeteredPlanStore < FakePlanStore
     RESETS_AT = Time.utc(2026, 12, 29, 12, 22, 35)
     COST = 44
+    # What a login's hour opens with.
+    FULL_HOUR = 5000
 
-    def initialize(meter, remaining:)
+    def initialize(meter, remaining:, resets_at: RESETS_AT)
       super()
       @meter = meter
       @remaining = remaining
+      @resets_at = resets_at
     end
 
     def fetch(ref)
       plan = super
       @remaining -= COST
-      @meter.record(cost: COST, remaining: @remaining, resets_at: RESETS_AT)
+      @meter.record(cost: COST, remaining: @remaining, resets_at: @resets_at)
       plan
+    end
+
+    # The hour turned: the points whole again, the next reset an hour on.
+    #
+    # @return [MeteredPlanStore] self
+    def renew
+      @remaining = FULL_HOUR
+      @resets_at += 3600
+      self
     end
   end
 
@@ -1112,11 +1125,11 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   end
 
   test "under watch the budget is said every pass, before the tally; a store that meters nothing says none" do
-    Given "a metered one-node plan whose pass ends at the first wait, and the plain fake store"
+    Given "a metered one-node plan whose pass ends at the first wait, a minute before the reset so its remainder affords the tick, and the plain fake store"
     meter = Dev::Plan::ReadMeter.new
     store = MeteredPlanStore.new(meter, remaining: 5000).add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new.finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
-    metered, metered_events = build(store, executor, meter: meter)
+    metered, metered_events = build(store, executor, meter: meter, clock: -> { MeteredPlanStore::RESETS_AT - 60 })
     unmetered, unmetered_events = build(linear_store, FakePlanExecutor.new)
 
     When
@@ -1127,5 +1140,80 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     metered_events.map(&:kind) == ["state", "dispatch", "state", "budget", "state", "budget", "tally"]
     metered_events.select { |event| event.kind == "budget" }.map { |event| event.fields.values_at("cost", "remaining") } == [[44, 4956], [44, 4912]]
     unmetered_events.none? { |event| event.kind == "budget" }
+  end
+
+  # plans#136, *pacing moves the next pass, never changes the pass*: the
+  # tick the loop would wait — normal, or idle-stretched — is stretched
+  # to what the hour's remainder affords at this pass's cost, a fifth
+  # kept back, never past the reset, and is the loop's own again once the
+  # hour turns. The clock advances by each wait, as a real one would.
+  test "the tick is paced to the remainder — said as `paced` with the tick and the reset — the idle stretch kept when it already fits, cut to the reset, and normal again once the hour turns (plans#136)" do
+    Given "an hour with 300 points and ten minutes left over a one-node plan at 44 a pass; five idle ticks, the hour turning at the fifth; the pass ends at the sixth"
+    clock = FakeClock.new(T0)
+    meter = Dev::Plan::ReadMeter.new
+    store = MeteredPlanStore.new(meter, remaining: 300, resets_at: T0 + 600).add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new
+      .tick.tick.tick.tick
+      .tick { store.renew }
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+    executor.define_singleton_method(:wait) do |timeout:|
+      clock.advance(timeout)
+      super(timeout:)
+    end
+    orchestrator, events = build(store, executor, meter: meter, clock: clock.to_proc)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "256 left affords 4 passes of the 600 s: 150; 212 left, 3 of 450 s: 150; 168 left, 3 of 300 s: 100 over the 60 s idle tick; " \
+         "124 left affords the 120 s idle tick's one pass; the 240 s idle tick is cut to the 80 s left; the new hour affords the 240 s idle tick"
+    executor.waits == [150, 150, 100, 120, 80, 240]
+    paced = events.select { |event| event.kind == "paced" }
+    paced.map(&:fields) == [
+      { "plan" => "d3mlabs/plans#1", "tick" => 150, "resets_at" => "2026-12-28T11:40:00Z" },
+      { "plan" => "d3mlabs/plans#1", "tick" => 150, "resets_at" => "2026-12-28T11:40:00Z" },
+      { "plan" => "d3mlabs/plans#1", "tick" => 100, "resets_at" => "2026-12-28T11:40:00Z" },
+    ]
+    paced.fetch(0).line(from: PLANS) == "{{i}} paced 2 m 30 s — until the reset at #{(T0 + 600).getlocal.strftime("%H:%M")}"
+    events.map(&:kind).first(5) == ["state", "dispatch", "state", "budget", "paced"]
+    events.map(&:kind).each_cons(2).none? { |before, after| after == "paced" && before != "budget" }
+    events.select { |event| event.kind == "budget" }.map { |event| event.fields.fetch("remaining") } == [256, 212, 168, 124, 80, 4956, 4912]
+    tally.refs(State::Built) == refs("dev#10")
+    events.last.equal?(tally)
+  end
+
+  test "a pass under pacing derives the same states as one without: pacing moves the next pass and never thins its read (plans#136)" do
+    Given "the linear plan twice — over a metered store whose hour has 300 points left, and over the plain one — each pass ending with its PR"
+    clock = FakeClock.new(T0)
+    meter = Dev::Plan::ReadMeter.new
+    paced_store = MeteredPlanStore.new(meter, remaining: 300, resets_at: T0 + 3600)
+      .add("plans#1", title: "Plan")
+      .add("dev#10", title: "Base", parent: "plans#1")
+      .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
+    plain_store = linear_store
+    script = lambda do |store|
+      FakePlanExecutor.new
+        .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+        .finish(ref("dev#11")) do
+          store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep"))
+        end
+    end
+    paced_executor = script.call(paced_store)
+    plain_executor = script.call(plain_store)
+    paced, paced_events = build(paced_store, paced_executor, meter: meter, clock: clock.to_proc)
+    plain, plain_events = build(plain_store, plain_executor)
+    states = ->(events) { events.select { |event| event.kind == "state" }.map { |event| event.fields.values_at("ref", "state", "glyph", "pr", "reason") } }
+
+    When
+    paced_tally = paced.run(ref("plans#1"), watch: true)
+    plain_tally = plain.run(ref("plans#1"), watch: true)
+
+    Then "every state said, in order, is the same; the paced driver waited longer to say it, and said so"
+    states.call(paced_events) == states.call(plain_events)
+    paced_tally.fields == plain_tally.fields
+    paced_executor.waits == [900, 1200]
+    plain_executor.waits == [TICK, TICK]
+    paced_events.select { |event| event.kind == "paced" }.map { |event| event.fields.fetch("tick") } == [900, 1200]
+    plain_events.none? { |event| event.kind == "paced" }
   end
 end
