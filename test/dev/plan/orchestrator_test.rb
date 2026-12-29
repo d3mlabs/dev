@@ -1062,4 +1062,70 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
     parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
   end
+
+  # A store that meters its reads as GitHubStore does (plans#136): every
+  # fetch charged to the meter at one price, the hour counting down.
+  class MeteredPlanStore < FakePlanStore
+    RESETS_AT = Time.utc(2026, 12, 29, 12, 22, 35)
+    COST = 44
+
+    def initialize(meter, remaining:)
+      super()
+      @meter = meter
+      @remaining = remaining
+    end
+
+    def fetch(ref)
+      plan = super
+      @remaining -= COST
+      @meter.record(cost: COST, remaining: @remaining, resets_at: RESETS_AT)
+      plan
+    end
+  end
+
+  test "each pass says `budget` once, after its states — the pass's reads summed, the hour as the last answer said — and the next pass starts its sum over (plans#136)" do
+    Given "a plan whose walk reads three plans a pass, over a metered store; two passes"
+    meter = Dev::Plan::ReadMeter.new
+    store = MeteredPlanStore.new(meter, remaining: 5000)
+      .add("plans#106", title: "Plan the driver")
+      .add("plans#104", title: "The model", parent: "plans#106")
+      .add("plans#105", title: "The executor", parent: "plans#106")
+      .add("dev#40", title: "Model A", parent: "plans#104")
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105", blocked_by: ["plans#104"])
+    orchestrator, events = build(store, FakePlanExecutor.new, meter: meter)
+
+    When
+    orchestrator.reconcile(ref("plans#106"))
+    first_pass = events.size
+    orchestrator.reconcile(ref("plans#106"))
+
+    Then "one budget a pass, the last event of each; three reads of 44 each pass, the remaining counting down"
+    budgets = events.select { |event| event.kind == "budget" }
+    budgets.size == 2
+    events.fetch(first_pass - 1).equal?(budgets.fetch(0))
+    events.last.equal?(budgets.fetch(1))
+    budgets.map(&:fields) == [
+      { "plan" => "d3mlabs/plans#106", "cost" => 132, "remaining" => 4868, "resets_at" => "2026-12-29T12:22:35Z" },
+      { "plan" => "d3mlabs/plans#106", "cost" => 132, "remaining" => 4736, "resets_at" => "2026-12-29T12:22:35Z" },
+    ]
+    budgets.fetch(1).line(from: PLANS) == "{{i}} budget 4,736 left · this pass 132 · resets #{MeteredPlanStore::RESETS_AT.getlocal.strftime("%H:%M")}"
+  end
+
+  test "under watch the budget is said every pass, before the tally; a store that meters nothing says none" do
+    Given "a metered one-node plan whose pass ends at the first wait, and the plain fake store"
+    meter = Dev::Plan::ReadMeter.new
+    store = MeteredPlanStore.new(meter, remaining: 5000).add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new.finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+    metered, metered_events = build(store, executor, meter: meter)
+    unmetered, unmetered_events = build(linear_store, FakePlanExecutor.new)
+
+    When
+    metered.run(ref("plans#1"), watch: true)
+    unmetered.run(ref("plans#1"), watch: false)
+
+    Then
+    metered_events.map(&:kind) == ["state", "dispatch", "state", "budget", "state", "budget", "tally"]
+    metered_events.select { |event| event.kind == "budget" }.map { |event| event.fields.values_at("cost", "remaining") } == [[44, 4956], [44, 4912]]
+    unmetered_events.none? { |event| event.kind == "budget" }
+  end
 end

@@ -293,4 +293,47 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "paused"  | true   | "{{i}} paused — every pass derives and reports, nothing dispatched"
     "driving" | false  | "{{i}} driving — the ready nodes dispatch"
   end
+
+  # plans#136: the pass's cost, the hour's remaining and reset on the
+  # stream in UTC to the second, as `wait` says its instant; the caption
+  # — the log's line and the board's footer — counts in thousands and
+  # says the reset by the wall clock.
+  test "a budget event says the pass's cost, the remaining and the reset, with the scope and no ref; its caption is the footer's line" do
+    Given
+    resets_at = Time.utc(2026, 12, 29, 16, 34, 7)
+    budget = Dev::Plan::ReadMeter::Budget.new(cost: 31, remaining: 4120, resets_at: resets_at)
+    event = Dev::Plan::BuildEvent::Budget.new(plan: "d3mlabs/plans#1", budget: budget)
+    caption = "budget 4,120 left · this pass 31 · resets #{resets_at.getlocal.strftime("%H:%M")}"
+
+    When
+    read_back = Dev::Plan::BuildEvent::Budget.from_h(JSON.parse(event.json))
+
+    Then
+    event.kind == "budget"
+    JSON.parse(event.json) == {
+      "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "d3mlabs/plans#1", "cost" => 31, "remaining" => 4120,
+      "resets_at" => "2026-12-29T16:34:07Z"
+    }
+    event.caption == caption
+    event.line(from: DEV) == "{{i}} #{caption}"
+    event.row(from: DEV).indent == 2
+    read_back.to_h == event.to_h
+    read_back.caption == caption
+  end
+
+  test "a budget's counts are grouped by thousands: #{points} reads #{grouped}" do
+    Given
+    budget = Dev::Plan::ReadMeter::Budget.new(cost: points, remaining: points, resets_at: Time.utc(2026, 12, 29, 16, 34, 7))
+
+    Expect
+    Dev::Plan::BuildEvent::Budget.new(plan: "d3mlabs/plans#1", budget: budget).caption.start_with?("budget #{grouped} left · this pass #{grouped} ·")
+
+    Where
+    points    | grouped
+    0         | "0"
+    999       | "999"
+    1_000     | "1,000"
+    5_000     | "5,000"
+    1_234_567 | "1,234,567"
+  end
 end

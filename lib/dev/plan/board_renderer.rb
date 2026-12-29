@@ -17,7 +17,8 @@ module Dev
     # (where the driver is, whether it is paused, a notice for the
     # footer) and the screen's width and height — one line per cell
     # row, the first the title, the last the keys, the one above it the
-    # footer (the tally, where the driver is, or the notice the last key
+    # footer (the tally, where the driver is — with what its last pass
+    # cost against the hour, plans#136 — or the notice the last key
     # left), the rows between in `graph`'s columns: the state cell, the
     # ref, the title, a sub-plan's `N of M`, the reason, the link — each
     # row cut to the width, never wrapped, since a wrapped row would
@@ -82,6 +83,8 @@ module Dev
         T::Hash[State, T.proc.params(count: Integer).returns(String)],
       )
       ABANDONED = "abandoned — the driver died without a tally"
+      # What separates the driver's state from the budget line in the footer.
+      FOOTER_SEPARATOR = " · "
       # Where a pass's log is shown before the pass wrote anything.
       NO_LOG = "(no output yet)"
       # What a details line says of a fact the node has none of.
@@ -335,14 +338,25 @@ module Dev
       # @param status [BuildRecord::Status]
       # @param from [String]
       # @param paused [Boolean]
-      # @return [String] the tally once written; else where the driver is
-      #   — dead, held, paused, driving, or driving at a lull
+      # @return [String] the tally once written; `abandoned` for a driver
+      #   that died without one; else where the driver is, with what its
+      #   last pass cost against the hour once a pass has said
       sig { params(state: BoardState, status: BuildRecord::Status, from: String, paused: T::Boolean).returns(String) }
       def footer(state, status, from, paused)
         tally = state.tally
         return tally_line(tally, from) if tally
         return ABANDONED if status == BuildRecord::Status::Abandoned
 
+        budget = state.budget
+        [posture(state, paused), budget && BuildEvent::Budget.from_h(budget).caption].compact.join(FOOTER_SEPARATOR)
+      end
+
+      # @param state [BoardState]
+      # @param paused [Boolean]
+      # @return [String] where a live driver is — holding for GitHub's
+      #   reset, paused, driving, or driving at a lull
+      sig { params(state: BoardState, paused: T::Boolean).returns(String) }
+      def posture(state, paused)
         waiting = state.waiting
         return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
         return PAUSED if paused

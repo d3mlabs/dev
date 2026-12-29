@@ -43,6 +43,7 @@ require_relative "orchestrator"
 require_relative "proposed_plan_store"
 require_relative "provenance"
 require_relative "pull_request"
+require_relative "read_meter"
 require_relative "resumable_mark"
 require_relative "screen"
 require_relative "split_prompt"
@@ -344,7 +345,10 @@ module Dev
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
-        @store = T.let(store || GitHubStore.new(executor: command_line), Store)
+        # The one meter the store records every query's cost on and the
+        # driver reads per pass (plans#136); an injected store writes nothing into it.
+        @meter = T.let(ReadMeter.new, ReadMeter)
+        @store = T.let(store || GitHubStore.new(executor: command_line, meter: @meter), Store)
         @graph_reader = T.let(GraphReader.new(store: @store), GraphReader)
         @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
         @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: command_line), T.untyped)
@@ -1121,7 +1125,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
-            driver_run: driver.run_url,
+            driver_run: driver.run_url, meter: @meter,
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1230,7 +1234,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
-            dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended,
+            dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
