@@ -8,7 +8,10 @@ require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/engine_provisioner"
 require "dev/engine_resources"
+require "dev/fleet/host_name"
+require "dev/fleet/host_record"
 require "dev/host_reach"
+require "dev/operator_edge"
 require "dev/job_identity"
 require "dev/linux_data_root_provisioner"
 require "dev/runner_discovery"
@@ -160,6 +163,48 @@ class Dev::RunnerHostTest < Minitest::Test
     harness.reach_roots == []
   end
 
+  # dev#1208: the fleet's `apply` runs this convergence from the
+  # management slot's service, as the operator — so on a host that joined
+  # a fleet the host rule converges the operator's sudoers edge, after the
+  # runner user and its login; a host in no fleet gains no edge.
+  test "on a host that joined a fleet the host rule converges the operator's edge over the runner user; a host in no fleet gains none — #{what}" do
+    Given
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    if joined
+      records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    end
+    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir), host_records: records)
+
+    When
+    harness.host.converge!(checkout: nil, job_identities: [])
+
+    Then
+    harness.events == events
+
+    Where
+    what                | joined | events
+    "joined a fleet"    | true   | [[:user_converge], [:gh_auth], [:operator_edge, "runner"]]
+    "in no fleet"       | false  | [[:user_converge], [:gh_auth]]
+  end
+
+  test "the default operator edge is OperatorEdge over the runner user's operator and name, the operator's home and the runner user's, converged when a fleet record is kept" do
+    Given "a host that joined a fleet, the host rule answered with a fake, the edge intercepted where the default factory builds it"
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    ui = RecordingUi.new
+    edge = typed_mock(Dev::OperatorEdge)
+    host = Dev::RunnerHost.new(ui: ui, runner_user_factory: ->(_ui) { runner_user }, data_root_provisioner: nil, wsl_runner_host: nil,
+      agent_provider: -> {}, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir), host_records: records)
+
+    When
+    host.converge!(checkout: nil, job_identities: [])
+
+    Then
+    1 * Dev::OperatorEdge.new(operator: "human", runner_user: "svc-runner", homes: [Dir.home, runner_user.home]) >> edge
+    1 * edge.ensure!(ui: ui)
+  end
+
   test "a confined slot's record converges the confined identity — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
     Given "no role at hand; a slot under the runner user's home recording ai-agent, one under the operator's recording no identity"
     home = Dir.mktmpdir
@@ -277,7 +322,8 @@ class Dev::RunnerHostTest < Minitest::Test
     installation = typed_mock(Dev::Agent::Installation)
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
     # The two platform seams the host-probe guard refuses are answered off; the rest is the defaults.
-    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir))
+    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir),
+      host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
 
     When
     converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder", "ai-agent"])
@@ -312,7 +358,8 @@ class Dev::RunnerHostTest < Minitest::Test
   # the installation factory records the PATH it was built over;
   # discovery reads a real (tmp) home. `agent_provider` is what the
   # layers configure (nil: unconfigured).
-  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil)
+  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil,
+                    host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
     events = []
     factory_uis = []
     identities = []
@@ -322,6 +369,9 @@ class Dev::RunnerHostTest < Minitest::Test
     recording_user = runner_user && recording_runner_user(runner_user, events)
     host = Dev::RunnerHost.new(
       ui: ui,
+      # The host's fleet records (dev#1208): none unless the test writes some — never this machine's.
+      host_records: host_records,
+      operator_edge_factory: ->(edge_runner_user) { RecordingOperatorEdge.new(events: events, runner_user: edge_runner_user) },
       runner_user_factory: ->(user_ui) {
         factory_uis << user_ui
         recording_user
@@ -352,6 +402,19 @@ class Dev::RunnerHostTest < Minitest::Test
       host: host, ui: ui, events: events, factory_uis: factory_uis, identities: identities, reach_roots: reach_roots,
       installation_paths: installation_paths,
     )
+  end
+
+  # The operator's sudoers edge (dev#1208), recording its convergence and
+  # the runner user it was built over.
+  class RecordingOperatorEdge < Dev::OperatorEdge
+    def initialize(events:, runner_user:)
+      @events = events
+      @runner_user = runner_user
+    end
+
+    def ensure!(ui:)
+      @events << [:operator_edge, @runner_user.name]
+    end
   end
 
   # The agent CLI's installation, recording the provider and who it was

@@ -494,6 +494,29 @@ class Dev::RunnerRoleTest < Minitest::Test
     Dev::RunnerRole.for_slot(pool: "Default", labels: ["gpu"], declared: { "agent" => referenced }) == Dev::RunnerRole.build_host(labels: ["gpu"])
   end
 
+  # dev#1208: the fleet's management slot's role — `fleet`, the labels the
+  # fleet gave it, no group, no confinement, declared nowhere and not one
+  # of dev's builtins either — is what a slot whose record says so plays,
+  # whatever its labels or the roles at hand.
+  test "a management role is named fleet over its labels, unconfined, in no group, neither builtin nor declared; a slot recording one plays it before any other reading" do
+    Given
+    role = Dev::RunnerRole.management(labels: ["fleet", "host-jpd-mbp"])
+
+    Expect
+    role.name == "fleet"
+    role.labels == ["fleet", "host-jpd-mbp"]
+    role.group.nil?
+    role.confinement == Dev::RunnerRole::Confinement::NONE
+    role.management?
+    !role.builtin?
+    !role.declared?
+    role.address.nil?
+    role.slot_base("jpd-mbp") == "jpd-mbp-fleet"
+    role == Dev::RunnerRole.management(labels: ["fleet", "host-jpd-mbp"])
+    Dev::RunnerRole.for_slot(pool: "Default", labels: ["fleet", "host-jpd-mbp"], declared: { "agent" => AGENT_DECLARATION }, management: true) == role
+    Dev::RunnerRole.for_slot(pool: "Default", labels: nil, management: true) == Dev::RunnerRole.management(labels: [])
+  end
+
   # --- the role a slot plays ---------------------------------------------------
 
   test "for a slot: #{description}" do

@@ -67,6 +67,29 @@ class Dev::SlotRegistrationTest < Minitest::Test
     "a build host for another repo"                                                   | "/home/jp"                  | "d3mlabs/ai-flow"       | false | nil                          | true       | nil                             | "dev runner register --repo d3mlabs/ai-flow"                                     | "re-run `dev runner register --repo d3mlabs/ai-flow` from /home/jp"
   end
 
+  # dev#1208: the fleet's management slot is `join`'s record — role
+  # `fleet` at the fleet repo, declared nowhere, held by the fleet at no
+  # generation — and its command and remedy are join's, not register's.
+  test "a management slot's record is join's: role fleet at the fleet, no address to miss, re-joined on this host — #{what}" do
+    Given
+    registration = Dev::SlotRegistration.new(
+      checkout: nil, repo: repo, org: false, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.50", fleet: fleet,
+    )
+
+    Expect
+    registration.management? == management
+    registration.role_without_address? == without_address
+    registration.command == command
+    registration.remedy == remedy
+    registration.role_name == role_name
+
+    Where
+    what                                   | repo            | role        | fleet           | management | without_address | command                                       | remedy                                                                   | role_name
+    "the management slot"                  | "d3mlabs/fleet" | "fleet"     | "d3mlabs/fleet" | true       | false           | "dev runner join d3mlabs/fleet --as <name>"   | "re-run `dev runner join d3mlabs/fleet --as <name>` on this host"        | "fleet"
+    "a role named fleet no fleet holds"    | "d3mlabs/fleet" | "fleet"     | nil             | false      | true            | "dev runner register --role fleet"            | "re-run `dev runner register --role fleet` from any directory"           | "fleet"
+    "a fleet's slot in another role"       | "d3mlabs/dev"   | "reviewer"  | "d3mlabs/fleet" | false      | true            | "dev runner apply"                            | "re-run `dev runner apply <archive>` with d3mlabs/fleet@an unrecorded generation's plan" | "reviewer"
+  end
+
   test "a run that named no --role enrolled a build host — #{what} (dev#1061)" do
     Given
     registration = Dev::SlotRegistration.new(checkout: nil, repo: "d3mlabs/snappy", org: org, role: role, repo_given: false, confined_as: nil, dev_version: "0.9.45")

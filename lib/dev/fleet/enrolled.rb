@@ -29,7 +29,11 @@ module Dev
       include Dev::ValueEquality::Derived
 
       # One slot: where it is, what it is called, what it recorded, and
-      # what GitHub lists for it (nil when GitHub has lost it).
+      # what GitHub lists for it (nil when GitHub has lost it). `owner` is
+      # the user whose dir it is — the one its service runs as — and
+      # `agent_id` the registration's id (RunnerDiscovery::Enrollment);
+      # nil on either when the slot was made by a reader that does not
+      # know (a test's), so the diff reads nothing from them then.
       class Slot < T::Struct
         extend T::Sig
         include Dev::ValueEquality::Derived
@@ -40,6 +44,8 @@ module Dev
         const :scope, String
         const :registration, T.nilable(SlotRegistration), default: nil
         const :labels, T.nilable(T::Array[String]), default: nil
+        const :owner, T.nilable(String), default: nil
+        const :agent_id, T.nilable(Integer), default: nil
 
         # The slot's ordinal within its family.
         sig { returns(Integer) }
@@ -50,7 +56,7 @@ module Dev
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [id, name, dir, scope, registration, labels]
+          [id, name, dir, scope, registration, labels, owner, agent_id]
         end
       end
 
@@ -171,6 +177,7 @@ module Dev
             Slot.new(
               id: id, name: enrollment.name, dir: enrollment.dir, scope: enrollment.scope,
               registration: SlotRegistration.read(enrollment.dir), labels: runner&.custom_labels,
+              owner: enrollment.owner, agent_id: enrollment.agent_id,
             )
           end
           Enrolled.of(slots)

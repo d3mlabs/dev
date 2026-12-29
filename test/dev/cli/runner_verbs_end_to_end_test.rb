@@ -375,7 +375,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # the adopter's reference and the slots' records alike — and reads the
     # three facts green: the host, the slots, the grant.
     rows = status_ui.rows
-    rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
+    rows.first == [:frame, "host: #{HOST} — joined to no fleet · os: darwin · service: launchd", 0]
     family = rows.drop_while { |row| row != [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0] }
     family.take(7) == [
       [:frame, "#{ORG}:ai-flow:agent · slots: 2", 0],
@@ -457,7 +457,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     check_ui = box.status!(nil, check: true)
 
     Then "the host frame carries the identity's facts, every one green; no family frame, no declaration read"
-    check_ui.rows.first == [:frame, "host: #{HOST} · os: darwin · service: launchd", 0]
+    check_ui.rows.first == [:frame, "host: #{HOST} — joined to no fleet · os: darwin · service: launchd", 0]
     check_ui.rows.include?([:note, "{{v}} job identity #{AGENT_USER} exists", 1])
     check_ui.rows.include?([:note, "{{v}} runner → #{AGENT_USER} sudoers edge (#{ME} → #{AGENT_USER}, NOPASSWD:SETENV)", 1])
     check_ui.rows.none? { |kind, text, _depth| kind == :frame && text.start_with?("agent") }
@@ -584,6 +584,8 @@ class RunnerVerbsEndToEndTest < Minitest::Test
             host_identity: nil, wsl_runner_host: nil, brewfile_path: nil, steps: NoSession.new,
             reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
             identity_factory: ->(user) { darwin_identity(user, executor) },
+            # This host joined no fleet (dev#1208): its records are an empty dir, never this machine's.
+            host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
           )
         },
       )
@@ -652,6 +654,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
         discovery: @discovery,
         pins_reader: ->(_root) { [] },
         reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
+        host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
       )
     end
 

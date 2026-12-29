@@ -24,8 +24,17 @@ class Dev::Fleet::HostTest < Minitest::Test
 
     Where
     name    | memory | said
-    ""      | nil    | "\"\" cannot be a host's name (empty, or holding whitespace)"
-    "a b"   | nil    | "\"a b\" cannot be a host's name (empty, or holding whitespace)"
+    ""      | nil    | "\"\" cannot be a host's name — a fleet's host name is a GitHub label: letters, digits, `-`, `_` and `.`"
+    "a b"   | nil    | "\"a b\" cannot be a host's name — a fleet's host name is a GitHub label: letters, digits, `-`, `_` and `.`"
+    "-mac"  | nil    | "\"-mac\" cannot be a host's name — a fleet's host name is a GitHub label: letters, digits, `-`, `_` and `.`"
     "JPSFF" | 0      | "host JPSFF: `wsl_memory:` is 0 GiB — a VM has at least one"
+  end
+
+  test "a host's name is a HostName: the kind is bare-metal, the name spells as given and labels as host-<name>" do
+    Expect
+    Dev::Fleet::Host.new(name: "jpd-mbp").host_name == Dev::Fleet::HostName.new("jpd-mbp")
+    Dev::Fleet::Host.new(name: "jpd-mbp").name == "jpd-mbp"
+    Dev::Fleet::Host.new(name: "jpd-mbp").host_name.label == "host-jpd-mbp"
+    Dev::Fleet::Host::KIND == "bare-metal"
   end
 end

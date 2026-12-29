@@ -870,7 +870,8 @@ module Dev
       # grant need no project at all), so the command exists everywhere —
       # including the projectless catalog. `plan` and `apply` read a
       # fleet's plan against this host and drive the three verbs with the
-      # same host seams.
+      # same host seams; `join` enrolls the fleet's management slot those
+      # two observe (dev#1208).
       #
       # @return [Hash{String => Command}]
       sig { returns(T::Hash[String, Command]) }
@@ -885,6 +886,7 @@ module Dev
               "up" => Builtins::RunnerUpCommand.new(runner_host_factory:, runner_user_factory:),
               "register" => Builtins::RunnerRegisterCommand.new(runner_host_factory:, runner_user_factory:),
               "grant" => Builtins::RunnerGrantCommand.new(runner_user_factory:),
+              "join" => Builtins::RunnerJoinCommand.new(runner_user_factory:),
               "status" => Builtins::RunnerStatusCommand.new(runner_user_factory:),
               "unregister" => Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
               "plan" => Builtins::RunnerPlanCommand.new(reader: fleet_host_reader),

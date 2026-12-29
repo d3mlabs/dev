@@ -106,7 +106,36 @@ module Dev
       verify!(group_access_precondition(org), ui: ui)
     end
 
+    # Probe what `dev runner join` needs of the operator's login — the
+    # fleet repo's runners, where the management slot enrolls (dev#1208)
+    # — with the same offer and refusal as `#check!`.
+    #
+    # @param fleet [String] the fleet repo, "owner/repo"
+    # @param ui [Dev::Ui] the refusal is noted on it, then the yes/no asked — nil (no terminal) is a no
+    # @return [void]
+    # @raise [RefusedError] when the login cannot, and a refresh did not or could not help
+    sig { params(fleet: String, ui: Dev::Ui).void }
+    def check_join!(fleet:, ui:)
+      verify!(join_precondition(fleet), ui: ui)
+    end
+
     private
+
+    # A join: the fleet repo's runners, which only a repo admin lists —
+    # the same admin who may mint the management slot's registration token.
+    #
+    # @param fleet [String]
+    # @return [Precondition]
+    sig { params(fleet: String).returns(Precondition) }
+    def join_precondition(fleet)
+      Precondition.new(
+        capability: "read #{fleet}'s runners",
+        purpose: "join enrolls the fleet's management slot there and mints its registration token (a repo admin's login)",
+        scope: "repo",
+        probe: -> { @registry.find(scope: fleet, name: "") },
+        verb: "dev runner join",
+      )
+    end
 
     # Probe the precondition; refused, say so with the fix, offer the
     # refresh at a terminal and probe once more.

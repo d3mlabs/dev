@@ -124,13 +124,13 @@ class Dev::Fleet::PlanArchiveTest < Minitest::Test
     Given
     dir = @root / "newer"
     dir.mkpath
-    (dir / "plan.yml").write("schema: 2\ngeneration: {}\n")
+    (dir / "plan.yml").write("schema: 3\ngeneration: {}\n")
 
     When
     ARCHIVE.new.read(dir)
 
     Then
     e = raises(Dev::Fleet::Plan::UnknownSchemaError)
-    e.message == "the plan is schema 2, and this dev reads schema 1 — a newer dev wrote it; run `dev up` on this host"
+    e.message == "the plan is schema 3, and this dev reads schema 2 — a newer dev wrote it; run `dev up` on this host"
   end
 end

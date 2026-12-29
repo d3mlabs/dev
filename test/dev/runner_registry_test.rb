@@ -223,6 +223,48 @@ class Dev::RunnerRegistryTest < Minitest::Test
     error.message.include?("HTTP 403")
   end
 
+  # --- the fleet's hosts by label (dev#1208) --------------------------------
+
+  test "carrying lists every runner at the scope with the label, online or not, by id, each with its name: #{what}" do
+    Given
+    exec = RecordingExecutor.new { [lines.join("\n"), "", true] }
+    registry = Dev::RunnerRegistry.new(executor: exec)
+
+    When
+    runners = registry.carrying(scope: "d3mlabs/fleet", label: "host-jpd-mbp")
+
+    Then
+    exec.captures == [["gh", "api", "--paginate", "repos/d3mlabs/fleet/actions/runners", "--jq", ".runners[]"]]
+    runners.map { |runner| [runner.id, runner.name, runner.status] } == expected
+
+    Where
+    what                              | lines                                                                                                                                                    | expected
+    "one carries it"                  | [runner_json(id: 41, name: "jpd-mbp-fleet", custom: ["fleet", "host-jpd-mbp"])]                                                                          | [[41, "jpd-mbp-fleet", "online"]]
+    "an offline one counts"           | [runner_json(id: 41, name: "jpd-mbp-fleet", custom: ["fleet", "host-jpd-mbp"], status: "offline")]                                                       | [[41, "jpd-mbp-fleet", "offline"]]
+    "two, listed by id"               | [runner_json(id: 50, name: "b", custom: ["host-jpd-mbp"]), runner_json(id: 41, name: "a", custom: ["fleet", "host-jpd-mbp"])]                            | [[41, "a", "online"], [50, "b", "online"]]
+    "another host's slot is skipped"  | [runner_json(id: 41, name: "box-fleet", custom: ["fleet", "host-box"])]                                                                                  | []
+    "nothing at the scope"            | []                                                                                                                                                       | []
+  end
+
+  test "remove! DELETEs the registration at the scope; a refusal raises naming it" do
+    Given
+    responder = ->(argv) { argv.last.end_with?("/41") ? ["", "HTTP 404: Not Found", false] : ["", "", true] }
+    exec = RecordingExecutor.new(&responder)
+    registry = Dev::RunnerRegistry.new(executor: exec)
+
+    When
+    registry.remove!(scope: "d3mlabs/fleet", runner_id: 17)
+    registry.remove!(scope: "d3mlabs", runner_id: 41)
+
+    Then
+    error = raises Dev::RunnerRegistry::RemoveError
+    error.message == "could not remove runner 41 at d3mlabs: HTTP 404: Not Found"
+    exec.captures == [
+      ["gh", "api", "-X", "DELETE", "repos/d3mlabs/fleet/actions/runners/17"],
+      ["gh", "api", "-X", "DELETE", "orgs/d3mlabs/actions/runners/41"],
+    ]
+  end
+
   # --- runner groups: who may use a runner (dev#470) -----------------------
 
   test "group finds an org's runner group by name, with its repository and workflow access as GitHub records them; nil when the org has none of that name" do

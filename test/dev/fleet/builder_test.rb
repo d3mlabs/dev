@@ -118,7 +118,7 @@ class Dev::Fleet::BuilderTest < Minitest::Test
   test "the manifest records the builder as fleet, at the plan schema it writes; the one option is pools" do
     Expect
     builder.name == "fleet"
-    builder.version == "1"
+    builder.version == "2"
     builder.target_options_schema == ["pools"]
   end
 

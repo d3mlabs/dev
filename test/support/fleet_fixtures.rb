@@ -23,6 +23,12 @@ module FleetFixtures
   AGENT_PIN = "d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1"
   AGENT_LABELS = ["ai-ask", "ai-edit"].freeze
   HOST = "box"
+  # The diff's management line on a host that joined no fleet (dev#1208).
+  MANAGEMENT_ABSENT = "{{x}} no management slot for #{FLEET} — `dev runner join #{FLEET}` on #{HOST}, then deploy".freeze
+  # The management slot's dir and runner name on `box`, as `join` leaves them.
+  MANAGEMENT_DIR = "actions-runner-fleet-d3mlabs-fleet"
+  MANAGEMENT_NAME = "#{HOST}-fleet".freeze
+  MANAGEMENT_LABELS = ["fleet", "host-#{HOST}"].freeze
 
   # @param text [String]
   # @return [Dev::RunnerFamily::Id]
@@ -100,6 +106,25 @@ module FleetFixtures
     )
   end
 
+  # @param fleet [String]
+  # @return [Dev::SlotRegistration] the record `dev runner join` writes for the fleet's management slot (dev#1208)
+  def management_registration(fleet: FLEET)
+    Dev::SlotRegistration.new(
+      checkout: nil, repo: fleet, org: false, role: Dev::RunnerRole::MANAGEMENT_NAME, repo_given: false, confined_as: nil,
+      dev_version: Dev::Version.current, fleet: fleet,
+    )
+  end
+
+  # The management slot as `join` enrolls it on `box`: the dir, the runner
+  # named after the host, the record naming the fleet.
+  #
+  # @param home [String]
+  # @param agent_id [Integer] the registration id GitHub gave it
+  # @return [String] the dir
+  def write_management_enrollment(home, agent_id: 1)
+    write_enrollment(home, MANAGEMENT_DIR, scope: FLEET, name: MANAGEMENT_NAME, registration: management_registration, agent_id: agent_id)
+  end
+
   # @param number [Integer] the slot's ordinal
   # @param registration [Dev::SlotRegistration, nil]
   # @param labels [Array<String>, nil] GitHub's; nil when it lists no such runner
@@ -129,6 +154,16 @@ module FleetFixtures
     )
   end
 
+  # @param labels [Array<String>, nil] GitHub's; nil when it lists no such runner
+  # @param owner [String, nil] the dir's owner: who the slot's service runs as
+  # @return [Dev::Fleet::Enrolled::Slot] the fleet's management slot on `box` as enrolled (dev#1208)
+  def enrolled_management_slot(labels: MANAGEMENT_LABELS, owner: "jpd", home: "/home/jpd", agent_id: 41)
+    Dev::Fleet::Enrolled::Slot.new(
+      id: id("#{FLEET}:fleet:1"), name: MANAGEMENT_NAME, dir: "#{home}/#{MANAGEMENT_DIR}", scope: FLEET,
+      registration: management_registration, labels: labels, owner: owner, agent_id: agent_id,
+    )
+  end
+
   # @return [Dev::Fleet::Enrolled::Group] `d3mlabs:ai-flow` as GitHub has it
   def github_agent_group(repos: ["d3mlabs/dev", "d3mlabs/plans"], workflows: [AGENT_PIN], visibility: "selected")
     Dev::Fleet::Enrolled::Group.new(id: id("d3mlabs:ai-flow"), visibility: visibility, workflows: workflows, repos: repos)
@@ -142,11 +177,12 @@ module FleetFixtures
   # @param name [String] the runner's name
   # @param pool [String, nil] the runner group, at an org
   # @param registration [Dev::SlotRegistration, nil] the record beside it
+  # @param agent_id [Integer] the registration id GitHub gave the runner
   # @return [String] the dir
-  def write_enrollment(home, dir_name, scope:, name:, pool: nil, registration: nil)
+  def write_enrollment(home, dir_name, scope:, name:, pool: nil, registration: nil, agent_id: 1)
     dir = File.join(home, dir_name)
     FileUtils.mkdir_p(dir)
-    record = { "agentId" => 1, "agentName" => name, "gitHubUrl" => "https://github.com/#{scope}" }
+    record = { "agentId" => agent_id, "agentName" => name, "gitHubUrl" => "https://github.com/#{scope}" }
     record["poolName"] = pool if pool
     File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate(record)}")
     File.write(File.join(dir, Dev::SlotRegistration::FILE), registration.to_json) if registration

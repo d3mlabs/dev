@@ -6,6 +6,8 @@ require "dev/runner_role"
 require "dev/runner_slots"
 require "dev/value_equality"
 require_relative "enrolled"
+require_relative "host_name"
+require_relative "management"
 require_relative "plan"
 
 module Dev
@@ -33,9 +35,70 @@ module Dev
     # (Plan::Generation#speaks_for?). Every other family enrolled here is
     # another owner's — neither retired nor amended, named once
     # (#another_owners) so the frame says it was seen and left alone.
+    #
+    # The fleet's management slot (Plan#management, dev#1208) is
+    # observed, never transitioned: it is the hands `apply` runs in, made
+    # by `dev runner join` on the host and left to it. Its family is in
+    # no enroll, amend or retire — on a declared host or one the plan
+    # does not know — and #management says which of three states it is in
+    # (ManagementSlot): enrolled as the plan reads it, absent, or behind
+    # (a label or the service's user differs).
     class Diff
       extend T::Sig
       include Dev::ValueEquality::Derived
+
+      # The fleet's management slot on this host, as the diff observes it.
+      class ManagementSlot < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        # How the slot stands against the plan.
+        class State < T::Enum
+          enums do
+            Enrolled = new("enrolled")
+            Absent = new("absent")
+            Behind = new("behind")
+          end
+        end
+
+        const :management, Management
+        const :host, String
+        const :state, State
+        # The slot's runner name; nil when absent.
+        const :name, T.nilable(String), default: nil
+        # What differs, when behind.
+        const :behind, T::Array[String], default: []
+
+        sig { returns(RunnerFamily::Id) }
+        def id
+          management.slot_id
+        end
+
+        # Whether `apply` has its hands: the slot is there, however it stands.
+        sig { returns(T::Boolean) }
+        def present?
+          state != State::Absent
+        end
+
+        # @return [String] the line `dev runner plan` prints, glyph aside
+        sig { returns(String) }
+        def to_s
+          current = state
+          case current
+          when State::Enrolled then "management slot #{id} (#{name}) — this deploy's hands"
+          when State::Absent then "no management slot for #{management.fleet} — `#{management.join_command}` on #{host}, then deploy"
+          when State::Behind
+            "management slot #{id} behind (#{behind.join("; ")}) — `#{management.join_command}` on #{host} by hand; applying the rest"
+          else T.absurd(current)
+          end
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [management, host, state, name, behind]
+        end
+      end
 
       # One slot a transition touches: its id, its runner name, and its
       # dir — the one it is enrolled in, which `register --dir` keeps
@@ -259,12 +322,19 @@ module Dev
         # @param enrolled [Enrolled] this host's enrollments
         # @param groups [Hash{Dev::RunnerFamily::Id => Enrolled::Group, nil}] GitHub's
         #   record of each runner group the plan puts this host's families in; nil where the org has none
+        # @param operator [String, nil] the user the management slot's service must run as; nil
+        #   when the reader does not know (the slot's user is then not read)
         # @return [Diff]
-        sig { params(plan: Plan, host: String, enrolled: Enrolled, groups: T::Hash[RunnerFamily::Id, T.nilable(Enrolled::Group)]).returns(Diff) }
-        def between(plan:, host:, enrolled:, groups:)
+        sig do
+          params(
+            plan: Plan, host: String, enrolled: Enrolled, groups: T::Hash[RunnerFamily::Id, T.nilable(Enrolled::Group)], operator: T.nilable(String),
+          ).returns(Diff)
+        end
+        def between(plan:, host:, enrolled:, groups:, operator: nil)
           host_plan = plan.hosts.find { |candidate| candidate.host.name == host }
           return new(host: host, generation: plan.generation, host_declared: false) unless host_plan
 
+          management = management_slot(plan.management, host_plan.host.host_name, enrolled.family(plan.management.id), operator)
           declared = host_plan.families.to_h { |family| [family.id, family] }
           group_changes = plan.groups.filter_map do |group|
             next unless declared.keys.any? { |id| id.org_scoped? && id.group_prefix == group.id }
@@ -285,11 +355,12 @@ module Dev
             amend = amend(family, current, plan.generation, group_changes)
             amend ? amends << amend : unchanged << family.id
           end
-          undeclared = enrolled.families.reject { |family| declared.key?(family.id) }
+          undeclared = enrolled.families.reject { |family| declared.key?(family.id) || family.id == management.management.id }
           fleets, others = undeclared.partition { |family| plan.generation.speaks_for?(family.id, held_by: family.fleet) }
           retires = fleets.map { |family| Retire.new(id: family.id, slots: family.slots.map { |slot| enrolled_slot(slot) }) }
           new(host: host, generation: plan.generation, host_declared: true, enrolls: enrolls, amends: amends, retires: retires,
-            unchanged: unchanged, another_owners: others.map { |family| AnotherOwners.new(id: family.id) }, groups: group_changes)
+            unchanged: unchanged, another_owners: others.map { |family| AnotherOwners.new(id: family.id) }, groups: group_changes,
+            management: management)
         end
 
         # How a family's role reads in a line: its address at its version,
@@ -314,6 +385,39 @@ module Dev
         end
 
         private
+
+        # How the management slot stands: absent when no family of its id
+        # is enrolled; behind when GitHub lists its first slot with other
+        # labels than `fleet, host-<name>` (or lists it no more), or when
+        # its service runs as someone other than the operator; enrolled
+        # otherwise.
+        #
+        # @param management [Management]
+        # @param host_name [HostName] this host's name in the plan
+        # @param current [Enrolled::Family, nil] the slot's family as enrolled
+        # @param operator [String, nil] the user its service must run as; nil leaves the user unread
+        # @return [ManagementSlot]
+        sig do
+          params(management: Management, host_name: HostName, current: T.nilable(Enrolled::Family), operator: T.nilable(String))
+            .returns(ManagementSlot)
+        end
+        def management_slot(management, host_name, current, operator)
+          host = host_name.to_s
+          return ManagementSlot.new(management: management, host: host, state: ManagementSlot::State::Absent) if current.nil?
+
+          slot = T.must(current.slots.first)
+          behind = []
+          labels = slot.labels
+          desired = management.labels(host_name)
+          if labels.nil?
+            behind << "not listed at #{management.fleet}"
+          elsif labels.sort != desired.sort
+            behind << "labels #{labels.join(",")}, not #{desired.join(",")}"
+          end
+          behind << "user #{slot.owner}, not #{operator}" if operator && slot.owner && slot.owner != operator
+          state = behind.empty? ? ManagementSlot::State::Enrolled : ManagementSlot::State::Behind
+          ManagementSlot.new(management: management, host: host, state: state, name: slot.name, behind: behind)
+        end
 
         # @param family [Plan::Family] as the plan declares it
         # @param current [Enrolled::Family] as enrolled
@@ -430,13 +534,16 @@ module Dev
       # @param unchanged [Array<Dev::RunnerFamily::Id>]
       # @param another_owners [Array<AnotherOwners>]
       # @param groups [Array<GroupChange>]
+      # @param management [ManagementSlot, nil] the fleet's management slot here; nil on a host the plan does not declare
       sig do
         params(
           host: String, generation: Plan::Generation, host_declared: T::Boolean, enrolls: T::Array[Enroll], amends: T::Array[Amend],
           retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], another_owners: T::Array[AnotherOwners], groups: T::Array[GroupChange],
+          management: T.nilable(ManagementSlot),
         ).void
       end
-      def initialize(host:, generation:, host_declared:, enrolls: [], amends: [], retires: [], unchanged: [], another_owners: [], groups: [])
+      def initialize(host:, generation:, host_declared:, enrolls: [], amends: [], retires: [], unchanged: [], another_owners: [], groups: [],
+        management: nil)
         @host = host
         @generation = generation
         @host_declared = host_declared
@@ -446,7 +553,13 @@ module Dev
         @unchanged = T.let(unchanged.sort_by(&:to_s).freeze, T::Array[RunnerFamily::Id])
         @another_owners = T.let(another_owners.sort_by { |family| family.id.to_s }.freeze, T::Array[AnotherOwners])
         @groups = T.let(groups.sort_by { |change| change.id.to_s }.freeze, T::Array[GroupChange])
+        @management = management
       end
+
+      # The fleet's management slot on this host, observed and never
+      # transitioned; nil on a host the plan does not declare.
+      sig { returns(T.nilable(ManagementSlot)) }
+      attr_reader :management
 
       # Whether the plan declares this host at all.
       sig { returns(T::Boolean) }
@@ -472,7 +585,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@host, @generation, @host_declared, @enrolls, @amends, @retires, @unchanged, @another_owners, @groups]
+        [@host, @generation, @host_declared, @enrolls, @amends, @retires, @unchanged, @another_owners, @groups, @management]
       end
     end
   end

@@ -119,6 +119,13 @@ module Dev
     # @param path [String, nil] the PATH the owner's commands run on
     #   (RunnerUser#path); config.sh records it and the runner hands it to
     #   every job. nil leaves sudo's.
+    # @param host_name [String, nil] the name this host goes by in its
+    #   fleet (Fleet::HostRecord), which names the runner when the config
+    #   names none; the hostname when nil
+    # @param service_user [String, nil] the user the unit runs as, when
+    #   not the enrollment's owner as `as_user:` says: the operator for a
+    #   fleet's management slot on Linux (`svc.sh install <operator>`,
+    #   dev#1208). nil leaves svc.sh's own choice for the owner's enrollment.
     sig do
       params(
         config: Dev::RunnerSetupConfig, ui: Ui,
@@ -129,10 +136,12 @@ module Dev
         as_user: T.nilable(String),
         home: T.nilable(String),
         path: T.nilable(String),
+        host_name: T.nilable(String),
+        service_user: T.nilable(String),
       ).void
     end
     def initialize(config:, ui:, repo: nil, org: false, executor: Executor.new,
-                   host_platform: self.class.detect_host_platform, as_user: nil, home: nil, path: nil)
+                   host_platform: self.class.detect_host_platform, as_user: nil, home: nil, path: nil, host_name: nil, service_user: nil)
       @config = config
       @repo_override = repo
       @org = org
@@ -142,6 +151,8 @@ module Dev
       @as_user = as_user
       @home = T.let(home || Dir.home, String)
       @path = path
+      @host_name = host_name
+      @service_user = service_user
     end
 
     class << self
@@ -322,10 +333,13 @@ module Dev
       File.expand_path(@config.dir || File.join(@home, "actions-runner-#{@config.role.dir_suffix}"))
     end
 
+    # The runner's name: the config's, else the name the host goes by in
+    # its fleet, else the hostname.
+    #
     # @return [String]
     sig { returns(String) }
     def resolve_name
-      @config.name || Socket.gethostname
+      @config.name || @host_name || Socket.gethostname
     end
 
     # @return [String]
@@ -536,16 +550,17 @@ module Dev
 
     # svc.sh installs and starts the service unit (see .service_argv for the
     # OS split); for another user's enrollment the unit runs as that user
-    # (`svc.sh install <user>` sets the unit's User=). `svc.sh start`
-    # already echoes the unit status, so there's no separate status call
-    # (a redundant one prints the same service twice).
+    # (`svc.sh install <user>` sets the unit's User=), as it does as the
+    # `service_user:` named outright. `svc.sh start` already echoes the
+    # unit status, so there's no separate status call (a redundant one
+    # prints the same service twice).
     #
     # @param dir [String] install dir
     # @raise [Error] when the service can't be installed or started
     sig { params(dir: String).void }
     def install_service(dir)
       install = service_argv("install")
-      as_user = @as_user
+      as_user = @service_user || @as_user
       install << as_user if as_user
       @ui.step("Installing + starting the runner service#{as_user ? " as #{as_user}" : ""}") do
         raise Error, "svc.sh install failed" unless @exec.system(*install, chdir: dir)

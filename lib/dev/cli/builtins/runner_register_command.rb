@@ -4,6 +4,7 @@
 require "dev/cli/command"
 require "dev/deps/lockfile_store"
 require "dev/enrolled_runner"
+require "dev/fleet/host_record"
 require "dev/job_identity"
 require "dev/lifecycle/project_version"
 require "dev/operator_access"
@@ -201,6 +202,7 @@ module Dev
 
         sig do
           params(
+            host_records: Dev::Fleet::HostRecord::Store,
             runner_setup_factory: RunnerSetupFactory,
             repo_resolver: RepoResolver,
             discovery: Dev::RunnerDiscovery,
@@ -218,8 +220,14 @@ module Dev
           ).void
         end
         def initialize(
+          # The fleets this host joined (dev#1208): the name the fleet gave
+          # it names the slots register enrolls, the hostname otherwise.
+          host_records: Dev::Fleet::HostRecord::Store.new,
           runner_setup_factory: ->(config, repo, org, runner_user, ui) {
-            Dev::RunnerSetup.new(config:, repo:, org:, as_user: runner_user&.name, home: runner_user&.home, path: runner_user&.path, ui:)
+            Dev::RunnerSetup.new(
+              config:, repo:, org:, as_user: runner_user&.name, home: runner_user&.home, path: runner_user&.path,
+              host_name: host_records.host_name&.to_s, ui:,
+            )
           },
           repo_resolver: ->(override) { override || Dev::RunnerSetup.current_repo },
           discovery: Dev::RunnerDiscovery.new,

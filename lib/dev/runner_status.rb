@@ -10,12 +10,15 @@ require "stringio"
 require "dev/data_root"
 require "dev/deps/dependency"
 require "dev/disk_usage"
+require "dev/fleet/host_record"
+require "dev/fleet/management"
 require "dev/host_reach"
 require "dev/job_identity"
 require "dev/job_identity/darwin"
 require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
 require "dev/lifecycle/byte_size"
+require "dev/operator_edge"
 require "dev/platform"
 require "dev/reach"
 require "dev/reach_fact"
@@ -254,6 +257,10 @@ module Dev
     #   facts; nil off WSL
     # @param steps [#session!] the sudo session the report opens once, at a
     #   terminal, before probing as the runner user (PrivilegedSteps)
+    # @param host_records [Dev::Fleet::HostRecord::Store] the fleets this host joined (dev#1208):
+    #   the name the host frame carries, the management slots expected here
+    # @param operator_edge_factory [Proc] the operator's sudoers edge over the host rule's user,
+    #   read as a host fact on a Linux host that joined a fleet
     sig do
       params(
         ui: Dev::Ui,
@@ -274,6 +281,8 @@ module Dev
         reach_factory: T.proc.params(identity: Dev::RunnerUser).returns(T.nilable(HostReach)),
         wsl_runner_host: T.nilable(WslRunnerHost),
         steps: T.untyped,
+        host_records: Dev::Fleet::HostRecord::Store,
+        operator_edge_factory: T.proc.params(runner_user: Dev::RunnerUser).returns(OperatorEdge),
       ).void
     end
     def initialize(ui:, discovery: Dev::RunnerDiscovery.new, registry: Dev::RunnerRegistry.new,
@@ -293,8 +302,14 @@ module Dev
                    repo: nil,
                    reach_factory: ->(identity) { HostReach.new(identity: identity, gh_argv: ->(cmd) { gh_as_runner_user(*cmd) }) },
                    wsl_runner_host: WslRunnerHost.for_host,
-                   steps: PrivilegedSteps.new(purpose: "read the runner user's facts"))
+                   steps: PrivilegedSteps.new(purpose: "read the runner user's facts"),
+                   host_records: Dev::Fleet::HostRecord::Store.new,
+                   operator_edge_factory: ->(runner_user) {
+                     OperatorEdge.new(operator: operator, runner_user: runner_user.name, homes: [Dir.home, runner_user.home])
+                   })
       @steps = steps
+      @host_records = host_records
+      @operator_edge_factory = operator_edge_factory
       @runner_reachable = T.let(nil, T.nilable(T::Boolean))
       @wsl_runner_host = wsl_runner_host
       @host_identity = host_identity
@@ -723,13 +738,20 @@ module Dev
     # a role known by its pool alone, says what its slots advertise
     # (`labels:`). A family held by no fleet, on a host no fleet of its
     # owner deployed, reads `fleet: none — declared by no fleet` after
-    # that.
+    # that. A fleet's management slot (dev#1208) reads `role: fleet
+    # (management slot) · fleet: <fleet> · user: <operator>`: the host's
+    # hands for that fleet, run as the operator.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
     sig { params(family: RunnerFamily).returns(String) }
     def family_scope_line(family)
       values = ["scope: #{family.org_scoped? ? "org" : "repo"} #{family.scope}"]
+      if family.role.management?
+        values << "role: #{family.role.name} (management slot)" << "fleet: #{family.registration&.fleet}" << "user: #{@operator}"
+        return values.join(" · ")
+      end
+
       values << "group: #{family.group_name}" if family.group_name
       values << "role: #{family.role.name}#{" (builtin)" if family.role.builtin?}"
       fleet = family.registration&.fleet_generation
@@ -1132,7 +1154,9 @@ module Dev
       github_facts(slot, family, held, findings, unknowns)
       enrollment = slot.enrollment
       enrollment.service_installed ? held << "service installed" : findings << "no service installed"
-      runner_user = runner_user_name
+      # A management slot is the operator's on every OS (dev#1208); every
+      # other slot is the host rule's user's where there is one.
+      runner_user = family.role.management? ? @operator : runner_user_name
       enrollment.owner == runner_user ? held << "runs as #{runner_user}" : findings << "runs as #{enrollment.owner}, not #{runner_user}"
       retired_hook_fact(enrollment, findings)
       job_token_fact(enrollment, findings)
@@ -1567,21 +1591,81 @@ module Dev
 
     # --- the host ------------------------------------------------------------
 
-    # The host's frame — titled `host: JPSFF · os: linux · service:
-    # systemd`, every value named as the family titles name theirs: the
-    # Linux host rule's identity and what it can read, each job identity
-    # the host carries, the WSL runner host inside a distro, the tooling.
+    # The host's frame — titled `host: jpd-mbp (hostname Mac) · os:
+    # darwin · service: launchd` on a host a fleet named (#host_title),
+    # every value named as the family titles name theirs: the Linux host
+    # rule's identity and what it can read, the fleets the host joined
+    # and the operator's edge they need, each job identity the host
+    # carries, the WSL runner host inside a distro, the tooling.
     #
     # @param families [Array<Dev::RunnerFamily>]
     sig { params(families: T::Array[RunnerFamily]).void }
     def report_host(families)
       manager = SERVICE_MANAGERS.fetch(@host_os, "no service manager")
-      @ui.frame("host: #{@host} · os: #{@host_os} · service: #{manager}") do
+      records = @host_records.all
+      @ui.frame("#{host_title(records)} · os: #{@host_os} · service: #{manager}") do
         report_host_reach if report_host_identity
+        fleet_membership_facts(records, families)
         job_identity_facts(families)
         wsl = @wsl_runner_host
         wsl_runner_host_facts(wsl) if wsl
         host_tooling_fact
+      end
+    end
+
+    # How the host is named: by its fleet record (dev#1208) with the
+    # hostname beside it — `host: jpd-mbp (hostname Mac)` — one record's
+    # name when the host joined one fleet, each fleet's when it joined
+    # several; by its hostname alone, said to be in no fleet, otherwise.
+    #
+    # @param records [Array<Dev::Fleet::HostRecord>]
+    # @return [String]
+    sig { params(records: T::Array[Fleet::HostRecord]).returns(String) }
+    def host_title(records)
+      return "host: #{@host} — joined to no fleet" if records.empty?
+
+      names = records.map(&:name).uniq
+      named = names.length == 1 ? names.first.to_s : records.map { |record| "#{record.name} in #{record.fleet}" }.join(", ")
+      "host: #{named} (hostname #{@host})"
+    end
+
+    # Per fleet the host joined: its management slot enrolled here, or the
+    # fleet left (`unregister` removed the slot; the record stays to say
+    # so) — and on Linux the operator's sudoers edge, the one fact a
+    # fleet's `apply` from the slot's service needs of the host rule.
+    #
+    # @param records [Array<Dev::Fleet::HostRecord>]
+    # @param families [Array<Dev::RunnerFamily>]
+    sig { params(records: T::Array[Fleet::HostRecord], families: T::Array[RunnerFamily]).void }
+    def fleet_membership_facts(records, families)
+      return if records.empty?
+
+      records.each do |record|
+        management = Fleet::Management.new(fleet: record.fleet)
+        if families.any? { |family| family.id == management.id }
+          line(true, "joined #{record.fleet} as #{record.name} (management slot #{management.slot_id}, registration #{record.registration_id})")
+        else
+          line(false, "left #{record.fleet}: no management slot #{management.slot_id} here, joined as #{record.name} " \
+            "(registration #{record.registration_id}) — `#{management.join_command} --as #{record.name}` rejoins")
+        end
+      end
+      operator_edge_fact
+    end
+
+    # The operator's sudoers edge (OperatorEdge), read back whole: `cat`
+    # of the drop-in as root is one of the edge's own commands, so the
+    # probe passes exactly when the edge is there. Nothing off Linux.
+    sig { void }
+    def operator_edge_fact
+      identity = @host_identity
+      return unless identity
+
+      edge = @operator_edge_factory.call(identity)
+      if edge.converged?(@executor.capture(*edge.probe_argv))
+        line(true, "#{@operator}'s sudoers edge on dev's root steps (#{OperatorEdge::PATH})")
+      else
+        line(false, "#{@operator}'s sudoers edge missing or stale (#{OperatorEdge::PATH}) — the fleet's apply cannot run `dev runner up`'s " \
+          "root steps from the management slot's service; `dev runner up` rewrites it")
       end
     end
 

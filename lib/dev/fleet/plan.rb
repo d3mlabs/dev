@@ -7,27 +7,33 @@ require "dev/runner_group_contract"
 require "dev/runner_role"
 require "dev/value_equality"
 require_relative "host"
+require_relative "management"
 
 module Dev
   module Fleet
     # What a fleet deploy ships: the pools file joined with the roles its
     # lock pins, derived by the `fleet` builder into the target's stage as
     # `plan.yml`, and read back on a host by `dev runner plan`/`apply`
-    # (plans#105). Per host, the desired families — each by id, with its
-    # slot count and its resolved role (labels, confinement, the pinned
-    # address the record keeps as `role_address` and `role_version`) —
-    # and the host's facts; per runner group, the selection and the
-    # workflow pins the GitHub side converges. The generation names the
-    # fleet's version and each roles archive's pin, so a record on a host
-    # can say which release of the fleet put it there.
+    # (plans#105). Per host, its kind (`bare-metal`, Host::KIND), the
+    # fleet's management slot on it (`management: <owner/fleet>:fleet`,
+    # Management — the deploy's hands there, which `dev runner join` made
+    # and the plan observes, dev#1208), the desired families — each by
+    # id, with its slot count and its resolved role (labels, confinement,
+    # the pinned address the record keeps as `role_address` and
+    # `role_version`) — and the host's facts; per runner group, the
+    # selection and the workflow pins the GitHub side converges. The
+    # generation names the fleet's version and each roles archive's pin,
+    # so a record on a host can say which release of the fleet put it
+    # there.
     #
     # Spelled and parsed here alone, so the builder writing it and the
     # host reading it agree by construction. `schema:` leads the document:
     # a host whose dev knows a lower schema refuses the plan naming `dev
     # up` on the host, never rewriting a slot it could not read
-    # (UnknownSchemaError). Hosts, families, groups, repos and pins are
-    # written sorted, so the plan of a pools file is the same bytes
-    # however the file is ordered — its identity is its content.
+    # (UnknownSchemaError); schema 2 added the host's kind and management
+    # slot. Hosts, families, groups, repos and pins are written sorted, so
+    # the plan of a pools file is the same bytes however the file is
+    # ordered — its identity is its content.
     class Plan
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -40,7 +46,7 @@ module Dev
       # value of the wrong shape.
       class MalformedPlanError < RuntimeError; end
 
-      SCHEMA = 1
+      SCHEMA = 2
       FILE_NAME = "plan.yml"
 
       SCHEMA_KEY = "schema"
@@ -50,6 +56,8 @@ module Dev
       ROLES_KEY = "roles"
       REPO_KEY = "repo"
       HOSTS_KEY = "hosts"
+      KIND_KEY = Host::KIND_KEY
+      MANAGEMENT_KEY = "management"
       FAMILIES_KEY = "families"
       SLOTS_KEY = "slots"
       ROLE_KEY = "role"
@@ -263,9 +271,11 @@ module Dev
               "the plan is schema #{schema.inspect}, and this dev reads schema #{SCHEMA} — a newer dev wrote it; run `dev up` on this host"
           end
 
+          generation = parse_generation(fetch(document, GENERATION_KEY, Hash))
+          management = Management.new(fleet: generation.fleet)
           new(
-            generation: parse_generation(fetch(document, GENERATION_KEY, Hash)),
-            hosts: fetch(document, HOSTS_KEY, Hash).map { |name, body| parse_host(name.to_s, fetch_mapping(body, "#{HOSTS_KEY}: #{name}")) },
+            generation: generation,
+            hosts: fetch(document, HOSTS_KEY, Hash).map { |name, body| parse_host(name.to_s, fetch_mapping(body, "#{HOSTS_KEY}: #{name}"), management) },
             groups: fetch(document, GROUPS_KEY, Hash).map { |id, body| parse_group(id.to_s, fetch_mapping(body, "#{GROUPS_KEY}: #{id}")) },
           )
         rescue Psych::SyntaxError => e
@@ -289,11 +299,21 @@ module Dev
         end
 
         # @param name [String] the host
-        # @param mapping [Hash] its block: the facts and `families:`
+        # @param mapping [Hash] its block: the kind, the management slot, the facts and `families:`
+        # @param management [Management] the fleet's management slot, which every host's `management:` names
         # @return [HostPlan]
         # @raise [MalformedPlanError]
-        sig { params(name: String, mapping: Mapping).returns(HostPlan) }
-        def parse_host(name, mapping)
+        sig { params(name: String, mapping: Mapping, management: Management).returns(HostPlan) }
+        def parse_host(name, mapping, management)
+          kind = fetch(mapping, KIND_KEY, String)
+          raise MalformedPlanError, "not a fleet plan: host #{name}: `#{KIND_KEY}: #{kind}` — this dev reads #{Host::KIND} hosts" unless kind == Host::KIND
+
+          named = fetch(mapping, MANAGEMENT_KEY, String)
+          unless named == management.to_s
+            raise MalformedPlanError,
+              "not a fleet plan: host #{name}: `#{MANAGEMENT_KEY}: #{named}` is not the fleet's management slot (#{management})"
+          end
+
           memory = mapping[Host::WSL_MEMORY_KEY]
           memory_gib = memory.nil? ? nil : WslConfig.parse_memory(fetch(mapping, Host::WSL_MEMORY_KEY, String))
           families = fetch(mapping, FAMILIES_KEY, Hash).map do |id, body|
@@ -410,6 +430,14 @@ module Dev
         end
       end
 
+      # The fleet's management slot, the same on every host of the plan.
+      #
+      # @return [Management]
+      sig { returns(Management) }
+      def management
+        Management.new(fleet: @generation.fleet)
+      end
+
       # The plan as `plan.yml` spells it. The document's lists are the
       # plan's own copies: two families of one role share its labels, and
       # Psych writes a shared object once and an anchor after.
@@ -461,11 +489,11 @@ module Dev
       end
 
       # @param plan [HostPlan]
-      # @return [Hash] the host's facts, then its families by id
+      # @return [Hash] the host's kind and management slot, its facts, then its families by id
       sig { params(plan: HostPlan).returns(T::Hash[String, T.untyped]) }
       def host_document(plan)
         families = plan.families.to_h { |family| [family.id.to_s, { SLOTS_KEY => family.slots, ROLE_KEY => role_document(family.role) }] }
-        plan.host.facts.merge(FAMILIES_KEY => families)
+        { KIND_KEY => Host::KIND, MANAGEMENT_KEY => management.to_s }.merge(plan.host.facts).merge(FAMILIES_KEY => families)
       end
 
       # @param role [Role]

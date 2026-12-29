@@ -10,6 +10,7 @@ require "dev/deps/dependency"
 require "dev/deps/lockfile_store"
 require "dev/engine_provisioner"
 require "dev/engine_resources"
+require "dev/fleet/host_record"
 require "dev/host_probe_guard"
 require "dev/host_reach"
 require "dev/job_identity"
@@ -17,6 +18,7 @@ require "dev/job_identity/darwin"
 require "dev/job_identity/in_container"
 require "dev/job_identity/linux"
 require "dev/linux_data_root_provisioner"
+require "dev/operator_edge"
 require "dev/runner_discovery"
 require "dev/runner_role"
 require "dev/runner_user"
@@ -38,7 +40,9 @@ module Dev
   #   one exists;
   # - the Linux **host rule** (RunnerUser): the shared data root, the runner
   #   user, its gh login, and — with a checkout — what that login can read
-  #   of the lock (HostReach), framed as `Host rule (<user>)`;
+  #   of the lock (HostReach), framed as `Host rule (<user>)`; on a host
+  #   that joined a fleet (Fleet::HostRecord), the operator's sudoers edge
+  #   the fleet's deploy performs `apply` through (OperatorEdge, dev#1208);
   # - the **WSL runner host** (WslRunnerHost) inside a WSL2 distro: the
   #   logon keepalive, systemd, `.wslconfig`; a change that needs the distro
   #   restarted stops here, naming the restart;
@@ -106,6 +110,9 @@ module Dev
     # there is one (what the jobs see), else this process's.
     AgentInstallationFactory = T.type_alias { T.proc.params(path: T.nilable(String)).returns(Agent::Installation) }
 
+    # The operator's sudoers edge over the host rule's user (Linux).
+    OperatorEdgeFactory = T.type_alias { T.proc.params(runner_user: RunnerUser).returns(OperatorEdge) }
+
     class << self
       extend T::Sig
 
@@ -136,6 +143,9 @@ module Dev
     #   Agent::Accessor#configured_provider over this machine's settings layers (a host probe
     #   — refused under the test harness, HostProbeGuard: the answer differs per machine)
     # @param agent_installation_factory [AgentInstallationFactory] the agent CLI's installation over a PATH
+    # @param host_records [Dev::Fleet::HostRecord::Store] the fleets this host joined: with any, the
+    #   operator's edge is part of the host rule
+    # @param operator_edge_factory [OperatorEdgeFactory] the operator's edge over the host rule's user
     sig do
       params(
         ui: Ui,
@@ -149,6 +159,8 @@ module Dev
         reach_factory: ReachFactory,
         agent_provider: AgentProviderReader,
         agent_installation_factory: AgentInstallationFactory,
+        host_records: Fleet::HostRecord::Store,
+        operator_edge_factory: OperatorEdgeFactory,
       ).void
     end
     def initialize(
@@ -166,7 +178,11 @@ module Dev
       agent_provider: -> {
         HostProbeGuard.probe("the settings' #{Settings::AGENT_PROVIDER_KEY}", inject: "agent_provider:") { Agent::Accessor.new.configured_provider }
       },
-      agent_installation_factory: ->(path) { path ? Agent::Installation.new(path: path) : Agent::Installation.new }
+      agent_installation_factory: ->(path) { path ? Agent::Installation.new(path: path) : Agent::Installation.new },
+      host_records: Fleet::HostRecord::Store.new,
+      operator_edge_factory: ->(runner_user) {
+        OperatorEdge.new(operator: runner_user.operator, runner_user: runner_user.name, homes: [Dir.home, runner_user.home])
+      }
     )
       @ui = ui
       @runner_user_factory = runner_user_factory
@@ -179,6 +195,8 @@ module Dev
       @reach_factory = reach_factory
       @agent_provider = agent_provider
       @agent_installation_factory = agent_installation_factory
+      @host_records = host_records
+      @operator_edge_factory = operator_edge_factory
     end
 
     # Converge the host, in the order the facts depend on each other: the
@@ -238,9 +256,11 @@ module Dev
     end
 
     # The Linux host rule, framed: the data root the runner user joins,
-    # the user itself, its gh login, and — with a checkout — what that
-    # login can read of the lock, checked now rather than discovered by a
-    # red run (HostReach).
+    # the user itself, its gh login, on a host that joined a fleet the
+    # operator's edge (the fleet's `apply` runs this very convergence
+    # from a service, dev#1208), and — with a checkout — what that login
+    # can read of the lock, checked now rather than discovered by a red
+    # run (HostReach).
     #
     # @param runner_user [Dev::RunnerUser]
     # @param checkout [Checkout, nil]
@@ -250,6 +270,7 @@ module Dev
         @data_root_provisioner&.provision!(ui: @ui)
         runner_user.converge!
         runner_user.ensure_gh_authenticated!
+        @operator_edge_factory.call(runner_user).ensure!(ui: @ui) unless @host_records.all.empty?
         @reach_factory.call(runner_user).check!(@pins_reader.call(checkout.root)) if checkout
       end
     end
