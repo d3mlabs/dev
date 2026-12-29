@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "body"
+require_relative "brief"
 require_relative "node"
 require_relative "plan"
 require_relative "provenance"
@@ -11,9 +12,12 @@ module Dev
     # The prompt `dev plan split` hands the agent: the plan's body, the
     # nodes it already has, the repos a node may route to, and the rules a
     # decomposition obeys — one template for every node, every dependency
-    # a Consumes naming a Provides, a node never edits a plan body — with
-    # the JSON shape the proposal is read back from. A pure renderer over
-    # the plan as the store read it.
+    # a Consumes naming a Provides, a node never edits a plan body, a
+    # sibling named only through "near" or "consumes", a plan's section
+    # linked by its URL — with the JSON shape the proposal is read back
+    # from. The shipped dev-plan skill is named as the rules' source, as
+    # the pass prompt names it. A pure renderer over the plan as the
+    # store read it.
     class SplitPrompt
       extend T::Sig
 
@@ -83,15 +87,17 @@ module Dev
         <<~TEXT.strip
           #{Provenance::FENCE_RULE}
 
+          The `dev-plan` skill that applies to this proposal is #{Brief::SKILL_PATH} — the one shipped with the dev running it; its template, link format and naming rules govern every field you write.
+
           RULES
           - Every node is one PR's worth of work in one repo, named by a title an engineer could start from. Fill every field: a goal (the Problem / Opportunity), success criteria that are observable, In (what it changes), Out (what it leaves to others), Provides and Consumes.
           - Provides names what a consumer pins, calls, runs or reads: a type, a signature, a CLI verb or flag, a target, a file schema, a config key, an event, a behaviour. Write each as a short backticked name with a line of text. Every Provides entry of the plan's root is realized by some node carrying the same name, and every node that nothing consumes realizes at least one root entry.
           - A dependency is a Consumes entry: a name another node Provides, with "from" the index of that node in your list, or the ref of an issue outside this plan (owner/repo#n). There is no other way to order nodes. No cycles.
-          - "near" lists the indices of siblings that touch nearby — they are written into the node's Out.
+          - "near" lists the indices of siblings that touch nearby — they are written into the node's Out as refs once the issues exist. Prose never names a sibling by its index ("node 3") or its title: a sibling belongs in "near" or "consumes", and dev writes the ref.
           - "manual": true marks a step a human does, assigned to #{champion}. A manual node names the command to run or the end state to observe in its success criteria.
           - A node never edits a plan body. A decomposition that needs another plan to say something different lists it under "amends" — the plan, the section anchor, the change — and the split refuses until the plan's author has made the edit and marked it (done) under `### Amends`. Do not propose a node titled or scoped as amending or rewriting an issue.
           - "model" is optional: an agent model id the node's pass should run under, only when the plan says so.
-          - "design" is optional markdown the node carries after its Scope: a few lines a builder needs that the plan does not already say. Link the plan's sections by anchor rather than copying them.
+          - "design" is optional markdown the node carries after its Scope: a few lines a builder needs that the plan does not already say. Link a section of the plan by its URL and anchor — #{@plan.root.ref.url}#key-decisions — never a bare #anchor, which on the node's own page points at nothing; never copy the section.
         TEXT
       end
 

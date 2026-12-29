@@ -90,6 +90,11 @@ check.
 - The freehand header lines (`Depends on: …`, `Follows …`, `Unblocks …`) are
   Consumes and Provides without a section; `Part of` stays, since the native
   parent link is the record.
+- **A sibling is named by its ref**, wherever the body mentions it — an Out
+  line, a Consumes entry, a design paragraph: `dev#1260`, `ai-flow#273`.
+  Never by its place in a proposal, a tier or a table (`node 3`,
+  `nodes 0–6`, `the tier 1 node`): that number means nothing once the
+  issues exist, and a pass reading the body cannot follow it.
 
 `### Amends` is the optional fifth fixed heading: one entry per edit this
 plan made to another plan's body, `<plan> § <anchor> — <what changed> (done
@@ -192,6 +197,12 @@ paths (`/Users/…`) in a plan.
 - Files: `https://github.com/<owner>/<repo>/blob/HEAD/<path>` (`blob/HEAD`
   always points at the repo's default branch).
 - Other plans: their issue URL (`https://github.com/<owner>/<repo>/issues/<n>`).
+- A section of another plan: its issue URL with the heading's anchor,
+  `https://github.com/<owner>/<repo>/issues/<n>#key-decisions`. Never a bare
+  `#anchor`: on any other issue it resolves to that issue's own heading or to
+  nothing. A node's `### Background` links its plan's TL;DR and Key decisions
+  this way, and so does every link a node makes to a decision, the Rollout or
+  Other considerations of its plan.
 - When working locally, resolve a `blob/HEAD` link to the workspace checkout
   (`~/src/github.com/<owner>/<repo>/<path>`) and read the file there — do not
   fetch it from GitHub.

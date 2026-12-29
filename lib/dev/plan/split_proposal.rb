@@ -28,6 +28,11 @@ module Dev
       # GitHub's issue title limit.
       TITLE_LIMIT = 256
       OWNER_REPO = %r{\A[\w.-]+/[\w.-]+\z}
+      # Prose naming a sibling by its place in the proposal — `node 3`,
+      # `nodes 0–6` — a number that means nothing once the issues exist.
+      # A sibling is named through "near" or "consumes", and the draft
+      # writes its ref.
+      SIBLING_BY_INDEX = /\bnodes?\s+\d+(?:\s*[,–-]\s*\d+)*/i
 
       # One Consumes entry: `name` is a Provides entry of `from` — the index
       # of another node of this proposal, or the ref of an issue outside it.
@@ -179,7 +184,7 @@ module Dev
           value = node[key]
           raise MalformedError, "#{where} lacks a non-empty #{key.inspect}" unless value.is_a?(String) && !value.strip.empty?
 
-          value.strip
+          prose(value.strip, key, where)
         end
 
         sig { params(node: T::Hash[String, T.untyped], key: String, where: String).returns(T.nilable(String)) }
@@ -188,7 +193,7 @@ module Dev
           return nil if value.nil? || value == ""
           raise MalformedError, "#{where}'s #{key.inspect} must be a string" unless value.is_a?(String)
 
-          value.strip
+          prose(value.strip, key, where)
         end
 
         sig { params(node: T::Hash[String, T.untyped], key: String, where: String).returns(T::Array[String]) }
@@ -198,7 +203,19 @@ module Dev
             raise MalformedError, "#{where} lacks a non-empty #{key.inspect} list of strings"
           end
 
-          value.map(&:strip)
+          value.map { |item| prose(item.strip, key, where) }
+        end
+
+        # @param value [String] a field's text
+        # @return [String] the text, when it names no sibling by index
+        # @raise [MalformedError]
+        sig { params(value: String, key: String, where: String).returns(String) }
+        def prose(value, key, where)
+          named = SIBLING_BY_INDEX.match(value)
+          return value if named.nil?
+
+          raise MalformedError,
+            "#{where}'s #{key.inspect} names a sibling by its index (#{named[0].inspect}) — a sibling belongs in \"near\" or \"consumes\""
         end
 
         sig { params(value: T.untyped, index: Integer, count: Integer, where: String).returns(T::Array[Integer]) }
