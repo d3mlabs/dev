@@ -218,6 +218,19 @@ canonical on GitHub:
 <!-- ai-flow
 issue: owner/repo#n
 synced_at: …
+store:
+  read_at: …
+  title: …
+  state: open
+  state_reason: null
+  labels: [held]
+  assignees: []
+  parent: owner/repo#m
+  blocked_by: []
+  sub_issues: [owner/repo#k]
+  pull_request: null
+  author: …
+  updated_at: …
 -->
 ---
 name: …
@@ -233,9 +246,15 @@ isProject: false
 
 | Layer | On disk | On GitHub | Owner |
 |---|---|---|---|
-| `<!-- ai-flow -->` header | yes | no | `dev plan` sync guard |
+| `<!-- ai-flow -->` header: `issue:`, `synced_at:` | yes | no | `dev plan` sync guard |
+| `<!-- ai-flow -->` header: `store:` block | yes, once pulled | no | the store — written whole by every `dev plan pull`, read by `Dev::Plan::LocalStore` |
 | YAML frontmatter (`---`…`---`) | yes (optional) | **no** | Cursor plan UI |
 | Markdown body | yes | **yes (canonical)** | humans + ai-flow review |
+
+The `store:` block is what the store read of the issue — the facts a
+`Node` is made of, the refs of its sub-issues, and `read_at`. A directory
+of pulled files is a `Plan::Store` through it. Never edit it: the next
+pull overwrites it whole, whatever the body's state.
 
 Cursor YAML frontmatter (`name`, `overview`, `todos`, `isProject`) is local
 editor state — a picker label and session checklist. **Do not hand-edit
@@ -248,8 +267,10 @@ the file.
 ## Conventions (do not violate)
 
 - Linked plan files start with an `<!-- ai-flow -->` HTML comment header
-  carrying `issue:` and `synced_at:`. **Never hand-edit `synced_at`** — it is
-  the sync guard's record of the remote state.
+  carrying `issue:` and `synced_at:`, and — once pulled — the `store:`
+  block. **Never hand-edit `synced_at`** — it is the sync guard's record of
+  the remote state; never hand-edit `store:` either — it is the store's,
+  and the next pull overwrites it.
 - **The body and title sync only through `dev plan`.** Never change a plan
   issue's body outside it (`gh issue edit --body`, the web editor): that
   bypasses the conflict guard and stales the merge base, which degrades

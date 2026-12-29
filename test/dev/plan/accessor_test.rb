@@ -1250,6 +1250,103 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # The instant a pull reads the store at, as `read_at` records it.
+  READ_AT = Time.utc(2026, 12, 29, 3, 20, 14)
+
+  # A workspace whose store carries every kind of fact about the issue
+  # the fake API holds (plans#137): what `pull` writes under `store:`.
+  # Returns [accessor, root, issues, store].
+  def build_store_env(dir, ui: RecordingUi.new)
+    project = File.join(dir, "repo")
+    FileUtils.mkdir_p(project)
+    system("git", "init", "-q", project, exception: true)
+    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    root = Pathname.new(project)
+    issues = FakePlanIssues.new
+    issues.create(REPO, title: "Carve system", body: "# Carve system\n\nProse.\n")
+    store = FakePlanStore.new
+      .add("#{REPO}#1", title: "Carve system", body: "# Carve system\n\nProse.\n", parent: "d3mlabs/plans#9", blocked_by: ["#{REPO}#2"],
+        labels: ["held"], assignees: ["jpduchesne"], author: "JPDuchesne", updated_at: "2026-12-29T03:12:00Z",
+        pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/40", head: "ai/1-carve"))
+      .add("#{REPO}#3", title: "Chunk streaming", parent: "#{REPO}#1")
+    accessor = Dev::Plan::Accessor.new(
+      project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
+      merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: NoopHostService.new,
+      store: store, clock: -> { READ_AT },
+    )
+    [accessor, root, issues, store]
+  end
+
+  test "pull writes the store's facts under `store:` in the header, read from the store's node; push sends the body alone (plans#137)" do
+    Given "an issue the store reads with a parent, a blocker, labels, an assignee, a PR and a sub-issue"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, root, issues, store = build_store_env(dir)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    plan_ref = Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)
+
+    When "pulling, then editing the body and pushing"
+    accessor.pull("1", merge: false, org: false)
+    pulled = path.read
+    header = Dev::Plan::Content.parse(pulled).header
+    accessor.push(path.to_s, org: false) # the body unchanged: the sync point is re-recorded
+    plan = Dev::Plan::Content.parse(path.read)
+    path.write(plan.with_body(plan.body + "\nLocal addition.\n").render)
+    accessor.push(path.to_s, org: false)
+
+    Then "the block follows synced_at and is the store's node whole — sub_issues as refs, read_at the clock's; the issue body never saw a header line"
+    pulled.start_with?("<!-- ai-flow\nissue: #{REPO}#1\nsynced_at: #{header.synced_at}\nstore:\n  read_at: \"2026-12-29T03:20:14Z\"\n")
+    header.store == Dev::Plan::NodeFacts.of(store.fetch(plan_ref).root, sub_issues: [Dev::Plan::IssueRef.new(owner_repo: REPO, number: 3)], read_at: "2026-12-29T03:20:14Z")
+    header.store.labels == ["held"]
+    header.store.parent.to_s == "d3mlabs/plans#9"
+    header.store.blocked_by.map(&:to_s) == ["#{REPO}#2"]
+    header.store.pull_request.url == "https://github.com/#{REPO}/pull/40"
+    header.store.author == "JPDuchesne"
+    header.store.updated_at == "2026-12-29T03:12:00Z"
+    issues.get(REPO, 1).body == "# Carve system\n\nProse.\n\nLocal addition.\n"
+    %w[ai-flow store: read_at synced_at].none? { |fact| issues.get(REPO, 1).body.include?(fact) }
+    Dev::Plan::Content.parse(path.read).header.store == header.store
+    Dev::Plan::Content.parse(path.read).header.synced_at == issues.get(REPO, 1).updated_at
+    Dir.children(path.dirname) == ["gh-1-carve-system.plan.md"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a `store:` block edited by hand is overwritten whole by the next pull, the body untouched — on a clean copy and on one that is ahead" do
+    Given "a pulled plan whose header was hand-edited, and the store moved on"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, root, _issues, store = build_store_env(dir, ui: ui)
+    path = root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"
+    plan_ref = Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)
+    accessor.pull("1", merge: false, org: false)
+    synced_at = Dev::Plan::Content.parse(path.read).header.synced_at
+    hand_edit = ->(body) { path.write(path.read.sub("  labels: [held]\n", "  labels: [held, by-hand]\n  mine: true\n").sub("# Carve system\n\nProse.\n", body)) }
+    store.add("#{REPO}#1", title: "Carve system", body: "# Carve system\n\nProse.\n", parent: "d3mlabs/plans#9", labels: [])
+    fresh = Dev::Plan::NodeFacts.of(store.fetch(plan_ref).root, sub_issues: [Dev::Plan::IssueRef.new(owner_repo: REPO, number: 3)], read_at: "2026-12-29T03:20:14Z")
+
+    When "pulling over the hand edit with a clean body, then again with a body that is ahead"
+    hand_edit.call("# Carve system\n\nProse.\n")
+    accessor.pull("1", merge: false, org: false)
+    clean = Dev::Plan::Content.parse(path.read)
+    hand_edit.call("# Carve system\n\nProse.\n\nAhead.\n")
+    ui.events.clear
+    accessor.pull("1", merge: false, org: false)
+    ahead = Dev::Plan::Content.parse(path.read)
+
+    Then "both headers are the store's facts as just read, under the sync point the guard had; each body is as the guard left it"
+    clean.header.store == fresh
+    clean.body == "# Carve system\n\nProse.\n"
+    ahead.header.store == fresh
+    ahead.header.synced_at == synced_at
+    ahead.body == "# Carve system\n\nProse.\n\nAhead.\n"
+    !path.read.include?("by-hand")
+    ui.rows.last == [:note, "local plan is ahead of #{REPO}#1 — nothing to pull. Run `dev plan push`.", 1]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   # ai-flow#200: after /split --apply the decomposition lives only in
   # GitHub (sub-issues, blocked-by edges, assignees). pull renders it into
   # the local file as a read-only layer; the body that syncs never holds it.
