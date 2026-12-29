@@ -21,13 +21,14 @@ module Dev
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal row otherwise, wrapped under its title column when the
-    # terminal is narrower (`TerminalRow`, dev#1152). Seven kinds: `check`
+    # terminal is narrower (`TerminalRow`, dev#1152). Eight kinds: `check`
     # (a finding of the validity rules), `dispatch` (a node's run started,
     # with its id and the driver's run when known), `state` (a node's
     # derived state with its `glyph`, and its `plan`), `wait` (the driver
     # holding until an instant, dev#1222), `pause` (the driver's paused
     # flag changed, dev#1225), `budget` (what the pass cost against the
-    # hour, plans#136), `tally` (what the driver ends on). A surface
+    # hour, plans#136), `paced` (the tick stretched to what the hour's
+    # remainder affords, plans#136), `tally` (what the driver ends on). A surface
     # refuses a schema it does not know rather than guessing, and ignores
     # a kind it does not know under a schema it does: a board older than
     # its driver draws the rest.
@@ -49,8 +50,11 @@ module Dev
       GLYPH_INDENT = 2
       # How an instant is written on the stream: ISO 8601, UTC, to the second.
       INSTANT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+      # How the hour's reset is said to the operator: the wall clock's
+      # hour and minute, since it is read against the clock, not the calendar.
+      RESET_FORMAT = "%H:%M"
 
-      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `budget`, `tally`
+      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `budget`, `paced`, `tally`
       sig { abstract.returns(String) }
       def kind; end
 
@@ -256,9 +260,6 @@ module Dev
       class Budget < BuildEvent
         # What the line opens with, on the stream and in the footer.
         WORD = "budget"
-        # How the reset is said: the wall clock's hour and minute, since
-        # the operator reads it against the clock, not the calendar.
-        RESET_FORMAT = "%H:%M"
 
         # @param plan [String] the scope the driver builds
         # @param budget [ReadMeter::Budget] the pass's cost, and the hour as GitHub last said it
@@ -327,6 +328,84 @@ module Dev
         sig { params(points: Integer).returns(String) }
         def grouped(points)
           points.to_s.gsub(/(\d)(?=(\d{3})+\z)/, '\1,')
+        end
+      end
+
+      # The driver's tick stretched to what the hour's remainder affords
+      # (plans#136, *pacing moves the next pass, never changes the pass*):
+      # said on a pass after whose budget the next wait is longer than the
+      # loop would otherwise take, with the tick it waits and the reset
+      # the pacing holds to — a pass that waits its normal or idle tick
+      # says nothing, so a stream without the event is an unpaced
+      # driver's, and a board reads the last one until the next pass
+      # speaks. The board's footer carries the word. Not a node's event:
+      # no `ref`.
+      class Paced < BuildEvent
+        # What the line opens with, on the stream and in the footer.
+        WORD = "paced"
+
+        # @param plan [String] the scope the driver builds
+        # @param tick [Integer] the seconds the driver waits before its next pass
+        # @param resets_at [Time] when the hour's points are whole again, and the tick with them
+        sig { params(plan: String, tick: Integer, resets_at: Time).void }
+        def initialize(plan:, tick:, resets_at:)
+          super()
+          @plan = plan
+          @tick = tick
+          @resets_at = resets_at
+        end
+
+        class << self
+          extend T::Sig
+
+          # The event back from its stream line — what a board's footer
+          # prints from the last one the driver wrote.
+          #
+          # @param hash [Hash] the parsed `paced` event
+          # @return [Paced]
+          # @raise [KeyError, TypeError, ArgumentError] on an event of another shape
+          sig { params(hash: T::Hash[String, T.untyped]).returns(Paced) }
+          def from_h(hash)
+            new(plan: hash.fetch("plan").to_s, tick: Integer(hash.fetch("tick")), resets_at: Time.iso8601(hash.fetch("resets_at").to_s).utc)
+          end
+        end
+
+        sig { override.returns(String) }
+        def kind
+          WORD
+        end
+
+        # @return [Integer] the seconds the driver waits before its next pass
+        sig { returns(Integer) }
+        attr_reader :tick
+
+        sig { override.returns(T::Hash[String, T.untyped]) }
+        def fields
+          { "plan" => @plan, "tick" => @tick, "resets_at" => @resets_at.utc.strftime(INSTANT_FORMAT) }
+        end
+
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          TerminalRow.new(text: "{{i}} #{caption} — until the reset at #{@resets_at.getlocal.strftime(RESET_FORMAT)}", indent: GLYPH_INDENT)
+        end
+
+        # The word as the footer carries it: `paced 4 m`.
+        #
+        # @return [String]
+        sig { returns(String) }
+        def caption
+          "#{WORD} #{duration}"
+        end
+
+        private
+
+        # @return [String] the tick in the operator's units: `45 s`, `4 m`, `4 m 7 s`
+        sig { returns(String) }
+        def duration
+          minutes, seconds = @tick.divmod(60)
+          return "#{seconds} s" if minutes.zero?
+
+          seconds.zero? ? "#{minutes} m" : "#{minutes} m #{seconds} s"
         end
       end
 

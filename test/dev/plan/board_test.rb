@@ -509,6 +509,39 @@ class Dev::Plan::BoardTest < Minitest::Test
     lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
   end
 
+  # plans#136: the footer carries the tick the own driver is paced to,
+  # from its last `paced` event, after the budget line, until its next
+  # pass speaks — a pass that says no `paced` waits its own tick.
+  test "the footer shows `paced` from the own driver's last `paced` event until its next pass speaks; a child's is its own; a kind the board does not know is left unread" do
+    Given "a driver that said its budget and a pacing; one whose next pass then spoke; one whose child driver paced; one that heard a kind it does not know"
+    budget = { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#1", "cost" => 44, "remaining" => 180, "resets_at" => "2026-12-29T16:34:07Z" }
+    paced = { "schema" => "dev-plan-build/1", "event" => "paced", "plan" => "#{PLANS}#1", "tick" => 240, "resets_at" => "2026-12-29T16:34:07Z" }
+    unheard = { "schema" => "dev-plan-build/1", "event" => "event-9", "plan" => "#{PLANS}#1", "tick" => 240 }
+    budget_caption = "budget 180 left · this pass 44 · resets #{Time.utc(2026, 12, 29, 16, 34, 7).getlocal.strftime("%H:%M")}"
+    pacing = board_state(child: [])
+    pacing.apply(budget, own: true)
+    pacing.apply(paced, own: true)
+    spoken = board_state(child: [])
+    spoken.apply(budget, own: true)
+    spoken.apply(paced, own: true)
+    spoken.apply(parent_stream.find { |event| event["event"] == "state" }, own: true)
+    child_paced = board_state(child: [])
+    child_paced.apply(paced, own: false)
+    older = board_state(child: [])
+    older.apply(unheard, own: true)
+
+    Expect
+    pacing.paced.fetch("tick") == 240
+    lines(pacing, Dev::Plan::Board.new, width: 140).fetch(-2) == "driving · #{budget_caption} · paced 4 m"
+    spoken.paced.nil?
+    lines(spoken, Dev::Plan::Board.new, width: 140).fetch(-2) == "driving · #{budget_caption}"
+    child_paced.paced.nil?
+    lines(child_paced, Dev::Plan::Board.new).fetch(-2) == "driving"
+    older.paced.nil?
+    lines(older, Dev::Plan::Board.new).fetch(-2) == "driving"
+    lines(older, Dev::Plan::Board.new) == lines(board_state(child: []), Dev::Plan::Board.new)
+  end
+
   test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise; a child driver's flag is its own (dev#1225)" do
     Given "a driver that said it is paused; one that said so then lifted it; one whose sub-plan's driver is paused; one that never said"
     pause = pause_event(true)

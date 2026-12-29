@@ -321,6 +321,41 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     read_back.caption == caption
   end
 
+  # plans#136: the tick stretched to what the remainder affords, with the
+  # reset the pacing holds to, on the stream in UTC to the second; the
+  # caption — the footer's word — says the tick in the operator's units.
+  test "a paced event says the tick and the reset, with the scope and no ref; its caption is the footer's word" do
+    Given
+    resets_at = Time.utc(2026, 12, 29, 16, 34, 7)
+    event = Dev::Plan::BuildEvent::Paced.new(plan: "d3mlabs/plans#1", tick: 240, resets_at: resets_at)
+
+    When
+    read_back = Dev::Plan::BuildEvent::Paced.from_h(JSON.parse(event.json))
+
+    Then
+    event.kind == "paced"
+    event.tick == 240
+    JSON.parse(event.json) == { "schema" => "dev-plan-build/1", "event" => "paced", "plan" => "d3mlabs/plans#1", "tick" => 240, "resets_at" => "2026-12-29T16:34:07Z" }
+    event.caption == "paced 4 m"
+    event.line(from: DEV) == "{{i}} paced 4 m — until the reset at #{resets_at.getlocal.strftime("%H:%M")}"
+    event.row(from: DEV).indent == 2
+    read_back.to_h == event.to_h
+    read_back.caption == "paced 4 m"
+  end
+
+  test "a paced tick of #{tick} s reads `paced #{duration}`" do
+    Expect
+    Dev::Plan::BuildEvent::Paced.new(plan: "d3mlabs/plans#1", tick: tick, resets_at: Time.utc(2026, 12, 29, 16, 34, 7)).caption == "paced #{duration}"
+
+    Where
+    tick | duration
+    45   | "45 s"
+    60   | "1 m"
+    240  | "4 m"
+    247  | "4 m 7 s"
+    3600 | "60 m"
+  end
+
   test "a budget's counts are grouped by thousands: #{points} reads #{grouped}" do
     Given
     budget = Dev::Plan::ReadMeter::Budget.new(cost: points, remaining: points, resets_at: Time.utc(2026, 12, 29, 16, 34, 7))
