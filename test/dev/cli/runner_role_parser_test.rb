@@ -19,6 +19,19 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
     entries == { "ue-farm" => Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu]) }
   end
 
+  test "a declaration named after dev's #{builtin} builtin is a declared role like any other: the name tells nothing apart" do
+    When
+    entries = build_parser.parse_all(yaml(body))
+
+    Then
+    entries == { name => declaration }
+
+    Where
+    builtin      | name         | body                                             | declaration
+    "build host" | "build-host" | "build-host:\n  labels: [x]"                     | Dev::RunnerRole::Declaration.new(name: "build-host", labels: ["x"])
+    "agent"      | "agent"      | "agent:\n  labels: [ai-build]\n  confined: true" | Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-build"], confinement: Dev::RunnerRole::Confinement::CONFINED)
+  end
+
   test "a declaration carries its group (a bare name) and its confinement, and says nothing on err" do
     Given
     err = StringIO.new
@@ -227,8 +240,6 @@ class Dev::Cli::RunnerRoleParserTest < Minitest::Test
 
     Where
     fault                                   | name         | fragment                        | body
-    "the build host builtin's name"         | "build-host" | "is dev's builtin build-host"   | "build-host:\n  labels: [x]"
-    "the agent builtin's name"              | "agent"      | "is dev's builtin agent role"   | "agent:\n  labels: [ai-build]\n  confined: true"
     "without labels"                        | "farm"       | "needs a `labels:` list"        | "farm: {}"
     "with labels not a list"                | "farm"       | "needs a `labels:` list"        | "farm:\n  labels: ue"
     "not a mapping"                         | "farm"       | "needs a mapping"               | "farm: ue"

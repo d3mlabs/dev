@@ -225,22 +225,15 @@ module Dev
       end
 
       # The rules a declaration must satisfy regardless of the project it
-      # binds to: its name is no builtin's (RunnerRole::BUILTIN_NAMES —
-      # dev's own roles, which a pool names and `register --role <name>
-      # --labels …` enrolls) and its labels (RunnerRole.declared).
+      # binds to: its labels (RunnerRole.declared). Its name is free — a
+      # builtin's name names a project's own role here, since what makes
+      # a role a builtin is its kind and its empty address, never its name.
       #
       # @param declaration [Dev::RunnerRole::Declaration]
       # @return [void]
       # @raise [RunnerRoleError]
       sig { params(declaration: Dev::RunnerRole::Declaration).void }
       def validate_declaration!(declaration)
-        if Dev::RunnerRole::BUILTIN_NAMES.include?(declaration.name)
-          raise RunnerRoleError,
-            "dev.yml runner_roles: `#{declaration.name}` is dev's builtin #{declaration.name} role — declared by no project, " \
-              "named by a fleet's pool (`role: #{declaration.name}` with its own `labels:`) and enrolled with `dev runner register " \
-              "--role #{declaration.name} --labels …`; a dev.yml role needs another name"
-        end
-
         # A stand-in repo and version: the binding is register's business,
         # the name and label rules are checked here.
         declaration.bind(repo: "owner/repo", version: "0.0.0")

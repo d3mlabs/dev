@@ -82,8 +82,8 @@ the [pools file](#the-pools-file) — since nothing declares them. Every
 other role is declared by a project's `dev.yml` and has an
 [address](#role-addresses), `owner/repo:name`, it can be named by from
 any directory or [referenced](#referenced-roles) by from another
-project's `dev.yml`. A `dev.yml` role named `build-host` or `agent` is
-refused: the name is the builtin's.
+project's `dev.yml`. A declared role may carry a builtin's name; it is
+still the project's role, told from the builtin by its address.
 
 | Role | Labels | Group | Jobs run as | Scope |
 |---|---|---|---|---|

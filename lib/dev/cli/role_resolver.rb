@@ -30,9 +30,10 @@ module Dev
     # the shape a lane borrows (RunnerRole::Declaration#as_referenced). A
     # name the checkout does not state, or a bare name outside a checkout,
     # is refused naming the three ways to state it — a builtin's name
-    # (RunnerRole::BUILTIN_NAMES), which no dev.yml states, naming the
-    # `--labels` that enrolls it instead (`register` builds a builtin
-    # before asking here; a checkout referencing the name still resolves).
+    # (RunnerRole::BUILTIN_NAMES) that the checkout does not state naming
+    # the `--labels` that enrolls it instead (`register` builds a builtin
+    # before asking here; a checkout declaring or referencing the name
+    # still resolves to its own).
     #
     # The answer carries the address, the ref read and the declaring
     # project's version there (Resolution), which the registration record
