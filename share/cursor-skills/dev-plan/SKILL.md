@@ -113,7 +113,8 @@ plan file per node under `.cursor/plans/split/gh-<n>/` (review/edit them,
 then bare `dev plan split <ref>` applies the stage as sub-issues with
 their `blocked_by` edges; bare `split` with nothing staged does both). A
 re-run reconciles by title and rewrites only a node resting on an anchor
-the plan lost. A node never edits a plan body: a decomposition needing one
+the plan lost; a kept node whose proposal adds a Consumes entry gains the
+entry and its edge, its prose untouched. A node never edits a plan body: a decomposition needing one
 names the `### Amends` entry the author makes first, and the split
 refuses until it carries *(done <date>)*. `/build` builds a PR (or
 iterates when commented on a PR), `/build --split` orchestrates the
