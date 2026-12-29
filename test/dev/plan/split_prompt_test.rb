@@ -19,11 +19,15 @@ class Dev::Plan::SplitPromptTest < Minitest::Test
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed, pull_request: pull_request)
 
     When
-    text = Dev::Plan::SplitPrompt.new(plan: store.fetch(PLAN), repos: [REPO, "d3mlabs/other"], champion: "jp").render
+    slugs = { Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10) => "base" }
+    text = Dev::Plan::SplitPrompt.new(plan: store.fetch(PLAN), repos: [REPO, "d3mlabs/other"], champion: "jp", slugs: slugs).render
 
     Then
     text.include?("PLAN d3mlabs/demo#1: Plan\n<<<BODY>>>\n# Plan\n\nThe body.\n<<<END BODY>>>")
-    text.include?("NODE d3mlabs/demo#10: Base (closed, has a PR)")
+    text.include?("EXISTING NODES — a re-run reconciles by slug: propose a node again under its slug to keep it")
+    text.include?("NODE d3mlabs/demo#10: Base (closed, has a PR) — slug base")
+    text.include?("a \"slug\" — a short lowercase name")
+    text.include?("{\"nodes\": [{\"slug\": \"short-name\", \"title\":")
     text.include?("REPOS — a node's \"repo\" is one of: d3mlabs/demo, d3mlabs/other. The first is the default.")
     text.include?("assigned to @jp, the plan's champion")
     text.include?("A node never edits a plan body.")

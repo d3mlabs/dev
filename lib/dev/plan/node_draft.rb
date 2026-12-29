@@ -1,168 +1,143 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require_relative "body"
-require_relative "header"
+require_relative "content"
+require_relative "draft_header"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "prefill"
 require_relative "split_proposal"
+require_relative "split_stage"
 require_relative "templates"
-require_relative "workspace"
 
 module Dev
   module Plan
-    # One node of a split as a plan file under the stage, before it is an
-    # issue: a templated body (goal, Success criteria, Background into the
-    # parent, the four `### Scope` subsections) under a few fact lines the
-    # issue never carries — `Repo:` (where the node routes), `Node:` (the
-    # existing node this draft rewrites, at the `updated_at` it was read:
-    # the apply's conflict guard), `Manual:`, `Kept:` (the body is the
-    # node's own, its Consumes grown by the entries the proposal added) —
-    # with `Model:` kept, since `build-node` reads it from the issue. A
-    # sibling of the stage has no number yet, so the draft names it by
-    # its file: `[repo#?](01-base.plan.md)`; the apply resolves every
-    # token to the ref it created, and a Consumes entry's tokens are the
-    # order it creates in. A bare `#anchor` the proposal wrote is made
-    # the plan's URL and anchor, the one place it can have meant.
+    # One staged node as a plan file beside the plan (plans#137): a draft
+    # header naming its slug and plan, then the body the issue will
+    # carry — a templated one rendered from the proposal (goal, Success
+    # criteria, Background into the parent, the four `### Scope`
+    # subsections), or a kept node's own with the Consumes entries the
+    # proposal added. Every other fact of the node — its repo, `manual`,
+    # the node it rewrites — is the plan's `## Subtasks` line's; the file
+    # carries none, so the body is the issue's as it is.
+    #
+    # A sibling of the stage has no number yet, so the draft names it by
+    # its slug in the plan's repo: `owner/repo#slug`. The apply resolves
+    # every token to the ref it created; a Consumes entry's tokens are the
+    # order it creates in. A bare `#anchor` the proposal wrote is made the
+    # plan's URL and anchor, the one place it can have meant.
     class NodeDraft
       extend T::Sig
 
-      # The file is not a draft the stage wrote: no title, no `Repo:`.
+      # The file is not a draft the split rendered: no draft header, or no title.
       class MalformedError < RuntimeError; end
-      # A token names a sibling the stage has no file or ref for.
+      # A token names a sibling the stage has no ref for.
       class UnresolvedSiblingError < RuntimeError; end
 
-      REPO_LINE = /^Repo: (?<value>\S+)$/
-      NODE_LINE = /^Node: (?<ref>\S+) @ (?<synced_at>\S+)$/
-      MANUAL_LINE = /^Manual: yes$/
-      KEPT_LINE = /^Kept: yes$/
-      FACT_LINE = /^(?:Repo|Node|Manual|Kept): .*\n/
       # A Consumes section with no entry says so in one word.
       NOTHING_LINE = /\ANothing\.?\s*\z/i
-      SIBLING_TOKEN = %r{\[(?<repo>[\w.-]+/[\w.-]+)#\?\]\((?<basename>[^)\s]+\.plan\.md)\)}
-      FILE_SUFFIX = ".plan.md"
+      # `owner/repo#slug`: a sibling not yet an issue. A slug starts with a
+      # letter, so no ref reads as one; the look-around keeps a URL's
+      # `issues/1#anchor` and a word's tail out.
+      SIBLING_TOKEN = %r{(?<![\w./-])(?<repo>[\w.-]+/[\w.-]+)#(?<slug>#{DraftHeader::SLUG.source})(?![\w-])}
       # A link to a bare `#anchor`: on the node's own page it points at
       # nothing — the proposal meant a section of the plan.
       BARE_ANCHOR = /\]\(#(?=[^)]+\))/
 
-      sig { returns(String) }
-      attr_reader :basename
+      # @return [Pathname] where the draft is, or goes
+      sig { returns(Pathname) }
+      attr_reader :path
 
-      sig { returns(String) }
-      attr_reader :title
+      sig { returns(DraftHeader) }
+      attr_reader :header
 
-      # @return [String] "owner/repo" the node routes to
+      # @return [String] the body the issue will carry
+      sig { returns(String) }
+      attr_reader :body
+
+      # @return [String] "owner/repo" the node routes to — the section's fact, for the refs the body names
       sig { returns(String) }
       attr_reader :repo
 
-      # @return [IssueRef, nil] the existing node this draft rewrites; nil for a node to create
-      sig { returns(T.nilable(IssueRef)) }
-      attr_reader :node
-
-      # @return [String, nil] the node's `updated_at` when the draft was written
-      sig { returns(T.nilable(String)) }
-      attr_reader :node_synced_at
-
-      # @return [String] the file's text
-      sig { returns(String) }
-      attr_reader :text
-
-      # @param basename [String] the file's name under the stage
-      # @param text [String] the file's text
-      # @raise [MalformedError]
-      sig { params(basename: String, text: String).void }
-      def initialize(basename:, text:)
-        @basename = basename
-        @text = text
-        @title = T.let(self.class.fact(basename, text, /\A# (?<value>.+)$/, "opens with no `# <title>` line").strip, String)
-        @repo = T.let(self.class.fact(basename, text, REPO_LINE, "carries no `Repo: owner/repo` line"), String)
-        node = NODE_LINE.match(text)
-        @node = T.let(node && self.class.node_ref(basename, T.must(node[:ref]), @repo), T.nilable(IssueRef))
-        @node_synced_at = T.let(node && T.must(node[:synced_at]), T.nilable(String))
-        @manual = T.let(text.match?(MANUAL_LINE), T::Boolean)
-        @kept = T.let(text.match?(KEPT_LINE), T::Boolean)
-        @body = T.let(Body.parse(text, owner_repo: @repo), Body)
+      # @param path [Pathname]
+      # @param header [DraftHeader]
+      # @param body [String]
+      # @param repo [String] "owner/repo" the node routes to
+      sig { params(path: Pathname, header: DraftHeader, body: String, repo: String).void }
+      def initialize(path:, header:, body:, repo:)
+        @path = path
+        @header = header
+        @body = body
+        @repo = repo
+        @parsed = T.let(Body.parse(body, owner_repo: repo), Body)
       end
 
       class << self
         extend T::Sig
 
-        # @param basename [String] for the message
-        # @param text [String] the file's text
-        # @param line [Regexp] with a `value` group
-        # @param missing [String] what a file without it lacks
-        # @return [String] the value
-        # @raise [MalformedError]
-        sig { params(basename: String, text: String, line: Regexp, missing: String).returns(String) }
-        def fact(basename, text, line, missing)
-          value = line.match(text)&.[](:value)
-          raise MalformedError, "#{basename} #{missing}" if value.nil?
-
-          value
-        end
-
-        # @return [IssueRef] the `Node:` line's ref
-        # @raise [MalformedError]
-        sig { params(basename: String, text: String, repo: String).returns(IssueRef) }
-        def node_ref(basename, text, repo)
-          IssueRef.parse(text, default_repo: repo)
-        rescue IssueRef::MalformedError => e
-          raise MalformedError, "#{basename}: #{e.message}"
-        end
-
-        # @param index [Integer] the node's position in the proposal
-        # @param title [String]
-        # @return [String] `NN-<slug>.plan.md`
-        sig { params(index: Integer, title: String).returns(String) }
-        def basename(index, title)
-          format("%02d-%s%s", index, Workspace.slugify(title), FILE_SUFFIX)
-        end
-
-        # Render a proposal entry as a draft. A sibling the re-run keeps as
-        # it is has a ref already, written in place of a token.
+        # A draft as the file holds it.
         #
+        # @param path [Pathname] the file
+        # @param repo [String] "owner/repo" the node routes to, as the section says
+        # @return [NodeDraft]
+        # @raise [MalformedError] a file without a draft header or a title
+        sig { params(path: Pathname, repo: String).returns(NodeDraft) }
+        def read(path, repo:)
+          content = Content.parse(path.read)
+          header = content.draft
+          raise MalformedError, "#{path} carries no draft header (`slug:` and `plan:`)" if header.nil?
+
+          draft = new(path: path, header: header, body: content.body, repo: repo)
+          draft.title
+          draft
+        end
+
+        # Render a proposal entry as a draft. A sibling the stage knows
+        # the issue of is named by its ref, written in place of a token.
+        #
+        # @param entry [SplitProposal::Entry] the node
         # @param proposal [SplitProposal] the whole proposal, for the siblings' names
-        # @param index [Integer] which entry
         # @param parent [IssueRef] the plan being split
         # @param parent_title [String]
-        # @param node [Node, nil] the existing node the entry rewrites
-        # @param kept [Hash{Integer => IssueRef}] the entries kept as existing nodes, by index
+        # @param map [Hash{String => IssueRef}] the siblings that are nodes already, by slug
+        # @param path [Pathname] where the draft goes
         # @return [NodeDraft]
         sig do
           params(
-            proposal: SplitProposal, index: Integer, parent: IssueRef, parent_title: String, node: T.nilable(Node),
-            kept: T::Hash[Integer, IssueRef],
+            entry: SplitProposal::Entry, proposal: SplitProposal, parent: IssueRef, parent_title: String,
+            map: T::Hash[String, IssueRef], path: Pathname,
           ).returns(NodeDraft)
         end
-        def compose(proposal:, index:, parent:, parent_title:, node: nil, kept: {})
-          entry = proposal.entries.fetch(index)
-          new(basename: basename(index, entry.title), text: render(entry, proposal, parent, parent_title, node, kept))
+        def compose(entry:, proposal:, parent:, parent_title:, map:, path:)
+          header = DraftHeader.new(slug: entry.slug, plan: parent)
+          new(path: path, header: header, body: render(entry, proposal, parent, parent_title, map), repo: entry.repo)
         end
 
-        # Render a node the re-run keeps whose proposal entry names
-        # Consumes entries its body lacks: the node's own body, prose
-        # untouched, the entries added under `#### Consumes`, under the
-        # node's facts and `Kept: yes`.
+        # A node the re-run keeps whose proposal entry names Consumes
+        # entries its body lacks: the node's own body, prose untouched,
+        # the entries added under `#### Consumes`.
         #
+        # @param entry [SplitProposal::Entry] the node as proposed
         # @param proposal [SplitProposal] the whole proposal, for the siblings' names
-        # @param index [Integer] which entry
         # @param node [Node] the kept node
         # @param consumes [Array<SplitProposal::Consumption>] the entries the node's Consumes lack
-        # @param kept [Hash{Integer => IssueRef}] the entries kept as existing nodes, by index
+        # @param parent [IssueRef] the plan being split
+        # @param map [Hash{String => IssueRef}] the siblings that are nodes already, by slug
+        # @param path [Pathname] where the draft goes
         # @return [NodeDraft]
         sig do
           params(
-            proposal: SplitProposal, index: Integer, node: Node, consumes: T::Array[SplitProposal::Consumption],
-            kept: T::Hash[Integer, IssueRef],
+            entry: SplitProposal::Entry, proposal: SplitProposal, node: Node, consumes: T::Array[SplitProposal::Consumption],
+            parent: IssueRef, map: T::Hash[String, IssueRef], path: Pathname,
           ).returns(NodeDraft)
         end
-        def keep(proposal:, index:, node:, consumes:, kept:)
-          entry = proposal.entries.fetch(index)
-          facts = ["Repo: #{entry.repo}", "Node: #{node.ref} @ #{T.must(node.updated_at)}", "Kept: yes"]
-          body = node.body.text.sub(/\A(# .+\n)\n*/, "\\1\n#{facts.join("\n")}\n\n")
-          lines = consumes_lines(consumes, proposal, entry.repo, kept)
-          new(basename: basename(index, entry.title), text: Dev::Plan.to_issue_body(with_consumes(body, lines)))
+        def keep(entry:, proposal:, node:, consumes:, parent:, map:, path:)
+          header = DraftHeader.new(slug: entry.slug, plan: parent)
+          lines = consumes_lines(consumes, proposal, entry.repo, map)
+          body = Dev::Plan.to_issue_body(with_consumes(node.body.text, lines))
+          new(path: path, header: header, body: body, repo: entry.repo)
         end
 
         private
@@ -194,22 +169,17 @@ module Dev
 
         sig do
           params(
-            entry: SplitProposal::Entry, proposal: SplitProposal, parent: IssueRef, parent_title: String, node: T.nilable(Node),
-            kept: T::Hash[Integer, IssueRef],
+            entry: SplitProposal::Entry, proposal: SplitProposal, parent: IssueRef, parent_title: String,
+            map: T::Hash[String, IssueRef],
           ).returns(String)
         end
-        def render(entry, proposal, parent, parent_title, node, kept)
-          facts = ["Repo: #{entry.repo}"]
-          facts << "Node: #{node.ref} @ #{T.must(node.updated_at)}" if node
-          facts << "Manual: yes" if entry.manual
-          facts << "Model: #{entry.model}" if entry.model
+        def render(entry, proposal, parent, parent_title, map)
+          facts = entry.model ? "Model: #{entry.model}\n\n" : ""
           background = Prefill.background(Prefill::Parent.new(ref: parent, title: parent_title, html_url: parent.url))
           Dev::Plan.to_issue_body(anchored_to(parent, <<~MARKDOWN))
             # #{entry.title}
 
-            #{facts.join("\n")}
-
-            #{Body::GOAL_HEADING}
+            #{facts}#{Body::GOAL_HEADING}
 
             #{entry.goal}
 
@@ -231,7 +201,7 @@ module Dev
 
             #{Body::OUT_HEADING}
 
-            #{out(entry, proposal, kept)}
+            #{out(entry, proposal, map)}
 
             #{Body::PROVIDES_HEADING}
 
@@ -239,7 +209,7 @@ module Dev
 
             #{Body::CONSUMES_HEADING}
 
-            #{consumes(entry, proposal, kept)}
+            #{consumes(entry, proposal, map)}
 
             #{entry.design}
           MARKDOWN
@@ -259,111 +229,129 @@ module Dev
         end
 
         # @return [String] the Out prose, then one line per nearby sibling
-        sig { params(entry: SplitProposal::Entry, proposal: SplitProposal, kept: T::Hash[Integer, IssueRef]).returns(String) }
-        def out(entry, proposal, kept)
-          near = entry.near.map { |index| "- #{sibling(proposal, index, entry.repo, kept)} — #{proposal.entries.fetch(index).title}" }
+        sig { params(entry: SplitProposal::Entry, proposal: SplitProposal, map: T::Hash[String, IssueRef]).returns(String) }
+        def out(entry, proposal, map)
+          near = entry.near.map { |index| "- #{sibling(proposal, index, entry.repo, map)} — #{proposal.entries.fetch(index).title}" }
           [entry.out_text, *near].join("\n")
         end
 
         # @return [String] one `` `name` — <ref> `` line per entry, "Nothing" for none
-        sig { params(entry: SplitProposal::Entry, proposal: SplitProposal, kept: T::Hash[Integer, IssueRef]).returns(String) }
-        def consumes(entry, proposal, kept)
+        sig { params(entry: SplitProposal::Entry, proposal: SplitProposal, map: T::Hash[String, IssueRef]).returns(String) }
+        def consumes(entry, proposal, map)
           return "Nothing" if entry.consumes.empty?
 
-          consumes_lines(entry.consumes, proposal, entry.repo, kept).join("\n")
+          consumes_lines(entry.consumes, proposal, entry.repo, map).join("\n")
         end
 
         # @param consumes [Array<SplitProposal::Consumption>]
         # @param proposal [SplitProposal]
         # @param from [String] the repo the lines are read in
-        # @param kept [Hash{Integer => IssueRef}]
+        # @param map [Hash{String => IssueRef}]
         # @return [Array<String>] one `` - `name` — <ref> `` line per entry
         sig do
           params(
-            consumes: T::Array[SplitProposal::Consumption], proposal: SplitProposal, from: String, kept: T::Hash[Integer, IssueRef],
+            consumes: T::Array[SplitProposal::Consumption], proposal: SplitProposal, from: String, map: T::Hash[String, IssueRef],
           ).returns(T::Array[String])
         end
-        def consumes_lines(consumes, proposal, from, kept)
+        def consumes_lines(consumes, proposal, from, map)
           consumes.map do |consumption|
             source = consumption.from
-            target = source.is_a?(Integer) ? sibling(proposal, source, from, kept) : source.relative_to(from)
+            target = source.is_a?(Integer) ? sibling(proposal, source, from, map) : source.relative_to(from)
             "- `#{consumption.name}` — #{target}"
           end
         end
 
-        # @return [String] a kept sibling's ref, else `[repo#?](NN-slug.plan.md)` — the sibling by its draft
-        sig { params(proposal: SplitProposal, index: Integer, from: String, kept: T::Hash[Integer, IssueRef]).returns(String) }
-        def sibling(proposal, index, from, kept)
-          ref = kept[index]
-          return ref.relative_to(from) if ref
-
+        # @return [String] a sibling that is a node's ref, else `owner/repo#slug` — the sibling by its slug
+        sig { params(proposal: SplitProposal, index: Integer, from: String, map: T::Hash[String, IssueRef]).returns(String) }
+        def sibling(proposal, index, from, map)
           entry = proposal.entries.fetch(index)
-          "[#{entry.repo}#?](#{basename(index, entry.title)})"
+          ref = map[entry.slug]
+          ref ? ref.relative_to(from) : "#{entry.repo}##{entry.slug}"
         end
       end
 
-      sig { returns(T::Boolean) }
-      def manual?
-        @manual
+      sig { returns(String) }
+      def slug
+        @header.slug
       end
 
-      # @return [Boolean] whether the body is a kept node's own, its Consumes grown
-      sig { returns(T::Boolean) }
-      def kept?
-        @kept
+      # @return [String] the H1, which doubles as the issue title
+      # @raise [MalformedError] a body without one
+      sig { returns(String) }
+      def title
+        @parsed.title || raise(MalformedError, "#{@path} opens with no `# <title>` line")
       end
 
       # @return [String, nil] the `Model:` line's id
       sig { returns(T.nilable(String)) }
       def model
-        @body.model
+        @parsed.model
       end
 
-      # @return [Array<String>] the sibling drafts this one's Consumes name — what it waits on
+      # @return [Content] the file's layers: the draft header over the body
+      sig { returns(Content) }
+      def content
+        Content.new(header: nil, draft: @header, frontmatter: nil, body: @body)
+      end
+
+      # @return [Array<String>] the slugs this one's Consumes name — what it waits on
       sig { returns(T::Array[String]) }
-      def consumed_siblings
-        @body.consumes.flat_map { |consumption| consumption.text.scan(SIBLING_TOKEN).map { |_repo, basename| basename.to_s } }.uniq
+      def consumed_slugs
+        @parsed.consumes.flat_map { |consumption| consumption.text.scan(SIBLING_TOKEN).map { |_repo, slug| slug.to_s } }.uniq
       end
 
       # @return [Array<IssueRef>] the issues outside the stage this one's Consumes name
       sig { returns(T::Array[IssueRef]) }
       def consumed_refs
-        @body.consumes.flat_map(&:refs).uniq
+        @parsed.consumes.flat_map(&:refs).uniq
       end
 
-      # @return [Array<String>] every sibling draft named anywhere in the text
+      # @return [Array<String>] every sibling slug named anywhere in the body
       sig { returns(T::Array[String]) }
-      def siblings
-        @text.scan(SIBLING_TOKEN).map { |_repo, basename| basename.to_s }.uniq
+      def sibling_slugs
+        @body.scan(SIBLING_TOKEN).map { |_repo, slug| slug.to_s }.uniq
       end
 
-      # The body the issue carries: the fact lines gone, every sibling
-      # token the ref it stands for. Under `pending`, a token for a sibling
-      # not yet created is left as written — the apply resolves it once
-      # every sibling has a number.
+      # The draft as a line of the plan's `## Subtasks`: the title and the
+      # Consumes from the body, the other facts the section's.
       #
-      # @param refs [Hash{String => IssueRef}] each sibling draft's ref, by basename
+      # @param manual [Boolean]
+      # @param rewrites [IssueRef, nil] the node it rewrites
+      # @param rewrites_at [String, nil] that node's `updated_at`
+      # @return [SplitStage::Entry]
+      sig { params(manual: T::Boolean, rewrites: T.nilable(IssueRef), rewrites_at: T.nilable(String)).returns(SplitStage::Entry) }
+      def entry(manual:, rewrites: nil, rewrites_at: nil)
+        SplitStage::Entry.new(
+          slug: slug, title: title, repo: @repo, manual: manual, consumes: consumed_slugs, consumed_refs: consumed_refs,
+          rewrites: rewrites, rewrites_at: rewrites_at,
+        )
+      end
+
+      # The body the issue carries: every sibling token the ref it stands
+      # for. Under `pending`, a token for a sibling not yet created is left
+      # as written — the apply resolves it once every sibling has a number.
+      #
+      # @param refs [Hash{String => IssueRef}] each sibling's ref, by slug
       # @param pending [Boolean] leave a token `refs` cannot resolve
       # @return [String]
-      # @raise [UnresolvedSiblingError] when a token names a draft `refs` lacks, unless `pending`
+      # @raise [UnresolvedSiblingError] when a token names a slug `refs` lacks, unless `pending`
       sig { params(refs: T::Hash[String, IssueRef], pending: T::Boolean).returns(String) }
       def issue_body(refs, pending: false)
-        body = @text.gsub(FACT_LINE, "").sub(/\A(# .+\n)\n+/, "\\1\n")
-        body.gsub(SIBLING_TOKEN) do
+        @body.gsub(SIBLING_TOKEN) do
           token = T.must(Regexp.last_match)
-          ref = refs[token[:basename].to_s]
+          ref = refs[token[:slug].to_s]
           next token.to_s if ref.nil? && pending
-          raise UnresolvedSiblingError, "#{@basename} names #{token[:basename]}, which the stage has no issue for" if ref.nil?
+          raise UnresolvedSiblingError, "#{slug} names #{token[:slug]}, which the stage has no issue for" if ref.nil?
 
           ref.relative_to(@repo)
         end
       end
 
       # @param refs [Hash{String => IssueRef}] as for `issue_body`
-      # @return [Boolean] whether every sibling the text names has a ref
+      # @return [Boolean] whether every sibling the body names has a ref
       sig { params(refs: T::Hash[String, IssueRef]).returns(T::Boolean) }
       def resolvable?(refs)
-        siblings.all? { |basename| refs.key?(basename) }
+        sibling_slugs.all? { |sibling| refs.key?(sibling) }
       end
 
       # @param refs [Hash{String => IssueRef}] as for `issue_body`
@@ -371,8 +359,8 @@ module Dev
       # @raise [UnresolvedSiblingError]
       sig { params(refs: T::Hash[String, IssueRef]).returns(T::Array[IssueRef]) }
       def blocked_by(refs)
-        siblings = consumed_siblings.map do |basename|
-          refs[basename] || raise(UnresolvedSiblingError, "#{@basename} waits on #{basename}, which the stage has no issue for")
+        siblings = consumed_slugs.map do |sibling|
+          refs[sibling] || raise(UnresolvedSiblingError, "#{slug} waits on #{sibling}, which the stage has no issue for")
         end
         (siblings + consumed_refs).uniq
       end

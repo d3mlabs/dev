@@ -141,8 +141,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["ai-flow#253", "--reach", "--json"] | ["ai-flow#253"] | { reach: true, json: true, check: false, deep: false, org: false }
     LEAVES[:graph]  | :graph    | ["104", "--check", "--deep"] | ["104"] | { reach: false, json: false, check: true, deep: true, org: false }
     LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { reach: false, json: false, check: false, deep: false, org: true }
-    LEAVES[:split]  | :split    | ["104"] | ["104"] | { dry: false, model: nil }
-    LEAVES[:split]  | :split    | ["plans#104", "--dry", "--model", "acme-mini"] | ["plans#104"] | { dry: true, model: "acme-mini" }
+    LEAVES[:split]  | :split    | ["104"] | ["104"] | { apply: false, model: nil }
+    LEAVES[:split]  | :split    | ["plans#104", "--apply", "--model", "acme-mini"] | ["plans#104"] | { apply: true, model: "acme-mini" }
+    LEAVES[:split]  | :split    | ["plans#104", "--dry"] | ["plans#104"] | { apply: false, model: nil }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
@@ -188,6 +189,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
     LEAVES[:split] | []                   | "a ref is required"
     LEAVES[:split] | ["1", "2"]           | "one ref only"
+    LEAVES[:split] | ["1", "--dry", "--apply"] | "--dry is the bare verb; with --apply it contradicts itself"
     LEAVES[:build_node] | ["104"] | "a plan and a node"
     LEAVES[:build_node] | ["1", "2", "3"] | "exactly two refs"
     LEAVES[:build] | []                    | "a ref is required"

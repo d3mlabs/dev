@@ -2,17 +2,22 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "draft_header"
 require_relative "issue_ref"
+require_relative "workspace"
 
 module Dev
   module Plan
     # What the split's agent pass proposes (plans#104, *a node is a plan*):
     # one entry per node, each the facts a templated body is rendered from
-    # — title, repo, goal, success criteria, In, Out, Provides, Consumes —
-    # plus the amendments the decomposition found it needs of other plans.
-    # A dependency is a Consumes entry naming a Provides entry of the node
-    # it waits on, by its position in the proposal or by ref for an issue
-    # outside it; the edge is derived from it, never stated apart.
+    # — slug, title, repo, goal, success criteria, In, Out, Provides,
+    # Consumes — plus the amendments the decomposition found it needs of
+    # other plans. A dependency is a Consumes entry naming a Provides
+    # entry of the node it waits on, by its position in the proposal or
+    # by ref for an issue outside it; the edge is derived from it, never
+    # stated apart. The slug is the node's name in the plan's
+    # `## Subtasks` and the key a re-run reconciles by (plans#137); an
+    # entry without one is named from its title.
     #
     # A stateless parser: `parse` reads the agent's output — the one JSON
     # object in it — and refuses anything the template could not be
@@ -28,6 +33,9 @@ module Dev
       # GitHub's issue title limit.
       TITLE_LIMIT = 256
       OWNER_REPO = %r{\A[\w.-]+/[\w.-]+\z}
+      # A slug as the section writes it: lowercase letters, digits and
+      # hyphens, a letter first — never a number, which would read as a ref.
+      SLUG = /\A#{DraftHeader::SLUG.source}\z/
       # Prose naming a sibling by its place in the proposal — `node 3`,
       # `nodes 0–6` — a number that means nothing once the issues exist.
       # A sibling is named through "near" or "consumes", and the draft
@@ -66,6 +74,8 @@ module Dev
 
       # One node as proposed.
       class Entry < T::Struct
+        # @return [String] the node's name in the plan's `## Subtasks`
+        const :slug, String
         const :title, String
         const :repo, String
         const :manual, T::Boolean
@@ -113,9 +123,9 @@ module Dev
           raise MalformedError, "the proposal lists no nodes (\"nodes\" must be a non-empty array)" unless nodes.is_a?(Array) && !nodes.empty?
 
           entries = nodes.each_with_index.map { |node, index| entry(node, index, nodes.size, default_repo, default_org) }
-          titles = entries.map(&:title)
-          duplicate = titles.find { |title| titles.count(title) > 1 }
-          raise MalformedError, "two nodes share the title #{duplicate.inspect} — titles are the reconciliation key" if duplicate
+          slugs = entries.map(&:slug)
+          duplicate = slugs.find { |slug| slugs.count(slug) > 1 }
+          raise MalformedError, "two nodes share the slug #{duplicate.inspect} — slugs are the reconciliation key" if duplicate
 
           new(entries: entries, amends: amendments(data["amends"], default_repo, default_org))
         end
@@ -156,6 +166,7 @@ module Dev
 
           where = "node #{index} (#{title.inspect})"
           Entry.new(
+            slug: slug(node["slug"], title, where),
             title: title,
             repo: repo(node["repo"], default_repo, where),
             manual: node["manual"] == true,
@@ -169,6 +180,18 @@ module Dev
             consumes: consumptions(node["consumes"], index, count, where, default_repo, default_org),
             design: optional_text(node, "design", where),
           )
+        end
+
+        # @param value [Object] the node's "slug", if any
+        # @param title [String] what an absent slug is made from
+        # @return [String]
+        # @raise [MalformedError] a slug that is not lowercase letters, digits and hyphens
+        sig { params(value: T.untyped, title: String, where: String).returns(String) }
+        def slug(value, title, where)
+          return Workspace.slugify(title) if value.nil? || value == ""
+          raise MalformedError, "#{where}'s slug must be lowercase letters, digits and hyphens, not #{value.inspect}" unless value.is_a?(String) && value.match?(SLUG)
+
+          value
         end
 
         sig { params(value: T.untyped, default_repo: String, where: String).returns(String) }

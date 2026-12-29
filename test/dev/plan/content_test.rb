@@ -226,4 +226,25 @@ class Dev::Plan::ContentTest < Minitest::Test
     Cleanup
     nil
   end
+
+  test "parse peels a split draft's header, which render writes back first and with_header gives way to the sync header" do
+    Given "a draft `dev plan split` rendered, frontmatter under its header"
+    draft_header = "<!-- ai-flow\nslug: base\nplan: d3mlabs/demo#1\n-->\n"
+    body = "# Base\n\nWhy.\n"
+    header = Dev::Plan::Header.new(owner_repo: "d3mlabs/demo", number: 10, synced_at: "2026-12-19T09:00:00Z")
+
+    When
+    plan = Dev::Plan::Content.parse("#{draft_header}#{FRONTMATTER}#{body}")
+    linked = plan.with_header(header)
+
+    Then "the draft is its own layer, no sync header; the body is the node's"
+    plan.header.nil?
+    [plan.draft.slug, plan.draft.plan.to_s] == ["base", "d3mlabs/demo#1"]
+    plan.frontmatter == FRONTMATTER
+    plan.body == body
+    plan.render == "#{draft_header}#{FRONTMATTER}#{body}"
+    plan.with_body("# Edited\n").render == "#{draft_header}#{FRONTMATTER}# Edited\n"
+    linked.draft.nil?
+    linked.render == "#{header.render}#{FRONTMATTER}#{body}"
+  end
 end

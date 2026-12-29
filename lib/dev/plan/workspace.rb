@@ -56,21 +56,34 @@ module Dev
       # @return [Pathname]
       sig { params(owner_repo: String, number: Integer, title: String).returns(Pathname) }
       def plan_path(owner_repo, number, title)
-        prefix = (owner_repo == origin_repo_or_nil) ? "" : "#{owner_repo.split("/").fetch(1)}-"
-        @plans_dir / "gh-#{prefix}#{number}-#{self.class.slugify(title)}.plan.md"
+        @plans_dir / "gh-#{repo_prefix(owner_repo)}#{number}-#{self.class.slugify(title)}.plan.md"
       end
 
-      # Where `dev plan split --dry` stages a plan's node drafts: a directory
-      # per plan beside the plan files, so the drafts read as plan files in
-      # the editor without being the sole unlinked plan `link` resolves.
+      # Where `dev plan split` renders the draft of one staged node: beside
+      # the pulled plan, named by the plan and the node's slug in its
+      # `## Subtasks`, so the drafts read as plan files in the editor.
       #
-      # @param owner_repo [String] "owner/repo"
-      # @param number [Integer]
+      # @param owner_repo [String] the plan's "owner/repo"
+      # @param number [Integer] the plan's number
+      # @param slug [String] the node's slug
       # @return [Pathname]
-      sig { params(owner_repo: String, number: Integer).returns(Pathname) }
-      def split_stage_dir(owner_repo, number)
-        prefix = (owner_repo == origin_repo_or_nil) ? "" : "#{owner_repo.split("/").fetch(1)}-"
-        @plans_dir / "split" / "gh-#{prefix}#{number}"
+      sig { params(owner_repo: String, number: Integer, slug: String).returns(Pathname) }
+      def draft_path(owner_repo, number, slug)
+        @plans_dir / "split-gh-#{repo_prefix(owner_repo)}#{number}-#{slug}.plan.md"
+      end
+
+      # The drafts of a plan's staged split: every plan file whose draft
+      # header names the plan, wherever it sits in the directory.
+      #
+      # @param plan [IssueRef] the plan being split
+      # @return [Array<Pathname>] in name order
+      sig { params(plan: IssueRef).returns(T::Array[Pathname]) }
+      def split_draft_files(plan)
+        return [] unless @plans_dir.directory?
+
+        @plans_dir.glob(PLAN_GLOB).sort.select do |path|
+          Content.parse(path.read).draft&.plan == plan
+        end
       end
 
       # All plan files in the workspace carrying an ai-flow header.
@@ -99,6 +112,16 @@ module Dev
       end
 
       private
+
+      # What a file name carries of another repo's issue: its repo, so the
+      # same number in two repos never collides; nothing for this checkout's.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @return [String] "repo-" or ""
+      sig { params(owner_repo: String).returns(String) }
+      def repo_prefix(owner_repo)
+        (owner_repo == origin_repo_or_nil) ? "" : "#{owner_repo.split("/").fetch(1)}-"
+      end
 
       # origin_repo, or nil when the workspace has no usable origin remote
       # (org-wide plans still need a filename, so this must not raise).

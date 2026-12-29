@@ -1,17 +1,20 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dev/plan/draft_header"
 require "dev/plan/header"
 require "dev/plan/frontmatter"
 require "dev/plan/sub_issues"
 
 module Dev
   module Plan
-    # The on-disk layers of a plan file: ai-flow sync header, optional Cursor
-    # session comment, optional Cursor YAML frontmatter, the markdown body,
-    # and, under it, the optional sub-issues render `dev plan pull` writes.
-    # Sync compares and ships the markdown body only; the header, the
-    # session comment, the frontmatter and the render stay local.
+    # The on-disk layers of a plan file: ai-flow sync header — or, on a
+    # split's draft, the draft header naming its slug and plan — optional
+    # Cursor session comment, optional Cursor YAML frontmatter, the
+    # markdown body, and, under it, the optional sub-issues render `dev
+    # plan pull` writes. Sync compares and ships the markdown body only;
+    # the headers, the session comment, the frontmatter and the render
+    # stay local.
     class Content
       extend T::Sig
 
@@ -23,6 +26,11 @@ module Dev
       # @return [Dev::Plan::Header, nil]
       sig { returns(T.nilable(Header)) }
       attr_reader :header
+
+      # @return [Dev::Plan::DraftHeader, nil] the split's draft header; nil
+      #   on a linked plan and on a plain unlinked one
+      sig { returns(T.nilable(DraftHeader)) }
+      attr_reader :draft
 
       # @return [String, nil] Cursor's session comment line, newline included
       sig { returns(T.nilable(String)) }
@@ -76,6 +84,13 @@ module Dev
             session_comment, remainder = split_session_comment(remainder) if session_comment.nil?
             frontmatter, body = split_stacked_frontmatter(remainder)
             return new(header: header, session_comment: session_comment, frontmatter: frontmatter, body: body)
+          end
+
+          draft, remainder = DraftHeader.split(without_leading_blank_lines(content))
+          if draft
+            session_comment, remainder = split_session_comment(remainder) if session_comment.nil?
+            frontmatter, body = split_stacked_frontmatter(remainder)
+            return new(header: nil, draft: draft, session_comment: session_comment, frontmatter: frontmatter, body: body)
           end
 
           # Frontmatter may sit above a misplaced ai-flow header.
@@ -150,6 +165,7 @@ module Dev
       # @param header [Dev::Plan::Header, nil]
       # @param frontmatter [String, nil]
       # @param body [String]
+      # @param draft [Dev::Plan::DraftHeader, nil] the split's draft header
       # @param session_comment [String, nil] Cursor's session comment line
       # @param sub_issues [String, nil] the sub-issues render
       sig do
@@ -157,28 +173,33 @@ module Dev
           header: T.nilable(Header),
           frontmatter: T.nilable(String),
           body: String,
+          draft: T.nilable(DraftHeader),
           session_comment: T.nilable(String),
           sub_issues: T.nilable(String),
         ).void
       end
-      def initialize(header:, frontmatter:, body:, session_comment: nil, sub_issues: nil)
+      def initialize(header:, frontmatter:, body:, draft: nil, session_comment: nil, sub_issues: nil)
         @header = header
+        @draft = draft
         @session_comment = session_comment
         @frontmatter = frontmatter
         @body = body
         @sub_issues = sub_issues
       end
 
-      # Serialize in canonical order: ai-flow header, optional session
-      # comment, optional frontmatter, markdown body, optional sub-issues
-      # render.
+      # Serialize in canonical order: ai-flow header (the draft header on
+      # a draft), optional session comment, optional frontmatter, markdown
+      # body, optional sub-issues render.
       #
       # @return [String]
       sig { returns(String) }
       def render
-        "#{header&.render}#{session_comment}#{frontmatter}#{body}#{sub_issues}"
+        "#{header&.render || draft&.render}#{session_comment}#{frontmatter}#{body}#{sub_issues}"
       end
 
+      # The file linked: the sync header over the same layers, the draft
+      # header — a draft's, until its issue exists — given up.
+      #
       # @param header [Dev::Plan::Header, nil]
       # @return [Content]
       sig { params(header: T.nilable(Header)).returns(Content) }
@@ -193,7 +214,8 @@ module Dev
       sig { params(body: String).returns(Content) }
       def with_body(body)
         self.class.new(
-          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+          header: header, draft: draft, session_comment: session_comment, frontmatter: frontmatter, body: body,
+          sub_issues: sub_issues,
         )
       end
 
@@ -202,7 +224,8 @@ module Dev
       sig { params(sub_issues: T.nilable(String)).returns(Content) }
       def with_sub_issues(sub_issues)
         self.class.new(
-          header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
+          header: header, draft: draft, session_comment: session_comment, frontmatter: frontmatter, body: body,
+          sub_issues: sub_issues,
         )
       end
 

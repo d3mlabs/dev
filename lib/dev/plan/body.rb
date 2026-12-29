@@ -41,7 +41,7 @@ module Dev
       # `Model: <id>` near the top of a node: the agent model its pass is
       # set to when the launch names none (plans#104, *`Dev::Agent`*: the
       # node's `model:` sits under `--model` and over the verb's). Written
-      # by the split from the `## Subtasks` yaml, read by `build-node`.
+      # by the split from the proposal's `model`, read by `build-node`.
       MODEL_LINE = /^Model:(?<id>.*)$/
       # `Champion: @login` under `## Team`: the human the split assigns the
       # plan's nodes to (plans#104, *assignees are ownership*).
@@ -65,8 +65,16 @@ module Dev
       # The Rollout names a human step: the template's `*(human)*` mark or
       # the word itself.
       HUMAN_STEP = /\(human\)|\bhuman\b/i
-      # A staged `/split --dry` proposal: the `## Subtasks` section still
-      # holds its fenced-yaml spec (applied, the section is deleted).
+      # The `## Subtasks` section's marker, the first line under the
+      # heading: the state of the plan's decomposition as `dev plan split`
+      # writes it (plans#137) — `staged`, a proposal the author reads and
+      # applies, or `applied`, the map of each node's slug to its issue.
+      SUBTASKS_MARKER = /\A<!-- dev-plan:subtasks (?<state>staged|applied) -->\z/
+      SUBTASKS_MARKER_TEMPLATE = "<!-- dev-plan:subtasks %<state>s -->"
+      STAGED_STATE = "staged"
+      APPLIED_STATE = "applied"
+      # The July grammar of a staged split: the section holding a
+      # fenced-yaml spec. Still read as staged until dev#1262 drops it.
       STAGED_SPEC_FENCE = "```yaml"
       # What GitHub drops from a heading to make its anchor: everything
       # but letters, digits, spaces, hyphens and underscores.
@@ -367,10 +375,28 @@ module Dev
         section_with_subsections(KEY_DECISIONS_HEADING)
       end
 
-      # @return [Boolean] whether a `/split --dry` proposal is staged and unapplied
+      # @return [String, nil] the `## Subtasks` marker's state — `staged`
+      #   or `applied`; nil when the section is absent or carries no marker
+      sig { returns(T.nilable(String)) }
+      def subtasks_state
+        subtasks_lines.each do |line|
+          state = SUBTASKS_MARKER.match(line.strip)&.[](:state)
+          return state if state
+        end
+        nil
+      end
+
+      # @return [Array<String>] the `## Subtasks` section's lines, heading excluded
+      sig { returns(T::Array[String]) }
+      def subtasks_lines
+        (@sections[SUBTASKS_HEADING] || []).dup
+      end
+
+      # @return [Boolean] whether a split is staged and unapplied: the
+      #   marker says `staged`, or the section holds the July yaml spec
       sig { returns(T::Boolean) }
       def staged_subtasks?
-        (@sections[SUBTASKS_HEADING] || []).any? { |line| line.include?(STAGED_SPEC_FENCE) }
+        subtasks_state == STAGED_STATE || subtasks_lines.any? { |line| line.include?(STAGED_SPEC_FENCE) }
       end
 
       # What a manual node has to state: a command (a code span) or an

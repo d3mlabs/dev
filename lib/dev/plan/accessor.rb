@@ -41,7 +41,6 @@ require_relative "node_draft"
 require_relative "node_facts"
 require_relative "node_worktree"
 require_relative "orchestrator"
-require_relative "proposed_plan_store"
 require_relative "provenance"
 require_relative "pull_request"
 require_relative "read_meter"
@@ -49,6 +48,7 @@ require_relative "resumable_mark"
 require_relative "screen"
 require_relative "split_prompt"
 require_relative "split_proposal"
+require_relative "split_rehearsal"
 require_relative "split_stage"
 require_relative "topology"
 require_relative "workflows_patch"
@@ -358,6 +358,7 @@ module Dev
         @meter = T.let(ReadMeter.new, ReadMeter)
         @store = T.let(store || GitHubStore.new(executor: command_line, meter: @meter), Store)
         @graph_reader = T.let(GraphReader.new(store: @store), GraphReader)
+        @split_rehearsal = T.let(SplitRehearsal.new(graph_reader: @graph_reader, store: @store, clock: clock), SplitRehearsal)
         @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
         @pull_requests = T.let(pull_requests || GithubPullRequests.new(executor: command_line), T.untyped)
         @agent = agent
@@ -775,7 +776,23 @@ module Dev
       #   reaches a node whose pass is dispatched or running
       sig { params(target: T.nilable(String), org: T::Boolean, force: T::Boolean).void }
       def push(target, org:, force: false)
-        path = push_path(target, org:)
+        push_file(push_path(target, org:), force:)
+      end
+
+      # The push of one linked plan file: the guard, the drift report, the
+      # update, the edges its Consumes ride, and — unless `check` is off —
+      # the check report. `split` pushes its section through here with
+      # the report off: a staged plan fails the check by design, and the
+      # apply judges what stands afterwards itself.
+      #
+      # @param path [Pathname] the linked plan file
+      # @param force [Boolean] push under an affected node's pass
+      # @param check [Boolean] report the check after the update
+      # @return [void]
+      # @raise [UsageError] a file with no header
+      # @raise [AffectedNodeInFlightError]
+      sig { params(path: Pathname, force: T::Boolean, check: T::Boolean).void }
+      def push_file(path, force:, check: true)
         plan = Content.parse(path.read)
         raise UsageError, "#{path} has no ai-flow header — link it first with `dev plan link`." unless plan.header
         raise "#{path} contains unresolved merge conflict markers — resolve them before pushing." if plan.body.include?("<<<<<<<")
@@ -805,7 +822,7 @@ module Dev
             ref = IssueRef.new(owner_repo: header.owner_repo, number: header.number)
             placed = place_consumed_edges(ref, updated, plan.body)
             @ui.note("{{v}} pushed #{path} to #{header.issue_ref} (#{updated.html_url})#{placed}")
-            report_checks(ref)
+            report_checks(ref) if check
           end
         end
       end
@@ -954,30 +971,42 @@ module Dev
           "#{snapshot.reach.scope}: #{failures} check failure#{"s" unless failures == 1} — the plan does not build until fixed"
       end
 
-      # `dev plan split <ref> [--dry] [--model <id>]` — decompose a plan into
-      # the nodes that build it (plans#104, *a node is a plan*). The agent
-      # proposes the decomposition over the plan's body and its existing
-      # nodes (`SplitPrompt`, `SplitProposal`); each proposed node becomes a
-      # templated body — goal, Success criteria, Background into the plan,
-      # In, Out, Provides, Consumes — staged as a draft plan file under
-      # `.cursor/plans/split/` (`NodeDraft`, `SplitStage`); the staged plan
-      # is judged by `graph --check` before anything is created
-      # (`ProposedPlanStore`). `dry` stops there, the drafts left to read
-      # and edit. Without it, a staged split is applied as it stands (no
-      # new proposal), else the split proposes, stages and applies in one
-      # run: each draft created by `link`'s machinery under the plan with
-      # the `blocked_by` edges its Consumes name, in an order that creates
-      # every blocker first; a `Manual: yes` draft gets the `manual` label
-      # and the plan's champion as assignee; the native sub-issue list is
-      # then put in topological order, so it reads as `graph` does.
+      # `dev plan split <ref> [--apply] [--model <id>]` — decompose a plan
+      # into the nodes that build it (plans#104, *a node is a plan*;
+      # plans#137, *the stage is the plan's `## Subtasks`*). The bare verb
+      # stages: the plan is pulled, the agent proposes the decomposition
+      # over its body and its existing nodes (`SplitPrompt`,
+      # `SplitProposal`), and the proposal is written into the plan's
+      # `## Subtasks` under a `staged` marker — one line per node with its
+      # slug, title, repo and facts (`SplitStage`) — and pushed, each new
+      # node rendered as an unlinked draft plan file beside the pulled
+      # plan with a header of `slug:` and `plan:` (`NodeDraft`): a
+      # templated body — goal, Success criteria, Background into the
+      # plan, In, Out, Provides, Consumes. The staged plan is judged by
+      # `graph --check` before anything is written (`SplitRehearsal`).
+      # A plan whose every staged entry has a draft is re-staged from the
+      # files, no proposal asked — edit a draft, run the verb again, and
+      # the section says what the files say.
       #
-      # A re-run reconciles by exact title: a proposed node whose title an
-      # existing node carries is kept when the node is closed, has a PR,
-      # or links only anchors the plan still has; an open node whose
-      # Background rests on an anchor the plan lost is rewritten from the
-      # proposal (the draft carries `Node: <ref> @ <updated_at>`, and the
-      # apply refuses when the node moved since); an existing node the
-      # proposal leaves out is reported, never closed.
+      # `--apply` creates the staged nodes from the section and its
+      # drafts: each by `link`'s machinery under the plan with the
+      # `blocked_by` edges its Consumes name, blockers first; a `manual`
+      # entry gets the `manual` label and the plan's champion as
+      # assignee; each draft is linked to its issue; the section is
+      # rewritten `applied` — the map of slugs to issues — and the native
+      # sub-issue list put in topological order, so it reads as `graph`
+      # does. Nothing is written into a child's body to carry identity.
+      #
+      # A re-run reconciles by slug against the map: a proposed node whose
+      # slug the map holds is kept as it stands when the node is closed,
+      # has a PR, or links only anchors the plan still has — gaining, if
+      # open without a PR, the Consumes entries and edges the proposal
+      # adds, its prose untouched; an open node resting on an anchor the
+      # plan lost is rewritten from the proposal (the line says `rewrites
+      # <ref> @ <updated_at>`, and the apply refuses when the node moved
+      # since); a new slug is a new node, a retitled one the same node; a
+      # node the proposal leaves out stays in the map, reported and never
+      # closed.
       #
       # A node never edits a plan body: a proposal that names an `amends`
       # entry is refused until the plan's `### Amends` carries it with its
@@ -985,30 +1014,23 @@ module Dev
       # refused outright.
       #
       # @param ref [String] the plan, as typed
-      # @param dry [Boolean] propose and stage, apply nothing
+      # @param apply [Boolean] create the staged nodes; else propose and stage
       # @param model [String, nil] `--model` for the proposal pass
       # @param err [IO, StringIO] where the agent's pass streams
       # @return [void]
-      # @raise [UsageError] a malformed ref, or a plan with no body to split
+      # @raise [UsageError] a malformed ref, a plan with no body to split, an apply with nothing staged or a draft missing
       # @raise [ProposalRefusedError] the agent's output is not a proposal, after one repair round
       # @raise [AmendsPendingError] the proposal needs a plan edit the author has not made
       # @raise [PlanEditNodeError] a proposed node reads as editing a plan body
       # @raise [NoChampionError] a manual node is proposed and the plan names no champion
       # @raise [ChecksFailedError] the staged plan fails `graph --check`
-      # @raise [StaleStageError] a node a draft rewrites changed since the stage was written
+      # @raise [StaleStageError] a node an entry rewrites changed since the stage was written
       # @raise [PlacementError] a placement write was refused after a node was created
-      sig { params(ref: String, dry: T::Boolean, model: T.nilable(String), err: T.any(IO, StringIO)).void }
-      def split(ref, dry: false, model: nil, err: $stderr)
+      sig { params(ref: String, apply: T::Boolean, model: T.nilable(String), err: T.any(IO, StringIO)).void }
+      def split(ref, apply: false, model: nil, err: $stderr)
         plan_ref = parse_ref(ref)
-        stage = SplitStage.new(dir: @workspace.split_stage_dir(plan_ref.owner_repo, plan_ref.number))
-        @ui.frame("Splitting #{plan_ref}#{" (dry)" if dry}") do
-          plan = @ui.spin("Reading #{plan_ref} off GitHub") { @store.fetch(plan_ref) }
-          if dry || !stage.staged?
-            stage_split(plan, stage, model:, err:)
-          else
-            @ui.note("applying the staged split in #{stage.dir} — `--dry` proposes afresh")
-          end
-          apply_split(plan, stage) unless dry
+        @ui.frame("Splitting #{plan_ref}#{" (apply)" if apply}") do
+          apply ? apply_split(plan_ref) : stage_split(plan_ref, model:, err:)
         end
       end
 
@@ -2039,44 +2061,117 @@ module Dev
         )
       end
 
-      # Propose with the agent, reconcile against the plan's nodes, judge
-      # the result by the check, and stage what passes.
+      # The stage: the plan pulled, its section and drafts read, the
+      # proposal asked — or the drafts re-read when every staged entry
+      # has one — the result judged by the check, then the drafts written,
+      # the section written into the plan and pushed.
       #
-      # @param plan [Plan] the plan being split
-      # @param stage [SplitStage] where the drafts go
+      # @param plan_ref [IssueRef] the plan being split
       # @param model [String, nil] `--model`
       # @param err [IO, StringIO] the agent's stream
       # @return [void]
-      sig { params(plan: Plan, stage: SplitStage, model: T.nilable(String), err: T.any(IO, StringIO)).void }
-      def stage_split(plan, stage, model:, err:)
+      sig { params(plan_ref: IssueRef, model: T.nilable(String), err: T.any(IO, StringIO)).void }
+      def stage_split(plan_ref, model:, err:)
+        path = pull_for_split(plan_ref)
+        plan = @ui.spin("Reading #{plan_ref} off GitHub") { @store.fetch(plan_ref) }
         root = plan.root
         raise UsageError, "#{root.ref} has no `#{Body::GOAL_HEADING}` to split from — write the plan first" if root.body.goal.empty?
 
+        content = Content.parse(path.read)
+        stage = SplitStage.parse(Body.parse(content.body, owner_repo: plan_ref.owner_repo))
+        drafts = read_drafts(plan_ref, stage)
         champion = root.body.champion
-        proposal = propose_split(plan, champion, model:, err:)
-        refuse_pending_amends(proposal, root)
-        kept, drafts = reconcile_split(plan, proposal)
-        drafts.each do |draft|
-          raise PlanEditNodeError, "#{draft.basename} reads as editing a plan body — a spec edit is an `#{Body::AMENDS_HEADING}` entry, not a node" if Body.parse(draft.text, owner_repo: draft.repo).reads_as_plan_edit?
-          raise NoChampionError, "#{draft.basename} is manual and #{root.ref} names no `Champion:` to assign it to" if draft.manual? && champion.nil?
+        staged, rendered, notes =
+          if stage&.staged? && stage.entries.all? { |entry| drafts.key?(entry.slug) }
+            [restage_from_drafts(stage, drafts), [], ["re-reading the drafts of #{plan_ref}'s `#{Body::SUBTASKS_HEADING}` — no proposal asked"]]
+          else
+            proposal = propose_split(plan, champion, node_slugs(plan, stage), model:, err:)
+            refuse_pending_amends(proposal, root)
+            reconcile_split(plan, proposal, stage, drafts)
+          end
+        drafts = drafts.merge(rendered.to_h { |draft| [draft.slug, draft] })
+        validate_stage(staged, drafts, root, champion)
+        rehearse_split(plan, staged, drafts, champion)
+        rendered.each { |draft| write_plan_file(draft.path, draft.content) }
+        write_plan_file(path, content.with_body(staged.write_into(content.body)))
+        push_file(path, force: false, check: false)
+        report_stage(plan_ref, staged, drafts, notes)
+      end
+
+      # The plan pulled, so the section is written over the issue's body
+      # as it is and pushed through the guard.
+      #
+      # @param plan_ref [IssueRef]
+      # @return [Pathname] the pulled plan file
+      sig { params(plan_ref: IssueRef).returns(Pathname) }
+      def pull_for_split(plan_ref)
+        pull(plan_ref.to_s, merge: false, org: false)
+        T.must(find_linked_plan(plan_ref))
+      end
+
+      # The plan's drafts, each read in the repo its entry names — the
+      # plan's own for a draft no entry names.
+      #
+      # @param plan_ref [IssueRef]
+      # @param stage [SplitStage, nil] the section as read
+      # @return [Hash{String => NodeDraft}] by slug
+      sig { params(plan_ref: IssueRef, stage: T.nilable(SplitStage)).returns(T::Hash[String, NodeDraft]) }
+      def read_drafts(plan_ref, stage)
+        repos = (stage&.entries || []).to_h { |entry| [entry.slug, entry.repo] }
+        @workspace.split_draft_files(plan_ref).each_with_object({}) do |file, drafts|
+          slug = T.must(Content.parse(file.read).draft).slug
+          drafts[slug] = NodeDraft.read(file, repo: repos.fetch(slug, plan_ref.owner_repo))
         end
-        check_split(plan, drafts, champion)
-        stage.write(drafts)
-        report_stage(plan, proposal, kept, drafts, stage)
+      end
+
+      # Each existing node's slug: the map's, else its title's — a node
+      # made before the map, or by hand, is adopted under that name, a
+      # second node of the same title under the name and its number.
+      #
+      # @param plan [Plan]
+      # @param stage [SplitStage, nil] the section as read
+      # @return [Hash{IssueRef => String}]
+      sig { params(plan: Plan, stage: T.nilable(SplitStage)).returns(T::Hash[IssueRef, String]) }
+      def node_slugs(plan, stage)
+        by_ref = (stage&.map || {}).invert
+        plan.nodes.each_with_object({}) do |node, slugs|
+          slug = by_ref[node.ref] || Workspace.slugify(node.title)
+          slug = "#{slug}-#{node.ref.number}" if slugs.value?(slug)
+          slugs[node.ref] = slug
+        end
+      end
+
+      # The section as the drafts say: each entry's title and Consumes
+      # re-read from its file, its other facts kept.
+      #
+      # @param stage [SplitStage] the staged section
+      # @param drafts [Hash{String => NodeDraft}] every entry's draft, by slug
+      # @return [SplitStage]
+      sig { params(stage: SplitStage, drafts: T::Hash[String, NodeDraft]).returns(SplitStage) }
+      def restage_from_drafts(stage, drafts)
+        entries = stage.entries.map do |entry|
+          drafts.fetch(entry.slug).entry(manual: entry.manual, rewrites: entry.rewrites, rewrites_at: entry.rewrites_at)
+        end
+        SplitStage.new(state: Body::STAGED_STATE, mappings: stage.mappings, entries: entries)
       end
 
       # The agent's pass, with one repair round for an output the parser
       # refuses: the refusal goes back as the thing to fix.
       #
+      # @param slugs [Hash{IssueRef => String}] each existing node's slug
       # @return [SplitProposal]
       # @raise [ProposalRefusedError] after the repair round
-      sig { params(plan: Plan, champion: T.nilable(String), model: T.nilable(String), err: T.any(IO, StringIO)).returns(SplitProposal) }
-      def propose_split(plan, champion, model:, err:)
+      sig do
+        params(
+          plan: Plan, champion: T.nilable(String), slugs: T::Hash[IssueRef, String], model: T.nilable(String), err: T.any(IO, StringIO),
+        ).returns(SplitProposal)
+      end
+      def propose_split(plan, champion, slugs, model:, err:)
         root = plan.root
         repos = root.body.target_repos.empty? ? [root.ref.owner_repo] : root.body.target_repos
         repair = T.let(nil, T.nilable(String))
         2.times do
-          prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, repair: repair).render
+          prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, slugs: slugs, repair: repair).render
           output = @ui.spin("Proposing the decomposition#{" again" if repair} with the agent") { run_split_agent(prompt, model:, err:) }
           return SplitProposal.parse(output, default_repo: root.ref.owner_repo, default_org: @settings.default_org)
         rescue SplitProposal::MalformedError => e
@@ -2123,41 +2218,71 @@ module Dev
             "as `<plan> § <anchor> — <what changed> (done <date>)`, then split again:\n#{lines.join("\n")}"
       end
 
-      # Match the proposal to the plan's nodes by exact title: kept as is
-      # (closed, with a PR, or resting on anchors the plan still has),
-      # rewritten (open, no PR, an anchor gone), or new. A kept node that
-      # is open without a PR, whose entry names Consumes its body lacks,
-      # is staged too — its own body with the entries added — so the
-      # edges they ride are made; one closed or with a PR is left as it
-      # is and the report says what it did not gain.
+      # Match the proposal to the plan's nodes by slug against the map: a
+      # slug with a draft already is the draft's (the file is the spec;
+      # no proposal is re-generated for it); a slug no node has is new; a
+      # node's is kept as it stands (closed, with a PR, or resting on
+      # anchors the plan still has) or rewritten (open, no PR, an anchor
+      # gone). A kept node that is open without a PR, whose entry names
+      # Consumes its body lacks, is staged too — its own body with the
+      # entries added — so the edges they ride are made; one closed or
+      # with a PR is left as it is and the report says what it did not
+      # gain. A node the proposal leaves out stays in the map.
       #
-      # @return [Array(Hash{Integer => IssueRef}, Array<NodeDraft>)] the kept entries by index, and the drafts
-      sig { params(plan: Plan, proposal: SplitProposal).returns([T::Hash[Integer, IssueRef], T::Array[NodeDraft]]) }
-      def reconcile_split(plan, proposal)
+      # @param stage [SplitStage, nil] the section as read
+      # @param drafts [Hash{String => NodeDraft}] the drafts on disk, by slug
+      # @return [Array(SplitStage, Array<NodeDraft>, Array<String>)] the staged section, the drafts to render, the notes
+      sig do
+        params(plan: Plan, proposal: SplitProposal, stage: T.nilable(SplitStage), drafts: T::Hash[String, NodeDraft])
+          .returns([SplitStage, T::Array[NodeDraft], T::Array[String]])
+      end
+      def reconcile_split(plan, proposal, stage, drafts)
+        slugs = node_slugs(plan, stage)
+        existing_of = proposal.entries.to_h { |entry| [entry.slug, plan.nodes.find { |node| slugs.fetch(node.ref) == entry.slug }] }
+        map = existing_of.compact.transform_values(&:ref)
         anchors = plan.root.body.heading_anchors
-        kept = T.let({}, T::Hash[Integer, IssueRef])
-        rewrites = T.let({}, T::Hash[Integer, Node])
-        grown = T.let({}, T::Hash[Integer, Node])
-        proposal.entries.each_with_index do |entry, index|
-          existing = plan.nodes.find { |node| node.title == entry.title }
-          next if existing.nil?
-
-          intact = existing.body.anchors_linking(plan.ref).all? { |anchor| anchors.include?(anchor) }
-          if !existing.open? || existing.pull_request || intact
-            kept[index] = existing.ref
-            grown[index] = existing if existing.open? && existing.pull_request.nil? && !missing_consumes(entry, existing).empty?
+        mappings = T.let([], T::Array[SplitStage::Mapping])
+        entries = T.let([], T::Array[SplitStage::Entry])
+        rendered = T.let([], T::Array[NodeDraft])
+        notes = T.let([], T::Array[String])
+        proposal.entries.each do |entry|
+          existing = existing_of[entry.slug]
+          path = @workspace.draft_path(plan.ref.owner_repo, plan.ref.number, entry.slug)
+          if (draft = drafts[entry.slug])
+            previous = stage&.entries&.find { |candidate| candidate.slug == entry.slug }
+            entries << draft.entry(
+              manual: previous ? previous.manual : entry.manual,
+              rewrites: previous ? previous.rewrites : existing&.ref, rewrites_at: previous ? previous.rewrites_at : existing&.updated_at,
+            )
+          elsif existing.nil?
+            draft = NodeDraft.compose(entry:, proposal:, parent: plan.ref, parent_title: plan.root.title, map:, path:)
+            rendered << draft
+            entries << draft.entry(manual: entry.manual)
+          elsif !existing.open? || existing.pull_request || existing.body.anchors_linking(plan.ref).all? { |anchor| anchors.include?(anchor) }
+            missing = missing_consumes(entry, existing)
+            names = missing.map { |consumption| "`#{consumption.name}`" }.join(", ")
+            if existing.open? && existing.pull_request.nil? && !missing.empty?
+              draft = NodeDraft.keep(entry:, proposal:, node: existing, consumes: missing, parent: plan.ref, map:, path:)
+              rendered << draft
+              entries << draft.entry(manual: entry.manual, rewrites: existing.ref, rewrites_at: T.must(existing.updated_at))
+              notes << "kept #{existing.ref} — #{existing.title} — Consumes gains #{names}: #{path}"
+            else
+              mappings << SplitStage::Mapping.new(slug: entry.slug, ref: existing.ref, title: existing.title)
+              why = existing.open? ? "it has a PR" : "it is closed"
+              notes << (missing.empty? ? "kept #{existing.ref} — #{existing.title}" : "kept #{existing.ref} — #{existing.title} — the proposal adds Consumes #{names}, not applied: #{why}")
+            end
           else
-            rewrites[index] = existing
+            draft = NodeDraft.compose(entry:, proposal:, parent: plan.ref, parent_title: plan.root.title, map:, path:)
+            rendered << draft
+            entries << draft.entry(manual: entry.manual, rewrites: existing.ref, rewrites_at: T.must(existing.updated_at))
           end
         end
-        drafts = proposal.entries.each_index.reject { |index| kept.key?(index) && !grown.key?(index) }.map do |index|
-          if (node = grown[index])
-            NodeDraft.keep(proposal:, index:, node:, consumes: missing_consumes(proposal.entries.fetch(index), node), kept:)
-          else
-            NodeDraft.compose(proposal:, index:, parent: plan.ref, parent_title: plan.root.title, node: rewrites[index], kept:)
-          end
+        proposed = proposal.entries.map(&:slug)
+        plan.nodes.reject { |node| proposed.include?(slugs.fetch(node.ref)) }.each do |node|
+          mappings << SplitStage::Mapping.new(slug: slugs.fetch(node.ref), ref: node.ref, title: node.title)
+          notes << "#{node.ref} — #{node.title} is not in the proposal; close it by hand if it is stale"
         end
-        [kept, drafts]
+        [SplitStage.new(state: Body::STAGED_STATE, mappings: mappings, entries: entries), rendered, notes]
       end
 
       # @param entry [SplitProposal::Entry] the node as proposed
@@ -2169,89 +2294,126 @@ module Dev
         entry.consumes.reject { |consumption| names.include?(consumption.name) }
       end
 
+      # What no stage may carry: a node that reads as a plan edit, a
+      # manual node under a plan with no champion, an entry waiting on a
+      # slug the section lacks or on itself around a cycle.
+      #
+      # @param stage [SplitStage] the staged section
+      # @param drafts [Hash{String => NodeDraft}] every entry's draft, by slug
+      # @raise [PlanEditNodeError, NoChampionError, SplitStage::UnresolvedSiblingError, SplitStage::CycleError]
+      sig { params(stage: SplitStage, drafts: T::Hash[String, NodeDraft], root: Node, champion: T.nilable(String)).void }
+      def validate_stage(stage, drafts, root, champion)
+        stage.entries.each do |entry|
+          draft = drafts.fetch(entry.slug)
+          if Body.parse(draft.body, owner_repo: entry.repo).reads_as_plan_edit?
+            raise PlanEditNodeError, "#{entry.slug} (#{draft.path}) reads as editing a plan body — a spec edit is an `#{Body::AMENDS_HEADING}` entry, not a node"
+          end
+          raise NoChampionError, "#{entry.slug} is manual and #{root.ref} names no `Champion:` to assign it to" if entry.manual && champion.nil?
+        end
+        stage.order
+      end
+
       # `graph --check` over the plan as the stage would leave it.
       #
       # @raise [ChecksFailedError]
-      sig { params(plan: Plan, drafts: T::Array[NodeDraft], champion: T.nilable(String)).void }
-      def check_split(plan, drafts, champion)
-        proposed = ProposedPlanStore.new(store: @store, plan: plan, drafts: drafts, champion: champion)
-        checks = @ui.spin("Checking the staged plan") { Checks.new(reach: GraphReader.new(store: proposed).reach(plan.ref)).call }
-        checks.each { |check| @ui.note(proposed.describe(check)) }
-        failures = checks.count(&:failure?)
+      sig { params(plan: Plan, stage: SplitStage, drafts: T::Hash[String, NodeDraft], champion: T.nilable(String)).void }
+      def rehearse_split(plan, stage, drafts, champion)
+        findings = @ui.spin("Checking the staged plan") { @split_rehearsal.call(plan:, stage:, drafts:, champion:) }
+        findings.each { |finding| @ui.note(finding.text) }
+        failures = findings.count(&:failure)
         return if failures.zero?
 
         raise ChecksFailedError, "#{plan.ref}: the proposal fails #{failures} check#{"s" unless failures == 1} — nothing staged"
       end
 
+      # @param notes [Array<String>] what the reconciliation decided of the existing nodes
       # @return [void]
-      sig { params(plan: Plan, proposal: SplitProposal, kept: T::Hash[Integer, IssueRef], drafts: T::Array[NodeDraft], stage: SplitStage).void }
-      def report_stage(plan, proposal, kept, drafts, stage)
-        kept.each do |index, ref|
-          entry = proposal.entries.fetch(index)
-          node = T.must(plan.nodes.find { |candidate| candidate.ref == ref })
-          grown = drafts.find { |draft| draft.kept? && draft.node == ref }
-          names = missing_consumes(entry, node).map { |consumption| "`#{consumption.name}`" }.join(", ")
-          @ui.note(
-            if grown
-              "kept #{ref} — #{entry.title} — Consumes gains #{names}: #{stage.dir / grown.basename}"
-            elsif names.empty?
-              "kept #{ref} — #{entry.title}"
-            else
-              why = node.open? ? "it has a PR" : "it is closed"
-              "kept #{ref} — #{entry.title} — the proposal adds Consumes #{names}, not applied: #{why}"
-            end,
-          )
+      sig { params(plan_ref: IssueRef, stage: SplitStage, drafts: T::Hash[String, NodeDraft], notes: T::Array[String]).void }
+      def report_stage(plan_ref, stage, drafts, notes)
+        notes.each { |note| @ui.note(note) }
+        stage.entries.each do |entry|
+          verb = entry.rewrites ? "rewrite #{entry.rewrites}" : "create"
+          @ui.note("#{verb} — #{entry.title}#{" (manual)" if entry.manual}: #{drafts.fetch(entry.slug).path}")
         end
-        drafts.reject(&:kept?).each do |draft|
-          verb = draft.node ? "rewrite #{draft.node}" : "create"
-          @ui.note("#{verb} — #{draft.title}#{" (manual)" if draft.manual?}: #{stage.dir / draft.basename}")
-        end
-        proposed = proposal.entries.map(&:title)
-        plan.nodes.reject { |node| proposed.include?(node.title) }.each do |node|
-          @ui.note("#{node.ref} — #{node.title} is not in the proposal; close it by hand if it is stale")
-        end
-        @ui.note("{{v}} staged #{drafts.size} draft#{"s" unless drafts.size == 1} in #{stage.dir}")
+        count = stage.entries.size
+        @ui.note(
+          "{{v}} staged #{count} node#{"s" unless count == 1} in #{plan_ref}'s `#{Body::SUBTASKS_HEADING}` — " \
+            "edit the drafts, then `dev plan split #{plan_ref} --apply`",
+        )
       end
 
-      # Create and rewrite the staged drafts, blockers first; resolve the
-      # tokens that named a sibling created later; put the native
-      # sub-issue list in topological order; check what stands.
+      # The apply: the plan pulled, its staged section and drafts read,
+      # the entries created and rewritten blockers first, the tokens that
+      # named a sibling created later resolved, each draft linked to its
+      # issue, the section rewritten as the map and pushed, the native
+      # sub-issue list put in topological order, what stands checked.
       #
-      # @raise [NoChampionError, StaleStageError, PlacementError, ChecksFailedError]
-      sig { params(plan: Plan, stage: SplitStage).void }
-      def apply_split(plan, stage)
-        drafts = stage.order(stage.drafts)
-        champion = plan.root.body.champion
-        manual = drafts.find(&:manual?)
-        raise NoChampionError, "#{manual.basename} is manual and #{plan.ref} names no `Champion:` to assign it to" if manual && champion.nil?
+      # @param plan_ref [IssueRef]
+      # @raise [UsageError, NoChampionError, StaleStageError, PlacementError, ChecksFailedError]
+      sig { params(plan_ref: IssueRef).void }
+      def apply_split(plan_ref)
+        path = pull_for_split(plan_ref)
+        content = Content.parse(path.read)
+        stage = SplitStage.parse(Body.parse(content.body, owner_repo: plan_ref.owner_repo))
+        raise UsageError, "#{plan_ref} has no staged `#{Body::SUBTASKS_HEADING}` — `dev plan split #{plan_ref}` stages one" unless stage&.staged?
 
-        refs = T.let({}, T::Hash[String, IssueRef])
-        drafts.each { |draft| refs[draft.basename] = T.must(draft.node) if draft.node }
+        plan = @ui.spin("Reading #{plan_ref} off GitHub") { @store.fetch(plan_ref) }
+        drafts = read_drafts(plan_ref, stage)
+        missing = stage.entries.map(&:slug) - drafts.keys
+        raise UsageError, "#{plan_ref}'s `#{Body::SUBTASKS_HEADING}` stages #{missing.join(", ")} with no draft file — `dev plan split #{plan_ref}` renders it" unless missing.empty?
+
+        stage = restage_from_drafts(stage, drafts)
+        champion = plan.root.body.champion
+        manual = stage.entries.find(&:manual)
+        raise NoChampionError, "#{manual.slug} is manual and #{plan_ref} names no `Champion:` to assign it to" if manual && champion.nil?
+
+        refs = stage.map
         pending = T.let([], T::Array[[NodeDraft, Issues::Issue]])
-        drafts.each do |draft|
-          issue = draft.node ? rewrite_node(plan, draft, refs) : create_node(plan, draft, refs, champion)
-          refs[draft.basename] = IssueRef.new(owner_repo: draft.repo, number: issue.number)
+        stage.order.each do |entry|
+          draft = drafts.fetch(entry.slug)
+          issue = entry.rewrites ? rewrite_node(plan, entry, draft, refs) : create_node(plan, entry, draft, refs, champion)
+          refs[entry.slug] = IssueRef.new(owner_repo: entry.repo, number: issue.number)
           pending << [draft, issue] unless draft.resolvable?(refs)
-          stage.remove(draft)
         end
         pending.each { |draft, issue| resolve_tokens(draft, issue, refs) }
-        order_sub_issues(plan.ref)
-        check_applied(plan.ref)
+        write_plan_file(path, content.with_body(stage.applied(refs).write_into(content.body)))
+        push_file(path, force: false, check: false)
+        order_sub_issues(plan_ref)
+        check_applied(plan_ref)
       end
 
       # @return [Issues::Issue] the created issue
-      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef], champion: T.nilable(String)).returns(Issues::Issue) }
-      def create_node(plan, draft, refs, champion)
+      sig do
+        params(plan: Plan, entry: SplitStage::Entry, draft: NodeDraft, refs: T::Hash[String, IssueRef], champion: T.nilable(String))
+          .returns(Issues::Issue)
+      end
+      def create_node(plan, entry, draft, refs, champion)
         body = draft.issue_body(refs, pending: true)
-        issue = @ui.spin("Creating \"#{draft.title}\" at #{draft.repo}") do
-          @issues.create(draft.repo, title: draft.title, body: Dev::Plan.to_issue_body(body))
+        issue = @ui.spin("Creating \"#{entry.title}\" at #{entry.repo}") do
+          @issues.create(entry.repo, title: entry.title, body: Dev::Plan.to_issue_body(body))
         end
-        ref = IssueRef.new(owner_repo: draft.repo, number: issue.number)
-        write_linked_plan(draft.repo, issue, body)
-        placed = place(draft.repo, issue, Placement.new(parent: plan.ref, blocked_by: draft.blocked_by(refs)))
-        placed << mark_manual(ref, T.must(champion)) if draft.manual?
-        @ui.note("{{v}} created #{ref} — #{draft.title} (#{issue.html_url})#{placed}")
+        ref = IssueRef.new(owner_repo: entry.repo, number: issue.number)
+        link_draft(draft, entry.repo, issue, body)
+        placed = place(entry.repo, issue, Placement.new(parent: plan.ref, blocked_by: draft.blocked_by(refs)))
+        placed << mark_manual(ref, T.must(champion)) if entry.manual
+        @ui.note("{{v}} created #{ref} — #{entry.title} (#{issue.html_url})#{placed}")
         issue
+      end
+
+      # The draft linked to its issue: the body written as a linked plan
+      # at the issue's conventional path (or the linked plan the node
+      # already has), the draft file gone.
+      #
+      # @param draft [NodeDraft]
+      # @param owner_repo [String] the issue's repo
+      # @param issue [Issues::Issue] as created or updated
+      # @param body [String] the body as written to the issue
+      # @param path [Pathname, nil] the node's linked plan, when it has one
+      # @return [void]
+      sig { params(draft: NodeDraft, owner_repo: String, issue: Issues::Issue, body: String, path: T.nilable(Pathname)).void }
+      def link_draft(draft, owner_repo, issue, body, path: nil)
+        linked = write_linked_plan(owner_repo, issue, body, path: path)
+        FileUtils.rm_f(draft.path) unless draft.path.expand_path == linked.expand_path
       end
 
       # @return [String] what the result line says of the marks
@@ -2268,26 +2430,28 @@ module Dev
       # A rewrite's Consumes ride edges like a creation's: the edges the
       # draft derives and the node lacks are added, the ones it has are
       # kept (an edge no Consumes rides is the check's to name, not this
-      # verb's to drop). A kept node's draft takes the same path: its
-      # body is the node's own with the Consumes added.
+      # verb's to drop). A kept node grown by Consumes entries takes the
+      # same path: its draft is the node's own body with the entries
+      # added. A title the draft changed renames the issue.
       #
       # @return [Issues::Issue] the rewritten issue
       # @raise [StaleStageError, PlacementError]
-      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(Issues::Issue) }
-      def rewrite_node(plan, draft, refs)
-        node = T.must(draft.node)
+      sig { params(plan: Plan, entry: SplitStage::Entry, draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(Issues::Issue) }
+      def rewrite_node(plan, entry, draft, refs)
+        node = T.must(entry.rewrites)
         issue = @ui.spin("Fetching #{node}") { @issues.get(node.owner_repo, node.number) }
-        if issue.updated_at != draft.node_synced_at
-          raise StaleStageError, "#{node} changed since the stage was written (#{draft.node_synced_at}) — run `dev plan split #{node} --dry` again"
+        if issue.updated_at != entry.rewrites_at
+          raise StaleStageError, "#{node} changed since the stage was written (#{entry.rewrites_at}) — run `dev plan split #{plan.ref}` again"
         end
 
         body = draft.issue_body(refs, pending: true)
-        doing, did = draft.kept? ? ["Extending #{node}'s Consumes", "extended #{node}'s Consumes"] : ["Rewriting #{node}", "rewrote #{node}"]
-        updated = @ui.spin(doing) { @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body)) }
-        write_linked_plan(node.owner_repo, updated, body, path: find_linked_plan(node))
+        updated = @ui.spin("Rewriting #{node}") do
+          @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body), title: (entry.title if entry.title != issue.title))
+        end
+        link_draft(draft, node.owner_repo, updated, body, path: find_linked_plan(node))
         had = plan.nodes.find { |candidate| candidate.ref == node }&.blocked_by || []
         placed = place(node.owner_repo, updated, Placement.new(parent: nil, blocked_by: draft.blocked_by(refs) - had))
-        @ui.note("{{v}} #{did} — #{draft.title}#{placed}")
+        @ui.note("{{v}} rewrote #{node} — #{entry.title}#{placed}")
         updated
       end
 

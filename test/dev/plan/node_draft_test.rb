@@ -4,12 +4,19 @@
 require "test_helper"
 require "dev/plan"
 require "json"
+require "pathname"
+require "tmpdir"
 require "support/fake_plan_store"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::NodeDraftTest < Minitest::Test
   REPO = "d3mlabs/demo"
   PLAN = Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)
+  PATH = Pathname.new("/plans/split-gh-1-x.plan.md")
+
+  def ref(text)
+    Dev::Plan::IssueRef.parse(text, default_repo: REPO)
+  end
 
   # Three nodes: Base; Dependent on Base (manual, a model, near Base, an
   # external Consumes); Late, consuming Dependent.
@@ -27,164 +34,186 @@ class Dev::Plan::NodeDraftTest < Minitest::Test
     ]), default_repo: REPO)
   end
 
-  test "compose renders a templated draft: fact lines, the parent's anchors as Background, sibling tokens, external refs" do
-    When
-    draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan")
+  def compose(index, map: {})
+    Dev::Plan::NodeDraft.compose(
+      entry: proposal.entries.fetch(index), proposal: proposal, parent: PLAN, parent_title: "Plan", map: map, path: PATH,
+    )
+  end
 
-    Then "the file is named by index and slug, the facts sit under the title, the body is the template's"
-    draft.basename == "01-dependent.plan.md"
+  test "compose renders a templated draft: the draft header, a Model line, the parent's anchors as Background, sibling tokens, external refs" do
+    When
+    draft = compose(1)
+
+    Then "the header names the slug and the plan; the body is the template's, the section's facts absent from it"
+    draft.slug == "dependent"
+    draft.path == PATH
     draft.title == "Dependent"
     draft.repo == "d3mlabs/other"
-    draft.manual?
     draft.model == "acme-mini"
-    draft.node.nil?
-    draft.text.start_with?("# Dependent\n\nRepo: d3mlabs/other\nManual: yes\nModel: acme-mini\n\n## Problem / Opportunity\n\nWhy two.\n")
-    draft.text.include?("## Success criteria\n\n- run `dev x`\n- it shows\n")
-    draft.text.include?("### Background\n\nPart of [d3mlabs/demo#1](https://github.com/d3mlabs/demo/issues/1), *Plan*.")
-    draft.text.include?("#### Out\n\nNothing else.\n- [d3mlabs/demo#?](00-base.plan.md) — Base\n")
-    draft.text.include?("#### Provides\n\n- `verb` — the verb\n")
-    draft.text.include?("#### Consumes\n\n- `thing` — [d3mlabs/demo#?](00-base.plan.md)\n- `flag` — plans#104\n")
-    draft.text.end_with?(
+    draft.content.render.start_with?("<!-- ai-flow\nslug: dependent\nplan: d3mlabs/demo#1\n-->\n# Dependent\n\nModel: acme-mini\n\n## Problem / Opportunity\n\nWhy two.\n")
+    !draft.body.include?("Repo:")
+    !draft.body.include?("Manual:")
+    draft.body.include?("## Success criteria\n\n- run `dev x`\n- it shows\n")
+    draft.body.include?("### Background\n\nPart of [d3mlabs/demo#1](https://github.com/d3mlabs/demo/issues/1), *Plan*.")
+    draft.body.include?("#### Out\n\nNothing else.\n- d3mlabs/demo#base — Base\n")
+    draft.body.include?("#### Provides\n\n- `verb` — the verb\n")
+    draft.body.include?("#### Consumes\n\n- `thing` — d3mlabs/demo#base\n- `flag` — plans#104\n")
+    draft.body.end_with?(
       "### Design\n\nA line; see [the decision](https://github.com/d3mlabs/demo/issues/1#decision-one) " \
       "and [Rollout](https://github.com/d3mlabs/demo/issues/1#rollout).\n",
     )
-    Dev::Plan::Body.parse(draft.text, owner_repo: draft.repo).templated?
-    draft.siblings == ["00-base.plan.md"]
-    draft.consumed_siblings == ["00-base.plan.md"]
-    draft.consumed_refs == [Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)]
+    Dev::Plan::Body.parse(draft.body, owner_repo: draft.repo).templated?
+    draft.sibling_slugs == ["base"]
+    draft.consumed_slugs == ["base"]
+    draft.consumed_refs == [ref("plans#104")]
   end
 
-  test "compose writes a kept sibling by its ref, and a rewrite's `Node:` line with the instant it was read" do
-    Given "Base kept as #10, Dependent an existing node to rewrite"
-    kept = { 0 => Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10) }
-    existing = FakePlanStore.new.add("#{REPO}#11", title: "Dependent", updated_at: "2026-12-20T10:00:00Z").fetch(
-      Dev::Plan::IssueRef.new(owner_repo: REPO, number: 11),
-    ).root
-
+  test "compose writes a sibling the map knows by its ref, relative to the draft's repo" do
     When
-    draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan", node: existing, kept: kept)
+    draft = compose(1, map: { "base" => ref("#10") })
 
     Then
-    draft.text.include?("Node: d3mlabs/demo#11 @ 2026-12-20T10:00:00Z\n")
-    draft.node == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 11)
-    draft.node_synced_at == "2026-12-20T10:00:00Z"
-    draft.text.include?("- `thing` — demo#10\n")
-    !draft.text.include?("- [d3mlabs/demo#?]")
-    draft.siblings == []
-  end
-
-  test "keep renders a kept node's own body under its facts and `Kept: yes`, the missing Consumes entries #{placed}" do
-    Given "Late as an existing node whose body lacks the proposal's `verb` Consumes; Dependent not yet created"
-    body = FakePlanStore.templated_body(title: "Late", provides: ["`late` — the author's"], extra: "The author's paragraph.")
-    body = body.sub("#### Consumes\n\n\n\n", "#### Consumes\n\n#{section}\n\n") unless section.empty?
-    existing = FakePlanStore.new.add("#{REPO}#12", title: "Late", body: body, updated_at: "2026-12-20T10:00:00Z").fetch(
-      Dev::Plan::IssueRef.new(owner_repo: REPO, number: 12),
-    ).root
-    missing = proposal.entries.fetch(2).consumes
-
-    When
-    draft = Dev::Plan::NodeDraft.keep(proposal: proposal, index: 2, node: existing, consumes: missing, kept: {})
-
-    Then
-    draft.basename == "02-late.plan.md"
-    draft.kept?
-    draft.node == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 12)
-    draft.node_synced_at == "2026-12-20T10:00:00Z"
-    draft.text.start_with?("# Late\n\nRepo: d3mlabs/demo\nNode: d3mlabs/demo#12 @ 2026-12-20T10:00:00Z\nKept: yes\n\n## Problem / Opportunity\n")
-    draft.text.include?("- `late` — the author's\n")
-    draft.text.include?("#### Consumes\n\n#{expected}\n\nThe author's paragraph.\n")
-    draft.consumed_siblings == ["01-dependent.plan.md"]
-    draft.issue_body({}, pending: true).start_with?("# Late\n\n## Problem / Opportunity\n")
-
-    Where
-    placed                          | section                  | expected
-    "in place of an empty section"  | ""                       | "- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
-    "in place of Nothing"           | "Nothing"                | "- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
-    "after the entries it has"      | "- `flag` — plans#104"   | "- `flag` — plans#104\n- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
+    draft.body.include?("- `thing` — demo#10\n")
+    draft.body.include?("- demo#10 — Base\n")
+    draft.sibling_slugs == []
   end
 
   test "a draft with no Consumes writes Nothing, and no Out siblings when none are near" do
     When
-    draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 0, parent: PLAN, parent_title: "Plan")
+    draft = compose(0)
 
     Then
-    draft.text.include?("#### Consumes\n\nNothing\n")
-    draft.text.include?("#### Out\n\nThe rest.\n\n#### Provides")
-    !draft.manual?
+    draft.body.include?("#### Consumes\n\nNothing\n")
+    draft.body.include?("#### Out\n\nThe rest.\n\n#### Provides")
     draft.model.nil?
   end
 
-  test "issue_body drops the fact lines and resolves the tokens; blocked_by is the Consumes siblings and refs" do
+  test "keep renders a kept node's own body under the draft header, the missing Consumes entries #{placed}" do
+    Given "Late as an existing node whose body lacks the proposal's `verb` Consumes; Dependent not yet created"
+    body = FakePlanStore.templated_body(title: "Late", provides: ["`late` — the author's"], extra: "The author's paragraph.")
+    body = body.sub("#### Consumes\n\n\n\n", "#### Consumes\n\n#{section}\n\n") unless section.empty?
+    existing = FakePlanStore.new.add("#{REPO}#12", title: "Late", body: body).fetch(ref("#12")).root
+    entry = proposal.entries.fetch(2)
+
+    When
+    draft = Dev::Plan::NodeDraft.keep(entry: entry, proposal: proposal, node: existing, consumes: entry.consumes, parent: PLAN, map: {}, path: PATH)
+
+    Then
+    draft.slug == "late"
+    draft.content.render.start_with?("<!-- ai-flow\nslug: late\nplan: d3mlabs/demo#1\n-->\n# Late\n\n## Problem / Opportunity\n")
+    draft.body.include?("- `late` — the author's\n")
+    draft.body.include?("#### Consumes\n\n#{expected}\n\nThe author's paragraph.\n")
+    draft.consumed_slugs == ["dependent"]
+
+    Where
+    placed                          | section                  | expected
+    "in place of an empty section"  | ""                       | "- `verb` — d3mlabs/other#dependent"
+    "in place of Nothing"           | "Nothing"                | "- `verb` — d3mlabs/other#dependent"
+    "after the entries it has"      | "- `flag` — plans#104"   | "- `flag` — plans#104\n- `verb` — d3mlabs/other#dependent"
+  end
+
+  test "entry is the draft as a section line: title and Consumes from the body, the other facts as given" do
     Given
-    draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan")
-    refs = { "00-base.plan.md" => Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10) }
+    draft = compose(1)
+
+    When
+    entry = draft.entry(manual: true, rewrites: ref("#11"), rewrites_at: "2026-12-20T10:00:00Z")
+
+    Then
+    entry.render == "dependent: Dependent — repo d3mlabs/other — manual — consumes base, plans#104 — rewrites d3mlabs/demo#11 @ 2026-12-20T10:00:00Z"
+    compose(0).entry(manual: false).render == "base: Base — repo d3mlabs/demo"
+  end
+
+  test "issue_body resolves the tokens; blocked_by is the Consumes siblings and refs" do
+    Given
+    draft = compose(1)
+    refs = { "base" => ref("#10") }
 
     When
     body = draft.issue_body(refs)
 
     Then
     body.start_with?("# Dependent\n\nModel: acme-mini\n\n## Problem / Opportunity\n")
-    !body.include?("Repo:")
-    !body.include?("Manual:")
     body.include?("- `thing` — demo#10\n- `flag` — plans#104\n")
     body.include?("- demo#10 — Base\n")
-    draft.blocked_by(refs) == [
-      Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10), Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104),
-    ]
+    draft.blocked_by(refs) == [ref("#10"), ref("plans#104")]
     draft.resolvable?(refs)
     !draft.resolvable?({})
   end
 
   test "an unresolved token is left as written under pending" do
-    Given
-    draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan")
-
     Expect
-    draft.issue_body({}, pending: true).include?("[d3mlabs/demo#?](00-base.plan.md)")
+    compose(1).issue_body({}, pending: true).include?("- `thing` — d3mlabs/demo#base\n")
   end
 
   test "an unresolved token is refused" do
     When
-    Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan").issue_body({})
+    compose(1).issue_body({})
 
     Then
-    raises Dev::Plan::NodeDraft::UnresolvedSiblingError
+    e = raises Dev::Plan::NodeDraft::UnresolvedSiblingError
+    e.message == "dependent names base, which the stage has no issue for"
   end
 
   test "blocked_by refuses a Consumes sibling with no ref" do
     When
-    Dev::Plan::NodeDraft.compose(proposal: proposal, index: 1, parent: PLAN, parent_title: "Plan").blocked_by({})
+    compose(1).blocked_by({})
 
     Then
     e = raises Dev::Plan::NodeDraft::UnresolvedSiblingError
-    e.message.include?("01-dependent.plan.md waits on 00-base.plan.md")
+    e.message == "dependent waits on base, which the stage has no issue for"
   end
 
-  test "a file #{label} is not a draft" do
+  test "a token is a slug in a repo, never a ref, a URL anchor or a word's tail" do
+    Expect
+    text.scan(Dev::Plan::NodeDraft::SIBLING_TOKEN).map(&:last) == slugs
+
+    Where
+    text                                                       | slugs
+    "- `x` — d3mlabs/demo#base"                                | ["base"]
+    "see d3mlabs/demo#12 and demo#13"                          | []
+    "https://github.com/d3mlabs/demo/issues/1#decision-one"    | []
+    "acme/tool#v2-reader, or tool#v2"                          | ["v2-reader"]
+  end
+
+  test "read takes a draft off its file, and refuses #{label}" do
+    Given
+    dir = Pathname.new(Dir.mktmpdir("node-draft-"))
+    path = dir / "split-gh-1-x.plan.md"
+    path.write(text)
+
     When
-    Dev::Plan::NodeDraft.new(basename: "x.plan.md", text: text)
+    Dev::Plan::NodeDraft.read(path, repo: REPO)
 
     Then
     e = raises Dev::Plan::NodeDraft::MalformedError
-    e.message.include?(fragment)
+    e.message == "#{path} #{fragment}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
 
     Where
-    label                    | text                                       | fragment
-    "without a title"        | "Repo: d3mlabs/demo\n"                     | "opens with no `# <title>` line"
-    "without a repo line"    | "# T\n\nbody\n"                            | "carries no `Repo: owner/repo` line"
-    "with a malformed node"  | "# T\n\nRepo: d3mlabs/demo\nNode: nope @ x\n" | "is not an issue reference"
+    label                           | text                                                       | fragment
+    "a file without a draft header" | "# T\n\nbody\n"                                            | "carries no draft header (`slug:` and `plan:`)"
+    "a draft without a title"       | "<!-- ai-flow\nslug: x\nplan: d3mlabs/demo#1\n-->\nbody\n" | "opens with no `# <title>` line"
   end
 
-  test "a draft edited by hand round-trips: the facts are read off the lines, wherever the editor left them" do
+  test "a draft edited by hand round-trips: read gives the header back and the body as the editor left it" do
     Given
-    text = "# Edited\n\nRepo: d3mlabs/demo\nNode: #7 @ 2026-12-20T10:00:00Z\nManual: yes\n\n## Problem / Opportunity\n\nWhy.\n"
+    dir = Pathname.new(Dir.mktmpdir("node-draft-"))
+    path = dir / "split-gh-1-edited.plan.md"
+    text = "<!-- ai-flow\nslug: edited\nplan: d3mlabs/demo#1\n-->\n# Edited\n\n## Problem / Opportunity\n\nWhy.\n\n#### Consumes\n\n- `x` — d3mlabs/demo#base\n"
+    path.write(text)
 
     When
-    draft = Dev::Plan::NodeDraft.new(basename: "00-edited.plan.md", text: text)
+    draft = Dev::Plan::NodeDraft.read(path, repo: REPO)
 
     Then
-    [draft.title, draft.repo, draft.node.to_s, draft.node_synced_at, draft.manual?] ==
-      ["Edited", "d3mlabs/demo", "d3mlabs/demo#7", "2026-12-20T10:00:00Z", true]
-    draft.issue_body({}) == "# Edited\n\n## Problem / Opportunity\n\nWhy.\n"
+    [draft.slug, draft.header.plan, draft.title, draft.path] == ["edited", PLAN, "Edited", path]
+    draft.content.render == text
+    draft.entry(manual: false).render == "edited: Edited — repo d3mlabs/demo — consumes base"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

@@ -185,12 +185,14 @@ class SplitNoopHostService < Dev::HostService
 end unless defined?(SplitNoopHostService)
 
 # `dev plan split` end to end over the fakes above and a real workspace:
-# the stage under `--dry`, the apply, the re-run's reconciliation, and
-# each refusal.
+# the stage in the plan's `## Subtasks` with a draft per node, the
+# apply, the re-run's reconciliation by slug, and each refusal.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::AccessorSplitTest < Minitest::Test
   REPO = "d3mlabs/demo"
   PLAN = "#{REPO}#1".freeze
+  STAGED_MARKER = "<!-- dev-plan:subtasks staged -->"
+  APPLIED_MARKER = "<!-- dev-plan:subtasks applied -->"
 
   def root_body(champion: "Champion: @jp", amends: "")
     <<~MARKDOWN
@@ -273,7 +275,21 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     ui.events.select { |event| event.kind == :note }.map(&:text)
   end
 
-  test "--dry proposes with the agent and stages one templated draft per node, creating nothing" do
+  def plan_ref
+    Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)
+  end
+
+  # The plan's `## Subtasks` section as GitHub holds it, heading included.
+  def subtasks_of(issues)
+    body = Dev::Plan::Body.parse(issues.body_of(PLAN), owner_repo: REPO)
+    (["## Subtasks"] + body.subtasks_lines).join("\n").strip
+  end
+
+  def draft(plans_dir, slug)
+    plans_dir / "split-gh-1-#{slug}.plan.md"
+  end
+
+  test "a bare split proposes with the agent, stages the proposal in the plan's `## Subtasks` and renders a draft per node, creating nothing" do
     Given
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
@@ -282,7 +298,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     err = StringIO.new
 
     When
-    accessor.split("1", dry: true, model: "acme-mini", err: err)
+    accessor.split("1", model: "acme-mini", err: err)
 
     Then "the agent ran once on the plan's body, under the split verb, in the checkout, streaming to err"
     agent.calls.size == 1
@@ -292,60 +308,115 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     agent.calls.fetch(0)[:cwd] == (plans_dir.parent.parent).to_s
     agent.calls.fetch(0)[:out].equal?(err)
 
-    stage = plans_dir / "split" / "gh-1"
-    stage.children.map { |path| path.basename.to_s }.sort == ["00-base.plan.md", "01-dependent.plan.md"]
-    base = (stage / "00-base.plan.md").read
-    base.include?("Repo: d3mlabs/demo\n")
-    base.include?("#### Out\n\nRest.\n- [d3mlabs/demo#?](01-dependent.plan.md) — Dependent\n")
-    dependent = (stage / "01-dependent.plan.md").read
-    dependent.include?("Manual: yes\n")
-    dependent.include?("- `thing` — [d3mlabs/demo#?](00-base.plan.md)\n")
-    Dev::Plan::Body.parse(dependent, owner_repo: REPO).templated?
+    # the section is on GitHub, one line per node, every fact of the node on its line
+    subtasks_of(issues) == "## Subtasks\n#{STAGED_MARKER}\n- base: Base — repo d3mlabs/demo\n- dependent: Dependent — repo d3mlabs/demo — manual — consumes base"
+    (plans_dir / "gh-1-plan.plan.md").read.include?(STAGED_MARKER)
+
+    # each draft is an unlinked plan file beside the pulled plan, its header the slug and plan, its body the node's
+    plans_dir.children.map { |path| path.basename.to_s }.sort == ["gh-1-plan.plan.md", "split-gh-1-base.plan.md", "split-gh-1-dependent.plan.md"]
+    base = draft(plans_dir, "base").read
+    base.start_with?("<!-- ai-flow\nslug: base\nplan: d3mlabs/demo#1\n-->\n# Base\n")
+    base.include?("#### Out\n\nRest.\n- d3mlabs/demo#dependent — Dependent\n")
+    dependent = draft(plans_dir, "dependent").read
+    dependent.start_with?("<!-- ai-flow\nslug: dependent\nplan: d3mlabs/demo#1\n-->\n# Dependent\n")
+    !dependent.include?("Manual:")
+    !dependent.include?("Repo:")
+    dependent.include?("- `thing` — d3mlabs/demo#base\n")
+    Dev::Plan::Content.parse(dependent).header.nil?
+    Dev::Plan::Body.parse(Dev::Plan::Content.parse(dependent).body, owner_repo: REPO).templated?
     issues.creates == []
     issues.reorders == []
-    notes(ui).include?("create — Base: #{stage / "00-base.plan.md"}")
-    notes(ui).include?("create — Dependent (manual): #{stage / "01-dependent.plan.md"}")
-    notes(ui).last == "{{v}} staged 2 drafts in #{stage}"
+    notes(ui).include?("create — Base: #{draft(plans_dir, "base")}")
+    notes(ui).include?("create — Dependent (manual): #{draft(plans_dir, "dependent")}")
+    notes(ui).last == "{{v}} staged 2 nodes in d3mlabs/demo#1's `## Subtasks` — edit the drafts, then `dev plan split d3mlabs/demo#1 --apply`"
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "split applies a staged split without proposing again: nodes created blockers first, placed, marked, ordered, checked" do
+  test "a split re-run over staged drafts rewrites the section from the files, asking no proposal" do
+    Given "a staged split, the Dependent draft retitled and its Consumes dropped by hand"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    agent = SplitScriptedAgent.new(two_node_proposal)
+    accessor, issues, plans_dir = build_env(dir, agent, ui: ui)
+    accessor.split("1", err: StringIO.new)
+    file = draft(plans_dir, "dependent")
+    file.write(file.read.sub("# Dependent\n", "# The dependent\n").sub("- `thing` — d3mlabs/demo#base\n", "Nothing\n"))
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then
+    agent.calls.size == 1
+    subtasks_of(issues) == "## Subtasks\n#{STAGED_MARKER}\n- base: Base — repo d3mlabs/demo\n- dependent: The dependent — repo d3mlabs/demo — manual"
+    notes(ui).include?("re-reading the drafts of d3mlabs/demo#1's `## Subtasks` — no proposal asked")
+    notes(ui).include?("create — The dependent (manual): #{file}")
+    issues.creates == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a split re-run with one draft gone proposes again, and the draft that remains is the spec for its slug — not re-rendered" do
+    Given "a staged split, the Base draft edited by hand and the Dependent draft deleted"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    agent = SplitScriptedAgent.new(two_node_proposal)
+    accessor, issues, plans_dir = build_env(dir, agent, ui: ui)
+    accessor.split("1", err: StringIO.new)
+    base = draft(plans_dir, "base")
+    base.write(base.read.sub("# Base\n", "# The base, by hand\n"))
+    draft(plans_dir, "dependent").delete
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then
+    agent.calls.size == 2
+    base.read.include?("# The base, by hand\n")
+    draft(plans_dir, "dependent").exist?
+    subtasks_of(issues) == "## Subtasks\n#{STAGED_MARKER}\n- base: The base, by hand — repo d3mlabs/demo\n- dependent: Dependent — repo d3mlabs/demo — manual — consumes base"
+    issues.creates == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "--apply creates the staged nodes blockers first through link's path, placed, marked, ordered, checked, and rewrites the section as the map" do
     Given "a staged split"
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
     agent = SplitScriptedAgent.new(two_node_proposal)
     accessor, issues, plans_dir = build_env(dir, agent, ui: ui)
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
     store = issues.store
 
     When
-    accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
 
-    Then "no second agent pass; Base then Dependent; the stage is gone and each node has a linked plan file"
+    Then "no second agent pass; Base then Dependent; each draft is gone, linked to its issue at the conventional path"
     agent.calls.size == 1
     issues.creates.map(&:number) == [101, 102]
-    !(plans_dir / "split" / "gh-1").exist?
+    plans_dir.children.map { |path| path.basename.to_s }.sort == ["gh-1-plan.plan.md", "gh-101-base.plan.md", "gh-102-dependent.plan.md"]
     (plans_dir / "gh-101-base.plan.md").read.start_with?("<!-- ai-flow\nissue: d3mlabs/demo#101\n")
-    (plans_dir / "gh-102-dependent.plan.md").exist?
 
-    base, dependent = store.fetch(Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)).nodes
+    # the section is the map, nothing in the children carries identity
+    subtasks_of(issues) == "## Subtasks\n#{APPLIED_MARKER}\n- base: d3mlabs/demo#101 — Base\n- dependent: d3mlabs/demo#102 — Dependent"
+    base, dependent = store.fetch(plan_ref).nodes
     [base.title, dependent.title] == ["Base", "Dependent"]
     [base.parent.to_s, dependent.parent.to_s] == [PLAN, PLAN]
     dependent.blocked_by == [base.ref]
     dependent.body.consumes.map(&:refs) == [[base.ref]]
     [dependent.labels, dependent.assignees] == [["manual"], ["jp"]]
     [base.labels, base.assignees] == [[], []]
-    !base.body.text.include?("Repo:")
-    !dependent.body.text.include?("Manual:")
+    !dependent.body.text.include?("slug:")
     base.body.text.include?("- demo#102 — Dependent\n")
-    !base.body.text.include?("#?")
+    !base.body.text.include?("#dependent")
     (plans_dir / "gh-101-base.plan.md").read.include?("- demo#102 — Dependent\n")
     issues.reorders == [[base.parent, [base.ref, dependent.ref]]]
     notes(ui).include?("{{v}} created d3mlabs/demo#102 — Dependent (https://github.com/d3mlabs/demo/issues/102) — sub-issue of d3mlabs/demo#1 — blocked by d3mlabs/demo#101 — manual, assigned to @jp")
     notes(ui).include?("{{v}} d3mlabs/demo#1 lists 2 nodes: d3mlabs/demo#101, d3mlabs/demo#102")
-    notes(ui).include?("applying the staged split in #{plans_dir / "split" / "gh-1"} — `--dry` proposes afresh")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -356,8 +427,9 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     dir = Dir.mktmpdir("split-acc-")
     accessor, _issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal))
 
-    When "splitting in one run, then checking"
+    When "staging, applying, then checking"
     accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
     accessor.graph("1", check: true)
 
     Then
@@ -367,8 +439,31 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a re-run keeps a node whose anchors the plan still has, rewrites one resting on an anchor the plan lost, and reports a stale one" do
-    Given "Base intact, Dependent on a gone anchor, Old not in the proposal"
+  test "--apply refuses #{label}" do
+    Given
+    dir = Dir.mktmpdir("split-acc-")
+    accessor, _issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal))
+    accessor.split("1", err: StringIO.new) if staged
+    (plans_dir / "split-gh-1-dependent.plan.md").delete if staged
+
+    When
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then
+    e = raises Dev::Plan::Accessor::UsageError
+    e.message == message
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                         | staged | message
+    "a plan with nothing staged"                  | false  | "d3mlabs/demo#1 has no staged `## Subtasks` — `dev plan split d3mlabs/demo#1` stages one"
+    "a staged entry whose draft file is deleted"  | true   | "d3mlabs/demo#1's `## Subtasks` stages dependent with no draft file — `dev plan split d3mlabs/demo#1` renders it"
+  end
+
+  test "a re-run reconciles by slug: keeps a node whose anchors the plan still has, rewrites one resting on an anchor the plan lost, and reports a stale one" do
+    Given "Base intact, Dependent on a gone anchor, Old not in the proposal — nodes made before the map, adopted under their titles' slugs"
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
     agent = SplitScriptedAgent.new(two_node_proposal)
@@ -387,25 +482,66 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     issues.seed("#{REPO}#12", title: "Old", parent: PLAN, body: FakePlanStore.templated_body(title: "Old", provides: ["`thing` — dup"]))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
-    staged = (plans_dir / "split" / "gh-1").children.map { |path| path.basename.to_s }.sort
-    draft = (plans_dir / "split" / "gh-1" / "01-dependent.plan.md").read
     accessor.split("1", err: StringIO.new)
+    staged = subtasks_of(issues)
+    drafts = plans_dir.children.map { |path| path.basename.to_s }.grep(/\Asplit-/).sort
+    draft = draft(plans_dir, "dependent").read
+    accessor.split("1", apply: true, err: StringIO.new)
 
-    Then "one draft, for the rewrite, carrying the node and its instant; kept Base untouched; the rewrite's Consumes names #10"
-    staged == ["01-dependent.plan.md"]
-    draft.include?("Node: d3mlabs/demo#11 @ 2026-12-19T10:00:00Z\n")
+    Then "the section: Base and Old as they stand, Dependent to rewrite with its instant; one draft, its Consumes naming #10"
+    staged == "## Subtasks\n#{STAGED_MARKER}\n- base: d3mlabs/demo#10 — Base\n- old: d3mlabs/demo#12 — Old\n" \
+      "- dependent: Dependent — repo d3mlabs/demo — manual — consumes demo#10 — rewrites d3mlabs/demo#11 @ 2026-12-19T10:00:00Z"
+    drafts == ["split-gh-1-dependent.plan.md"]
     draft.include?("- `thing` — demo#10\n")
     notes(ui).include?("kept d3mlabs/demo#10 — Base")
-    notes(ui).include?("rewrite d3mlabs/demo#11 — Dependent (manual): #{plans_dir / "split" / "gh-1" / "01-dependent.plan.md"}")
+    notes(ui).include?("rewrite d3mlabs/demo#11 — Dependent (manual): #{draft(plans_dir, "dependent")}")
     notes(ui).include?("d3mlabs/demo#12 — Old is not in the proposal; close it by hand if it is stale")
+
+    # the apply rewrites #11 in place, the map holds all three under their slugs
     issues.creates == []
-    issues.updates.map(&:number) == [11]
+    issues.updates.map(&:number).include?(11)
     issues.body_of("#{REPO}#11").include?("- `verb` — the verb\n")
-    !issues.body_of("#{REPO}#11").include?("Node:")
     (plans_dir / "gh-11-dependent.plan.md").read.include?("- `verb` — the verb\n")
+    !draft(plans_dir, "dependent").exist?
+    subtasks_of(issues) == "## Subtasks\n#{APPLIED_MARKER}\n- base: d3mlabs/demo#10 — Base\n- old: d3mlabs/demo#12 — Old\n- dependent: d3mlabs/demo#11 — Dependent"
     issues.reorders.size == 1
     issues.reorders.fetch(0).fetch(1).map(&:number) == [10, 12, 11]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a re-run over an applied plan reconciles against the map: a retitled node keeps its issue, a new slug is a new node" do
+    Given "an applied split, then a proposal retitling Dependent under its slug and adding a third node"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    second = { "title" => "The dependent, renamed", "slug" => "dependent" }
+    third = { "title" => "Third", "slug" => "third", "goal" => "Why.", "success_criteria" => ["done"], "in" => "Third.", "out" => "Rest.",
+              "provides" => [{ "name" => "verb", "text" => "the verb too" }] }
+    data = JSON.parse(two_node_proposal(second: second))
+    data["nodes"] << third
+    agent = SplitScriptedAgent.new(two_node_proposal, JSON.generate(data))
+    accessor, issues, plans_dir = build_env(dir, agent, ui: ui)
+    accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
+    # The applied nodes rest on no anchor the plan lost, so the re-run keeps them; Dependent's rename is a title on the same slug.
+    issues.edit_remotely("#{REPO}#102", body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — the verb"], consumes: ["`thing` — #101"],
+      extra: "Rests on [Rollout](https://github.com/#{REPO}/issues/1#rollout)."))
+
+    When
+    accessor.split("1", err: StringIO.new)
+    staged = subtasks_of(issues)
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then "the prompt named each node's slug; Dependent is rewritten under its slug with the new title, Third is created"
+    agent.calls.fetch(1)[:prompt].include?("NODE d3mlabs/demo#102: Dependent (open) — slug dependent")
+    staged.include?("- base: d3mlabs/demo#101 — Base\n")
+    staged.include?("- dependent: The dependent, renamed — repo d3mlabs/demo — manual — consumes demo#101 — rewrites d3mlabs/demo#102 @ ")
+    staged.include?("- third: Third — repo d3mlabs/demo")
+    issues.creates.map(&:number) == [101, 102, 103]
+    issues.store.fetch(plan_ref).nodes.map { |node| [node.ref.number, node.title] }.sort == [[101, "Base"], [102, "The dependent, renamed"], [103, "Third"]]
+    subtasks_of(issues) == "## Subtasks\n#{APPLIED_MARKER}\n- base: d3mlabs/demo#101 — Base\n- dependent: d3mlabs/demo#102 — The dependent, renamed\n- third: d3mlabs/demo#103 — Third"
+    (plans_dir / "gh-103-third.plan.md").exist?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -423,20 +559,20 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
         extra: "Rests on [Rollout](https://github.com/#{REPO}/issues/1#rollout)."))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
     accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
 
     Then "the rewrite is blocked by Base as well, the unrelated edge kept, the check clean, the note naming the edge"
-    dependent = issues.store.fetch(Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)).nodes.find { |node| node.title == "Dependent" }
+    dependent = issues.store.fetch(plan_ref).nodes.find { |node| node.title == "Dependent" }
     T.must(dependent).blocked_by.map(&:to_s).sort == ["#{REPO}#10", "#{REPO}#7"]
     notes(ui).include?("{{v}} rewrote d3mlabs/demo#11 — Dependent — blocked by d3mlabs/demo#10")
-    issues.updates.map(&:number) == [11]
+    issues.updates.map(&:number).include?(11)
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "a kept node whose proposal names a Consumes entry it lacks is staged as its own body plus the entry, and the apply adds the edge" do
+  test "a kept node whose proposal names a Consumes entry it lacks is staged as its own body plus the entry, and the apply adds the edge with the prose untouched" do
     Given "Base and Dependent both intact; Dependent consumes nothing and has no edge, the proposal has it consume `thing` from Base"
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
@@ -449,39 +585,37 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
       updated_at: "2026-12-19T10:00:00Z")
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
-    stage = plans_dir / "split" / "gh-1"
-    staged = stage.children.map { |path| path.basename.to_s }.sort
-    draft = (stage / "01-dependent.plan.md").read
     accessor.split("1", err: StringIO.new)
+    staged = subtasks_of(issues)
+    draft = draft(plans_dir, "dependent").read
+    accessor.split("1", apply: true, err: StringIO.new)
 
-    Then "one draft: Dependent's own body under the node's facts and `Kept: yes`, the entry in the empty section; " \
-      "the apply: the edge to Base added, the unrelated one kept, the prose and marks as they were, the facts gone"
-    staged == ["01-dependent.plan.md"]
-    draft.start_with?("# Dependent\n\nRepo: d3mlabs/demo\nNode: d3mlabs/demo#11 @ 2026-12-19T10:00:00Z\nKept: yes\n\n## Problem / Opportunity\n")
+    Then "one draft: Dependent's own body under the draft header, the entry in the empty section; " \
+      "the apply: the edge to Base added, the unrelated one kept, the prose and marks as they were"
+    staged.include?("- dependent: Dependent — repo d3mlabs/demo — manual — consumes demo#10 — rewrites d3mlabs/demo#11 @ 2026-12-19T10:00:00Z")
+    draft.start_with?("<!-- ai-flow\nslug: dependent\nplan: d3mlabs/demo#1\n-->\n# Dependent\n\n## Problem / Opportunity\n")
     draft.include?("- `verb` — the author's words\n")
     draft.include?("#### Consumes\n\n- `thing` — demo#10\n\nThe author's design paragraph.\n")
     notes(ui).include?("kept d3mlabs/demo#10 — Base")
-    notes(ui).include?("kept d3mlabs/demo#11 — Dependent — Consumes gains `thing`: #{stage / "01-dependent.plan.md"}")
-    dependent = issues.store.fetch(Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)).nodes.find { |node| node.title == "Dependent" }
+    notes(ui).include?("kept d3mlabs/demo#11 — Dependent — Consumes gains `thing`: #{draft(plans_dir, "dependent")}")
+    dependent = issues.store.fetch(plan_ref).nodes.find { |node| node.title == "Dependent" }
     T.must(dependent).blocked_by.map(&:to_s).sort == ["#{REPO}#10", "#{REPO}#7"]
     [T.must(dependent).labels, T.must(dependent).assignees] == [["manual"], ["al"]]
     issues.creates == []
-    issues.updates.map(&:number) == [11]
+    issues.updates.map(&:number).include?(11)
     body = issues.body_of("#{REPO}#11")
     body.include?("- `verb` — the author's words\n")
     body.include?("#### Consumes\n\n- `thing` — demo#10\n\nThe author's design paragraph.\n")
-    !body.include?("Kept:")
-    !body.include?("Node:")
+    !body.include?("slug:")
     (plans_dir / "gh-11-dependent.plan.md").read.include?("- `thing` — demo#10\n")
-    notes(ui).include?("{{v}} extended d3mlabs/demo#11's Consumes — Dependent — blocked by d3mlabs/demo#10")
-    !(stage).exist?
+    notes(ui).include?("{{v}} rewrote d3mlabs/demo#11 — Dependent — blocked by d3mlabs/demo#10")
+    !draft(plans_dir, "dependent").exist?
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "a kept node whose Consumes already carry the proposal's entries stages nothing, as before" do
+  test "a kept node whose Consumes already carry the proposal's entries stages nothing to create: the section is the map, no draft" do
     Given "Dependent already consuming `thing` from Base, with the edge"
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
@@ -491,12 +625,13 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
       body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"], consumes: ["`thing` — #10"]))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
-    !(plans_dir / "split" / "gh-1").exist?
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
+    subtasks_of(issues) == "## Subtasks\n#{STAGED_MARKER}\n- base: d3mlabs/demo#10 — Base\n- dependent: d3mlabs/demo#11 — Dependent"
     notes(ui).include?("kept d3mlabs/demo#11 — Dependent")
-    notes(ui).last == "{{v}} staged 0 drafts in #{plans_dir / "split" / "gh-1"}"
+    notes(ui).last == "{{v}} staged 0 nodes in d3mlabs/demo#1's `## Subtasks` — edit the drafts, then `dev plan split d3mlabs/demo#1 --apply`"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -513,12 +648,12 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
       body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"]))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
-    !(plans_dir / "split" / "gh-1").exist?
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
     notes(ui).include?("kept d3mlabs/demo#11 — Dependent — the proposal adds Consumes `thing`, not applied: it has a PR")
-    issues.updates == []
+    issues.updates.map(&:number) == [1]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -537,13 +672,13 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
       body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"], consumes: ["`thing` — #10"], extra: gone))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
-    !(plans_dir / "split" / "gh-1").exist?
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
     notes(ui).include?("kept d3mlabs/demo#10 — Base")
     notes(ui).include?("kept d3mlabs/demo#11 — Dependent")
-    notes(ui).last == "{{v}} staged 0 drafts in #{plans_dir / "split" / "gh-1"}"
+    notes(ui).last == "{{v}} staged 0 nodes in d3mlabs/demo#1's `## Subtasks` — edit the drafts, then `dev plan split d3mlabs/demo#1 --apply`"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -557,16 +692,16 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, blocked_by: ["#{REPO}#10"],
       body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"], consumes: ["`thing` — #10"],
         extra: "Rests on [Rollout](https://github.com/#{REPO}/issues/1#rollout)."))
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
     issues.edit_remotely("#{REPO}#11", body: "# Dependent\n\nEdited by hand.\n")
 
     When
-    accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::StaleStageError
-    e.message.include?("d3mlabs/demo#11 changed since the stage was written")
-    issues.updates == []
+    e.message == "d3mlabs/demo#11 changed since the stage was written (2026-12-19T09:00:00Z) — run `dev plan split d3mlabs/demo#1` again"
+    !issues.updates.map(&:number).include?(11)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -576,10 +711,11 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("split-acc-")
     accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal))
+    accessor.split("1", err: StringIO.new)
     issues.refuse_assign!
 
     When
-    accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::PlacementError
@@ -596,11 +732,11 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
     accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
     issues.seed("#{REPO}#12", title: "Stray", parent: PLAN, body: FakePlanStore.templated_body(title: "Stray", provides: ["`other` — o"]))
 
     When
-    accessor.split("1", err: StringIO.new)
+    accessor.split("1", apply: true, err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::ChecksFailedError
@@ -619,13 +755,14 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(amends: amends)))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::AmendsPendingError
     e.message.include?("a node never edits a plan body")
     e.message.include?("  - d3mlabs/plans#104 § scope — name the verb")
-    !(plans_dir / "split").exist?
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
+    !issues.body_of(PLAN).include?("## Subtasks")
     issues.creates == []
 
     Cleanup
@@ -640,10 +777,10 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, _issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(amends: amends)), body: root_body(amends: done))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
-    (plans_dir / "split" / "gh-1").children.size == 2
+    plans_dir.children.map { |path| path.basename.to_s }.grep(/\Asplit-/).size == 2
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -653,15 +790,16 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("split-acc-")
     second = { "title" => "Amend plans#104", "in" => "Rewrite plans#104's Scope." }
-    accessor, _issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(second: second)))
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(second: second)))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::PlanEditNodeError
-    e.message.include?("01-amend-plans-104.plan.md reads as editing a plan body")
-    !(plans_dir / "split").exist?
+    e.message == "amend-plans-104 (#{draft(plans_dir, "amend-plans-104")}) reads as editing a plan body — a spec edit is an `### Amends` entry, not a node"
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
+    !issues.body_of(PLAN).include?("## Subtasks")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -673,11 +811,11 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, _issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), body: root_body(champion: "Champion:"))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::NoChampionError
-    e.message.include?("01-dependent.plan.md is manual and d3mlabs/demo#1 names no `Champion:`")
+    e.message == "dependent is manual and d3mlabs/demo#1 names no `Champion:` to assign it to"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -691,7 +829,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, _issues, _plans_dir = build_env(dir, agent, ui: ui)
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::ProposalRefusedError
@@ -710,7 +848,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, _issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal, stop: "cancelled"))
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     raises Dev::Plan::Accessor::ProposalRefusedError
@@ -719,22 +857,23 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a proposal the check fails is refused with the findings, the draft named, nothing staged" do
+  test "a proposal the check fails is refused with the findings naming the slug, nothing staged" do
     Given "Dependent provides nothing the root lists"
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
     second = { "provides" => [{ "name" => "other", "text" => "o" }] }
-    accessor, _issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(second: second)), ui: ui)
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal(second: second)), ui: ui)
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::ChecksFailedError
     e.message == "d3mlabs/demo#1: the proposal fails 2 checks — nothing staged"
     notes(ui).include?("failure d3mlabs/demo#1: Provides `verb` is realized by no child")
-    notes(ui).include?("failure 01-dependent.plan.md: is a sink (no sibling waits on it) whose Provides realizes no root Provides entry")
-    !(plans_dir / "split").exist?
+    notes(ui).include?("failure dependent: is a sink (no sibling waits on it) whose Provides realizes no root Provides entry")
+    plans_dir.children.map { |path| path.basename.to_s } == ["gh-1-plan.plan.md"]
+    !issues.body_of(PLAN).include?("## Subtasks")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -746,7 +885,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     accessor, _issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), body: "# Plan\n\nA line.\n")
 
     When
-    accessor.split("1", dry: true, err: StringIO.new)
+    accessor.split("1", err: StringIO.new)
 
     Then
     e = raises Dev::Plan::Accessor::UsageError
