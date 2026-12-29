@@ -199,9 +199,9 @@ module Dev
 
     # Whether the run enrolled dev's builtin agent: `--role agent` with
     # no address to keep, the role being declared nowhere
-    # (RunnerRole.agent). A record of that shape from before the builtin
-    # existed named a checkout's own `agent` — a name no dev.yml may
-    # declare since — and reads as the builtin.
+    # (RunnerRole.agent). The empty address is what says builtin — a
+    # declared role's record carries its address, whatever its name —
+    # and the name says which builtin.
     #
     # @return [Boolean]
     sig { returns(T::Boolean) }

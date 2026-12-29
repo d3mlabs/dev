@@ -148,10 +148,24 @@ class Dev::RunnerRoleTest < Minitest::Test
     FARM.pool_name == "Default"
   end
 
-  test "a declared role may not take the builtin's name or declare no labels" do
+  test "a declared role may not declare no labels" do
     Expect
-    assert_raises(Dev::RunnerRole::DeclarationError) { Dev::RunnerRole.declared(name: "build-host", labels: ["x"]) }.is_a?(StandardError)
     assert_raises(Dev::RunnerRole::DeclarationError) { Dev::RunnerRole.declared(name: "farm", labels: []) }.is_a?(StandardError)
+  end
+
+  test "a declared role named after the #{builtin} builtin is declared, not the builtin: the kind tells them apart, never the name" do
+    When
+    role = Dev::RunnerRole.declared(name: name, labels: ["x"])
+
+    Then
+    role.declared?
+    !role.builtin?
+    role.name == name
+
+    Where
+    builtin      | name
+    "build host" | "build-host"
+    "agent"      | "agent"
   end
 
   test "a declared role sits in an unpinned group as readily as in a pinned one: the pins are the group owner's, and the role is org-scoped either way" do

@@ -87,7 +87,7 @@ module Dev
     extend T::Sig
     include Dev::ValueEquality::Derived
 
-    # A dev.yml role that cannot be: a builtin's name, or no labels.
+    # A dev.yml role that cannot be: one with no labels.
     class DeclarationError < RuntimeError; end
 
     # A name asked for as a builtin role that names none (BUILTIN_NAMES).
@@ -96,10 +96,10 @@ module Dev
     BUILD_HOST_NAME = "build-host"
     AGENT_NAME = "agent"
 
-    # The roles dev itself declares: no dev.yml declares one of these
-    # names (Cli::RunnerRoleParser refuses it), a pool spells one by name
-    # with its own `labels:`, and `dev runner register --role <name>
-    # --labels …` enrolls one.
+    # The roles dev itself declares: a pool spells one by name with its
+    # own `labels:`, and `dev runner register --role <name> --labels …`
+    # enrolls one. A dev.yml may declare a role of the same name; that
+    # role is declared (Kind::Declared, with an address), not the builtin.
     BUILTIN_NAMES = T.let([BUILD_HOST_NAME, AGENT_NAME].freeze, T::Array[String])
 
     # The fleet's management slot's role (dev#1208): the one slot per
@@ -818,10 +818,9 @@ module Dev
       # in the group a pool or its declaration puts it in. The group's
       # contract is the fleet plan's: pinned to the group's admitted
       # workflows, or unpinned for a group whose pools file admits none.
-      # A builtin's name is refused where a declaration is read
-      # (Cli::RunnerRoleParser), the gate every dev.yml and roles archive
-      # passes; the build host's is refused here as well, the rule from
-      # before the parser held it.
+      # A declared role takes any name, a builtin's included: the kind
+      # (Kind::Declared) and the address tell it from a builtin, which
+      # has neither a declaration nor an address.
       #
       # @param name [String]
       # @param labels [Array<String>]
@@ -838,7 +837,6 @@ module Dev
         ).returns(RunnerRole)
       end
       def declared(name:, labels:, group: nil, confinement: Confinement::NONE, address: nil, version: nil)
-        raise DeclarationError, "runner role '#{name}' is builtin — a dev.yml role needs another name" if name == BUILD_HOST_NAME
         raise DeclarationError, "runner role '#{name}' declares no labels" if labels.empty?
 
         new(name: name, labels: labels, group: group, confinement: confinement, kind: Kind::Declared, address: address, version: version)
